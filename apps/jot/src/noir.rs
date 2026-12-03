@@ -5,7 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use sex_font::raster::{scratch_len, FX};
-use sex_font::{gamma, Font, Render, Synthetic};
+use sex_font::{gamma, Font, FontPoolClient, Render, Synthetic, Weight};
 use sex_theme::candy_ui::fill_rounded_rect;
 
 pub const BG_CANVAS: u32 = 0x000D_1017;
@@ -48,50 +48,63 @@ struct CachedGlyph {
 }
 
 pub struct NoirFont {
-    sans: Font<'static>,
-    sans_bold: Font<'static>,
-    mono: Font<'static>,
+    sans: Option<Font<'static>>,
+    sans_bold: Option<Font<'static>>,
+    mono: Option<Font<'static>>,
     cache: BTreeMap<CacheKey, CachedGlyph>,
     acc: Vec<i32>,
 }
 
 impl NoirFont {
     pub fn new() -> Self {
+        let pool = FontPoolClient::unmapped();
+        Self::with_pool(&pool)
+    }
+
+    pub fn with_pool(pool: &FontPoolClient<'static>) -> Self {
         Self {
-            sans: Font::new(sex_font::GEIST_SANS).expect("GEIST_SANS"),
-            sans_bold: Font::new(sex_font::GEIST_SANS_BOLD).expect("GEIST_SANS_BOLD"),
-            mono: Font::new(sex_font::GEIST_MONO).expect("GEIST_MONO"),
+            sans: pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false),
+            sans_bold: pool
+                .resolve_best_pool_only("Geist Sans", Weight::Bold, false)
+                .and_then(|f| f.as_font()),
+            mono: pool.resolve_font_pool_only("Geist Mono", Weight::Regular, false),
             cache: BTreeMap::new(),
             acc: Vec::new(),
         }
     }
 
-    fn font(&self, face: FaceKind) -> &Font<'static> {
+    fn font(&self, face: FaceKind) -> Option<&Font<'static>> {
         match face {
-            FaceKind::Sans => &self.sans,
-            FaceKind::SansBold => &self.sans_bold,
-            FaceKind::Mono => &self.mono,
+            FaceKind::Sans => self.sans.as_ref(),
+            FaceKind::SansBold => self.sans_bold.as_ref().or(self.sans.as_ref()),
+            FaceKind::Mono => self.mono.as_ref().or(self.sans.as_ref()),
         }
     }
 
     pub fn line_height(&self, face: FaceKind, px_h: usize) -> usize {
         let size = (px_h.max(9) * 64) as u32;
-        let f = self.font(face);
-        ((f.ascender(size) - f.descender(size)) / FX + 4).max(px_h as i32 + 3) as usize
+        if let Some(f) = self.font(face) {
+            ((f.ascender(size) - f.descender(size)) / FX + 4).max(px_h as i32 + 3) as usize
+        } else {
+            px_h.max(9) + 3
+        }
     }
 
     pub fn mono_advance(&self, px_h: usize) -> usize {
         let size = (px_h.max(9) * 64) as u32;
-        if let Some(g) = self.mono.glyph(b'M' as u32) {
-            ((self.mono.advance(g, size) / FX).max(6)) as usize
-        } else {
-            ((px_h * 6) / 10).max(6)
+        if let Some(mono) = self.mono.as_ref() {
+            if let Some(g) = mono.glyph(b'M' as u32) {
+                return ((mono.advance(g, size) / FX).max(6)) as usize;
+            }
         }
+        ((px_h * 6) / 10).max(6)
     }
 
     pub fn measure(&self, face: FaceKind, px_h: usize, text: &str) -> i32 {
+        let Some(f) = self.font(face) else {
+            return text.chars().count() as i32 * ((px_h as i32 * 6) / 10).max(6);
+        };
         let size = (px_h.max(9) * 64) as u32;
-        let f = self.font(face);
         let mut pen = 0i32;
         let mut prev = None;
         for ch in text.chars() {
@@ -153,7 +166,9 @@ impl NoirFont {
         let px = px_h.max(9).min(48);
         let size = (px * 64) as u32;
         let line_h = self.line_height(face, px).min(64);
-        let asc = self.font(face).ascender(size);
+        let Some(asc) = self.font(face).map(|f| f.ascender(size)) else {
+            return x;
+        };
         let limit = (x + max_w).min(bw as i32);
         let k = gamma::contrast_for(color);
         let dark_ink = gamma::luminance(color) < 2048;
@@ -167,7 +182,9 @@ impl NoirFont {
                 break;
             }
             let (id, kern) = {
-                let f = self.font(face);
+                let Some(f) = self.font(face) else {
+                    break;
+                };
                 let Some(id) = f.glyph(ch as u32) else {
                     pen += (px as i32 / 2) * FX;
                     prev = None;
@@ -187,10 +204,12 @@ impl NoirFont {
                 if self.cache.len() > 2048 {
                     self.cache.clear();
                 }
-                let f = match face {
-                    FaceKind::Sans => &self.sans,
-                    FaceKind::SansBold => &self.sans_bold,
-                    FaceKind::Mono => &self.mono,
+                let Some(f) = (match face {
+                    FaceKind::Sans => self.sans.as_ref(),
+                    FaceKind::SansBold => self.sans_bold.as_ref().or(self.sans.as_ref()),
+                    FaceKind::Mono => self.mono.as_ref().or(self.sans.as_ref()),
+                }) else {
+                    break;
                 };
                 let adv = f.advance(id, size);
                 let gw = ((adv / FX).max(0) as usize + 2 * pad + 3).min(64);

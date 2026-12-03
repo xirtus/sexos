@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use loom_core::usage::{treemap, Rect, Tile, Tree, TreemapOptions, ROOT};
 use sex_app::files::direct;
 use sex_app::{Nav, Window};
-use sex_font::Font;
+use sex_font::{Font, FontPoolClient, Weight};
 
 use crate::{at, human, join, shown, App, BACKSPACE, ENTER, ESC};
 
@@ -66,7 +66,8 @@ const SIZE: u32 = 13 * 64;
 impl State {
     fn font(&mut self) -> bool {
         if self.font.is_none() {
-            self.font = Font::new(sex_font::GEIST_SANS);
+            let pool = FontPoolClient::unmapped();
+            self.font = pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false);
             self.acc = vec![0; sex_font::raster::scratch_len(GLYPH_W, GLYPH_H)];
             self.cover = vec![0; GLYPH_W * GLYPH_H];
         }

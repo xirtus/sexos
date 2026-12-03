@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use sex_app::Window;
 use sex_font::raster::{scratch_len, FX};
-use sex_font::{Font, Render, Synthetic};
+use sex_font::{Font, FontPoolClient, Render, Synthetic, Weight};
 use sex_theme::candy_ui::{
     draw_candy_button, fill_rounded_rect, mix_rgb, ButtonState, ButtonStyle, CandyPalette,
 };
@@ -118,9 +118,14 @@ pub struct NoirPainter {
 
 impl NoirPainter {
     pub fn new() -> Self {
+        let pool = FontPoolClient::unmapped();
+        Self::with_pool(&pool)
+    }
+
+    pub fn with_pool(pool: &FontPoolClient<'static>) -> Self {
         Self {
-            sans: Font::new(sex_font::GEIST_SANS),
-            mono: Font::new(sex_font::GEIST_MONO),
+            sans: pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false),
+            mono: pool.resolve_font_pool_only("Geist Mono", Weight::Regular, false),
             acc: vec![0; scratch_len(64, 64)],
             glyph: vec![0; 64 * 64],
         }

@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use sex_app::sound::Sound;
 use sex_app::{files, Event, Window};
 use sex_font::raster::{scratch_len, FX};
-use sex_font::Font;
+use sex_font::{Font, FontPoolClient, Weight};
 use sex_media::{Decoder, Next, Source};
 use sex_theme::candy_ui::{
     draw_candy_badge, draw_candy_button, draw_candy_panel, draw_candy_selection_row,
@@ -227,8 +227,9 @@ struct TextPainter {
 
 impl TextPainter {
     fn new() -> Self {
+        let pool = FontPoolClient::unmapped();
         Self {
-            font: Font::new(sex_font::GEIST_SANS),
+            font: pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false),
             acc: Vec::new(),
             glyph: Vec::new(),
         }

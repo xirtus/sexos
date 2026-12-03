@@ -9,7 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use sex_app::{files, Window};
 use sex_font::raster::{scratch_len, FX};
-use sex_font::Font;
+use sex_font::{Font, FontPoolClient, Weight};
 use sex_media::subtitles::Track;
 
 /// The largest subtitle file read.
@@ -56,7 +56,19 @@ pub struct Painter {
 
 impl Painter {
     pub fn new() -> Option<Painter> {
-        Some(Painter { font: Font::new(sex_font::GEIST_SANS)?, acc: Vec::new(), glyph: Vec::new(), line: Vec::new(), line_w: 0, shown: String::new() })
+        let pool = FontPoolClient::unmapped();
+        Self::with_pool(&pool)
+    }
+
+    pub fn with_pool(pool: &FontPoolClient<'static>) -> Option<Painter> {
+        Some(Painter {
+            font: pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false)?,
+            acc: Vec::new(),
+            glyph: Vec::new(),
+            line: Vec::new(),
+            line_w: 0,
+            shown: String::new(),
+        })
     }
 
     /// Draws `text` (lines split by '\n') over `px`, a `w` x `h` picture, with its

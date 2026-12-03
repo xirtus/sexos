@@ -84,7 +84,16 @@ struct Letters { font: sex_font::Font<'static>, acc: Vec<i32>, cells: HashMap<ch
 
 impl Letters {
     fn new() -> Option<Self> {
-        Some(Self { font: sex_font::Font::new(sex_font::GEIST_MONO)?, acc: vec![0; sex_font::raster::scratch_len(CW, CH)], cells: HashMap::new() })
+        let pool = sex_font::FontPoolClient::unmapped();
+        Self::with_pool(&pool)
+    }
+
+    fn with_pool(pool: &sex_font::FontPoolClient<'static>) -> Option<Self> {
+        Some(Self {
+            font: pool.resolve_font_pool_only("Geist Mono", sex_font::Weight::Regular, false)?,
+            acc: vec![0; sex_font::raster::scratch_len(CW, CH)],
+            cells: HashMap::new(),
+        })
     }
     /// Draws `s` from (x, y) in a `stride` wide buffer, cut at `right`.
     fn draw(&mut self, out: &mut [u32], stride: usize, (x, y): (usize, usize), right: usize, s: &str, color: u32) {

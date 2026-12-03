@@ -410,7 +410,8 @@ fn say(window: &mut Window, why: &[u8]) {
     fill_rounded_rect(buf, w, h, dock_x + dock_w - 92, dock_y + 36, 70, 4, 2, 0x0023_283D);
     fill_rounded_rect(buf, w, h, dock_x + dock_w - 92, dock_y + 36, 48, 4, 2, 0x0094_A3B8);
 
-    if let Some(font) = sex_font::Font::new(sex_font::GEIST_SANS) {
+    let pool = sex_font::FontPoolClient::unmapped();
+    if let Some(font) = pool.resolve_font_pool_only("Geist Sans", sex_font::Weight::Regular, false) {
         draw_noir_text(&font, buf, w, h, 24, 13, 64, 13, "QUPID", 0x00C6_A0F6);
         draw_noir_text(&font, buf, w, h, 100, 14, w as i32 - 120, 12, "Noir Media Player", 0x0094_A3B8);
         draw_noir_text(&font, buf, w, h, emb_x + 18, card_y + 33, 24, 18, ">", 0x00C6_A0F6);
