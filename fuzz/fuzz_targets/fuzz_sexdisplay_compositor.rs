@@ -25,6 +25,14 @@ mod hdr_gamut;
 #[path = "../../servers/sexdisplay/src/subpixel_text.rs"]
 mod subpixel_text;
 
+#[allow(dead_code)]
+#[path = "../../servers/sexdisplay/src/liquid_glass.rs"]
+mod liquid_glass;
+
+#[allow(dead_code)]
+#[path = "../../servers/sexdisplay/src/wallpaper_accent.rs"]
+mod wallpaper_accent;
+
 #[allow(dead_code, unexpected_cfgs)]
 #[path = "../../servers/sexdisplay/src/live_compositor.rs"]
 mod live_compositor;
