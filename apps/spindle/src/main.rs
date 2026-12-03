@@ -115,6 +115,10 @@ mod sweep_math;
 mod sweep_command;
 mod power_command;
 mod play_command;
+#[allow(dead_code)]
+mod profiler_trace;
+#[allow(dead_code)]
+mod git_diff_ui;
 static mut HISTORY_STATUS:sex_pdx::spindle_status::Publisher=sex_pdx::spindle_status::Publisher::new(0,0);
 static mut HISTORY_IO:history_persistence::Client=history_persistence::Client::new();
 
