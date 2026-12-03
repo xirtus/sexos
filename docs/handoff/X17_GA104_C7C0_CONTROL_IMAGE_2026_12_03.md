@@ -1,5 +1,8 @@
 # x17 v172 C7C0 no-dispatch control image
 
+This untested image is superseded by the revised signed
+[v173 control image](X17_GA104_C7C0_CONTROL_V173_2026_12_03.md).
+
 The signed diagnostic is staged in
 `/tmp/sexos-handoff-20261130/x17-v172-c7c0-no-dispatch-control`.
 The physical x17 remains in Void for the R535 oracle. Physical validation
