@@ -109,7 +109,7 @@ fn bool_needed(op: Op, op_span: Span, v: &Value, span: Span) -> ShellError {
 pub(crate) fn op_text(op: Op) -> &'static str {
     match op {
         Op::Eq => "==", Op::Ne => "!=", Op::Lt => "<", Op::Le => "<=", Op::Gt => ">", Op::Ge => ">=",
-        Op::Match => "=~", Op::NotMatch => "!~", Op::In => "in", Op::NotIn => "not-in",
+        Op::Match => "=~", Op::NotMatch => "!~", Op::Contains => "contains", Op::In => "in", Op::NotIn => "not-in",
         Op::StartsWith => "starts-with", Op::EndsWith => "ends-with",
         Op::And => "and", Op::Or => "or", Op::Xor => "xor",
         Op::Add => "+", Op::Sub => "-", Op::Mul => "*", Op::Div => "/", Op::Mod => "mod", Op::Pow => "**", Op::Concat => "++",
@@ -142,6 +142,12 @@ pub(crate) fn apply(op: Op, a: &Value, b: &Value) -> Result<Value, String> {
         Op::Match | Op::NotMatch => match (a, b) {
             (String(h), String(p)) => Bool(text_matches(h, p) == (op == Op::Match)),
             _ => return Err(format!("`{}` needs text on both sides, not {} and {}", op_text(op), a.type_name(), b.type_name())),
+        },
+        Op::Contains => match (a, b) {
+            (String(h), String(p)) => Bool(h.contains(p.as_str())),
+            (List(items), needle) => Bool(items.iter().any(|x| x.loose_eq(needle))),
+            (Record(r), String(k)) => Bool(r.contains(k)),
+            _ => return Err(mismatch()),
         },
         Op::StartsWith | Op::EndsWith => match (a, b) {
             (String(h), String(p)) => Bool(if op == Op::StartsWith { h.starts_with(p.as_str()) } else { h.ends_with(p.as_str()) }),

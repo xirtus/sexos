@@ -44,7 +44,10 @@ pub use text::Face;
 pub use i18n::{Arg, Strings};
 pub use input::{Button, Event, Key, Pointer, PointerKind, Shortcut};
 pub use menu::{Command, Commands, Menu, MenuItem};
-pub use overlays::{ToastEntry, ToastLevel, ToastQueue};
+pub use overlays::{
+    CheatsheetLayout, CheatsheetRow, CheatsheetSection, ShortcutBinding, ShortcutCategory,
+    ShortcutRegistry, ToastEntry, ToastLevel, ToastQueue,
+};
 pub use theme::{Color, Density, Mode, Theme, ThemePreset};
 pub use ui::{DialogId, Ui};
 pub use widget::{Align, ButtonStyle, Column, Fill, Id, Layout, ListModel, Rows, Selection, Tab, TextStyle};

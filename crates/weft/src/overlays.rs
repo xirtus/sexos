@@ -659,6 +659,351 @@ impl ToastQueue {
     }
 }
 
+// ---- universal shortcut cheatsheet ---------------------------------------------
+
+/// Grouping category for keybinds displayed in the universal `Super+?` cheatsheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ShortcutCategory {
+    System,
+    Window,
+    Navigation,
+    Editing,
+    App,
+}
+
+impl ShortcutCategory {
+    /// Human-readable section heading for the cheatsheet overlay.
+    pub const fn label(self) -> &'static str {
+        match self {
+            ShortcutCategory::System => "System",
+            ShortcutCategory::Window => "Window",
+            ShortcutCategory::Navigation => "Navigation",
+            ShortcutCategory::Editing => "Editing",
+            ShortcutCategory::App => "Application",
+        }
+    }
+
+    /// Canonical display order of all categories.
+    pub const fn all() -> &'static [ShortcutCategory] {
+        &[
+            ShortcutCategory::System,
+            ShortcutCategory::Window,
+            ShortcutCategory::Navigation,
+            ShortcutCategory::Editing,
+            ShortcutCategory::App,
+        ]
+    }
+}
+
+/// A single keybind entry shown in the universal shortcut cheatsheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutBinding {
+    pub chord: String,
+    pub label: String,
+    pub description: String,
+    pub category: ShortcutCategory,
+    pub command_id: Option<String>,
+}
+
+impl ShortcutBinding {
+    pub fn new(
+        chord: impl Into<String>,
+        label: impl Into<String>,
+        category: ShortcutCategory,
+    ) -> Self {
+        Self {
+            chord: chord.into(),
+            label: label.into(),
+            description: String::new(),
+            category,
+            command_id: None,
+        }
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    pub fn with_command(mut self, command_id: impl Into<String>) -> Self {
+        self.command_id = Some(command_id.into());
+        self
+    }
+}
+
+/// Positioned keybind row inside a [`CheatsheetSection`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheatsheetRow {
+    pub rect: Rect,
+    pub binding: ShortcutBinding,
+}
+
+/// Positioned category section inside a [`CheatsheetLayout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheatsheetSection {
+    pub category: ShortcutCategory,
+    pub title: String,
+    pub header_rect: Rect,
+    pub rows: Vec<CheatsheetRow>,
+}
+
+/// Deterministic layout geometry for rendering the `Super+?` keybind cheatsheet overlay.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheatsheetLayout {
+    pub bounds: Rect,
+    pub search_rect: Rect,
+    pub columns: usize,
+    pub sections: Vec<CheatsheetSection>,
+    pub content_height: f32,
+    pub total_matches: usize,
+}
+
+/// Reusable registry of desktop and application keybinds for the `Super+?` cheatsheet.
+///
+/// Supports fuzzy search across chords, labels, descriptions, and categories,
+/// grouped category listing, automatic ingestion from Weft [`crate::Commands`],
+/// and deterministic multi-column overlay layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShortcutRegistry {
+    bindings: Vec<ShortcutBinding>,
+}
+
+impl ShortcutRegistry {
+    /// Creates an empty registry.
+    pub fn new() -> Self {
+        Self { bindings: Vec::new() }
+    }
+
+    /// Creates a registry pre-populated with SexOS / Omarchy desktop and universal app bindings.
+    pub fn with_sexos_defaults() -> Self {
+        let mut r = Self::new();
+        let defaults: &[(&str, &str, &str, ShortcutCategory, &str)] = &[
+            // System
+            ("Super+?", "Shortcut Cheatsheet", "Toggle this keybind cheatsheet overlay", ShortcutCategory::System, "weft.cheatsheet"),
+            ("Super+Space", "Silk Launcher", "Open app and command launcher", ShortcutCategory::System, "silk.launcher"),
+            ("Super+Return", "Open Spindle", "Launch a new Spindle terminal window", ShortcutCategory::System, "silk.spindle"),
+            ("Super+Tab", "Atlas Overview", "Show workspaces and open windows", ShortcutCategory::System, "atlas.overview"),
+            ("Super+L", "Lock Session", "Lock the desktop session", ShortcutCategory::System, "silk.lock"),
+            ("Super+Shift+S", "Capture Screen", "Capture a region or window screenshot", ShortcutCategory::System, "silk.screenshot"),
+            ("Super+Shift+N", "Bell Notifications", "Open the Bell notification center", ShortcutCategory::System, "bell.toggle"),
+            ("Super+Ctrl+R", "Reboot & Power Menu", "Open Reboot, sleep, and hotswap controls", ShortcutCategory::System, "silk.power"),
+            // Window
+            ("Super+Q", "Close Window", "Close the focused window", ShortcutCategory::Window, "window.close"),
+            ("Super+F", "Toggle Fullscreen", "Expand or restore the focused window", ShortcutCategory::Window, "window.fullscreen"),
+            ("Super+V", "Toggle Floating", "Switch window between tiled and floating", ShortcutCategory::Window, "window.float"),
+            ("Super+H/J/K/L", "Focus Window", "Move focus left, down, up, or right", ShortcutCategory::Window, "window.focus"),
+            ("Super+Shift+H/J/K/L", "Swap Window", "Swap focused window in the tiling grid", ShortcutCategory::Window, "window.swap"),
+            ("Super+1..9", "Switch Workspace", "Jump to workspace 1 through 9", ShortcutCategory::Window, "atlas.workspace"),
+            ("Super+Shift+1..9", "Send to Workspace", "Move focused window to workspace 1 through 9", ShortcutCategory::Window, "atlas.send_workspace"),
+            // Navigation
+            ("Ctrl+Shift+P", "Command Palette", "Search and run any application command", ShortcutCategory::Navigation, "weft.palette"),
+            ("Ctrl+T", "New Tab", "Open a new document or view tab", ShortcutCategory::Navigation, "tab.new"),
+            ("Ctrl+W", "Close Tab", "Close the active tab", ShortcutCategory::Navigation, "tab.close"),
+            ("Ctrl+Tab", "Next Tab", "Switch to the next tab", ShortcutCategory::Navigation, "tab.next"),
+            ("Ctrl+Shift+Tab", "Previous Tab", "Switch to the previous tab", ShortcutCategory::Navigation, "tab.prev"),
+            ("F10", "Menu Bar", "Focus the window menu bar", ShortcutCategory::Navigation, "weft.menu"),
+            // Editing
+            ("Ctrl+S", "Save", "Save the current document", ShortcutCategory::Editing, "edit.save"),
+            ("Ctrl+Z", "Undo", "Undo the last edit", ShortcutCategory::Editing, "edit.undo"),
+            ("Ctrl+Shift+Z", "Redo", "Redo the undone edit", ShortcutCategory::Editing, "edit.redo"),
+            ("Ctrl+F", "Find", "Search within the active view", ShortcutCategory::Editing, "edit.find"),
+            ("Ctrl+C", "Copy", "Copy selection to the clipboard", ShortcutCategory::Editing, "edit.copy"),
+            ("Ctrl+V", "Paste", "Paste from the clipboard", ShortcutCategory::Editing, "edit.paste"),
+        ];
+        for (chord, label, desc, cat, cmd) in defaults {
+            r.register(
+                ShortcutBinding::new(*chord, *label, *cat)
+                    .with_description(*desc)
+                    .with_command(*cmd),
+            );
+        }
+        r
+    }
+
+    /// Registers a binding, replacing an existing entry with the same `command_id`
+    /// or `(category, chord)` pair so apps can cleanly override defaults.
+    pub fn register(&mut self, binding: ShortcutBinding) {
+        if let Some(ref cid) = binding.command_id {
+            if let Some(existing) = self
+                .bindings
+                .iter_mut()
+                .find(|b| b.command_id.as_deref() == Some(cid.as_str()))
+            {
+                *existing = binding;
+                return;
+            }
+        }
+        if let Some(existing) = self
+            .bindings
+            .iter_mut()
+            .find(|b| b.category == binding.category && b.chord.eq_ignore_ascii_case(&binding.chord))
+        {
+            *existing = binding;
+            return;
+        }
+        self.bindings.push(binding);
+    }
+
+    /// Imports every shortcut-bearing command from a Weft [`crate::menu::Commands`] map.
+    pub fn extend_from_commands(
+        &mut self,
+        commands: &crate::menu::Commands,
+        category: ShortcutCategory,
+    ) {
+        for cmd in commands.all() {
+            if let Some(shortcut) = cmd.shortcut {
+                let mut b = ShortcutBinding::new(shortcut.label(), cmd.label.as_str(), category)
+                    .with_command(cmd.id.as_str());
+                if !cmd.keywords.is_empty() {
+                    b = b.with_description(cmd.keywords.as_str());
+                }
+                self.register(b);
+            }
+        }
+    }
+
+    pub fn all(&self) -> &[ShortcutBinding] {
+        &self.bindings
+    }
+
+    pub fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+
+    /// Fuzzy-filters bindings against `query` (matching label, chord, description, and category),
+    /// returning matches best-first with deterministic tie-breaking by registration order.
+    pub fn filter(&self, query: &str) -> Vec<&ShortcutBinding> {
+        let q = query.trim();
+        if q.is_empty() {
+            return self.bindings.iter().collect();
+        }
+        let mut scored: Vec<(i32, usize, &ShortcutBinding)> = self
+            .bindings
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, b)| {
+                let label = crate::menu::fuzzy(q, &b.label).map(|s| s + 10);
+                let chord = crate::menu::fuzzy(q, &b.chord).map(|s| s + 6);
+                let desc = if b.description.is_empty() {
+                    None
+                } else {
+                    crate::menu::fuzzy(q, &b.description)
+                };
+                let cat = crate::menu::fuzzy(q, b.category.label()).map(|s| s - 4);
+                let best = [label, chord, desc, cat].into_iter().flatten().max()?;
+                Some((best, idx, b))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, b)| b).collect()
+    }
+
+    /// Filters bindings by `query` and groups non-empty categories in canonical
+    /// [`ShortcutCategory::all`] order.
+    pub fn grouped(&self, query: &str) -> Vec<(ShortcutCategory, Vec<&ShortcutBinding>)> {
+        let matched = self.filter(query);
+        let mut groups = Vec::new();
+        for &cat in ShortcutCategory::all() {
+            let items: Vec<&ShortcutBinding> = matched
+                .iter()
+                .copied()
+                .filter(|b| b.category == cat)
+                .collect();
+            if !items.is_empty() {
+                groups.push((cat, items));
+            }
+        }
+        groups
+    }
+
+    /// Computes a deterministic, centered multi-column overlay layout inside `viewport`.
+    pub fn layout(&self, viewport: Rect, query: &str) -> CheatsheetLayout {
+        const MARGIN: f32 = 32.0;
+        const MAX_W: f32 = 880.0;
+        const MAX_H: f32 = 620.0;
+        const PAD: f32 = 20.0;
+        const SEARCH_H: f32 = 36.0;
+        const SEARCH_GAP: f32 = 16.0;
+        const COL_GAP: f32 = 24.0;
+        const HEADER_H: f32 = 28.0;
+        const ROW_H: f32 = 26.0;
+        const SECTION_GAP: f32 = 14.0;
+
+        let card_w = (viewport.w - MARGIN * 2.0).clamp(240.0, MAX_W).min(viewport.w.max(0.0));
+        let card_h = (viewport.h - MARGIN * 2.0).clamp(180.0, MAX_H).min(viewport.h.max(0.0));
+        let card_x = viewport.x + ((viewport.w - card_w) * 0.5).max(0.0);
+        let card_y = viewport.y + ((viewport.h - card_h) * 0.5).max(0.0);
+        let bounds = Rect::new(card_x, card_y, card_w, card_h);
+
+        let inner_x = bounds.x + PAD;
+        let inner_w = (bounds.w - PAD * 2.0).max(0.0);
+        let search_rect = Rect::new(inner_x, bounds.y + PAD, inner_w, SEARCH_H);
+
+        let grouped = self.grouped(query);
+        let total_matches = grouped.iter().map(|(_, items)| items.len()).sum();
+        let columns = if card_w >= 640.0 && grouped.len() >= 2 { 2 } else { 1 };
+        let col_w = if columns == 2 {
+            ((inner_w - COL_GAP) * 0.5).max(0.0)
+        } else {
+            inner_w
+        };
+
+        let content_top = search_rect.bottom() + SEARCH_GAP;
+        let mut col_y = vec![content_top; columns];
+        let mut sections = Vec::with_capacity(grouped.len());
+
+        for (cat, items) in grouped {
+            // Pick the shortest column deterministically (ties go to the leftmost column).
+            let mut col = 0usize;
+            for c in 1..columns {
+                if col_y[c] < col_y[col] {
+                    col = c;
+                }
+            }
+            let x = inner_x + col as f32 * (col_w + COL_GAP);
+            let mut y = col_y[col];
+            let header_rect = Rect::new(x, y, col_w, HEADER_H);
+            y += HEADER_H;
+
+            let mut rows = Vec::with_capacity(items.len());
+            for binding in items {
+                let row_rect = Rect::new(x, y, col_w, ROW_H);
+                rows.push(CheatsheetRow {
+                    rect: row_rect,
+                    binding: binding.clone(),
+                });
+                y += ROW_H;
+            }
+            col_y[col] = y + SECTION_GAP;
+            sections.push(CheatsheetSection {
+                category: cat,
+                title: String::from(cat.label()),
+                header_rect,
+                rows,
+            });
+        }
+
+        let max_bottom = col_y
+            .into_iter()
+            .map(|y| if y > content_top { y - SECTION_GAP } else { content_top })
+            .fold(content_top, f32::max);
+        let content_height = (max_bottom - content_top).max(0.0);
+
+        CheatsheetLayout {
+            bounds,
+            search_rect,
+            columns,
+            sections,
+            content_height,
+            total_matches,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,5 +1042,126 @@ mod tests {
         assert_eq!(q.tick(7_100), 1);
         assert!(q.is_empty());
         assert_eq!(q.next_expiry(7_100), None);
+    }
+
+    #[test]
+    fn shortcut_registry_defaults_and_guardrail_naming() {
+        let reg = ShortcutRegistry::with_sexos_defaults();
+        assert!(!reg.is_empty());
+        // Super+? cheatsheet binding is always present in System category.
+        let cheatsheet = reg
+            .all()
+            .iter()
+            .find(|b| b.chord == "Super+?")
+            .expect("Super+? cheatsheet binding");
+        assert_eq!(cheatsheet.category, ShortcutCategory::System);
+        assert_eq!(cheatsheet.command_id.as_deref(), Some("weft.cheatsheet"));
+
+        // Verify grouped listing follows canonical ShortcutCategory::all() order.
+        let groups = reg.grouped("");
+        let cats: Vec<ShortcutCategory> = groups.iter().map(|(c, _)| *c).collect();
+        assert_eq!(
+            cats,
+            vec![
+                ShortcutCategory::System,
+                ShortcutCategory::Window,
+                ShortcutCategory::Navigation,
+                ShortcutCategory::Editing,
+            ]
+        );
+
+        // Guardrail check: zero forbidden words in defaults.
+        for b in reg.all() {
+            let combined = format!("{} {} {}", b.chord, b.label, b.description).to_lowercase();
+            assert!(!combined.contains("sudo"), "forbidden word in {:?}", b);
+        }
+    }
+
+    #[test]
+    fn shortcut_registry_fuzzy_filter_register_override_and_commands_import() {
+        let mut reg = ShortcutRegistry::with_sexos_defaults();
+        let initial_len = reg.len();
+
+        // Register an app-specific binding.
+        reg.register(
+            ShortcutBinding::new("Ctrl+G", "Graft Package", ShortcutCategory::App)
+                .with_description("Graft a new package from Patchwork")
+                .with_command("patchwork.graft"),
+        );
+        assert_eq!(reg.len(), initial_len + 1);
+
+        // Re-registering with the same command_id updates in place rather than duplicating.
+        reg.register(
+            ShortcutBinding::new("Ctrl+Shift+G", "Graft Package", ShortcutCategory::App)
+                .with_description("Graft a package into SexOS")
+                .with_command("patchwork.graft"),
+        );
+        assert_eq!(reg.len(), initial_len + 1);
+
+        // Import from Weft Commands (commands without shortcuts are skipped).
+        let mut cmds = crate::menu::Commands::default();
+        cmds.add(crate::menu::Command::new("app.prune", "Prune Package").shortcut("Ctrl+P").keywords("remove uninstall"));
+        cmds.add(crate::menu::Command::new("app.about", "About")); // no shortcut
+        reg.extend_from_commands(&cmds, ShortcutCategory::App);
+        assert_eq!(reg.len(), initial_len + 2);
+
+        // Fuzzy filter by label, chord, and description.
+        let graft_hits = reg.filter("grft");
+        assert!(!graft_hits.is_empty());
+        assert_eq!(graft_hits[0].command_id.as_deref(), Some("patchwork.graft"));
+        assert_eq!(graft_hits[0].chord, "Ctrl+Shift+G");
+
+        let spindle_hits = reg.filter("spindle");
+        assert!(spindle_hits.iter().any(|b| b.chord == "Super+Return"));
+
+        let chord_hits = reg.filter("Super+?");
+        assert_eq!(chord_hits[0].chord, "Super+?");
+
+        assert!(reg.filter("zzzz_no_such_shortcut").is_empty());
+
+        // Grouped filter only includes non-empty categories.
+        let app_groups = reg.grouped("graft");
+        assert_eq!(app_groups.len(), 1);
+        assert_eq!(app_groups[0].0, ShortcutCategory::App);
+    }
+
+    #[test]
+    fn cheatsheet_layout_is_deterministic_and_responsive() {
+        let reg = ShortcutRegistry::with_sexos_defaults();
+
+        // Wide desktop viewport -> 2 columns, centered card, identical across repeated calls.
+        let wide = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let l1 = reg.layout(wide, "");
+        let l2 = reg.layout(wide, "");
+        assert_eq!(l1, l2);
+        assert_eq!(l1.columns, 2);
+        assert_eq!(l1.total_matches, reg.len());
+        assert!(l1.bounds.x > 0.0 && l1.bounds.y > 0.0);
+        assert!(l1.bounds.w <= 880.0 && l1.bounds.h <= 620.0);
+        assert!(l1.search_rect.y >= l1.bounds.y);
+        assert!(l1.content_height > 0.0);
+
+        // Sections must not overlap vertically within the same column and rows must stay inside bounds width.
+        for sec in &l1.sections {
+            assert!(sec.header_rect.x >= l1.bounds.x);
+            assert!(sec.header_rect.right() <= l1.bounds.right());
+            let mut prev_bottom = sec.header_rect.bottom();
+            for row in &sec.rows {
+                assert_eq!(row.rect.x, sec.header_rect.x);
+                assert!(row.rect.y >= prev_bottom);
+                prev_bottom = row.rect.bottom();
+            }
+        }
+
+        // Narrow viewport -> collapses cleanly to 1 column.
+        let narrow = Rect::new(0.0, 0.0, 520.0, 600.0);
+        let ln = reg.layout(narrow, "");
+        assert_eq!(ln.columns, 1);
+        assert_eq!(ln.total_matches, reg.len());
+
+        // Filtered query with a single category -> 1 column even on wide viewport.
+        let filtered = reg.layout(wide, "Atlas Overview");
+        assert_eq!(filtered.columns, 1);
+        assert!(filtered.total_matches >= 1);
     }
 }

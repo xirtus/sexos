@@ -145,10 +145,10 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             let items = list_input(input, call)?;
             Ok(Value::List(if call.name == "skip" { items.into_iter().skip(n).collect() } else { items.into_iter().take(n).collect() }))
         }
-        "length" => match input {
+        "length" | "count" => match input {
             Value::List(items) => Ok(Value::Int(items.len() as i64)),
             Value::Nothing => Ok(Value::Int(0)),
-            Value::String(_) => Err(ShellError::at("`length` counts rows, and the input is text", call.head_span, "").help("use `str length` for characters, or `lines | length` for lines")),
+            Value::String(_) => Err(ShellError::at(format!("`{}` counts rows, and the input is text", call.name), call.head_span, "").help(format!("use `str length` for characters, or `lines | {}` for lines", call.name))),
             Value::Record(r) => Ok(Value::Int(r.len() as i64)),
             other => Err(wrong_input(call, "a list or table", &other)),
         },
@@ -204,7 +204,7 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             if s.ends_with('\n') { v.pop(); }
             v
         }),
-        "to json" => Ok(Value::String(formats::to_json(&input, if a.has("raw") { 0 } else { 2 }))),
+        "to json" | "to-json" => Ok(Value::String(formats::to_json(&input, if a.has("raw") { 0 } else { 2 }))),
         "to csv" | "to tsv" => formats::to_csv(&input, if call.name == "to csv" { ',' } else { '\t' }).map(Value::String).map_err(|e| ShellError::at(e, call.head_span, "")),
         "to text" => Ok(Value::String(input.to_text())),
         "from json" | "from csv" | "from tsv" | "from toml" => {
@@ -616,7 +616,7 @@ fn sort_by(ctx: &mut Ctx, a: &Args, input: Value) -> Result<Value, ShellError> {
     let whole = input.clone();
     let mut cols = Vec::new();
     for (v, span) in a.all_positional(ctx, &input)? { cols.push((text_arg(&v, span)?, span)); }
-    let reverse = a.has("reverse");
+    let reverse = a.has("reverse") || a.has("desc");
     let fold = a.has("ignore-case");
     let mut items = list_input(input, a.call)?;
     for (c, span) in &cols {
