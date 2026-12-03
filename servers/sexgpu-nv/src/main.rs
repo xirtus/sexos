@@ -30,11 +30,15 @@ compile_error!("diagnostic-vram-alloc requires an allocation-only GPU build");
 compile_error!("diagnostic-vram-memlist requires a standalone fresh GPU build");
 #[cfg(all(feature = "diagnostic-vram-roundtrip", any(feature = "diagnostic-sysmem-sweep", feature = "diagnostic-gsp-reload")))]
 compile_error!("diagnostic-vram-roundtrip requires one fresh copy generation");
-#[cfg(all(feature = "diagnostic-gr-preflight", any(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist")))]
+#[cfg(all(feature = "diagnostic-gr-preflight", any(feature = "diagnostic-compute-admission", feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist")))]
 compile_error!("diagnostic-gr-preflight requires its own fresh, read-only GPU build");
+#[cfg(all(feature = "diagnostic-compute-admission", any(feature = "diagnostic-gr-preflight", feature = "diagnostic-sysmem-copy", feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-alloc", feature = "diagnostic-gsp-reload")))]
+compile_error!("diagnostic-compute-admission requires an exclusive fresh GPU epoch");
 
 extern crate alloc;
 mod hdmi_probe;
+#[cfg(feature = "diagnostic-compute-admission")]
+mod compute_smoke;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
 mod copy_preflight;
 mod inventory;
@@ -46,7 +50,7 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy"))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
@@ -627,6 +631,14 @@ pub extern "C" fn _start() -> ! {
         } else {
             log!("[nvidia.gr.preflight] unavailable reason=rm_bringup_failed submission=none");
         }
+        park()
+    }
+    #[cfg(feature = "diagnostic-compute-admission")]
+    {
+        if let Some((mut session, info)) = session {
+            compute_smoke::serve(&mut session, &mut bar0, &report, chip, &info, runtime_dma);
+        }
+        log!("[nvidia.compute.admission] unavailable reason=rm_bringup_failed");
         park()
     }
     #[cfg(feature = "diagnostic-vram-memlist")]
