@@ -383,6 +383,41 @@ class ReceiptTests(unittest.TestCase):
         fault = next(line for line in faults if line.startswith("[iommu.fault.window] device=01:00.0 "))
         self.stop("vtd_fault", v183 + fault + "\n", 183)
 
+    def test_child_route_geometry_and_preflight_order(self):
+        log = serial(184)
+        for old, bad in (
+            ("base=0xc00000", "base=0x0"), ("base=0xc00000", "base=0xc00001"),
+            ("base=0xc00000", "base=0xffffec"), ("chram=0xc20000", "chram=0x0"),
+            ("chram=0xc20000", "chram=0xc20001"), ("chram=0xc20000", "chram=0xfff000"),
+            ("channels=2048", "channels=32"), ("channels=2048", "channels=2000"),
+            ("channels=2048", "channels=8192"),
+            ("pbdma=[Some(262144), Some(264192)]", "pbdma=[None, None]"),
+            ("Some(264192)", "Some(262144)"), ("Some(264192)", "Some(264193)"),
+            ("pbdma=[Some(262144), Some(264192)]", "pbdma=[invalid]"),
+        ):
+            with self.subTest(bad=bad):
+                self.stop("inconsistent_receipt", log.replace(ARCHIVED_ROUTE, ARCHIVED_ROUTE.replace(old, bad)), 184)
+        for count in (1, 161):
+            self.stop("inconsistent_receipt", log.replace("c797=1 count=58", f"c797=1 count={count}"), 184)
+        without_route = log.replace(ARCHIVED_ROUTE + "\n", "")
+        for prefix in (receipt.PREFLIGHT + "phase=class_list", receipt.VT_D):
+            self.stop("inconsistent_receipt", without_route.replace(prefix, ARCHIVED_ROUTE + "\n" + prefix, 1), 184)
+        self.assertEqual(receipt.Receipt(log.replace("runlist=0", "runlist=128")).verify(184)["child"]["runlist"], 128)
+
+    def test_reject_nonzero_c56f_requests_and_conflicting_tail(self):
+        log = serial(184)
+        for text in ("offset=0x84", "offset=0xf0", "at=0x84", "at=0xf0"):
+            with self.subTest(text=text):
+                self.stop("inconsistent_receipt", log.replace(f"{text} request=0x0", f"{text} request=0x2"), 184)
+        for line in (
+            "[nvidia.compute.child] phase=scheduled channel=0xf1f00020 engine=1",
+            "[nvidia.compute.child] complete c7c0=allocated submission=none backing=retained",
+            "[nvidia.graphics.child] phase=c797_allocated channel=0xf1f00020 object=0xc7970020 publish=0",
+            "[nvidia.compute.fresh_schedule] phase=schedule_attempt client=0xc1d00003 channel=0xf1f00020 engine=1 runlist=0 chid=32",
+        ):
+            with self.subTest(line=line):
+                self.stop("inconsistent_receipt", log + line + "\n", 184)
+
     def test_machine_readable_cli_and_preserved_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

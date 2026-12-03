@@ -31,6 +31,7 @@ COMMAND, PROMOTE = 0x90F10106, 0x2080012B
 FRESH = "[nvidia.gr.fresh_vas] "
 CHILD = "[nvidia.compute.fresh_c56f] "
 BIND = "[nvidia.compute.fresh_bind] "
+OTHER_CHILD = ("[nvidia.compute.child] ", "[nvidia.graphics.child] ", "[nvidia.compute.fresh_schedule] ")
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -55,6 +56,8 @@ PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10
 KGR_SOURCES = (0x00, 0x0D, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18, 0x18)
 PAGE_BYTES = 4096
 MAX_MAPPED_SPAN = 8192 * PAGE_BYTES
+BAR0_END = 0x1000000
+PBDMA = r"(None|Some\(\d+\))"
 
 
 class Stop(Exception):
@@ -126,6 +129,8 @@ class Receipt:
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
+            if line.startswith(OTHER_CHILD):
+                raise Stop("inconsistent_receipt", f"conflicting child diagnostic at {where}")
             if line.startswith("[iommu.fault.overflow] ") or (
                 line.startswith(("[iommu.fault] ", "[iommu.fault.window] ",
                                  "[iommu.fault.unit_mismatch] "))
@@ -242,7 +247,8 @@ class Receipt:
                 "wrong_gpu_epoch", "boot VT-d samples outside the first GSP boot")
         require(ready_line < line and ready.startswith("[nvidia.gsp.ready] chipset=0x174 "),
                 "wrong_gpu_epoch", "unexpected GSP identity or ready order")
-        require(re.fullmatch(re.escape(PREFLIGHT) + r"phase=class_list c56f=1 c797=1 count=[1-9]\d*", classes),
+        class_match = re.fullmatch(re.escape(PREFLIGHT) + r"phase=class_list c56f=1 c797=1 count=(\d+)", classes)
+        require(class_match and 2 <= int(class_match[1]) <= 160,
                 "inconsistent_receipt", "C56F/C797 class preflight did not qualify")
         if zero_line is None:
             self.clean_between(line)
@@ -386,7 +392,7 @@ class Receipt:
             require(match, "incomplete_log", f"malformed allocation diff at line {i}")
             offset, request, echoed = (int(word, 16) for word in match.groups())
             require(i > self.cursor and previous_offset < offset and offset in (0x84, 0xf0)
-                    and request != echoed and max(request, echoed) < 1 << 32,
+                    and request == 0 and 0 < echoed < 1 << 32,
                     "inconsistent_receipt", f"bad allocation diff at line {i}")
             self.cursor, previous_offset = i, offset
         allocation = self.cursor
@@ -432,17 +438,32 @@ class Receipt:
         self.clean_between(promoted)
         return hashlib.sha256(packet).hexdigest()
 
-    def child(self, version):
+    def child_runlist(self):
         require(len(self.routes) == 1, "incomplete_log", "expected one GR0 route preflight record")
         route_line, route = self.routes[0]
-        chram = r"0x([0-9a-f]{8})"
+        class_line = self.classes[0][0]
+        require(any(class_line < sample < route_line for sample, _ in self.vtd)
+                and self.gsp_ready[0][0] < class_line < route_line < self.records[0][0],
+                "inconsistent_receipt", "GR0 route is out of class, VT-d or custody order")
         geometry = re.fullmatch(
-            rf"index=0 descriptor={HEX} runlist=(\d+) base={HEX} channels=(\d+) chram={HEX} pbdma=\[.*\]", route
+            rf"index=0 descriptor={HEX} runlist=(\d+) base={HEX} channels=(\d+) chram={HEX} "
+            rf"pbdma=\[{PBDMA}, {PBDMA}\]", route
         )
-        require(geometry and self.gsp_ready[0][0] < route_line < self.records[0][0]
-                and int(geometry[2]) < 128 and int(geometry[4]) > CHILD_CHID,
-                "inconsistent_receipt", "invalid GR0 runlist or CHID preflight")
-        runlist = int(geometry[2])
+        require(geometry, "inconsistent_receipt", "malformed GR0 route geometry")
+        descriptor, base, chram_base = (int(geometry[i], 16) for i in (1, 3, 5))
+        runlist, channels = (int(geometry[i]) for i in (2, 4))
+        pbdma = [int(geometry[i][5:-1]) for i in (6, 7) if geometry[i] != "None"]
+        require(descriptor < 1 << 32 and runlist < 1 << 32 and 64 <= channels <= 4096
+                and channels & (channels - 1) == 0 and 0 < base <= BAR0_END - 0x18 and base % 4 == 0
+                and 0 < chram_base <= BAR0_END - 4 * channels and chram_base % 16 == 0
+                and pbdma and len(set(pbdma)) == len(pbdma)
+                and all(0x40000 <= address < BAR0_END and address % 0x800 == 0 for address in pbdma),
+                "inconsistent_receipt", "invalid GR0 runlist or CHID geometry")
+        return runlist
+
+    def child(self, version):
+        runlist = self.child_runlist()
+        chram = r"0x([0-9a-f]{8})"
         self.take("phase=private_zero ", r"verified=1 main_patch=2", records=self.child_records)
         self.take("phase=rm_tree ", f"client={CHILD_CLIENT:#x} correlated=1", records=self.child_records)
         owner = f"client={CHILD_CLIENT:#x} vas={VAS:#x}"
@@ -475,7 +496,7 @@ class Receipt:
             require(match, "incomplete_log", f"malformed child allocation difference at line {line}")
             offset, request, echoed = (int(word, 16) for word in match.groups())
             require(line > self.cursor and previous_offset < offset and offset in (0x84, 0xf0)
-                    and request != echoed and max(request, echoed) < 1 << 32,
+                    and request == 0 and 0 < echoed < 1 << 32,
                     "inconsistent_receipt", f"invalid child allocation difference at line {line}")
             self.cursor, previous_offset = line, offset
 

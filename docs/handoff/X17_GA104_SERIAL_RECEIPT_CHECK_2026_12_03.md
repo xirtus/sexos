@@ -53,13 +53,18 @@ Both child images are pinned to source `99b6c7c42`. Each repeats the
 complete golden path before starting the child. The checker joins
 child MAIN/PATCH zeroing, correlated RM tree, verified 132-page VAS
 and retained table range, C56F allocation telemetry, GR0 runlist and
-CHID, and the image-specific terminal. For v184 it also requires the
+CHID, and the image-specific terminal. The GR0 route must follow the
+class and clean VT-d preflight and carry the source-qualified BAR,
+CHRAM, channel count and PBDMA geometry. C56F allocation differences at
+the two permitted offsets must show the request bytes as zero. For v184 it also requires the
 first quiet qualification, a correlated four-byte BIND reply for GR0
 engine 1 on the same child channel, then the second quiet interval in
 the bound terminal. The child receipts summarize the driver's successful
 RM-event and same-domain VT-d quiet checks. The image does not export
 per-poll counters or the full child RM bodies. The JSON reports the quiet
-intervals as driver-reported, along with raw CHRAM. Installed child PDB,
+intervals as driver-reported, along with raw CHRAM. The checker stops on
+an all-ones CHRAM observation because it can be an unreadable MMIO sample.
+Installed child PDB,
 hardware scheduling and compute execution remain unverified.
 
 The parser flags missing or truncated records, wrong image or epoch, RM
