@@ -52,7 +52,9 @@ pub mod peephole_opt;
 pub mod simd_threads;
 pub mod wasi_preview2;
 
-pub use simd_threads::{AtomicError, AtomicWaitTable, V128, WaitBegin, WaitResult, WaitToken};
+pub use simd_threads::{
+    AtomicError, AtomicLinearMemory, AtomicWaitTable, Trap, V128, WaitBegin, WaitResult, WaitToken,
+};
 
 pub mod abi {
     use super::Event;

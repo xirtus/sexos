@@ -18,6 +18,8 @@
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
@@ -361,6 +363,225 @@ impl V128 {
         ]
     }
 
+    #[inline]
+    pub fn from_i64x2(lanes: [i64; 2]) -> Self {
+        let mut out = [0u8; 16];
+        out[0..8].copy_from_slice(&lanes[0].to_le_bytes());
+        out[8..16].copy_from_slice(&lanes[1].to_le_bytes());
+        Self(out)
+    }
+
+    #[inline]
+    pub fn to_i64x2(self) -> [i64; 2] {
+        [
+            i64::from_le_bytes([
+                self.0[0], self.0[1], self.0[2], self.0[3],
+                self.0[4], self.0[5], self.0[6], self.0[7],
+            ]),
+            i64::from_le_bytes([
+                self.0[8], self.0[9], self.0[10], self.0[11],
+                self.0[12], self.0[13], self.0[14], self.0[15],
+            ]),
+        ]
+    }
+
+    #[inline]
+    pub fn from_u64x2(lanes: [u64; 2]) -> Self {
+        let mut out = [0u8; 16];
+        out[0..8].copy_from_slice(&lanes[0].to_le_bytes());
+        out[8..16].copy_from_slice(&lanes[1].to_le_bytes());
+        Self(out)
+    }
+
+    #[inline]
+    pub fn to_u64x2(self) -> [u64; 2] {
+        [
+            u64::from_le_bytes([
+                self.0[0], self.0[1], self.0[2], self.0[3],
+                self.0[4], self.0[5], self.0[6], self.0[7],
+            ]),
+            u64::from_le_bytes([
+                self.0[8], self.0[9], self.0[10], self.0[11],
+                self.0[12], self.0[13], self.0[14], self.0[15],
+            ]),
+        ]
+    }
+
+    #[inline]
+    pub fn from_f64x2(lanes: [f64; 2]) -> Self {
+        Self::from_u64x2([lanes[0].to_bits(), lanes[1].to_bits()])
+    }
+
+    #[inline]
+    pub fn to_f64x2(self) -> [f64; 2] {
+        let bits = self.to_u64x2();
+        [f64::from_bits(bits[0]), f64::from_bits(bits[1])]
+    }
+
+    // --- Extract / replace lane helpers ---
+
+    #[inline]
+    pub fn i8x16_splat(v: i8) -> Self {
+        Self([v as u8; 16])
+    }
+
+    #[inline]
+    pub fn i8x16_extract_lane_s(self, lane: usize) -> i8 {
+        self.0[lane] as i8
+    }
+
+    #[inline]
+    pub fn i8x16_extract_lane_u(self, lane: usize) -> u8 {
+        self.0[lane]
+    }
+
+    #[inline]
+    pub fn i8x16_replace_lane(mut self, lane: usize, val: i8) -> Self {
+        self.0[lane] = val as u8;
+        self
+    }
+
+    #[inline]
+    pub fn u8x16_extract_lane(self, lane: usize) -> u8 {
+        self.0[lane]
+    }
+
+    #[inline]
+    pub fn u8x16_replace_lane(mut self, lane: usize, val: u8) -> Self {
+        self.0[lane] = val;
+        self
+    }
+
+    #[inline]
+    pub fn i16x8_extract_lane_s(self, lane: usize) -> i16 {
+        self.to_i16x8()[lane]
+    }
+
+    #[inline]
+    pub fn i16x8_extract_lane_u(self, lane: usize) -> u16 {
+        self.to_u16x8()[lane]
+    }
+
+    #[inline]
+    pub fn i16x8_replace_lane(self, lane: usize, val: i16) -> Self {
+        let mut lanes = self.to_i16x8();
+        lanes[lane] = val;
+        Self::from_i16x8(lanes)
+    }
+
+    #[inline]
+    pub fn u16x8_splat(v: u16) -> Self {
+        Self::from_u16x8([v; 8])
+    }
+
+    #[inline]
+    pub fn u16x8_extract_lane(self, lane: usize) -> u16 {
+        self.to_u16x8()[lane]
+    }
+
+    #[inline]
+    pub fn u16x8_replace_lane(self, lane: usize, val: u16) -> Self {
+        let mut lanes = self.to_u16x8();
+        lanes[lane] = val;
+        Self::from_u16x8(lanes)
+    }
+
+    #[inline]
+    pub fn i32x4_extract_lane(self, lane: usize) -> i32 {
+        self.to_i32x4()[lane]
+    }
+
+    #[inline]
+    pub fn i32x4_replace_lane(self, lane: usize, val: i32) -> Self {
+        let mut lanes = self.to_i32x4();
+        lanes[lane] = val;
+        Self::from_i32x4(lanes)
+    }
+
+    #[inline]
+    pub fn u32x4_splat(v: u32) -> Self {
+        Self::from_u32x4([v; 4])
+    }
+
+    #[inline]
+    pub fn u32x4_extract_lane(self, lane: usize) -> u32 {
+        self.to_u32x4()[lane]
+    }
+
+    #[inline]
+    pub fn u32x4_replace_lane(self, lane: usize, val: u32) -> Self {
+        let mut lanes = self.to_u32x4();
+        lanes[lane] = val;
+        Self::from_u32x4(lanes)
+    }
+
+    #[inline]
+    pub fn i64x2_splat(v: i64) -> Self {
+        Self::from_i64x2([v, v])
+    }
+
+    #[inline]
+    pub fn i64x2_extract_lane(self, lane: usize) -> i64 {
+        self.to_i64x2()[lane]
+    }
+
+    #[inline]
+    pub fn i64x2_replace_lane(self, lane: usize, val: i64) -> Self {
+        let mut lanes = self.to_i64x2();
+        lanes[lane] = val;
+        Self::from_i64x2(lanes)
+    }
+
+    #[inline]
+    pub fn f32x4_extract_lane(self, lane: usize) -> f32 {
+        self.to_f32x4()[lane]
+    }
+
+    #[inline]
+    pub fn f32x4_replace_lane(self, lane: usize, val: f32) -> Self {
+        let mut lanes = self.to_f32x4();
+        lanes[lane] = val;
+        Self::from_f32x4(lanes)
+    }
+
+    #[inline]
+    pub fn f64x2_splat(v: f64) -> Self {
+        Self::from_f64x2([v, v])
+    }
+
+    #[inline]
+    pub fn f64x2_extract_lane(self, lane: usize) -> f64 {
+        self.to_f64x2()[lane]
+    }
+
+    #[inline]
+    pub fn f64x2_replace_lane(self, lane: usize, val: f64) -> Self {
+        let mut lanes = self.to_f64x2();
+        lanes[lane] = val;
+        Self::from_f64x2(lanes)
+    }
+
+    // --- Linear memory v128 load / store ---
+
+    /// Bounds-checked `v128.load` from linear memory byte slice `mem` at byte offset `addr`.
+    #[inline]
+    pub fn v128_load(mem: &[u8], addr: usize) -> Result<Self, Trap> {
+        let end = addr.checked_add(16).ok_or(Trap::OutOfBounds)?;
+        let slice = mem.get(addr..end).ok_or(Trap::OutOfBounds)?;
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(slice);
+        Ok(Self(bytes))
+    }
+
+    /// Bounds-checked `v128.store` into linear memory byte slice `mem` at byte offset `addr`.
+    #[inline]
+    pub fn v128_store(self, mem: &mut [u8], addr: usize) -> Result<(), Trap> {
+        let end = addr.checked_add(16).ok_or(Trap::OutOfBounds)?;
+        let slice = mem.get_mut(addr..end).ok_or(Trap::OutOfBounds)?;
+        slice.copy_from_slice(&self.0);
+        Ok(())
+    }
+
     // --- Bitwise v128 operations ---
 
     #[inline]
@@ -383,12 +604,24 @@ impl V128 {
         Self::from_u128(!self.to_u128())
     }
 
+    /// Wasm `v128.any_true`: returns `true` iff any bit in the 128-bit vector is 1.
+    #[inline]
+    pub const fn v128_any_true(self) -> bool {
+        self.to_u128() != 0
+    }
+
     /// Wasm `v128.bitselect(v1, v2, mask)`: for each bit, selects from `self` (`v1`)
     /// where `mask` is 1, and from `other` (`v2`) where `mask` is 0.
     #[inline]
     pub fn bitselect(self, other: Self, mask: Self) -> Self {
         let m = mask.to_u128();
         Self::from_u128((self.to_u128() & m) | (other.to_u128() & !m))
+    }
+
+    /// Wasm `v128.bitselect` method alias matching the instruction name.
+    #[inline]
+    pub fn v128_bitselect(self, other: Self, mask: Self) -> Self {
+        self.bitselect(other, mask)
     }
 
     // =========================================================================
@@ -488,6 +721,62 @@ impl V128 {
             f32_sqrt(a[1]),
             f32_sqrt(a[2]),
             f32_sqrt(a[3]),
+        ])
+    }
+
+    /// `f32x4.abs`: lane-wise IEEE-754 absolute value (clears sign bit).
+    #[inline]
+    pub fn f32x4_abs(self) -> Self {
+        let bits = self.to_u32x4();
+        Self::from_u32x4([
+            bits[0] & 0x7fff_ffff,
+            bits[1] & 0x7fff_ffff,
+            bits[2] & 0x7fff_ffff,
+            bits[3] & 0x7fff_ffff,
+        ])
+    }
+
+    /// `f32x4.neg`: lane-wise IEEE-754 negation (flips sign bit).
+    #[inline]
+    pub fn f32x4_neg(self) -> Self {
+        let bits = self.to_u32x4();
+        Self::from_u32x4([
+            bits[0] ^ 0x8000_0000,
+            bits[1] ^ 0x8000_0000,
+            bits[2] ^ 0x8000_0000,
+            bits[3] ^ 0x8000_0000,
+        ])
+    }
+
+    /// `f32x4.pmin`: lane-wise WebAssembly pseudo-minimum (`if b < a { b } else { a }`).
+    ///
+    /// Unlike `f32x4.min`, does not canonicalize or propagate `NaN` from `rhs` when `self`
+    /// is finite; if either operand is `NaN` or both are signed zeros, returns `self`.
+    #[inline]
+    pub fn f32x4_pmin(self, rhs: Self) -> Self {
+        let a = self.to_f32x4();
+        let b = rhs.to_f32x4();
+        Self::from_f32x4([
+            if b[0] < a[0] { b[0] } else { a[0] },
+            if b[1] < a[1] { b[1] } else { a[1] },
+            if b[2] < a[2] { b[2] } else { a[2] },
+            if b[3] < a[3] { b[3] } else { a[3] },
+        ])
+    }
+
+    /// `f32x4.pmax`: lane-wise WebAssembly pseudo-maximum (`if a < b { b } else { a }`).
+    ///
+    /// Unlike `f32x4.max`, does not canonicalize or propagate `NaN` from `rhs` when `self`
+    /// is finite; if either operand is `NaN` or both are signed zeros, returns `self`.
+    #[inline]
+    pub fn f32x4_pmax(self, rhs: Self) -> Self {
+        let a = self.to_f32x4();
+        let b = rhs.to_f32x4();
+        Self::from_f32x4([
+            if a[0] < b[0] { b[0] } else { a[0] },
+            if a[1] < b[1] { b[1] } else { a[1] },
+            if a[2] < b[2] { b[2] } else { a[2] },
+            if a[3] < b[3] { b[3] } else { a[3] },
         ])
     }
 
@@ -608,8 +897,35 @@ impl V128 {
         self.bitselect(other, mask)
     }
 
+    /// `i32x4.dot_i16x8_s`: pairwise widening signed multiply-add of adjacent `i16` lanes into `i32x4`.
+    ///
+    /// Lane `i` computes `((a[2*i] as i32) * (b[2*i] as i32)).wrapping_add((a[2*i+1] as i32) * (b[2*i+1] as i32))`.
+    #[inline]
+    pub fn i32x4_dot_i16x8_s(self, rhs: Self) -> Self {
+        let a = self.to_i16x8();
+        let b = rhs.to_i16x8();
+        let mut out = [0i32; 4];
+        for i in 0..4 {
+            let p0 = (a[i * 2] as i32).wrapping_mul(b[i * 2] as i32);
+            let p1 = (a[i * 2 + 1] as i32).wrapping_mul(b[i * 2 + 1] as i32);
+            out[i] = p0.wrapping_add(p1);
+        }
+        Self::from_i32x4(out)
+    }
+
+    /// `i32x4.bitmask`: extracts the MSB of each `i32` lane into bits `0..4` of a `u32`.
+    #[inline]
+    pub fn i32x4_bitmask(self) -> u32 {
+        let lanes = self.to_u32x4();
+        let mut mask = 0u32;
+        for i in 0..4 {
+            mask |= ((lanes[i] >> 31) & 1) << i;
+        }
+        mask
+    }
+
     // =========================================================================
-    // u8x16 lane kernels
+    // i8x16 / u8x16 lane kernels
     // =========================================================================
 
     /// `i8x16.splat(v)`: broadcasts `v` across all 16 byte lanes.
@@ -628,6 +944,78 @@ impl V128 {
             out[i] = if idx < 16 { self.0[idx as usize] } else { 0 };
         }
         Self(out)
+    }
+
+    /// `i8x16.swizzle` alias matching the Wasm SIMD128 instruction name.
+    #[inline]
+    pub fn i8x16_swizzle(self, indices: Self) -> Self {
+        self.u8x16_swizzle(indices)
+    }
+
+    /// `i8x16.shuffle(self, rhs, lanes)`: selects bytes from the concatenation `[self, rhs]`.
+    ///
+    /// Lane indices `0..16` select from `self`, `16..32` select from `rhs`, and any
+    /// out-of-range index (`>= 32`) produces `0`.
+    #[inline]
+    pub fn i8x16_shuffle(self, rhs: Self, lanes: [u8; 16]) -> Self {
+        let mut out = [0u8; 16];
+        for i in 0..16 {
+            let idx = lanes[i];
+            out[i] = if idx < 16 {
+                self.0[idx as usize]
+            } else if idx < 32 {
+                rhs.0[(idx - 16) as usize]
+            } else {
+                0
+            };
+        }
+        Self(out)
+    }
+
+    /// `i8x16.add_sat_s`: lane-wise signed saturating addition (clamped to `[-128, 127]`).
+    #[inline]
+    pub fn i8x16_add_sat_s(self, rhs: Self) -> Self {
+        let a = self.to_i8x16();
+        let b = rhs.to_i8x16();
+        let mut out = [0i8; 16];
+        for i in 0..16 {
+            out[i] = a[i].saturating_add(b[i]);
+        }
+        Self::from_i8x16(out)
+    }
+
+    /// `i8x16.add_sat_u`: lane-wise unsigned saturating addition (clamped at `255`).
+    #[inline]
+    pub fn i8x16_add_sat_u(self, rhs: Self) -> Self {
+        self.u8x16_add_sat(rhs)
+    }
+
+    /// `i8x16.sub_sat_s`: lane-wise signed saturating subtraction (clamped to `[-128, 127]`).
+    #[inline]
+    pub fn i8x16_sub_sat_s(self, rhs: Self) -> Self {
+        let a = self.to_i8x16();
+        let b = rhs.to_i8x16();
+        let mut out = [0i8; 16];
+        for i in 0..16 {
+            out[i] = a[i].saturating_sub(b[i]);
+        }
+        Self::from_i8x16(out)
+    }
+
+    /// `i8x16.sub_sat_u`: lane-wise unsigned saturating subtraction (clamped at `0`).
+    #[inline]
+    pub fn i8x16_sub_sat_u(self, rhs: Self) -> Self {
+        self.u8x16_sub_sat(rhs)
+    }
+
+    /// `i8x16.bitmask`: extracts the MSB of each byte lane into bits `0..16` of a `u32`.
+    #[inline]
+    pub fn i8x16_bitmask(self) -> u32 {
+        let mut mask = 0u32;
+        for i in 0..16 {
+            mask |= (((self.0[i] >> 7) & 1) as u32) << i;
+        }
+        mask
     }
 
     /// `i8x16.add_sat_u`: lane-wise unsigned saturating addition (clamped at `255`).
@@ -668,6 +1056,54 @@ impl V128 {
     #[inline]
     pub fn i16x8_splat(v: i16) -> Self {
         Self::from_i16x8([v; 8])
+    }
+
+    /// `i16x8.add_sat_s`: lane-wise signed saturating addition (clamped to `[-32768, 32767]`).
+    #[inline]
+    pub fn i16x8_add_sat_s(self, rhs: Self) -> Self {
+        let a = self.to_i16x8();
+        let b = rhs.to_i16x8();
+        let mut out = [0i16; 8];
+        for i in 0..8 {
+            out[i] = a[i].saturating_add(b[i]);
+        }
+        Self::from_i16x8(out)
+    }
+
+    /// `i16x8.add_sat_u`: lane-wise unsigned saturating addition (clamped at `65535`).
+    #[inline]
+    pub fn i16x8_add_sat_u(self, rhs: Self) -> Self {
+        let a = self.to_u16x8();
+        let b = rhs.to_u16x8();
+        let mut out = [0u16; 8];
+        for i in 0..8 {
+            out[i] = a[i].saturating_add(b[i]);
+        }
+        Self::from_u16x8(out)
+    }
+
+    /// `i16x8.sub_sat_s`: lane-wise signed saturating subtraction (clamped to `[-32768, 32767]`).
+    #[inline]
+    pub fn i16x8_sub_sat_s(self, rhs: Self) -> Self {
+        let a = self.to_i16x8();
+        let b = rhs.to_i16x8();
+        let mut out = [0i16; 8];
+        for i in 0..8 {
+            out[i] = a[i].saturating_sub(b[i]);
+        }
+        Self::from_i16x8(out)
+    }
+
+    /// `i16x8.sub_sat_u`: lane-wise unsigned saturating subtraction (clamped at `0`).
+    #[inline]
+    pub fn i16x8_sub_sat_u(self, rhs: Self) -> Self {
+        let a = self.to_u16x8();
+        let b = rhs.to_u16x8();
+        let mut out = [0u16; 8];
+        for i in 0..8 {
+            out[i] = a[i].saturating_sub(b[i]);
+        }
+        Self::from_u16x8(out)
     }
 
     /// `i16x8.extmul_low_i8x16_s`: widens low 8 signed `i8` lanes to `i16` and multiplies.
@@ -1159,6 +1595,320 @@ impl AtomicWaitTable {
     }
 }
 
+// =============================================================================
+// Wasm Threads: Safe Deterministic AtomicLinearMemory
+// =============================================================================
+
+/// Trap conditions for WebAssembly SIMD memory accesses and Threads atomic operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trap {
+    /// Atomic memory access address is not naturally aligned (4-byte for `i32`, 8-byte for `i64`).
+    UnalignedAtomic,
+    /// Memory access `[addr, addr + width)` exceeds linear memory bounds.
+    OutOfBounds,
+}
+
+/// Safe, deterministic WebAssembly Threads linear memory supporting naturally aligned
+/// `i32`/`i64` atomic load/store/RMW/CAS operations, bounds-checked `v128` load/store,
+/// and strict FIFO `memory.atomic.wait32` / `memory.atomic.wait64` / `memory.atomic.notify`
+/// waiter queues (`#![no_std]` + `alloc`, zero `unsafe`).
+#[derive(Clone, Debug)]
+pub struct AtomicLinearMemory {
+    bytes: Vec<u8>,
+    waiters: BTreeMap<usize, VecDeque<u64>>,
+    woken: Vec<u64>,
+}
+
+impl AtomicLinearMemory {
+    /// Allocates a zero-initialized linear memory of `byte_len` bytes.
+    pub fn new(byte_len: usize) -> Self {
+        Self {
+            bytes: vec![0u8; byte_len],
+            waiters: BTreeMap::new(),
+            woken: Vec::new(),
+        }
+    }
+
+    /// Creates an `AtomicLinearMemory` initialized from an existing byte buffer.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            waiters: BTreeMap::new(),
+            woken: Vec::new(),
+        }
+    }
+
+    /// Returns the linear memory size in bytes.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Returns `true` if the linear memory has zero length.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Returns an immutable byte slice of the underlying linear memory.
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Returns a mutable byte slice of the underlying linear memory.
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+
+    /// Bounds-checked `v128.load` at byte offset `addr`.
+    #[inline]
+    pub fn v128_load(&self, addr: usize) -> Result<V128, Trap> {
+        V128::v128_load(&self.bytes, addr)
+    }
+
+    /// Bounds-checked `v128.store` at byte offset `addr`.
+    #[inline]
+    pub fn v128_store(&mut self, addr: usize, val: V128) -> Result<(), Trap> {
+        val.v128_store(&mut self.bytes, addr)
+    }
+
+    #[inline]
+    fn check_atomic_range(&self, addr: usize, width: usize) -> Result<usize, Trap> {
+        if (addr & (width - 1)) != 0 {
+            return Err(Trap::UnalignedAtomic);
+        }
+        let end = addr.checked_add(width).ok_or(Trap::OutOfBounds)?;
+        if end > self.bytes.len() {
+            return Err(Trap::OutOfBounds);
+        }
+        Ok(end)
+    }
+
+    #[inline]
+    fn read_i32_checked(&self, addr: usize) -> Result<i32, Trap> {
+        let end = self.check_atomic_range(addr, 4)?;
+        let mut buf = [0u8; 4];
+        buf.copy_from_slice(&self.bytes[addr..end]);
+        Ok(i32::from_le_bytes(buf))
+    }
+
+    #[inline]
+    fn write_i32_checked(&mut self, addr: usize, val: i32) -> Result<(), Trap> {
+        let end = self.check_atomic_range(addr, 4)?;
+        self.bytes[addr..end].copy_from_slice(&val.to_le_bytes());
+        Ok(())
+    }
+
+    #[inline]
+    fn read_i64_checked(&self, addr: usize) -> Result<i64, Trap> {
+        let end = self.check_atomic_range(addr, 8)?;
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&self.bytes[addr..end]);
+        Ok(i64::from_le_bytes(buf))
+    }
+
+    #[inline]
+    fn write_i64_checked(&mut self, addr: usize, val: i64) -> Result<(), Trap> {
+        let end = self.check_atomic_range(addr, 8)?;
+        self.bytes[addr..end].copy_from_slice(&val.to_le_bytes());
+        Ok(())
+    }
+
+    // --- i32 atomic operations (4-byte natural alignment) ---
+
+    /// `i32.atomic.load`: loads a 4-byte aligned `i32`.
+    pub fn i32_atomic_load(&self, addr: usize) -> Result<i32, Trap> {
+        self.read_i32_checked(addr)
+    }
+
+    /// `i32.atomic.store`: stores a 4-byte aligned `i32`.
+    pub fn i32_atomic_store(&mut self, addr: usize, val: i32) -> Result<(), Trap> {
+        self.write_i32_checked(addr, val)
+    }
+
+    /// `i32.atomic.rmw.add`: atomically adds `val`, returning the previous value.
+    pub fn i32_atomic_rmw_add(&mut self, addr: usize, val: i32) -> Result<i32, Trap> {
+        let old = self.read_i32_checked(addr)?;
+        self.write_i32_checked(addr, old.wrapping_add(val))?;
+        Ok(old)
+    }
+
+    /// `i32.atomic.rmw.sub`: atomically subtracts `val`, returning the previous value.
+    pub fn i32_atomic_rmw_sub(&mut self, addr: usize, val: i32) -> Result<i32, Trap> {
+        let old = self.read_i32_checked(addr)?;
+        self.write_i32_checked(addr, old.wrapping_sub(val))?;
+        Ok(old)
+    }
+
+    /// `i32.atomic.rmw.and`: atomically bitwise-ANDs `val`, returning the previous value.
+    pub fn i32_atomic_rmw_and(&mut self, addr: usize, val: i32) -> Result<i32, Trap> {
+        let old = self.read_i32_checked(addr)?;
+        self.write_i32_checked(addr, old & val)?;
+        Ok(old)
+    }
+
+    /// `i32.atomic.rmw.or`: atomically bitwise-ORs `val`, returning the previous value.
+    pub fn i32_atomic_rmw_or(&mut self, addr: usize, val: i32) -> Result<i32, Trap> {
+        let old = self.read_i32_checked(addr)?;
+        self.write_i32_checked(addr, old | val)?;
+        Ok(old)
+    }
+
+    /// `i32.atomic.rmw.xor`: atomically bitwise-XORs `val`, returning the previous value.
+    pub fn i32_atomic_rmw_xor(&mut self, addr: usize, val: i32) -> Result<i32, Trap> {
+        let old = self.read_i32_checked(addr)?;
+        self.write_i32_checked(addr, old ^ val)?;
+        Ok(old)
+    }
+
+    /// `i32.atomic.rmw.xchg`: atomically exchanges with `val`, returning the previous value.
+    pub fn i32_atomic_rmw_xchg(&mut self, addr: usize, val: i32) -> Result<i32, Trap> {
+        let old = self.read_i32_checked(addr)?;
+        self.write_i32_checked(addr, val)?;
+        Ok(old)
+    }
+
+    /// `i32.atomic.rmw.cmpxchg`: if `*addr == expected`, stores `replacement`; always returns old value.
+    pub fn i32_atomic_rmw_cmpxchg(
+        &mut self,
+        addr: usize,
+        expected: i32,
+        replacement: i32,
+    ) -> Result<i32, Trap> {
+        let old = self.read_i32_checked(addr)?;
+        if old == expected {
+            self.write_i32_checked(addr, replacement)?;
+        }
+        Ok(old)
+    }
+
+    // --- i64 atomic operations (8-byte natural alignment) ---
+
+    /// `i64.atomic.load`: loads an 8-byte aligned `i64`.
+    pub fn i64_atomic_load(&self, addr: usize) -> Result<i64, Trap> {
+        self.read_i64_checked(addr)
+    }
+
+    /// `i64.atomic.store`: stores an 8-byte aligned `i64`.
+    pub fn i64_atomic_store(&mut self, addr: usize, val: i64) -> Result<(), Trap> {
+        self.write_i64_checked(addr, val)
+    }
+
+    /// `i64.atomic.rmw.cmpxchg`: if `*addr == expected`, stores `replacement`; always returns old value.
+    pub fn i64_atomic_rmw_cmpxchg(
+        &mut self,
+        addr: usize,
+        expected: i64,
+        replacement: i64,
+    ) -> Result<i64, Trap> {
+        let old = self.read_i64_checked(addr)?;
+        if old == expected {
+            self.write_i64_checked(addr, replacement)?;
+        }
+        Ok(old)
+    }
+
+    /// Alias for [`Self::i64_atomic_rmw_cmpxchg`].
+    #[inline]
+    pub fn i64_atomic_cmpxchg(
+        &mut self,
+        addr: usize,
+        expected: i64,
+        replacement: i64,
+    ) -> Result<i64, Trap> {
+        self.i64_atomic_rmw_cmpxchg(addr, expected, replacement)
+    }
+
+    // --- Deterministic FIFO wait32 / wait64 / notify ---
+
+    /// `memory.atomic.wait32(addr, expected, timeout_ns)` with deterministic FIFO queue.
+    ///
+    /// - Enforces 4-byte natural alignment (`Trap::UnalignedAtomic`) and bounds (`Trap::OutOfBounds`).
+    /// - If `*addr != expected`, returns `Ok(WaitResult::NotEqual)` without enqueuing.
+    /// - If `timeout_ns == 0`, returns `Ok(WaitResult::TimedOut)` without enqueuing.
+    /// - Otherwise appends `waiter_id` to `addr`'s FIFO queue and returns `Ok(WaitResult::Ok)`.
+    pub fn memory_atomic_wait32(
+        &mut self,
+        addr: usize,
+        expected: i32,
+        waiter_id: u64,
+        timeout_ns: i64,
+    ) -> Result<WaitResult, Trap> {
+        let current = self.read_i32_checked(addr)?;
+        if current != expected {
+            return Ok(WaitResult::NotEqual);
+        }
+        if timeout_ns == 0 {
+            return Ok(WaitResult::TimedOut);
+        }
+        self.waiters.entry(addr).or_default().push_back(waiter_id);
+        Ok(WaitResult::Ok)
+    }
+
+    /// `memory.atomic.wait64(addr, expected, timeout_ns)` with deterministic FIFO queue.
+    ///
+    /// - Enforces 8-byte natural alignment (`Trap::UnalignedAtomic`) and bounds (`Trap::OutOfBounds`).
+    /// - If `*addr != expected`, returns `Ok(WaitResult::NotEqual)` without enqueuing.
+    /// - If `timeout_ns == 0`, returns `Ok(WaitResult::TimedOut)` without enqueuing.
+    /// - Otherwise appends `waiter_id` to `addr`'s FIFO queue and returns `Ok(WaitResult::Ok)`.
+    pub fn memory_atomic_wait64(
+        &mut self,
+        addr: usize,
+        expected: i64,
+        waiter_id: u64,
+        timeout_ns: i64,
+    ) -> Result<WaitResult, Trap> {
+        let current = self.read_i64_checked(addr)?;
+        if current != expected {
+            return Ok(WaitResult::NotEqual);
+        }
+        if timeout_ns == 0 {
+            return Ok(WaitResult::TimedOut);
+        }
+        self.waiters.entry(addr).or_default().push_back(waiter_id);
+        Ok(WaitResult::Ok)
+    }
+
+    /// `memory.atomic.notify(addr, count)`: wakes up to `count` waiters queued at `addr`
+    /// in strict FIFO order and returns the number of waiters woken.
+    ///
+    /// Enforces 4-byte natural alignment (`Trap::UnalignedAtomic`) and bounds (`Trap::OutOfBounds`).
+    pub fn memory_atomic_notify(&mut self, addr: usize, count: u32) -> Result<u32, Trap> {
+        let _ = self.check_atomic_range(addr, 4)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let Some(q) = self.waiters.get_mut(&addr) else {
+            return Ok(0);
+        };
+        let mut woken = 0u32;
+        while woken < count {
+            let Some(waiter_id) = q.pop_front() else {
+                break;
+            };
+            self.woken.push(waiter_id);
+            woken += 1;
+        }
+        if q.is_empty() {
+            self.waiters.remove(&addr);
+        }
+        Ok(woken)
+    }
+
+    /// Returns the number of waiters currently queued at `addr`.
+    pub fn waiter_count(&self, addr: usize) -> usize {
+        self.waiters.get(&addr).map_or(0, VecDeque::len)
+    }
+
+    /// Drains and returns the waiter IDs woken by prior [`Self::memory_atomic_notify`] calls
+    /// in exact FIFO wakeup order.
+    pub fn take_woken_waiters(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.woken)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1561,5 +2311,357 @@ mod tests {
         assert_eq!(res, WaitResult::TimedOut);
         assert!(t0.elapsed() >= Duration::from_millis(5));
         assert_eq!(table.total_waiters(), 0);
+    }
+
+    #[test]
+    fn v128_lane_conversions_splats_extract_and_replace() {
+        let v_i8 = V128::i8x16_splat(-7).i8x16_replace_lane(3, 127);
+        assert_eq!(v_i8.i8x16_extract_lane_s(0), -7);
+        assert_eq!(v_i8.i8x16_extract_lane_s(3), 127);
+        assert_eq!(v_i8.i8x16_extract_lane_u(0), (-7i8) as u8);
+
+        let v_u8 = V128::u8x16_splat(42).u8x16_replace_lane(15, 250);
+        assert_eq!(v_u8.u8x16_extract_lane(14), 42);
+        assert_eq!(v_u8.u8x16_extract_lane(15), 250);
+
+        let v_i16 = V128::i16x8_splat(-1000).i16x8_replace_lane(5, 30000);
+        assert_eq!(v_i16.i16x8_extract_lane_s(0), -1000);
+        assert_eq!(v_i16.i16x8_extract_lane_s(5), 30000);
+        assert_eq!(v_i16.i16x8_extract_lane_u(0), (-1000i16) as u16);
+
+        let v_u16 = V128::u16x8_splat(0xBEEF).u16x8_replace_lane(2, 0x1234);
+        assert_eq!(v_u16.u16x8_extract_lane(1), 0xBEEF);
+        assert_eq!(v_u16.u16x8_extract_lane(2), 0x1234);
+
+        let v_i32 = V128::i32x4_splat(-123_456).i32x4_replace_lane(1, 999_999);
+        assert_eq!(v_i32.i32x4_extract_lane(0), -123_456);
+        assert_eq!(v_i32.i32x4_extract_lane(1), 999_999);
+
+        let v_u32 = V128::u32x4_splat(0xDEAD_BEEF).u32x4_replace_lane(3, 0xCAFE_BABE);
+        assert_eq!(v_u32.u32x4_extract_lane(0), 0xDEAD_BEEF);
+        assert_eq!(v_u32.u32x4_extract_lane(3), 0xCAFE_BABE);
+
+        let v_i64 = V128::i64x2_splat(-0x0123_4567_89AB_CDEF)
+            .i64x2_replace_lane(1, 0x7FFF_FFFF_FFFF_FFFF);
+        assert_eq!(v_i64.i64x2_extract_lane(0), -0x0123_4567_89AB_CDEF);
+        assert_eq!(v_i64.i64x2_extract_lane(1), 0x7FFF_FFFF_FFFF_FFFF);
+        assert_eq!(
+            V128::from_i64x2([1, -2]).to_i64x2(),
+            [1, -2]
+        );
+
+        let v_f32 = V128::f32x4_splat(1.5).f32x4_replace_lane(2, -3.25);
+        assert_eq!(v_f32.f32x4_extract_lane(0), 1.5);
+        assert_eq!(v_f32.f32x4_extract_lane(2), -3.25);
+
+        let v_f64 = V128::f64x2_splat(core::f64::consts::PI)
+            .f64x2_replace_lane(1, -core::f64::consts::E);
+        assert_eq!(v_f64.f64x2_extract_lane(0), core::f64::consts::PI);
+        assert_eq!(v_f64.f64x2_extract_lane(1), -core::f64::consts::E);
+        assert_eq!(V128::from_f64x2([0.5, -0.25]).to_f64x2(), [0.5, -0.25]);
+    }
+
+    #[test]
+    fn v128_swizzle_shuffle_bitselect_and_bitwise() {
+        let a = V128::from_u8x16([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        let b = V128::from_u8x16([16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+
+        let swiz_idx = V128::from_u8x16([15, 14, 16, 255, 0, 1, 2, 3, 17, 8, 9, 10, 11, 12, 13, 32]);
+        assert_eq!(
+            a.i8x16_swizzle(swiz_idx).to_u8x16(),
+            [15, 14, 0, 0, 0, 1, 2, 3, 0, 8, 9, 10, 11, 12, 13, 0]
+        );
+
+        let shuf = a.i8x16_shuffle(
+            b,
+            [0, 16, 1, 17, 15, 31, 32, 255, 2, 18, 3, 19, 4, 20, 5, 21],
+        );
+        assert_eq!(
+            shuf.to_u8x16(),
+            [0, 16, 1, 17, 15, 31, 0, 0, 2, 18, 3, 19, 4, 20, 5, 21]
+        );
+
+        let x = V128::from_u32x4([0xF0F0_F0F0, 0xAAAA_AAAA, 0x0000_FFFF, 0x1234_5678]);
+        let y = V128::from_u32x4([0x0F0F_0F0F, 0x5555_5555, 0xFFFF_0000, 0x8765_4321]);
+        let mask = V128::from_u32x4([0xFFFF_0000, 0x0000_FFFF, 0xFFFF_FFFF, 0x0000_0000]);
+        assert_eq!(
+            x.v128_bitselect(y, mask).to_u32x4(),
+            [0xF0F0_0F0F, 0x5555_AAAA, 0x0000_FFFF, 0x8765_4321]
+        );
+        assert_eq!(x.v128_and(y).to_u32x4()[0], 0);
+        assert_eq!(x.v128_or(y).to_u32x4()[0], 0xFFFF_FFFF);
+        assert_eq!(x.v128_xor(x), V128::ZERO);
+        assert_eq!(V128::ZERO.v128_not().to_u128(), u128::MAX);
+        assert!(!V128::ZERO.v128_any_true());
+        assert!(V128::from_u128(1).v128_any_true());
+    }
+
+    #[test]
+    fn v128_saturating_i8x16_and_i16x8_arithmetic() {
+        let a8 = V128::from_i8x16([
+            120, -120, 127, -128, 10, -10, 0, 50,
+            -50, 100, -100, 1, -1, 64, -64, 127,
+        ]);
+        let b8 = V128::from_i8x16([
+            20, -20, 1, -1, -5, 5, 0, 100,
+            -100, 100, -100, 127, -128, 64, -64, -128,
+        ]);
+        let add_s = a8.i8x16_add_sat_s(b8).to_i8x16();
+        assert_eq!(add_s[0], 127);
+        assert_eq!(add_s[1], -128);
+        assert_eq!(add_s[2], 127);
+        assert_eq!(add_s[3], -128);
+        assert_eq!(add_s[4], 5);
+        assert_eq!(add_s[15], -1);
+
+        let sub_s = a8.i8x16_sub_sat_s(b8).to_i8x16();
+        assert_eq!(sub_s[0], 100);
+        assert_eq!(sub_s[2], 126);
+        assert_eq!(sub_s[3], -127);
+        assert_eq!(sub_s[15], 127); // 127 - (-128) clamps to 127
+
+        let u8_add = V128::u8x16_splat(200).i8x16_add_sat_u(V128::u8x16_splat(100));
+        assert_eq!(u8_add.to_u8x16(), [255; 16]);
+        let u8_sub = V128::u8x16_splat(50).i8x16_sub_sat_u(V128::u8x16_splat(100));
+        assert_eq!(u8_sub.to_u8x16(), [0; 16]);
+
+        let a16 = V128::from_i16x8([30_000, -30_000, i16::MAX, i16::MIN, 100, -100, 0, 1]);
+        let b16 = V128::from_i16x8([10_000, -10_000, 1, -1, 50, -50, 0, -1]);
+        assert_eq!(
+            a16.i16x8_add_sat_s(b16).to_i16x8(),
+            [i16::MAX, i16::MIN, i16::MAX, i16::MIN, 150, -150, 0, 0]
+        );
+        assert_eq!(
+            a16.i16x8_sub_sat_s(b16).to_i16x8(),
+            [20_000, -20_000, i16::MAX - 1, i16::MIN + 1, 50, -50, 0, 2]
+        );
+
+        let ua16 = V128::from_u16x8([60_000, 10, 0, u16::MAX, 1000, 500, 1, 0]);
+        let ub16 = V128::from_u16x8([10_000, 20, 1, 1, 2000, 500, 0, 0]);
+        assert_eq!(
+            ua16.i16x8_add_sat_u(ub16).to_u16x8(),
+            [u16::MAX, 30, 1, u16::MAX, 3000, 1000, 1, 0]
+        );
+        assert_eq!(
+            ua16.i16x8_sub_sat_u(ub16).to_u16x8(),
+            [50_000, 0, 0, u16::MAX - 1, 0, 0, 1, 0]
+        );
+    }
+
+    #[test]
+    fn v128_i32x4_dot_i16x8_s_and_bitmasks() {
+        let a = V128::from_i16x8([1, 2, -3, 4, 100, -200, i16::MIN, i16::MIN]);
+        let b = V128::from_i16x8([3, 4, 5, -6, 10, 20, i16::MIN, i16::MIN]);
+        // Lane 0: 1*3 + 2*4 = 11
+        // Lane 1: -3*5 + 4*-6 = -39
+        // Lane 2: 100*10 + -200*20 = -3000
+        // Lane 3: (-32768*-32768) + (-32768*-32768) = 2^31 -> wraps to i32::MIN per Wasm spec
+        assert_eq!(
+            a.i32x4_dot_i16x8_s(b).to_i32x4(),
+            [11, -39, -3000, i32::MIN]
+        );
+
+        let bytes = V128::from_i8x16([
+            -1, 0, -128, 127, 1, -2, 0, 0,
+            -1, -1, 0, 0, 0, 0, 0, -128,
+        ]);
+        // Negative lanes: 0, 2, 5, 8, 9, 15
+        let expected_i8_mask = (1 << 0) | (1 << 2) | (1 << 5) | (1 << 8) | (1 << 9) | (1 << 15);
+        assert_eq!(bytes.i8x16_bitmask(), expected_i8_mask);
+
+        let words = V128::from_i32x4([-1, 0, i32::MIN, i32::MAX]);
+        assert_eq!(words.i32x4_bitmask(), 0b0101);
+    }
+
+    #[test]
+    fn v128_f32x4_abs_neg_pmin_pmax_and_nan_semantics() {
+        let neg_nan = f32::from_bits(0xFFC0_1234);
+        let pos_nan = f32::from_bits(0x7FC0_1234);
+        let v = V128::from_f32x4([-3.5, 2.25, -0.0, neg_nan]);
+
+        let abs = v.f32x4_abs().to_f32x4();
+        assert_eq!(abs[0], 3.5);
+        assert_eq!(abs[1], 2.25);
+        assert_eq!(abs[2].to_bits(), 0.0f32.to_bits());
+        assert_eq!(abs[3].to_bits(), pos_nan.to_bits());
+
+        let neg = v.f32x4_neg().to_f32x4();
+        assert_eq!(neg[0], 3.5);
+        assert_eq!(neg[1], -2.25);
+        assert_eq!(neg[2].to_bits(), 0.0f32.to_bits());
+        assert_eq!(neg[3].to_bits(), pos_nan.to_bits());
+
+        // pmin(a, b) = if b < a { b } else { a }
+        // pmax(a, b) = if a < b { b } else { a }
+        let a = V128::from_f32x4([1.0, 5.0, pos_nan, 2.0]);
+        let b = V128::from_f32x4([3.0, 2.0, 4.0, pos_nan]);
+        let pmin = a.f32x4_pmin(b).to_f32x4();
+        assert_eq!(pmin[0], 1.0);
+        assert_eq!(pmin[1], 2.0);
+        assert!(pmin[2].is_nan()); // b < NaN is false -> returns a (NaN)
+        assert_eq!(pmin[3], 2.0);  // NaN < 2.0 is false -> returns a (2.0)
+
+        let pmax = a.f32x4_pmax(b).to_f32x4();
+        assert_eq!(pmax[0], 3.0);
+        assert_eq!(pmax[1], 5.0);
+        assert!(pmax[2].is_nan()); // NaN < 4.0 is false -> returns a (NaN)
+        assert_eq!(pmax[3], 2.0);  // 2.0 < NaN is false -> returns a (2.0)
+    }
+
+    #[test]
+    fn v128_load_store_and_bounds_checks() {
+        let mut mem = AtomicLinearMemory::new(32);
+        let val = V128::from_u32x4([0x1122_3344, 0x5566_7788, 0x99AA_BBCC, 0xDDEE_FF00]);
+
+        // Unaligned byte offset is legal for v128.load / v128.store.
+        assert_eq!(mem.v128_store(3, val), Ok(()));
+        assert_eq!(mem.v128_load(3), Ok(val));
+
+        // Exact end boundary (16..32) succeeds.
+        assert_eq!(V128::v128_store(val, mem.as_mut_slice(), 16), Ok(()));
+        assert_eq!(V128::v128_load(mem.as_slice(), 16), Ok(val));
+
+        // 1 byte past boundary traps with OutOfBounds.
+        assert_eq!(mem.v128_load(17), Err(Trap::OutOfBounds));
+        assert_eq!(mem.v128_store(17, val), Err(Trap::OutOfBounds));
+        assert_eq!(mem.v128_load(usize::MAX - 8), Err(Trap::OutOfBounds));
+        assert_eq!(mem.v128_store(usize::MAX - 8, val), Err(Trap::OutOfBounds));
+    }
+
+    #[test]
+    fn atomic_linear_memory_alignment_and_bounds_traps() {
+        let mut mem = AtomicLinearMemory::new(16);
+
+        // i32 requires 4-byte natural alignment.
+        for bad in [1, 2, 3, 5, 6, 7] {
+            assert_eq!(mem.i32_atomic_load(bad), Err(Trap::UnalignedAtomic));
+            assert_eq!(mem.i32_atomic_store(bad, 1), Err(Trap::UnalignedAtomic));
+            assert_eq!(mem.i32_atomic_rmw_add(bad, 1), Err(Trap::UnalignedAtomic));
+            assert_eq!(mem.memory_atomic_wait32(bad, 0, 1, -1), Err(Trap::UnalignedAtomic));
+            assert_eq!(mem.memory_atomic_notify(bad, 1), Err(Trap::UnalignedAtomic));
+        }
+
+        // i64 requires 8-byte natural alignment (offset 4 must trap!).
+        for bad in [1, 2, 3, 4, 5, 6, 7] {
+            assert_eq!(mem.i64_atomic_load(bad), Err(Trap::UnalignedAtomic));
+            assert_eq!(mem.i64_atomic_store(bad, 1), Err(Trap::UnalignedAtomic));
+            assert_eq!(mem.i64_atomic_cmpxchg(bad, 0, 1), Err(Trap::UnalignedAtomic));
+            assert_eq!(mem.memory_atomic_wait64(bad, 0, 1, -1), Err(Trap::UnalignedAtomic));
+        }
+
+        // Bounds checks on aligned OOB addresses.
+        assert_eq!(mem.i32_atomic_load(16), Err(Trap::OutOfBounds));
+        assert_eq!(mem.i32_atomic_store(16, 0), Err(Trap::OutOfBounds));
+        assert_eq!(mem.i64_atomic_load(16), Err(Trap::OutOfBounds));
+        assert_eq!(mem.i64_atomic_store(16, 0), Err(Trap::OutOfBounds));
+        assert_eq!(mem.memory_atomic_wait32(16, 0, 1, -1), Err(Trap::OutOfBounds));
+        assert_eq!(mem.memory_atomic_wait64(16, 0, 1, -1), Err(Trap::OutOfBounds));
+        assert_eq!(mem.memory_atomic_notify(16, 1), Err(Trap::OutOfBounds));
+    }
+
+    #[test]
+    fn atomic_linear_memory_i32_rmw_and_cas() {
+        let mut mem = AtomicLinearMemory::new(32);
+
+        assert_eq!(mem.i32_atomic_store(4, 10), Ok(()));
+        assert_eq!(mem.i32_atomic_load(4), Ok(10));
+
+        assert_eq!(mem.i32_atomic_rmw_add(4, 5), Ok(10));
+        assert_eq!(mem.i32_atomic_load(4), Ok(15));
+
+        assert_eq!(mem.i32_atomic_rmw_sub(4, 20), Ok(15));
+        assert_eq!(mem.i32_atomic_load(4), Ok(-5));
+
+        assert_eq!(mem.i32_atomic_store(8, 0b1100_1010), Ok(()));
+        assert_eq!(mem.i32_atomic_rmw_and(8, 0b1111_0000), Ok(0b1100_1010));
+        assert_eq!(mem.i32_atomic_load(8), Ok(0b1100_0000));
+
+        assert_eq!(mem.i32_atomic_rmw_or(8, 0b0000_0101), Ok(0b1100_0000));
+        assert_eq!(mem.i32_atomic_load(8), Ok(0b1100_0101));
+
+        assert_eq!(mem.i32_atomic_rmw_xor(8, 0b1111_1111), Ok(0b1100_0101));
+        assert_eq!(mem.i32_atomic_load(8), Ok(0b0011_1010));
+
+        assert_eq!(mem.i32_atomic_rmw_xchg(8, 777), Ok(0b0011_1010));
+        assert_eq!(mem.i32_atomic_load(8), Ok(777));
+
+        // CAS mismatch leaves memory unchanged and returns old value.
+        assert_eq!(mem.i32_atomic_rmw_cmpxchg(8, 123, 999), Ok(777));
+        assert_eq!(mem.i32_atomic_load(8), Ok(777));
+
+        // CAS match updates memory and returns old value.
+        assert_eq!(mem.i32_atomic_rmw_cmpxchg(8, 777, 999), Ok(777));
+        assert_eq!(mem.i32_atomic_load(8), Ok(999));
+
+        // Wrapping overflow on i32_atomic_rmw_add.
+        assert_eq!(mem.i32_atomic_store(12, i32::MAX), Ok(()));
+        assert_eq!(mem.i32_atomic_rmw_add(12, 1), Ok(i32::MAX));
+        assert_eq!(mem.i32_atomic_load(12), Ok(i32::MIN));
+    }
+
+    #[test]
+    fn atomic_linear_memory_i64_load_store_and_cas() {
+        let mut mem = AtomicLinearMemory::new(32);
+        let initial = -0x1234_5678_9ABC_DEF0_i64;
+        let updated = 0x7000_0000_0000_0001_i64;
+
+        assert_eq!(mem.i64_atomic_store(8, initial), Ok(()));
+        assert_eq!(mem.i64_atomic_load(8), Ok(initial));
+
+        // CAS mismatch does not overwrite.
+        assert_eq!(mem.i64_atomic_cmpxchg(8, 0, updated), Ok(initial));
+        assert_eq!(mem.i64_atomic_load(8), Ok(initial));
+
+        // CAS match swaps cleanly.
+        assert_eq!(mem.i64_atomic_rmw_cmpxchg(8, initial, updated), Ok(initial));
+        assert_eq!(mem.i64_atomic_load(8), Ok(updated));
+    }
+
+    #[test]
+    fn atomic_linear_memory_wait32_wait64_notify_fifo_semantics() {
+        let mut mem = AtomicLinearMemory::new(64);
+        assert_eq!(mem.i32_atomic_store(16, 42), Ok(()));
+
+        // Mismatch returns NotEqual and does not enqueue.
+        assert_eq!(mem.memory_atomic_wait32(16, 99, 1, -1), Ok(WaitResult::NotEqual));
+        assert_eq!(mem.waiter_count(16), 0);
+
+        // Zero timeout returns TimedOut and does not enqueue.
+        assert_eq!(mem.memory_atomic_wait32(16, 42, 2, 0), Ok(WaitResult::TimedOut));
+        assert_eq!(mem.waiter_count(16), 0);
+
+        // Enqueue 3 waiters in FIFO order: 101, 102, 103.
+        assert_eq!(mem.memory_atomic_wait32(16, 42, 101, -1), Ok(WaitResult::Ok));
+        assert_eq!(mem.memory_atomic_wait32(16, 42, 102, 5000), Ok(WaitResult::Ok));
+        assert_eq!(mem.memory_atomic_wait32(16, 42, 103, -1), Ok(WaitResult::Ok));
+        assert_eq!(mem.waiter_count(16), 3);
+
+        // notify(_, 0) wakes nobody.
+        assert_eq!(mem.memory_atomic_notify(16, 0), Ok(0));
+        assert_eq!(mem.waiter_count(16), 3);
+
+        // Partial notify wakes first 2 strictly in FIFO order.
+        assert_eq!(mem.memory_atomic_notify(16, 2), Ok(2));
+        assert_eq!(mem.take_woken_waiters(), alloc::vec![101, 102]);
+        assert_eq!(mem.waiter_count(16), 1);
+
+        // Over-notify wakes remaining 1.
+        assert_eq!(mem.memory_atomic_notify(16, 10), Ok(1));
+        assert_eq!(mem.take_woken_waiters(), alloc::vec![103]);
+        assert_eq!(mem.waiter_count(16), 0);
+
+        // wait64 + notify on an 8-byte aligned address.
+        let val64 = 0x0102_0304_0506_0708_i64;
+        assert_eq!(mem.i64_atomic_store(32, val64), Ok(()));
+        assert_eq!(mem.memory_atomic_wait64(32, val64 + 1, 200, -1), Ok(WaitResult::NotEqual));
+        assert_eq!(mem.memory_atomic_wait64(32, val64, 201, 0), Ok(WaitResult::TimedOut));
+        assert_eq!(mem.memory_atomic_wait64(32, val64, 202, -1), Ok(WaitResult::Ok));
+        assert_eq!(mem.memory_atomic_wait64(32, val64, 203, -1), Ok(WaitResult::Ok));
+        assert_eq!(mem.waiter_count(32), 2);
+        assert_eq!(mem.memory_atomic_notify(32, 1), Ok(1));
+        assert_eq!(mem.take_woken_waiters(), alloc::vec![202]);
+        assert_eq!(mem.memory_atomic_notify(32, 5), Ok(1));
+        assert_eq!(mem.take_woken_waiters(), alloc::vec![203]);
+        assert_eq!(mem.waiter_count(32), 0);
     }
 }
