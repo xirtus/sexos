@@ -117,10 +117,11 @@ at `1bf6e4c77` emits `schedule_rpc=none`.
 A positive hardware scheduling or PDB assertion on a fresh diagnostic record is
 a stop. A coherent sequence does not qualify a new GPU epoch, channel
 execution, or DMA retirement. A PD53 crash or quarantine and conflicting
-GPU diagnostic records, including same-channel copy receipts, stop the
-check through EOF. Monitored receipt and failure tags must have a
-payload after the source's single ASCII space. The checker ignores unrelated
-serial tags.
+GPU diagnostic records, including same-channel, sysmem and VRAM copy
+receipts, stop the check through EOF. The read-only VRAM preflight
+inventory can appear in the fresh-GR images. Monitored receipt and failure
+tags must have a payload after the source's single ASCII space. The checker
+ignores unrelated serial tags.
 
 The pinned image digest checks the supplied file. It does not attest
 which image the target actually booted or cryptographically link a raw

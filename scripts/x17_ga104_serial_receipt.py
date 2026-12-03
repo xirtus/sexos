@@ -43,7 +43,10 @@ CHILD_PROMOTE = "[nvidia.compute.fresh_promote] "
 C7C0 = "[nvidia.compute.fresh_c7c0] "
 CONFLICTING_DIAGNOSTICS = (
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
-    "[nvidia.copy.same_channel] ",
+    # vram_preflight is a read-only RM inventory marker present in all staged ELFs.
+    "[nvidia.copy.kernel_bar0] ", "[nvidia.copy.kernel_flr] ", "[nvidia.copy.retire] ",
+    "[nvidia.copy.same_channel] ", "[nvidia.copy.sor_observe] ", "[nvidia.copy.sweep] ",
+    "[nvidia.copy.sysmem] ", "[nvidia.copy.unload] ", "[nvidia.copy.vram] ",
 )
 RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0)
 PREFLIGHT = "[nvidia.gr.preflight] "

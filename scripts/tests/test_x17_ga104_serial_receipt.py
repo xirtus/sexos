@@ -581,6 +581,28 @@ class ReceiptTests(unittest.TestCase):
                              "[service.restart.quarantined] owner_pd=53 pd=54")
                 self.assertEqual(receipt.Receipt(log + unrelated).verify(version)["scheduling"], "unverified")
 
+    def test_excluded_copy_fences_and_read_only_preflight(self):
+        archive = (DATA / "x17_v124_ce2_msi_long/copy.txt").read_text().splitlines()
+        vram = next(line for line in archive if line.startswith("[nvidia.copy.vram] fence "))
+        preflight = next(line for line in archive if line.startswith("[nvidia.copy.vram_preflight] "))
+        sysmem = "[nvidia.copy.sysmem] fence gp_get=1 gp_put=1 value=0x41 bytes=4096 guards=verified"
+        for version in (183, 184, 185, 186, 187):
+            log = serial(version)
+            for fence in (vram, sysmem):
+                with self.subTest(version=version, fence=fence):
+                    tag, payload = fence.split(" ", 1)
+                    self.stop("inconsistent_receipt", log + fence, version)
+                    self.stop("incomplete_log", log + tag + "\t" + payload, version)
+                    self.stop("incomplete_log", log + tag, version)
+        self.assertEqual(receipt.Receipt(serial(187) + preflight + "\n[nvidia.copy.unrelated]").verify(187)
+                         ["child"]["submission"], "none")
+
+    def test_other_source_known_copy_diagnostic_tags_are_conflicting(self):
+        log = serial(187)
+        for name in ("kernel_bar0", "kernel_flr", "retire", "sor_observe", "sweep", "unload"):
+            with self.subTest(name=name):
+                self.stop("inconsistent_receipt", log + f"[nvidia.copy.{name}] receipt=unexpected", 187)
+
     def test_child_route_geometry_and_preflight_order(self):
         log = serial(184)
         for old, bad in (
