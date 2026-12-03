@@ -38,6 +38,8 @@ use sex_pdx::serial_println;
 
 mod fadt_check;
 mod laptop;
+#[allow(dead_code)]
+mod power_profile;
 mod touchpad;
 mod wmi;
 
@@ -646,6 +648,7 @@ pub extern "C" fn _start() -> ! {
     let mut next_read = 0u64;
     let mut last = w::Sensors::default();
     let mut mic_mute_events = 0u8;
+    let mut power_engine = power_profile::PowerProfileEngine::new();
     loop {
         while let Some(msg) = sex_pdx::pdx_try_listen_raw(0) {
             if msg.type_id == w::OP_PREPARE && msg.caller_pd == 0 {
@@ -659,7 +662,7 @@ pub extern "C" fn _start() -> ! {
         if !touchpads.is_empty() { touchpad::send(&mut touchpads); }
         // Firmware events: EC queries run `_Qxx`, which notify devices.
         if let Some(dev) = &ec { laptop::ec_events(aml, dev); }
-        let mut refresh = laptop::controls(aml, &mut light, &mut awcc, &mut charge);
+        let mut refresh = laptop::controls(aml, &mut light, &mut awcc, &mut charge, &mut power_engine);
         for event in laptop::notifications(aml, &devices, &light, hotkeys.as_ref()) {
             match event {
                 laptop::Event::Brightness(up) => { light.step(aml, up, "key"); refresh = true; }
@@ -686,7 +689,7 @@ pub extern "C" fn _start() -> ! {
             let mut s = bounded(|| {
                 light.refresh(aml);
                 if let Some(a) = awcc.as_mut() { a.refresh(aml); }
-                laptop::read(aml, &devices, &light, awcc.as_ref())
+                laptop::read(aml, &devices, &light, &mut awcc, &mut power_engine)
             });
             s.mic_mute_events = mic_mute_events;
             // Notifications raised while reading (firmware often notifies from _BST) wait

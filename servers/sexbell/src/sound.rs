@@ -196,6 +196,65 @@ struct Mixer { master: u8, muted: bool, mic_volume: u8, mic_muted: bool, rows: [
 static mut MIXER: Mixer = Mixer { master: 100, muted: false, mic_volume: 100, mic_muted: false, rows: [100; STREAMS], rows_muted: [false; STREAMS], mic: [false; STREAMS] };
 fn settings() -> &'static mut Mixer { unsafe { &mut *core::ptr::addr_of_mut!(MIXER) } }
 
+/// Deterministic automatic output failover router with per-device volume/mute
+/// memory and glitch-free switch fade state.
+static mut ROUTER: crate::routing::AudioRouter = crate::routing::AudioRouter::new();
+fn router() -> &'static mut crate::routing::AudioRouter {
+    unsafe { &mut *core::ptr::addr_of_mut!(ROUTER) }
+}
+
+fn apply_route_change(change: crate::routing::RouteChange) {
+    if change.changed {
+        let m = settings();
+        m.master = change.volume;
+        m.muted = change.muted;
+        bt_publish();
+        sex_pdx::serial_record!(
+            "[bell.route] prev={} active={} vol={} muted={} fade={} pin_cleared={}",
+            change.previous.map_or("none", |d| d.name()),
+            change.current.map_or("none", |d| d.name()),
+            change.volume,
+            change.muted as u8,
+            change.fade_triggered as u8,
+            change.pin_cleared as u8
+        );
+    }
+}
+
+fn sync_route_device(dev: crate::routing::AudioOutput, connected: bool) {
+    let change = router().set_connected(dev, connected);
+    apply_route_change(change);
+}
+
+fn sync_hda_outputs(h: &crate::hda::Hda) {
+    let mut has_speaker = false;
+    let mut has_hdmi = false;
+    let mut hp_on = false;
+    let mut spk_on = false;
+    for k in 0..h.outputs {
+        let bit = (h.on & (1u32 << k)) != 0;
+        if h.display(k).is_some() {
+            has_hdmi = true;
+        } else if let Some((dev, _, _)) = h.output(k) {
+            if dev == crate::jack::HEADPHONES {
+                hp_on |= bit;
+            } else {
+                has_speaker = true;
+                spk_on |= bit;
+            }
+        }
+    }
+    sync_route_device(crate::routing::AudioOutput::InternalSpeakers, has_speaker || h.outputs > 0);
+    sync_route_device(crate::routing::AudioOutput::HdmiAudio, has_hdmi);
+    sync_route_device(crate::routing::AudioOutput::HeadphoneJack, hp_on && !spk_on);
+}
+
+/// Currently active audio output from the automatic failover router.
+#[allow(dead_code)]
+pub fn active_output() -> Option<crate::routing::AudioOutput> {
+    router().active()
+}
+
 /// Per-stream Q15 ramped gain, mute, and lock-free peak/RMS telemetry for SilkBar's
 /// audio popover.
 static mut STREAM_CHANNELS: [crate::dsp::StreamMixerChannel; STREAMS] =
@@ -351,7 +410,11 @@ impl Card {
             let now = sex_pdx::get_ticks();
             if now.wrapping_sub(unsafe { LAST }) < 500 { return; }
             unsafe { LAST = now };
+            let before = h.on;
             h.follow_jack();
+            if h.on != before {
+                sync_hda_outputs(h);
+            }
         }
     }
     /// A USB card with no microphone of its own records from the card it took over
@@ -615,6 +678,9 @@ impl Player {
                 sex_pdx::serial_record!("[bell.sound.stream.closed] row={} taken={}", i, taken);
             }
         }
+        if router().fade_pending() || router().fade_frames_remaining() > 0 {
+            router().apply_fade_in(mix);
+        }
         crate::dsp::pack_limited_s16le(mix, &mut self.period);
         true
     }
@@ -748,9 +814,10 @@ impl Player {
                 let on = bt.sink();
                 if on != bt_was_on() {
                     unsafe { *core::ptr::addr_of_mut!(BT_ON) = on };
+                    sync_route_device(crate::routing::AudioOutput::BluetoothHeadphones, on);
                     sex_pdx::serial_record!("[bell.bt.sink] on={} sinks={} dropped={}", on as u8, bt.sinks(), bt.dropped());
                 }
-                if on {
+                if on && router().active() == Some(crate::routing::AudioOutput::BluetoothHeadphones) {
                     bt.push_bytes(&self.period);
                     bt_sink = true;
                 }
@@ -811,6 +878,11 @@ pub fn init() {
         Ok(p) => {
             sex_pdx::serial_record!("[bell.sound.ready] card={} stream={} rate={} channels={} period_bytes={}",
                 p.card.name(), p.card.stream(), RATE, CHANNELS, PERIOD_BYTES);
+            match &p.card {
+                Card::Hda(h) => sync_hda_outputs(h),
+                Card::Virtio { .. } => sync_route_device(crate::routing::AudioOutput::InternalSpeakers, true),
+                Card::Usb { .. } => sync_route_device(crate::routing::AudioOutput::UsbDac, true),
+            }
             unsafe { *core::ptr::addr_of_mut!(PLAYER) = Some(p) };
         }
         Err(reason) => sex_pdx::serial_record!("[bell.sound.absent] reason={}", reason),
@@ -932,6 +1004,7 @@ fn usb_check() {
             }
             sex_pdx::serial_record!("[bell.usb.card] vendor={:#06x} product={:#06x} uac={} generation={} parked={}",
                 c.vendor, c.product, c.class, c.generation, parked.is_some() as u8);
+            sync_route_device(crate::routing::AudioOutput::UsbDac, true);
         }
         None if *seen != 0 && player().is_some_and(|p| matches!(p.card, Card::Usb { .. })) => {
             let p = player().unwrap();
@@ -941,6 +1014,7 @@ fn usb_check() {
             if let Some((card, started)) = back { p.card = card; p.started = started; }
             p.forget_flying();
             *seen = 0;
+            sync_route_device(crate::routing::AudioOutput::UsbDac, false);
         }
         _ => {}
     }
@@ -1153,11 +1227,21 @@ pub fn mixer_request(action: u64, a: u64, b: u64, write: bool) -> u64 {
         }
         mixer::STREAMING => mixer::STREAMING_TAG | player().is_some_and(|p| p.streaming()) as u64,
         _ if !write => return mixer::REFUSED,
-        mixer::SET_MASTER if a <= 100 => { m.master = a as u8; state(m) }
-        mixer::MUTE_MASTER if a <= 2 => { m.muted = if a == 2 { !m.muted } else { a == 1 }; state(m) }
+        mixer::SET_MASTER if a <= 100 => {
+            m.master = a as u8;
+            router().set_active_volume(m.master);
+            state(m)
+        }
+        mixer::MUTE_MASTER if a <= 2 => {
+            m.muted = if a == 2 { !m.muted } else { a == 1 };
+            router().set_active_muted(m.muted);
+            state(m)
+        }
         mixer::STEP_MASTER => {
             m.master = (m.master as i64 + a as i64).clamp(0, 100) as u8;
             m.muted = false;
+            router().set_active_volume(m.master);
+            router().set_active_muted(false);
             state(m)
         }
         mixer::MUTE_MIC if a <= 2 => { m.mic_muted = if a == 2 { !m.mic_muted } else { a == 1 }; state(m) }
@@ -1176,6 +1260,14 @@ pub fn mixer_request(action: u64, a: u64, b: u64, write: bool) -> u64 {
         mixer::SET_OUTPUTS => {
             let Some(p) = player() else { return mixer::REFUSED };
             if !p.card.select(a) { return mixer::REFUSED; }
+            if a == mixer::AUTO {
+                apply_route_change(router().clear_pin());
+            } else if let Card::Hda(h) = &p.card {
+                sync_hda_outputs(h);
+                if let Some(active) = router().active() {
+                    let _ = router().pin_output(active);
+                }
+            }
             sex_pdx::serial_record!("[bell.outputs] on={:#x}", a);
             p.card.outputs()
         }
