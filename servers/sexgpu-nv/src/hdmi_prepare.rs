@@ -197,8 +197,18 @@ fn run_once(
 
         log!("{} phase=publish attempt=1 mode={:?} sor={} plain_tmds=1",
             LABEL, prepared.plan.mode(), acquired.sor());
-        unsafe { prepared.publish_staged(owner, session, bar0, &mut clock,
-            false, monitor.edid.hdmi_forum.is_some()) }?;
+        if let Err(error) = unsafe { prepared.publish_staged(owner, session, bar0, &mut clock,
+            false, monitor.edid.hdmi_forum.is_some()) } {
+            let window_base = 0x690000 + u32::from(window) * 0x1000;
+            for sample in 0..3 {
+                log!("{} phase=publish_readback sample={} core_put={:#010x} core_get={:#010x} window_put={:#010x} window_get={:#010x} expected_owner_put={} expected_window_put={} expected_core_put={}",
+                    LABEL, sample, bar0.read(0x680000), bar0.read(0x680004),
+                    bar0.read(window_base), bar0.read(window_base + 4),
+                    puts.owner_update, puts.window_update, puts.core_update);
+                clock.pause()?;
+            }
+            return Err(error);
+        }
         check_events(session, bar0, &mut clock)?;
         log!("{} phase=publish complete channels={:?}", LABEL, prepared.channels.stage());
 
