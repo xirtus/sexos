@@ -90,6 +90,7 @@ pub mod interrupts;
 pub mod core_local;
 #[cfg(target_arch = "x86_64")]
 pub mod apic;
+pub mod apic_timer;
 #[cfg(target_arch = "x86_64")]
 pub mod smp;
 #[cfg(target_arch = "x86_64")]

@@ -93,6 +93,63 @@ lazy_static! {
 }
 
 pub static LAPIC_ADDR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static X2APIC_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static TSC_DEADLINE_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static TSC_PER_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static CORE_DEADLINE: [core::sync::atomic::AtomicU64; 256] = [const { core::sync::atomic::AtomicU64::new(0) }; 256];
+
+#[inline] pub fn is_x2apic() -> bool { X2APIC_ENABLED.load(core::sync::atomic::Ordering::Acquire) }
+#[inline] pub fn is_tsc_deadline() -> bool { TSC_DEADLINE_ENABLED.load(core::sync::atomic::Ordering::Acquire) }
+
+#[inline]
+unsafe fn rdmsr(msr: u32) -> u64 { x86_64::registers::model_specific::Msr::new(msr).read() }
+#[inline]
+unsafe fn wrmsr(msr: u32, val: u64) { x86_64::registers::model_specific::Msr::new(msr).write(val); }
+
+#[inline]
+fn core_slot() -> usize {
+    crate::core_local::CoreLocal::try_get().map_or(0, |c| (c.core_id as usize) % 256)
+}
+
+unsafe fn enable_x2apic_on_core() {
+    let base = rdmsr(crate::apic_timer::IA32_APIC_BASE_MSR);
+    wrmsr(crate::apic_timer::IA32_APIC_BASE_MSR, crate::apic_timer::enable_x2apic_base(base));
+}
+
+#[inline]
+unsafe fn read_lapic(mmio_off: isize, x2_msr: u32) -> u32 {
+    if is_x2apic() {
+        rdmsr(x2_msr) as u32
+    } else {
+        let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *const u32;
+        lapic.offset(mmio_off).read_volatile()
+    }
+}
+
+#[inline]
+unsafe fn write_lapic(mmio_off: isize, x2_msr: u32, val: u32) {
+    if is_x2apic() {
+        wrmsr(x2_msr, val as u64);
+    } else {
+        let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
+        lapic.offset(mmio_off).write_volatile(val);
+    }
+}
+
+/// Fast End-Of-Interrupt: single MSR write in x2APIC mode, MMIO in xAPIC, PIC fallback.
+#[inline]
+pub unsafe fn send_eoi() {
+    if is_x2apic() {
+        wrmsr(crate::apic_timer::X2APIC_EOI, 0);
+        return;
+    }
+    let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
+    if lapic_vaddr != 0 {
+        (lapic_vaddr as *mut u32).offset(0x0B0 / 4).write_volatile(0);
+    } else {
+        core::arch::asm!("mov al, 0x20", "out 0x20, al", "out 0xa0, al");
+    }
+}
 
 pub fn init_apic(rsdp_addr: u64, physical_memory_offset: VirtAddr) {
     unsafe {
@@ -184,10 +241,15 @@ pub fn init_apic(rsdp_addr: u64, physical_memory_offset: VirtAddr) {
     }
 }
 
-unsafe fn init_local_apic(lapic_virt: VirtAddr) {
-    let lapic_ptr = lapic_virt.as_u64() as *mut u32;
-    let svr_reg = lapic_ptr.offset(0x0F0 / 4);
-    svr_reg.write_volatile(svr_reg.read_volatile() | 0x100 | 0xFF);
+unsafe fn init_local_apic(_lapic_virt: VirtAddr) {
+    let ecx = core::arch::x86_64::__cpuid(1).ecx;
+    if crate::apic_timer::x2apic_supported(ecx) {
+        enable_x2apic_on_core();
+        X2APIC_ENABLED.store(true, core::sync::atomic::Ordering::Release);
+    }
+    write_lapic(0x080 / 4, crate::apic_timer::X2APIC_TPR, 0);
+    let svr = read_lapic(0x0F0 / 4, crate::apic_timer::X2APIC_SVR);
+    write_lapic(0x0F0 / 4, crate::apic_timer::X2APIC_SVR, svr | 0x100 | 0xFF);
 }
 
 /// Maps an IRQ to a vector on a specific I/O APIC.
@@ -244,6 +306,12 @@ pub unsafe fn map_irq(irq: u8, vector: u8, dest_lapic_id: u8, physical_memory_of
 }
 
 pub unsafe fn send_ipi(lapic_id: u8, vector: u8, delivery_mode: u32) {
+    let cmd = (delivery_mode << 8) | (vector as u32);
+    if is_x2apic() {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(lapic_id as u32, cmd));
+        return;
+    }
     let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
     if lapic_vaddr == 0 { return; }
     let lapic_ptr = lapic_vaddr as *mut u32;
@@ -251,17 +319,21 @@ pub unsafe fn send_ipi(lapic_id: u8, vector: u8, delivery_mode: u32) {
     let icr_low = lapic_ptr.offset(0x300 / 4);
     while (icr_low.read_volatile() & (1 << 12)) != 0 {}
     icr_high.write_volatile((lapic_id as u32) << 24);
-    let cmd = (delivery_mode << 8) | (vector as u32);
     icr_low.write_volatile(cmd);
 }
 
 pub unsafe fn broadcast_sipi(vector: u8) {
+    let cmd = (0b11 << 18) | (0b110 << 8) | (vector as u32);
+    if is_x2apic() {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(0, cmd));
+        return;
+    }
     let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
     if lapic_vaddr == 0 { return; }
     let lapic_ptr = lapic_vaddr as *mut u32;
     let icr_low = lapic_ptr.offset(0x300 / 4);
     while (icr_low.read_volatile() & (1 << 12)) != 0 {}
-    let cmd = (0b11 << 18) | (0b110 << 8) | (vector as u32);
     icr_low.write_volatile(cmd);
 }
 
@@ -284,41 +356,57 @@ pub fn init_timer() {
         serial_println!("timer.init.done lapic=missing");
         return;
     }
-    let lapic_ptr = lapic_vaddr as *mut u32;
     const CALIB_MS: u64 = 10;
     // Divide by 16 (bus clock / 16)
-    unsafe { lapic_ptr.offset(0x3E0 / 4).write_volatile(0x3); }
+    unsafe { write_lapic(0x3E0 / 4, crate::apic_timer::X2APIC_DIV_CFG, 0x3); }
 
     let clocks = cpu_clocks();
+    let mut pit_tsc_hz: Option<u64> = None;
     let (per_ms, source) = if let Some(hz) = clocks.crystal_hz.filter(|_| !clocks.hypervisor) {
         ((hz / 16 / 1000) as u32, "crystal")
-    } else if let Some(n) = unsafe { lapic_counts_over(lapic_ptr, || pit_wait(CALIB_MS)) } {
+    } else if let Some((n, tsc_dt)) = unsafe { lapic_counts_over(|| pit_wait(CALIB_MS)) } {
+        if tsc_dt > 0 { pit_tsc_hz = Some(tsc_dt.saturating_mul(1000 / CALIB_MS)); }
         (n / CALIB_MS as u32, "pit")
     } else if let Some(tsc) = clocks.tsc_hz {
-        let n = unsafe { lapic_counts_over(lapic_ptr, || tsc_wait(tsc, CALIB_MS)) };
-        (n.map_or(0, |n| n / CALIB_MS as u32), "tsc")
+        let n = unsafe { lapic_counts_over(|| tsc_wait(tsc, CALIB_MS)) };
+        (n.map_or(0, |(n, _)| n / CALIB_MS as u32), "tsc")
     } else { (0, "none") };
-    serial_println!("[timer.source] source={} per_ms={} crystal_hz={} tsc_hz={} hypervisor={}",
-        source, per_ms, clocks.crystal_hz.unwrap_or(0), clocks.tsc_hz.unwrap_or(0), clocks.hypervisor as u8);
+    let tsc_hz = clocks.tsc_hz.or(pit_tsc_hz);
+    let cpuid1_ecx = core::arch::x86_64::__cpuid(1).ecx;
+    let mode = crate::apic_timer::select_mode(cpuid1_ecx, tsc_hz, per_ms);
+    serial_println!("[timer.source] source={} per_ms={} crystal_hz={} tsc_hz={} hypervisor={} x2apic={} tsc_deadline={}",
+        source, per_ms, clocks.crystal_hz.unwrap_or(0), tsc_hz.unwrap_or(0), clocks.hypervisor as u8,
+        is_x2apic() as u8, matches!(mode, crate::apic_timer::TimerMode::TscDeadline { .. }) as u8);
 
     unsafe {
-        if per_ms == 0 || per_ms > 10_000_000 {
-            serial_println!("APIC: LAPIC timer calibration failed (source={}); using fallback=1000000", source);
-            lapic_ptr.offset(0x320 / 4).write_volatile(0x20000 | 0x20);
-            lapic_ptr.offset(0x380 / 4).write_volatile(1_000_000);
-        } else {
-            serial_println!("APIC: LAPIC timer calibrated: {} ticks/ms (source={})", per_ms, source);
-            lapic_ptr.offset(0x320 / 4).write_volatile(0x20000 | 0x20);
-            lapic_ptr.offset(0x380 / 4).write_volatile(per_ms);
-            TIMER_COUNT.store(per_ms, core::sync::atomic::Ordering::Release);
+        match mode {
+            crate::apic_timer::TimerMode::TscDeadline { tsc_per_ms, tsc_per_us } => {
+                TSC_PER_US.store(tsc_per_us, core::sync::atomic::Ordering::Release);
+                TSC_DEADLINE_ENABLED.store(true, core::sync::atomic::Ordering::Release);
+                TIMER_COUNT.store(per_ms.max(1), core::sync::atomic::Ordering::Release);
+                arm_tsc_deadline_lvt();
+                arm_local_deadline_us(TICK_US);
+                serial_println!("APIC: TSC-deadline timer calibrated: {} tsc/ms ({} tsc/us, source={})",
+                    tsc_per_ms, tsc_per_us, source);
+            }
+            crate::apic_timer::TimerMode::Periodic { per_ms: count } => {
+                if per_ms == 0 || per_ms > crate::apic_timer::MAX_LAPIC_PER_MS {
+                    serial_println!("APIC: LAPIC timer calibration failed (source={}); using fallback={}", source, count);
+                } else {
+                    serial_println!("APIC: LAPIC timer calibrated: {} ticks/ms (source={})", count, source);
+                    TIMER_COUNT.store(count, core::sync::atomic::Ordering::Release);
+                }
+                write_lapic(0x320 / 4, crate::apic_timer::X2APIC_LVT_TIMER,
+                    crate::apic_timer::LVT_TIMER_PERIODIC | crate::apic_timer::TIMER_VECTOR as u32);
+                write_lapic(0x380 / 4, crate::apic_timer::X2APIC_INIT_COUNT, count);
+            }
         }
 
         serial_println!("APIC: LAPIC Timer initialized at Vector 0x20.");
-        // Runtime reachability proof v1: dump LAPIC timer registers to verify delivery path.
-        let lvt_val = lapic_ptr.offset(0x320 / 4).read_volatile();
-        let cur_cnt = lapic_ptr.offset(0x390 / 4).read_volatile();
-        serial_println!("timer.init.done lapic={:#x} vector=0x20 ticks={} lvt={:#x} cur_count={}",
-            lapic_vaddr, per_ms, lvt_val, cur_cnt);
+        let lvt_val = read_lapic(0x320 / 4, crate::apic_timer::X2APIC_LVT_TIMER);
+        let cur_cnt = read_lapic(0x390 / 4, crate::apic_timer::X2APIC_CUR_COUNT);
+        serial_println!("timer.init.done lapic={:#x} vector=0x20 ticks={} lvt={:#x} cur_count={} tsc_deadline={} x2apic={}",
+            lapic_vaddr, per_ms, lvt_val, cur_cnt, is_tsc_deadline() as u8, is_x2apic() as u8);
     }
 }
 
@@ -351,18 +439,21 @@ pub fn cpu_clocks() -> CpuClocks {
     CpuClocks { crystal_hz, tsc_hz, hypervisor }
 }
 
-/// LAPIC timer counts (divide 16) while `wait` runs, which says whether it measured
-/// its time; None when it could not.
-unsafe fn lapic_counts_over(lapic_ptr: *mut u32, wait: impl FnOnce() -> bool) -> Option<u32> {
+/// LAPIC timer counts (divide 16) and TSC delta while `wait` runs; None when it could not.
+unsafe fn lapic_counts_over(wait: impl FnOnce() -> bool) -> Option<(u32, u64)> {
     use x86_64::instructions::interrupts;
     interrupts::disable();
     // Masked one-shot from the top: counts down without raising an interrupt.
-    lapic_ptr.offset(0x320 / 4).write_volatile(0x10000 | 0x20);
-    lapic_ptr.offset(0x380 / 4).write_volatile(0xFFFF_FFFF);
+    write_lapic(0x320 / 4, crate::apic_timer::X2APIC_LVT_TIMER, 0x10000 | 0x20);
+    write_lapic(0x380 / 4, crate::apic_timer::X2APIC_INIT_COUNT, 0xFFFF_FFFF);
+    let t0 = core::arch::x86_64::_rdtsc();
     let ok = wait();
-    let remaining = lapic_ptr.offset(0x390 / 4).read_volatile();
+    let t1 = core::arch::x86_64::_rdtsc();
+    let remaining = read_lapic(0x390 / 4, crate::apic_timer::X2APIC_CUR_COUNT);
     interrupts::enable();
-    (ok && remaining < 0xFFFF_FFFE).then(|| 0xFFFF_FFFFu32.wrapping_sub(remaining).wrapping_add(1))
+    (ok && remaining < 0xFFFF_FFFE).then(|| {
+        (0xFFFF_FFFFu32.wrapping_sub(remaining).wrapping_add(1), t1.wrapping_sub(t0))
+    })
 }
 
 /// `ms` milliseconds by PIT channel 2 (one-shot); false if its output never went high.
@@ -401,13 +492,73 @@ fn tsc_wait(hz: u64, ms: u64) -> bool {
 }
 
 /// The periodic timer's period, microseconds (one tick).
-pub const TICK_US: u32 = 1000;
-/// Microseconds until this core's next timer tick, from the timer's current count.
+pub const TICK_US: u32 = crate::apic_timer::TICK_US;
+
+#[inline]
+unsafe fn arm_tsc_deadline_lvt() {
+    write_lapic(0x320 / 4, crate::apic_timer::X2APIC_LVT_TIMER,
+        crate::apic_timer::LVT_TIMER_TSC_DEADLINE | crate::apic_timer::TIMER_VECTOR as u32);
+    core::arch::asm!("mfence", options(nostack, preserves_flags));
+}
+
+#[inline]
+unsafe fn arm_local_deadline_us(delta_us: u32) {
+    let tpu = TSC_PER_US.load(core::sync::atomic::Ordering::Relaxed);
+    if tpu == 0 { return; }
+    let dl = crate::apic_timer::next_deadline(core::arch::x86_64::_rdtsc(), delta_us, tpu);
+    CORE_DEADLINE[core_slot()].store(dl, core::sync::atomic::Ordering::Relaxed);
+    wrmsr(crate::apic_timer::IA32_TSC_DEADLINE_MSR, dl);
+}
+
+/// Re-arms the one-shot TSC-deadline timer on vector 0x20 entry (no-op in periodic mode).
+#[inline]
+pub fn on_timer_interrupt() {
+    if is_tsc_deadline() {
+        unsafe { arm_local_deadline_us(TICK_US); }
+    }
+}
+
+/// Stretches an idle AP's TSC-deadline horizon before halt/MWAIT so idle cores are not
+/// unconditionally woken at 1 kHz. Returns `(until_event_us, before_tsc)`.
+pub fn enter_idle_timer() -> (u32, u64) {
+    if !is_tsc_deadline() {
+        return (until_tick_us(), 0);
+    }
+    let core = core_slot() as u32;
+    let horizon = crate::apic_timer::idle_horizon_us(core, crate::smp::guest_core(), true);
+    if horizon > TICK_US {
+        unsafe { arm_local_deadline_us(horizon); }
+    }
+    let now = unsafe { core::arch::x86_64::_rdtsc() };
+    let dl = CORE_DEADLINE[core as usize].load(core::sync::atomic::Ordering::Relaxed);
+    let tpu = TSC_PER_US.load(core::sync::atomic::Ordering::Relaxed);
+    (crate::apic_timer::remaining_us(now, dl, tpu), now)
+}
+
+/// Restores the 1 ms preemption tick after an idle AP wakes, returning elapsed sleep us.
+pub fn exit_idle_timer(before_tsc: u64) -> Option<u32> {
+    if !is_tsc_deadline() { return None; }
+    let after = unsafe { core::arch::x86_64::_rdtsc() };
+    let tpu = TSC_PER_US.load(core::sync::atomic::Ordering::Relaxed);
+    let core = core_slot() as u32;
+    if crate::apic_timer::idle_horizon_us(core, crate::smp::guest_core(), true) > TICK_US {
+        unsafe { arm_local_deadline_us(TICK_US); }
+    }
+    Some(crate::apic_timer::elapsed_us(before_tsc, after, tpu))
+}
+
+/// Microseconds until this core's next timer tick.
 pub fn until_tick_us() -> u32 {
+    if is_tsc_deadline() {
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        let dl = CORE_DEADLINE[core_slot()].load(core::sync::atomic::Ordering::Relaxed);
+        let tpu = TSC_PER_US.load(core::sync::atomic::Ordering::Relaxed);
+        return crate::apic_timer::remaining_us(now, dl, tpu);
+    }
     let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *const u32;
-    if lapic.is_null() { return 0; }
+    if lapic.is_null() && !is_x2apic() { return 0; }
     let per = TIMER_COUNT.load(core::sync::atomic::Ordering::Relaxed).max(1) as u64;
-    let left = unsafe { lapic.offset(0x390 / 4).read_volatile() } as u64;
+    let left = unsafe { read_lapic(0x390 / 4, crate::apic_timer::X2APIC_CUR_COUNT) } as u64;
     (left * TICK_US as u64 / per).min(TICK_US as u64) as u32
 }
 
@@ -415,51 +566,79 @@ pub fn until_tick_us() -> u32 {
 static TIMER_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1_000_000);
 /// This core's timer, at the rate core 0 measured.
 pub fn start_local_timer() {
-    let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
     unsafe {
-        lapic.offset(0x3E0 / 4).write_volatile(0x3);
-        lapic.offset(0x320 / 4).write_volatile(0x20000 | 0x20);
-        lapic.offset(0x380 / 4).write_volatile(TIMER_COUNT.load(core::sync::atomic::Ordering::Acquire));
+        if is_tsc_deadline() {
+            arm_tsc_deadline_lvt();
+            arm_local_deadline_us(TICK_US);
+        } else {
+            write_lapic(0x3E0 / 4, crate::apic_timer::X2APIC_DIV_CFG, 0x3);
+            write_lapic(0x320 / 4, crate::apic_timer::X2APIC_LVT_TIMER,
+                crate::apic_timer::LVT_TIMER_PERIODIC | crate::apic_timer::TIMER_VECTOR as u32);
+            write_lapic(0x380 / 4, crate::apic_timer::X2APIC_INIT_COUNT,
+                TIMER_COUNT.load(core::sync::atomic::Ordering::Acquire));
+        }
     }
 }
 pub fn enable_local() {
     let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
-    assert!(!lapic.is_null(), "SMP_NO_LAPIC");
+    assert!(!lapic.is_null() || is_x2apic(), "SMP_NO_LAPIC");
     unsafe {
-        lapic.offset(0x080 / 4).write_volatile(0);
-        let svr = lapic.offset(0x0F0 / 4);
-        svr.write_volatile(svr.read_volatile() | 0x1FF);
+        if is_x2apic() { enable_x2apic_on_core(); }
+        write_lapic(0x080 / 4, crate::apic_timer::X2APIC_TPR, 0);
+        let svr = read_lapic(0x0F0 / 4, crate::apic_timer::X2APIC_SVR);
+        write_lapic(0x0F0 / 4, crate::apic_timer::X2APIC_SVR, svr | 0x1FF);
     }
 }
 pub fn local_id() -> u32 {
+    if is_x2apic() {
+        return unsafe { rdmsr(crate::apic_timer::X2APIC_ID) as u32 };
+    }
     let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *const u32;
     unsafe { lapic.offset(0x020 / 4).read_volatile() >> 24 }
 }
 /// Fixed delivery to every core but this one.
 pub fn send_to_others(vector: u8) {
+    let cmd = (0b11 << 18) | (1 << 14) | vector as u32;
+    if is_x2apic() {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        unsafe { wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(0, cmd)); }
+        return;
+    }
     let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
     unsafe {
         while lapic.offset(0x300 / 4).read_volatile() & (1 << 12) != 0 { core::hint::spin_loop(); }
-        lapic.offset(0x300 / 4).write_volatile((0b11 << 18) | (1 << 14) | vector as u32);
+        lapic.offset(0x300 / 4).write_volatile(cmd);
     }
 }
 /// An NMI to every core but this one: the machine is stopping, and they halt in the NMI
 /// handler. Masked interrupts do not hold an NMI back.
 pub fn stop_others() {
+    let cmd = (0b11 << 18) | (1 << 14) | (0b100 << 8);
+    if is_x2apic() {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        unsafe { wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(0, cmd)); }
+        return;
+    }
     let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
     if lapic.is_null() { return; }
     unsafe {
         for _ in 0..1_000_000 { if lapic.offset(0x300 / 4).read_volatile() & (1 << 12) == 0 { break; } core::hint::spin_loop(); }
-        lapic.offset(0x300 / 4).write_volatile((0b11 << 18) | (1 << 14) | (0b100 << 8));
+        lapic.offset(0x300 / 4).write_volatile(cmd);
     }
 }
 /// Fixed delivery to one core. Core ids follow start order, so the table maps them.
 pub fn send_to_core(core: u32, vector: u8) {
     let Some(id) = crate::smp::local_apic_of(core) else { return };
+    let cmd = (1 << 14) | vector as u32;
+    if is_x2apic() {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        unsafe { wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(id, cmd)); }
+        return;
+    }
     let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
     x86_64::instructions::interrupts::without_interrupts(|| unsafe {
         while lapic.offset(0x300 / 4).read_volatile() & (1 << 12) != 0 { core::hint::spin_loop(); }
         lapic.offset(0x310 / 4).write_volatile(id << 24);
-        lapic.offset(0x300 / 4).write_volatile((1 << 14) | vector as u32);
+        lapic.offset(0x300 / 4).write_volatile(cmd);
     });
 }
