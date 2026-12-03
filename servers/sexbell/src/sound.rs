@@ -196,6 +196,37 @@ struct Mixer { master: u8, muted: bool, mic_volume: u8, mic_muted: bool, rows: [
 static mut MIXER: Mixer = Mixer { master: 100, muted: false, mic_volume: 100, mic_muted: false, rows: [100; STREAMS], rows_muted: [false; STREAMS], mic: [false; STREAMS] };
 fn settings() -> &'static mut Mixer { unsafe { &mut *core::ptr::addr_of_mut!(MIXER) } }
 
+/// Per-stream Q15 ramped gain, mute, and lock-free peak/RMS telemetry for SilkBar's
+/// audio popover.
+static mut STREAM_CHANNELS: [crate::dsp::StreamMixerChannel; STREAMS] =
+    [const { crate::dsp::StreamMixerChannel::new() }; STREAMS];
+fn stream_channels() -> &'static mut [crate::dsp::StreamMixerChannel; STREAMS] {
+    unsafe { &mut *core::ptr::addr_of_mut!(STREAM_CHANNELS) }
+}
+
+/// Lock-free per-stream peak level (`0..=32767`) for SilkBar's live audio meter.
+#[allow(dead_code)]
+pub fn stream_peak(row: usize) -> u16 {
+    if row < STREAMS { stream_channels()[row].peak() } else { 0 }
+}
+
+/// Lock-free per-stream RMS level (`0..=32767`) for SilkBar's live audio meter.
+#[allow(dead_code)]
+pub fn stream_rms(row: usize) -> u16 {
+    if row < STREAMS { stream_channels()[row].rms() } else { 0 }
+}
+
+/// Snapshot `(gain_q15, peak, rms, muted)` for a stream row.
+#[allow(dead_code)]
+pub fn stream_telemetry(row: usize) -> (u16, u16, u16, bool) {
+    if row < STREAMS {
+        let ch = &stream_channels()[row];
+        (ch.gain_q15(), ch.peak(), ch.rms(), ch.is_muted())
+    } else {
+        (0, 0, 0, true)
+    }
+}
+
 /// For media keys: which PD each row's program is while it has played since it
 /// started (0 when it has not), and the row that most recently started playing.
 static mut PLAYED: [u32; STREAMS] = [0; STREAMS];
@@ -445,11 +476,23 @@ impl Player {
         if pcm_avail > 0 && (!hold || pcm_avail >= PERIOD_FRAMES) {
             let _ = PCM_RING.mix_into(mix, PERIOD_FRAMES, master as i64);
         }
+        let channels = stream_channels();
         for (i, entry) in self.streams.iter_mut().enumerate() {
             self.took[slot][i] = 0;
-            let Some(st) = entry.as_mut() else { continue };
-            if crate::restricted::denied(st.pd){st.active=false;continue;}
-            if !st.active { continue; }
+            let ch = &mut channels[i];
+            let Some(st) = entry.as_mut() else {
+                ch.meter().observe_period(0, 0);
+                continue;
+            };
+            if crate::restricted::denied(st.pd) {
+                st.active = false;
+                ch.reset_stream_state();
+                continue;
+            }
+            if !st.active {
+                ch.meter().observe_period(0, 0);
+                continue;
+            }
             let r = st.ring;
             let (written, mut taken) = (r.load(ring::WRITTEN), r.load(ring::TAKEN));
             // The program dropped what it queued (it seeked): skip it, counted as played.
@@ -460,7 +503,10 @@ impl Player {
                 r.store(ring::TAKEN, taken);
                 st.frac = 0;
             }
-            if r.load(ring::PAUSED) != 0 { continue; }
+            if r.load(ring::PAUSED) != 0 {
+                ch.meter().observe_period(0, 0);
+                continue;
+            }
             // A program owns only its own ring: a counter it bent is clamped, not trusted.
             let have = written.saturating_sub(taken).min(ring::FRAMES) as usize;
             let rate = crate::resample::rate_of(r.load(ring::RATE_HZ));
@@ -468,35 +514,76 @@ impl Player {
             // Input a whole period needs: its frames at the program's rate, and one to blend.
             let need = if rate == crate::resample::OUT_RATE { PERIOD_FRAMES } else { ((PERIOD_FRAMES as u64 * step + st.frac as u64) >> 16) as usize + 2 };
             let starting = st.start != 0 && sex_pdx::get_ticks().wrapping_sub(st.start) < START_HOLD_TICKS;
-            if (hold || starting) && have < need && r.load(ring::OPEN) != 0 { continue; }
+            if (hold || starting) && have < need && r.load(ring::OPEN) != 0 {
+                ch.meter().observe_period(0, 0);
+                continue;
+            }
             st.start = 0;
             let n = have.min(PERIOD_FRAMES);
             // A muted program's sound is taken and counted as played, so its clock
             // runs on, but not heard.
-            // Its gain in 1/65536: what the program asks, times the person's row
-            // volume and master volume.
+            // Sync per-stream Q15 gain (program volume * person's row volume) and mute
+            // so changes ramp smoothly over 64 samples without zipper noise.
             let m = settings();
-            let gain = if crate::sound_muted(st.pd) || m.rows_muted[i] { 0 } else {
-                (r.load(ring::VOLUME).min(100) * m.rows[i] as u64 * master as u64 / 10_000) as i64
-            };
+            let stream_q15 = ((r.load(ring::VOLUME).min(100)
+                * m.rows[i].min(100) as u64
+                * crate::dsp::Q15_UNITY as u64)
+                / 10_000)
+                .min(crate::dsp::Q15_UNITY as u64) as u16;
+            ch.set_gain_q15(stream_q15);
+            ch.set_muted(crate::sound_muted(st.pd) || m.rows_muted[i]);
             let frames = r.frames();
             let read = |f: usize| unsafe { core::ptr::read_volatile(frames.add(((taken + f as u64) % ring::FRAMES) as usize)) };
             // Frames of the program's taken, and frames of the mix made.
             let (used, made, last) = if rate == crate::resample::OUT_RATE {
                 let mut last = [0i32; 2];
+                let mut peak: u32 = 0;
+                let mut sum_sq: u64 = 0;
                 for (f, out) in mix.iter_mut().enumerate().take(n) {
+                    let g15 = ch.next_gain_q15() as i64;
                     let [l, rr] = read(f);
-                    let sl = (l as i64 * gain >> 16) as i32;
-                    let sr = (rr as i64 * gain >> 16) as i32;
+                    let sl = (((l as i64 * g15) >> 15) * master as i64 >> 16) as i32;
+                    let sr = (((rr as i64 * g15) >> 15) * master as i64 >> 16) as i32;
                     out[0] += sl;
                     out[1] += sr;
                     last = [sl, sr];
+                    let al = sl.unsigned_abs().min(32_767);
+                    let ar = sr.unsigned_abs().min(32_767);
+                    peak = peak.max(al).max(ar);
+                    sum_sq = sum_sq.saturating_add((al as u64) * (al as u64) + (ar as u64) * (ar as u64));
+                }
+                if n > 0 {
+                    let rms = crate::dsp::isqrt_u64(sum_sq / (n as u64 * 2)).min(32_767) as u16;
+                    ch.meter().observe_period(peak as u16, rms);
+                } else {
+                    ch.meter().observe_period(0, 0);
                 }
                 (n, n, last)
             } else {
                 let made = crate::resample::outputs(have, st.frac, step, PERIOD_FRAMES);
+                // Advance the 64-sample ramp across this period for smooth gain transitions.
+                let mut g15_end = ch.current_gain_q15() as i64;
+                for _ in 0..made.min(crate::dsp::GAIN_RAMP_SAMPLES) {
+                    g15_end = ch.next_gain_q15() as i64;
+                }
+                let gain = (g15_end * master as i64) >> 15;
                 let (used, frac) = crate::resample::mix_into(&mut mix[..], made, have, st.frac, step, gain, read);
                 st.frac = frac;
+                let mut peak: u32 = 0;
+                let mut sum_sq: u64 = 0;
+                for f in 0..used {
+                    let [l, rr] = read(f);
+                    let sl = ((l as i64 * gain) >> 16).unsigned_abs().min(32_767) as u32;
+                    let sr = ((rr as i64 * gain) >> 16).unsigned_abs().min(32_767) as u32;
+                    peak = peak.max(sl).max(sr);
+                    sum_sq = sum_sq.saturating_add((sl as u64) * (sl as u64) + (sr as u64) * (sr as u64));
+                }
+                if used > 0 {
+                    let rms = crate::dsp::isqrt_u64(sum_sq / (used as u64 * 2)).min(32_767) as u16;
+                    ch.meter().observe_period(peak as u16, rms);
+                } else {
+                    ch.meter().observe_period(0, 0);
+                }
                 let last = if made > 0 && used > 0 {
                     let [l, rr] = read(used - 1);
                     [(l as i64 * gain >> 16) as i32, (rr as i64 * gain >> 16) as i32]
@@ -522,6 +609,7 @@ impl Player {
             if made == 0 && r.load(ring::OPEN) == 0 {
                 st.active = false;
                 st.last_sample = [0, 0];
+                ch.reset_stream_state();
                 // The next run may be a program built before the doorbell.
                 r.store(ring::DOORBELL, 0);
                 sex_pdx::serial_record!("[bell.sound.stream.closed] row={} taken={}", i, taken);
@@ -950,6 +1038,7 @@ pub fn retire(pd: u32) -> bool {
         if *last_played() == Some(k) { *last_played() = None; }
         if settings().mic[k] { sex_pdx::serial_record!("[bell.mic.lapsed] row={} pd={}", k, pd); }
         settings().mic[k] = false;
+        stream_channels()[k].reset_stream_state();
     }
     let Some(p) = player() else { return false };
     p.listen_pump();
@@ -1080,6 +1169,8 @@ pub fn mixer_request(action: u64, a: u64, b: u64, write: bool) -> u64 {
         mixer::SET_STREAM if (a as usize) < STREAMS && b & 0xFF <= 100 => {
             m.rows[a as usize] = b as u8;
             m.rows_muted[a as usize] = b & mixer::MUTED != 0;
+            stream_channels()[a as usize].set_volume_percent(b as u8);
+            stream_channels()[a as usize].set_muted(b & mixer::MUTED != 0);
             row(m, a as usize)
         }
         mixer::SET_OUTPUTS => {

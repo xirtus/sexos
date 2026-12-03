@@ -14,6 +14,9 @@
 //! and is unmasked once the read quieted the pad. Without a line, or once the line
 //! proves stuck or silent (`sex_hid_touch::pace`), the pad is polled: ~125 reads a
 //! second while a finger is down, ~20 when idle.
+#[path = "gestures.rs"]
+pub mod gestures;
+
 use sex_hid_touch::gesture::{Config, Event, Recognizer, Tuning};
 use sex_hid_touch::i2c_hid::{self, HidDescriptor};
 use sex_hid_touch::pace::{Next, Pace, Read};
@@ -74,6 +77,8 @@ struct Pad {
     first_report_logged: bool,
     /// True while a 3-finger horizontal swipe is emitting continuous `SwipeDelta` frames.
     in_continuous_swipe: bool,
+    /// macOS-caliber palm filter, pointer acceleration, inertial scroll, and 3-finger swipe engine.
+    engine: gestures::TrackpadEngine,
 }
 
 static mut PAD: Option<Pad> = None;
@@ -91,6 +96,14 @@ pub fn tune(t: Tuning) {
     }
     serial_println!("[sexinput.touchpad.tune] speed={} accel={} scroll={} tap={} natural={} gestures={}",
         t.speed, t.accel, t.scroll, t.tap as u8, t.natural_scroll as u8, t.gestures as u8);
+}
+
+/// Record a keyboard press timestamp for typing-debounce palm suppression.
+#[allow(dead_code)]
+pub fn note_key_press(now: u64) {
+    if let Some(p) = unsafe { (*core::ptr::addr_of_mut!(PAD)).as_mut() } {
+        p.engine.note_key_press(now);
+    }
 }
 
 const GIVE_UP_AFTER: u32 = 64;
@@ -160,10 +173,12 @@ fn finish_pad(ctrl: Controller<Mmio>, lease: sex_pdx::device::Lease, address: u1
     serial_println!("[touchpad.ready] pci={:02x}:{:02x}.{} addr={:#x} reg={:#x} vid={:#06x} pid={:#06x} rdesc={} mode={} fingers={}",
         lease.bus, lease.dev, lease.func, address, hid_reg, tp.hid.vendor_id, tp.hid.product_id, tp.hid.report_desc_length, mode_str, tp.layout.fingers);
     let rec = Recognizer::new(Config::tuned(tp.extent.0, unsafe { TUNING }));
+    let engine = gestures::TrackpadEngine::new(tp.extent.0, tp.extent.1);
     let mut pad = Pad {
         ctrl, address, tp, rec, pace: Pace::polling(), line_bit: None, fired: false, again: false,
         next_poll: 0, failures: 0, last_error: None, asleep: false, mouse_buttons: 0, first_report_logged: false,
         in_continuous_swipe: false,
+        engine,
     };
     if let Some(irq) = irq { arm(&mut pad, irq); } else {
         serial_println!("[sexinput.touchpad.mode] mode=poll reason=no_line");
@@ -332,6 +347,9 @@ pub fn device_sleep(asleep: bool, now: u64) {
     let mut bus = OnBus { c: &mut p.ctrl, address: p.address, last_error: &mut p.last_error };
     let ok = if asleep { p.tp.sleep(&mut bus) } else { p.tp.wake(&mut bus) };
     p.asleep = asleep;
+    if asleep {
+        p.engine.inertia.cancel();
+    }
     // Asleep: no read is due, so Input waits its whole idle bound. Awake: read once at once.
     p.next_poll = if asleep { u64::MAX } else { now };
     p.again = !asleep;
@@ -344,8 +362,17 @@ pub fn poll(now: u64, mut out: impl FnMut(Out)) {
     take_interrupt();
     let Some(p) = (unsafe { (*core::ptr::addr_of_mut!(PAD)).as_mut() }) else { return };
     if p.asleep { p.fired = false; return; }
+    // Advance 2-finger inertial scrolling smoothly even between hardware touch reports.
+    p.engine.tick_inertia(now, |steps| {
+        if let Some(s) = sex_pdx::app_scroll::Scroll::new(steps) {
+            out(Out::Pointer([(s.wire(), 0, sex_pdx::EV_WHEEL)]));
+        }
+    });
     let fired = core::mem::take(&mut p.fired);
     p.next_poll = p.pace.next_read();
+    if let Some(wait) = p.engine.next_inertia_wait(now) {
+        p.next_poll = p.next_poll.min(now.saturating_add(wait));
+    }
     if !core::mem::take(&mut p.again) && !p.pace.due(now, fired) { return; }
     {
         let repeats = p.tp.repeats;
@@ -357,13 +384,97 @@ pub fn poll(now: u64, mut out: impl FnMut(Out)) {
                     p.first_report_logged = true;
                     serial_println!("[touchpad.first_report] kind=ptp fingers={} button={}", frame.fingers(), frame.button as u8);
                 }
-                let mut in_cont = p.in_continuous_swipe;
-                p.rec.feed(&frame, now, |e| {
-                    if !matches!(e, Event::Move(..)) { sex_pdx::serial_record!("[sexinput.touchpad.event] {:?}", e); }
-                    if let Some(o) = translate(&mut in_cont, e) { out(o); }
-                });
-                p.in_continuous_swipe = in_cont;
-                Read::Report { touch: frame.fingers() > 0 || frame.button }
+                // Run contacts through palm rejection (area, edge-zone, typing-debounce).
+                let mut raw_contacts = [gestures::TouchContact::default(); gestures::MAX_CONTACTS];
+                let mut raw_n = 0usize;
+                for c in frame.down() {
+                    if raw_n < gestures::MAX_CONTACTS {
+                        raw_contacts[raw_n] = gestures::TouchContact {
+                            id: c.id,
+                            x: c.x,
+                            y: c.y,
+                            area: 0,
+                            down: c.down,
+                        };
+                        raw_n += 1;
+                    }
+                }
+                let mut filtered_contacts = [gestures::TouchContact::default(); gestures::MAX_CONTACTS];
+                let kept = p.engine.filter_palm(&raw_contacts[..raw_n], now, &mut filtered_contacts);
+
+                let tuning = unsafe { *core::ptr::addr_of!(TUNING) };
+                if tuning.gestures && (kept >= 3 || p.engine.swipe.is_active()) {
+                    use gestures::{SwipeDir, SwipeEvent};
+                    use sex_pdx::space_slide::GestureMsg;
+                    let mut in_cont = p.in_continuous_swipe;
+                    p.engine.feed_three_finger(&filtered_contacts[..kept], now, |ev| {
+                        match ev {
+                            SwipeEvent::HorizontalDelta { dx_q12, dt_ms } => {
+                                in_cont = true;
+                                out(Out::Gesture(GestureMsg::SwipeMove { dx_q12, dt_ms }));
+                            }
+                            SwipeEvent::HorizontalCommit { vel_q12_s, .. }
+                            | SwipeEvent::HorizontalCancel { vel_q12_s } => {
+                                in_cont = false;
+                                out(Out::Gesture(GestureMsg::SwipeEnd {
+                                    vel_q12_per_s: vel_q12_s,
+                                }));
+                            }
+                            SwipeEvent::VerticalCommit { dir: SwipeDir::Up, .. } => {
+                                in_cont = false;
+                                out(Out::Gesture(GestureMsg::SwipeUp));
+                            }
+                            SwipeEvent::VerticalCommit { dir: SwipeDir::Down, .. } => {
+                                in_cont = false;
+                                out(Out::Gesture(GestureMsg::SwipeDown));
+                            }
+                            SwipeEvent::VerticalCommit { .. }
+                            | SwipeEvent::VerticalDelta { .. }
+                            | SwipeEvent::VerticalCancel => {}
+                        }
+                    });
+                    p.in_continuous_swipe = in_cont;
+                    // Keep base recognizer cleanly reset while 3-finger swipe owns the frame.
+                    if kept >= 3 {
+                        let empty = sex_hid_touch::touch::Frame::default();
+                        p.rec.feed(&empty, now, |_| {});
+                    }
+                } else {
+                    let mut filtered_frame = sex_hid_touch::touch::Frame {
+                        contacts: [sex_hid_touch::touch::Contact::default(); sex_hid_touch::descriptor::MAX_FINGERS],
+                        count: kept,
+                        button: frame.button,
+                    };
+                    for i in 0..kept {
+                        filtered_frame.contacts[i] = sex_hid_touch::touch::Contact {
+                            id: filtered_contacts[i].id,
+                            x: filtered_contacts[i].x,
+                            y: filtered_contacts[i].y,
+                            down: filtered_contacts[i].down,
+                        };
+                    }
+                    let mut in_cont = p.in_continuous_swipe;
+                    let engine = &mut p.engine;
+                    p.rec.feed(&filtered_frame, now, |mut e| {
+                        match e {
+                            Event::Move(dx, dy) if tuning.accel > 0 => {
+                                let (ax, ay) = engine.accel_pointer(dx, dy, now);
+                                if ax == 0 && ay == 0 {
+                                    return;
+                                }
+                                e = Event::Move(ax, ay);
+                            }
+                            Event::Scroll(steps) => {
+                                engine.on_scroll(steps as i32, now);
+                            }
+                            _ => {}
+                        }
+                        if !matches!(e, Event::Move(..)) { sex_pdx::serial_record!("[sexinput.touchpad.event] {:?}", e); }
+                        if let Some(o) = translate(&mut in_cont, e) { out(o); }
+                    });
+                    p.in_continuous_swipe = in_cont;
+                }
+                Read::Report { touch: kept > 0 || frame.button }
             }
             Ok(Some(Report::Mouse(m))) => {
                 use sex_pdx::{EV_BTN, EV_REL, EV_WHEEL};
@@ -419,6 +530,9 @@ pub fn poll(now: u64, mut out: impl FnMut(Out)) {
         }
     }
     p.next_poll = p.pace.next_read();
+    if let Some(wait) = p.engine.next_inertia_wait(now) {
+        p.next_poll = p.next_poll.min(now.saturating_add(wait));
+    }
 }
 
 /// How long Input may sleep: `bound`, or until the touchpad's next timed read (a poll,
