@@ -28,6 +28,7 @@ pub mod method {
     pub const OFFSET_OUT: u32 = 0x018c;
     pub const LAUNCH_DMA: u32 = 0x01b0;
     pub const LOAD_INLINE_DATA: u32 = 0x01b4;
+    pub const INVALIDATE_SKED_CACHES: u32 = 0x0298;
     pub const SET_SHADER_SHARED_MEMORY_WINDOW_A: u32 = 0x02a0;
     pub const SET_SHADER_SHARED_MEMORY_WINDOW_B: u32 = 0x02a4;
     pub const SEND_PCAS_A: u32 = 0x02b4;

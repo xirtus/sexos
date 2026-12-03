@@ -134,6 +134,11 @@ pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
         local_per_sm: g.scratch_per_sm,
         max_sm_count: g.sm_count,
     }).map_err(Error::Push)?;
+    // Mesa NVK 25.0.3, nvk_cmd_buffer_begin_compute: invalidate scheduler
+    // caches at primary command-buffer start. C7C0 inherits the same method.
+    // The shader-cache invalidate in dispatch is a separate operation.
+    push.immd(push::SUBC_COMPUTE, push::method::INVALIDATE_SKED_CACHES, 0)
+        .map_err(Error::Push)?;
     push::dispatch(&mut push, w.qmd.start).map_err(Error::Push)?;
     let words = push.len();
     let gp_fifo_entry = push::try_gp_entry(w.push.start, words as u32)

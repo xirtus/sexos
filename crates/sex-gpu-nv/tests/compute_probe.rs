@@ -40,6 +40,12 @@ fn r535_class_gate_builds_a_bounded_draft_with_distinct_release() {
     assert_eq!(p.fence_token(), 7);
     assert_eq!(p.packet()[0], 0x2001_2000); // INC, one word, compute subchannel 1, SET_OBJECT.
     assert_eq!(p.packet()[1], push::AMPERE_COMPUTE_B);
+    assert_eq!(&p.packet()[p.packet().len() - 7..], &[
+        0x8000_20a6, // IMMD 0, INVALIDATE_SKED_CACHES.
+        0x2001_25a6, 0x1011, // INVALIDATE_SHADER_CACHES_NO_WFI.
+        0x2001_20ad, (w.qmd.start >> 8) as u32, // SEND_PCAS_A.
+        0x2001_20b0, 3, // SEND_SIGNALING_PCAS2_B.
+    ]);
     assert_eq!(p.gp_fifo_entry() as u32, w.push.start as u32);
     assert_eq!((p.gp_fifo_entry() >> 42) as usize, p.packet().len());
 }
@@ -192,11 +198,11 @@ for version_byte, version in [(0x23, [2, 3]), (0x31, [3, 1])]:
 
 push = decode_push(push_bytes)
 assert push["complete"], push
-assert [(p["mode"], p["subchannel"]) for p in push["packets"]] == [("INC", 1)] * 8
+assert [(p["mode"], p["subchannel"]) for p in push["packets"]] == [("INC", 1)] * 5 + [("IMMEDIATE", 1)] + [("INC", 1)] * 3
 assert [(p["method"], p["arguments"]) for p in push["packets"]] == [
     (0x0000, [0xC7C0]), (0x02A0, [0, 0xFE000000]),
     (0x07B0, [0, 0xFF000000]), (0x0790, [0, 0x130000]),
-    (0x02E4, [0, 256, 4]), (0x1698, [0x1011]),
+    (0x02E4, [0, 256, 4]), (0x0298, [0]), (0x1698, [0x1011]),
     (0x02B4, [0x3f001200]), (0x02C0, [3]),
 ], push
 "#])
