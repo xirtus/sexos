@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from nvk_producer.decode import HEADER, KINDS, MAGIC
-from test_extract_exec import event, ring_snapshot, snapshot
+from test_extract_exec import RING_HEADER, RING_RECORD, event, ring_snapshot, snapshot
 from verify_graphics_capture import WORKLOAD, verify_pair
 
 
@@ -20,7 +20,9 @@ DRAW_WORDS = (0x61626364, 0x71727374, 0x81828384)
 
 
 def packet(method, args, *, mode=1, subc=0):
-    assert mode != 4
+    if mode == 4:
+        assert len(args) == 1 and 0 <= args[0] <= 0x1fff
+        return struct.pack("<I", mode << 29 | args[0] << 16 | subc << 13 | method >> 2)
     return struct.pack(f"<{len(args) + 1}I", mode << 29 | len(args) << 16 | subc << 13 | method >> 2, *args)
 
 
@@ -38,17 +40,30 @@ def phase(directory, draw, **fault):
         return seq
 
     bind = record("bind", 7, 2)
-    record("bind_op", bind, 0, 0, 0, 21, TARGET, 4096, 0)
+    record("bind_op", bind, 0, 0, 0, 21, TARGET, fault.get("target_bytes", 4096), 0)
     record("bind_op", bind, 1, 0, 0, 22, HOST, 0x5000, 0)
     record("bind_result", bind, 0)
+    if fault.get("shader_alias"):
+        bind = record("bind", 7, 1)
+        record("bind_op", bind, 0, 0, 0, 22, FRAG, 4096, VERT - HOST)
+        record("bind_result", bind, 0)
     record("channel", 7, 24, 0xf, 0xc797, 0xc7c0)
-    record("mme", 2, 3, 0xc797, payload=struct.pack("<3I", *CLEAR_WORDS))
-    record("mme", 10, 15, 0xc797, payload=struct.pack("<3I", *DRAW_WORDS))
+    macro_rows = [(2, 3, CLEAR_WORDS), (10, 15, DRAW_WORDS)]
 
+    def record_macro(macro, start, words):
+        data = struct.pack("<3I", *words)
+        record("mme", macro, start, 0xc797,
+               payload=data[:4] if fault.get("mme_prefix") else data)
+
+    if not fault.get("late_mme"):
+        for row in macro_rows:
+            record_macro(*row)
     upload = packet(0, [0xc797])
+    if fault.get("non_inc_rebind"):
+        upload += packet(0, [0xc7c0, 0xc7c0], mode=3)
     if "copy_class" in fault:
         upload += packet(0, [fault["copy_class"]], subc=4)
-    for macro, start, words in [(2, 3, CLEAR_WORDS), (10, 15, DRAW_WORDS)]:
+    for macro, start, words in macro_rows:
         upload += packet(0x011c, [macro, start])
         upload += packet(0x0114, [start, *words[:-1], words[-1] ^ fault.get("macro_word", 0)], mode=5)
     if fault.get("rewrite"):
@@ -58,7 +73,8 @@ def phase(directory, draw, **fault):
     if draw:
         for va, stage in [(VERT, 0), (FRAG, 4)]:
             record("header", va, stage, payload=bytes(128))
-            record("program", va + 128, stage, va, fault.get("sm", 86), 8, payload=bytes(64))
+            record("program", va + 128, stage, va, fault.get("sm", 86), 8,
+                   payload=bytes([stage + 1]) * 64)
     record("target", TARGET, 0, 0xd5, 4, 4, 64, 1, fault.get("layout", 0))
     prepare = (
         packet(0x0800, [0, TARGET, 16, 4, 0xd5, 0, 1, 512 // 4, 0])
@@ -75,12 +91,16 @@ def phase(directory, draw, **fault):
             prepare += packet(base + 0x14, [0, va])
             prepare += packet(base + 0x0c, [8])
         prepare += packet(0x3850, fault.get("draw_args", [0, 3, 1, 0, 0]), mode=5)
+    prepare += bytes(fault.get("pad_nops", 0) * 4)
     copy = b"" if fault.get("omit_wait") else packet(0x0110, [0])
     copy += packet(0x0400, [0, fault.get("source", TARGET), 0, fault.get("dest", HOST),
                             64, 16, 16, fault.get("lines", 4)], subc=4)
     copy += packet(0x0728, [0x1000, 64, 4, 1, 0], subc=4)
     copy += packet(0x0744, [0, 0], subc=4)
-    copy += packet(0x0300, [0x306], subc=4)
+    if fault.get("packed_launch"):
+        copy += packet(0x02fc, [0, 0x306], subc=4)
+    else:
+        copy += packet(0x0300, [0x306], mode=4, subc=4)
 
     events, ring = [], []
     for index, payload in enumerate((upload, prepare, copy)):
@@ -88,6 +108,11 @@ def phase(directory, draw, **fault):
         batch = record("exec", 7, 24, 1)
         record("push", batch, 0, va, len(payload), 0, payload=payload)
         record("exec_result", batch, 0)
+        if index == 0 and fault.get("late_mme"):
+            for row in macro_rows:
+                record_macro(*row)
+        if index == 1 and fault.get("late_shader_write"):
+            record("shader_data", FRAG + 132, 4, payload=b"late")
         n, kernel = 10 + index * 10, 60 + index
         events.extend((
             event(n, kernel, 1, index=1), event(n + 1, kernel, 2, index=1),
@@ -104,8 +129,16 @@ def phase(directory, draw, **fault):
             f"{sha256(data).hexdigest()}  {filename}\n" for filename, data in blobs.items()
         ))
 
+    raw_exec = bytearray(snapshot(events))
+    raw_ring = bytearray(ring_snapshot(ring))
+    if "exec_epoch" in fault:
+        struct.pack_into("<I", raw_exec, 12, fault["exec_epoch"])
+    if "ring_epoch" in fault:
+        struct.pack_into("<I", raw_ring, 12, fault["ring_epoch"])
+        for i in range(len(ring)):
+            struct.pack_into("<I", raw_ring, RING_HEADER.size + i * RING_RECORD.size + 16, fault["ring_epoch"])
     write_receipt("raw.sha256", {
-        "producer.bin": producer, "exec.bin": snapshot(events), "ring.bin": ring_snapshot(ring),
+        "producer.bin": producer, "exec.bin": raw_exec, "ring.bin": raw_ring,
     })
     initial = bytes((0xa7 ^ (i * 73)) & 0xff for i in range(4096))
     pixels = bytes.fromhex("ff0000ff" if draw else "0000ffff") * 16
@@ -154,15 +187,34 @@ class GraphicsCaptureTest(unittest.TestCase):
             ({"blue": 0}, "not the blue"), ({"clear": [0x3c, 2]}, "macro arguments differ"),
             ({"omit_draw": True}, "copy lacks ordered wait"),
             ({"draw_args": [0, 4, 1, 0, 0]}, "macro arguments differ"),
-            ({"macro_word": 1}, "MME words differ"), ({"rewrite": True}, "MME words differ"),
+            ({"macro_word": 1}, "MME upload packet"), ({"rewrite": True}, "MME words differ"),
+            ({"mme_prefix": True, "macro_word": 1}, "MME upload packet"),
+            ({"late_mme": True}, "MME upload packet"),
             ({"split_clear": True}, "split or ambiguous"), ({"layout": 1}, "optimal-tiled"),
             ({"sm": 80}, "lacks matching GA104"), ({"omit_wait": True}, "ordered wait"),
             ({"lines": 5}, "rectangle or pitch"), ({"source": TARGET + 4096}, "expected clear, draw count or copy"),
             ({"dest": TARGET}, "destination aliases"),
-            ({"copy_class": 0xc797}, "conflicting copy class bind"), ({"ring": True}, "missing or ambiguous v7 FIFO"),
+            ({"copy_class": 0xc797}, "conflicting copy class bind"),
+            ({"non_inc_rebind": True}, "SET_OBJECT lacks the single INC"),
+            ({"packed_launch": True}, "copy launch lacks the single immediate"),
+            ({"shader_alias": True}, "C797 shader GEM ranges overlap"),
+            ({"late_shader_write": True}, "later captured bytes overlap selected C797 shader"),
+            ({"target_bytes": 1}, "has no single active GEM mapping"),
+            ({"target_bytes": 511}, "has no single active GEM mapping"), ({"ring": True}, "missing or ambiguous v7 FIFO"),
         ]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
                 self.verify(**bad)
+
+    def test_rejects_kernel_snapshot_reuse_even_when_the_other_stream_differs(self):
+        for distinct, duplicate in [({"ring_epoch": 12}, "exec"), ({"exec_epoch": 8}, "ring")]:
+            with self.subTest(duplicate=duplicate), tempfile.TemporaryDirectory() as tmp:
+                control, draw = Path(tmp) / "control", Path(tmp) / "draw"
+                phase(control, False, pad_nops=22, **distinct)
+                phase(draw, True)
+                self.assertEqual((control / f"{duplicate}.bin").read_bytes(),
+                                 (draw / f"{duplicate}.bin").read_bytes())
+                with self.assertRaisesRegex(ValueError, f"reuse the same {duplicate} snapshot"):
+                    verify_pair(control, draw)
 
     def test_rejects_wrong_pixel_guard_and_compiled_input(self):
         for bad, reason in [

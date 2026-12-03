@@ -103,7 +103,7 @@ def resolve_dispatch(qmd_va, resources, mappings):
             "qmd_fields": fields}
 
 
-def verify_backing(records, dispatch):
+def verify_backing(records, captures, label):
     """Reject byte aliases in the observed GEM objects during this phase."""
     def span(row, size):
         mapping = row["gem"]
@@ -115,10 +115,9 @@ def verify_backing(records, dispatch):
         b, start_b, end_b = right
         return a == b and start_a < end_b and start_b < end_a
 
-    selected = [(dispatch[name]["record"], span(dispatch[name], dispatch[name]["bytes"]))
-                for name in ("qmd", "root", "program")]
+    selected = [(capture["record"], span(capture, capture["bytes"])) for capture in captures]
     if any(overlaps(a, b) for (_, a), (_, b) in combinations(selected, 2)):
-        raise ValueError("selected C7C0 QMD, root and program GEM ranges overlap")
+        raise ValueError(f"selected {label} GEM ranges overlap")
     # Captured pushes record CPU-observed bytes. QMD/root/program/header/data
     # records cover producer uploads. Each GEM handle is scoped to one render
     # fd, and the recorder cannot prove that a reused handle is a new object.
@@ -126,7 +125,7 @@ def verify_backing(records, dispatch):
         if payload and "gem" in row:
             observed = span(row, len(payload))
             if any(row["seq"] > seq and overlaps(backing, observed) for seq, backing in selected):
-                raise ValueError("later captured bytes overlap selected C7C0 GEM backing")
+                raise ValueError(f"later captured bytes overlap selected {label} GEM backing")
 
 
 def verify(records, joins, expected_count):
@@ -179,7 +178,8 @@ def verify(records, joins, expected_count):
                         if pcas["producer_push"] != loc["producer_push"]:
                             raise ValueError("C7C0 PCAS address and schedule must share the NVK push")
                         dispatch = resolve_dispatch(qmd_va, resources, mappings)
-                        verify_backing(records, dispatch)
+                        verify_backing(records, (dispatch[name] for name in ("qmd", "root", "program")),
+                                       "C7C0 QMD, root and program")
                         dispatches.append(dict(dispatch, channel=channel, subchannel=subc,
                                                pcas=pcas, schedule=loc))
                     elif method in OTHER_PCAS_METHODS or key in pending:
