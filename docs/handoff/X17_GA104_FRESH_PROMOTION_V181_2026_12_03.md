@@ -3,7 +3,7 @@
 The signed bundle is staged at
 `/tmp/sexos-handoff-20261130/x17-v181-gr-fresh-promotion`.
 **Staged for host verification. Full physical promotion remains gated.**
-The physical x17 remains in Void.
+No x17 deployment or physical run was performed for this image.
 
 ## Source and signed image
 
@@ -93,14 +93,15 @@ v181 therefore cannot provide an independent hold point to review C56F
 before promotion. Preserve that physical dependency when selecting the
 next image.
 
-After both prerequisites and hardware authorization are in place, use a
+After both prerequisites pass, use a
 separate qualified epoch for the full diagnostic and retain raw serial.
 
 1. Require `phase=golden_zero verified=1 pre_vas=1` and the correlated
    fresh tree, VAS and reserved-PDE observations under the v179 criteria.
 2. Record `phase=golden_vas admitted=1`, the correlated C56F RM allocation
-   reply and any changed words, and `phase=golden_channel` with
-   `allocated=1 scheduled=0 submission=none`.
+   status and changed words, and `phase=golden_channel` with
+   `allocated=1 submission=none`. The diagnostic issues no explicit
+   bind or schedule RPC and does not prove the hardware scheduling state.
 3. Retain the 560-byte `PROMOTE_CTX` parameter request
    (control `0x2080012b`) in all 35 distinct 16-byte rows, the correlated
    successful `phase=golden_promoted` receipt, and the C797
