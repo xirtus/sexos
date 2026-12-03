@@ -4,6 +4,21 @@ This audit is based on SexOS `b46bc135f`, its v159/v161 status-31 golden
 promotion receipts, and Nouveau v6.13's R535 golden channel/VMM sequence. No
 new x17 command or golden RM allocation is enabled here.
 
+## Implementation update, Dec 3
+
+PR #1020 now has host-side `RmTree`, `R535Vas`, an exact
+`COPY_SERVER_RESERVED_PDES` codec, correlated VAS allocation replies, and
+owner-parametric C56F/PROMOTE_CTX/C797 RM methods. `GoldenContext` can admit
+an already correlated fresh VAS and use those methods without silently
+falling back to the boot client. The existing diagnostic path still uses its
+separate `ExternalVas` path. These are API and state-machine steps only: no
+server path has yet staged the matching local page hierarchy, no fresh golden
+channel has run on the x17, and the v8 physical oracle remains pending.
+The `accept_fresh_vas` safety contract requires independently verified local
+directory pages and privileged context mappings; a successful RM control
+reply alone cannot prove them. Do not enable this lane based only on host
+tests or the accepted v6 child-VAS fixture.
+
 ## The existing path and the source path
 
 | Step | SexOS today | Nouveau R535 source |
