@@ -4,7 +4,7 @@
 > Audits live server decomposition, kernel line budget & zero-copy adoption, and duplicated static font/asset bloat across `apps/`.
 
 - **Overall Status:** **WARN**
-- **Git / Generated:** `next-wave/integrated` @ `2888a8bb0` (`2026-12-03T08:15:32Z`)
+- **Git / Generated:** `next-wave/integrated` @ `880db0b35` (`2026-12-03T08:33:42Z`)
 
 ## Executive Summary
 
@@ -54,7 +54,7 @@ Thresholds: monolith alert `> 10,000` lines, decomposition watchlist `> 5,000` l
 - **Bundled-Font Cargo Feature Flags (`default_fonts` / `bundled-fonts`):** `4` app(s)
 - **Apps Linking Static `sex-font` Crate:** `28` app(s) (each statically embedding `25` font/emoji blobs = 8.75 MiB (9,172,552 B))
 - **Estimated `SharedFontPool` Deduplication Opportunity:** **236.45 MiB (247,933,468 B)**
-- **Other App `include_bytes!` Assets (non-font):** `19` (200.2 KiB (204,981 B))
+- **Other App `include_bytes!` Assets (non-font):** `20` (206.1 KiB (211,076 B))
 
 ### Direct Font `include_bytes!` Hits in `apps/*/src/`
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03T08:15:40Z",
+  "updated_at": "2026-12-03T08:33:42Z",
   "waves": [
     {
       "wave_id": "baseline",
@@ -482,6 +482,47 @@
       "handoff": {
         "total_ledger_files": 459,
         "recent_wave_ledgers": 110
+      },
+      "tests": {
+        "test_file_count": 176,
+        "test_method_count": 1618
+      },
+      "kvm": {
+        "headline_measured": 0,
+        "headline_total": 15,
+        "tcg_baselines": 8,
+        "metrics": {}
+      }
+    },
+    {
+      "wave_id": "wave-12",
+      "label": "wave-12",
+      "git_rev": "880db0b35",
+      "git_branch": "next-wave/integrated",
+      "timestamp": "2026-12-03T08:33:42Z",
+      "commit_subject": "merge(wave-12): integrate next-wave/w12-l10-fuzz-threejs-splicy",
+      "kernel": {
+        "non_blank_lines": 24355,
+        "budget": 24700,
+        "headroom_lines": 345,
+        "utilization_pct": 98.6,
+        "rust_file_count": 134
+      },
+      "desktop_ui": {
+        "sexdisplay_alpha_over_1080p_ms": 0.51,
+        "sexdisplay_glass_blur_1080p_ms": 4.29,
+        "sex_vt_full_frame_160x48_ms": 1.52,
+        "vellum_pdf_1080p_render_ms": 20.0,
+        "swar_elf_scan_mb_s": 6253.2
+      },
+      "fuzz": {
+        "target_count": 57,
+        "seeded_target_count": 57,
+        "total_seed_files": 150
+      },
+      "handoff": {
+        "total_ledger_files": 469,
+        "recent_wave_ledgers": 120
       },
       "tests": {
         "test_file_count": 176,
