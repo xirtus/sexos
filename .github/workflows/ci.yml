@@ -890,6 +890,11 @@ jobs:
         ./scripts/entrypoint_build.sh > "$RUNNER_TEMP/views-build.log" 2>&1 || (tail -50 "$RUNNER_TEMP/views-build.log"; exit 1)
         truncate -s 1G "$RUNNER_TEMP/views-source.img"
         SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=2G python3 scripts/program_pool_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-pool"
+    - name: Every program row in use, all closed without waiting, every row opened again (twice)
+      if: matrix.gate == 'views'
+      run: |
+        SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=6G SEXOS_GATE_BOUND=2400 python3 scripts/program_rows_full_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-rows-full"
+        SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=6G SEXOS_GATE_BOUND=2400 python3 scripts/program_rows_full_gate.py --program 'stdhello alpha beta' --rounds 1 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-rows-full-std"
     - name: A shared-key row cannot read its neighbour without PKU (probe build)
       if: matrix.gate == 'views'
       run: |
@@ -1189,10 +1194,14 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/wasm-layout-source.img"
         python3 scripts/wasm_layout_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/wasm-layout-source.img" --out "$RUNNER_TEMP/sexos-desktop/wasm-layout"
-    - name: Hot corners (the top-left corner opens and closes the window overview)
+    - name: Hot corners (no corner does anything by default; the SilkBar logo lives in the top-left one)
       run: |
         truncate -s 256M "$RUNNER_TEMP/corner-source.img"
         python3 scripts/hot_corner_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/corner-source.img" --out "$RUNNER_TEMP/sexos-desktop/corner"
+    - name: Desktop strip closes (Esc, a click below it, a desktop tile, Super, 10 s idle; Display stops drawing it)
+      run: |
+        truncate -s 256M "$RUNNER_TEMP/strip-source.img"
+        python3 scripts/overview_strip_close_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/strip-source.img" --out "$RUNNER_TEMP/sexos-desktop/strip"
     - name: Desktop widgets (Super+Shift+W shows the clock and system cards on the wallpaper, and hides them)
       run: |
         truncate -s 256M "$RUNNER_TEMP/widgets-source.img"

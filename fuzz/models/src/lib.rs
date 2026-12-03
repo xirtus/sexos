@@ -133,8 +133,8 @@ pub mod ipc_v2 {
 pub mod program_code;
 
 #[cfg(kani)]
-#[path = "../../../kernel/src/ipc/reply_credit.rs"]
-pub mod reply_credit;
+#[path = "../../../kernel/src/ipc_v2/inbox.rs"]
+pub mod inbox;
 #[cfg(kani)]
 #[path = "../../../kernel/src/scheduler_queue.rs"]
 pub mod scheduler_queue;

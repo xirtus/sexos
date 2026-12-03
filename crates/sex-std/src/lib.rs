@@ -40,6 +40,8 @@ pub mod elf_so;
 #[cfg(target_os = "hermit")]
 mod console;
 #[cfg(target_os = "hermit")]
+pub use console::set_name as name_window;
+#[cfg(target_os = "hermit")]
 pub mod sys;
 #[cfg(target_os = "hermit")]
 mod net;
