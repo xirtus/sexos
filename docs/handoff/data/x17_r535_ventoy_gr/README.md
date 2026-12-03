@@ -131,6 +131,46 @@ and [NAK QMD encoding](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0
 VM_BIND replay stops after one million accumulated interval scans, so a
 bounded but pathological producer file cannot force quadratic analysis.
 
+## Byte-level C797 clear and triangle join
+
+After the [paired workload](nvk_producer/workloads/offscreen_triangle.c)
+and its phase runner finish, check both raw phase directories together.
+
+```sh
+python3 verify_graphics_capture.py /path/to/blue-control /path/to/red-draw
+```
+
+The verifier computes the three-stream join from the binary inputs and
+the phase runner manifests. It requires the C797 class on graphics
+subchannel zero, the blue clear in both phases, and one three-vertex
+triangle macro in the draw phase. It matches the macro records to the
+actual instruction RAM upload words before the calls. The draw must
+reference the captured GA104 vertex and fragment headers and programs.
+Both phases must show the selected optimal-tiled 4×4 RGBA8 target,
+a render idle wait, and a same-channel blocklinear-to-pitch copy
+candidate targeting a separately mapped GEM object. A conflicting
+explicit copy subchannel bind is rejected. NVK's copy class may already
+be bound by Nouveau and absent from these pushes. The verifier
+independently checks the pinned shader input artifacts and all 4 KiB
+of host readback, including the bytes outside the 64-byte pixel range.
+
+| Phase | RGBA pixel repeated 16 times | SHA-256 of all 64 pixels |
+| --- | --- | --- |
+| Blue control | `0000ffff` | `40ec232d5d5d799b4ef08c2459b1109491948123c89ebf704636d85aede601d6` |
+| Red draw | `ff0000ff` | `fec0f57de0b19bc7dacb5b0fc3de7b56fc68dfdbeeebc8f9f4c506bf6e821c77` |
+
+This comparison does not emulate MME or disassemble shader instructions.
+It observes producer-time GEM bindings and a copy-family method stream.
+The workload does not export its host readback VA or GEM handle, so the
+copy destination and the readback files remain independent observations.
+It does not identify the physical copy engine, prove raw VRAM padding
+stability, or independently attest GPU execution, fence signaling, or
+the integrity of the capture's origin. The fixtures are synthetic.
+A physical capture still needs the workload, same-phase kernel records,
+and qualified RM, fence, and fault receipts. [Pinned NVK clear and MME](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_clear.c)
+· [NVK draw and target state](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_draw.c)
+· [NVK image-to-buffer copy](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_copy.c).
+
 ## Next physical capture gate
 
 On the same x17 GA104M and pinned Nouveau 6.13.8, firmware 535.113.01, and

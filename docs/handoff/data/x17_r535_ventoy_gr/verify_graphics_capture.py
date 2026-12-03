@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+"""Verify the joined NVK blue-clear and red-triangle phase pair offline."""
+
+import argparse
+from collections import defaultdict
+from hashlib import sha256
+import json
+from pathlib import Path
+import struct
+
+from decode_commands import decode_push
+from nvk_producer import decode as producer
+from verify_compute_capture import bounded_read, capture_bytes, read_phase
+
+
+C797, C7B5 = 0xc797, 0xc7b5
+SUBC_3D, SUBC_COPY = 0, 4
+CLEAR, DRAW = 2, 10  # Mesa 25.0.3 nvk_mme.h
+OTHER_DRAW_MACROS = {*range(11, 16), 20}
+DIRECT_DRAW_METHODS = {*range(0x268, 0x278, 4), 0xd74, 0xd78, 0x1214, 0x1218,
+                       0x1614, 0x1618, *range(0x17e4, 0x17fc, 4), 0x19d0}
+WIDTH = HEIGHT = 4
+PIXEL_BYTES, PAGE_BYTES = 64, 4096
+RGBA8 = 0xd5
+WORKLOAD = Path(__file__).resolve().parent / "nvk_producer" / "workloads"
+
+
+def phase_output(directory, draw):
+    names = {"initial.bin": PAGE_BYTES, "readback.bin": PAGE_BYTES, "pixels.bin": PIXEL_BYTES}
+    raw = {name: bounded_read(directory / name, limit) for name, limit in names.items()}
+    hashes = {name: sha256(data).hexdigest() for name, data in raw.items()}
+    digest_file = "".join(f"{digest}  {name}\n" for name, digest in hashes.items()).encode()
+    if bounded_read(directory / "workload.sha256", 512) != digest_file:
+        raise ValueError("workload readback hashes differ from the phase manifest")
+    if bounded_read(directory / "workload.exit", 16) != b"0\n":
+        raise ValueError("graphics workload did not exit successfully")
+    initial = bytes((0xa7 ^ (i * 73)) & 0xff for i in range(PAGE_BYTES))
+    color = bytes.fromhex("ff0000ff" if draw else "0000ffff")
+    pixels = color * (WIDTH * HEIGHT)
+    if raw["initial.bin"] != initial or raw["readback.bin"] != pixels + initial[PIXEL_BYTES:] or raw["pixels.bin"] != pixels:
+        raise ValueError("graphics readback differs from the expected pixels or host buffer guards")
+    for stage in ("vertex", "fragment"):
+        original = (WORKLOAD / f"offscreen_triangle.{stage[:4]}.spv").read_bytes()
+        used = bounded_read(directory / f"{stage}_used.spv", len(original))
+        if used != original:
+            raise ValueError(f"graphics {stage} SPIR-V differs from the workload asset")
+        hashes[f"{stage}_used.spv"] = sha256(used).hexdigest()
+    return hashes
+
+
+def check_settings(regs, expected, message):
+    if any(regs.get(method) != value for method, value in expected.items()):
+        raise ValueError(message)
+
+
+def verify_target(regs, targets, mappings):
+    va = address(regs, 0x0800, 0xff)
+    target = targets.get(va)
+    if target is None or (target["slot"], target["format"], target["width"],
+                          target["height"], target["layers"]) != (0, RGBA8, WIDTH, HEIGHT, 1):
+        raise ValueError("C797 color target does not match the captured 4x4 RGBA8 attachment")
+    flags, pitch = target["layout_flags"], target["pitch"]
+    if flags & ~4 or pitch < 16 or pitch % 4:
+        raise ValueError("expected the optimal-tiled NVK target without a linear shadow")
+    mem = regs.get(0x0814)
+    if mem is None or mem & ~0x0ff0:
+        raise ValueError("C797 color target is not blocklinear 2D")
+    check_settings(regs, {0x0808: pitch // 4, 0x080c: HEIGHT, 0x0810: RGBA8,
+                          0x0818: 1, 0x0820: 0, 0x19e0: bool(flags & 4),
+                          0x0ff4: WIDTH << 16, 0x0ff8: HEIGHT << 16},
+                   "C797 target methods differ from the producer attachment")
+    if mappings.resolve(va, 1) != target["gem"]:
+        raise ValueError("captured C797 target GEM binding changed")
+    return target
+
+
+def address(regs, high_method, high_mask):
+    high, low = regs.get(high_method), regs.get(high_method + 4)
+    if high is None or low is None or high & ~high_mask:
+        raise ValueError("missing or truncated GPU address in push methods")
+    return (high << 32) | low
+
+
+def verify_shaders(regs, resources, mappings):
+    output = {}
+    for label, kind, stage in (("vertex", 1, 0), ("fragment", 5, 4)):
+        base = 0x2000 + kind * 64
+        entry = address(regs, base + 0x14, 0xff)
+        header = resources.get(("header", entry))
+        program = resources.get(("program", entry + 128))
+        if (regs.get(base) != 1 | kind << 4 or not header or not program
+                or len(header[1]) != 128 or not entry or entry % 128
+                or header[0]["stage"] != stage or program[0]["stage"] != stage
+                or program[0]["entry_va"] != entry or program[0]["sm"] != 86
+                or regs.get(base + 0x0c) != program[0]["gprs"]):
+            raise ValueError(f"C797 {label} pipeline lacks matching GA104 header and program")
+        for row, raw in (header, program):
+            if mappings.resolve(row["va"], len(raw)) != row["gem"]:
+                raise ValueError(f"C797 {label} shader GEM binding changed")
+        if (header[0]["gem"]["handle"] != program[0]["gem"]["handle"]
+                or header[0]["gem"]["offset"] + 128 != program[0]["gem"]["offset"]):
+            raise ValueError(f"C797 {label} header and program GEM ranges are not adjacent")
+        output[label] = {"header": capture_bytes(*header), "program": capture_bytes(*program)}
+    return output
+
+
+def uploaded_macro(macro, uploads, ram, metadata):
+    start, location = uploads.get(macro, (None, None))
+    recorded = metadata.get((macro, start))
+    if recorded is None:
+        raise ValueError("C797 macro invocation lacks its recorded upload")
+    row, data = recorded
+    words = struct.unpack(f"<{len(data) // 4}I", data)
+    if start + len(words) > 8192 or any(ram.get(start + i) != word for i, word in enumerate(words)):
+        raise ValueError("C797 uploaded MME words differ from producer macro bytes")
+    return {"id": macro, "instruction_ram_dword": start, "upload_ref": location,
+            "record": row["seq"], "sha256": sha256(data).hexdigest()}
+
+
+def verify_commands(records, joins, draw):
+    joined = {row["producer_exec"]: row for row in joins}
+    maps = producer.Mappings()
+    requests = defaultdict(list)
+    targets, macros, resources = {}, {}, {}
+    classes = {}
+    registers = defaultdict(dict)
+    starts = defaultdict(dict)
+    instructions = defaultdict(dict)
+    start_slot, instruction_cursor = {}, {}
+    clears, draws, copies = [], [], []
+    wait = {}
+
+    for row, raw in records:
+        kind = row["kind"]
+        if kind == "bind_op":
+            requests[row["batch"]].append(row)
+        elif kind == "bind_result":
+            for op in requests.pop(row["batch"], []):
+                maps.change(op)
+        elif kind == "target":
+            targets[row["va"]] = row
+        elif kind == "mme" and row["class"] == C797:
+            if len(raw) > 8192 * 4 or row["instruction_ram_dword"] >= 8192:
+                raise ValueError("C797 captured MME range exceeds oracle bound")
+            macros[row["macro"], row["instruction_ram_dword"]] = row, raw
+        elif kind in ("header", "program"):
+            resources[kind, row["va"]] = row, raw
+        elif kind == "push":
+            batch = joined[row["batch"]]
+            channel = batch["channel"]
+            decoded = decode_push(raw)
+            if not decoded["complete"]:
+                raise ValueError("undecoded graphics oracle push bytes")
+            for packet in decoded["packets"]:
+                if packet["mode"] == "NOP":
+                    continue
+                subc, method, args = packet["subchannel"], packet["method"], packet["arguments"]
+                location = {"channel": channel, "producer_push": row["seq"],
+                            "byte_offset": packet["offset"], "kernel_exec": batch["kernel_exec"],
+                            "ring_record": batch["ring_records"][row["index"]]}
+                key = channel, subc
+                regs = registers[key]
+                if method == 0 and len(args) == 1:
+                    if key in classes and classes[key] != args[0]:
+                        regs.clear()
+                        starts[key].clear()
+                        instructions[key].clear()
+                        start_slot.pop(key, None)
+                        instruction_cursor.pop(key, None)
+                    classes[key] = args[0]
+                if (subc == SUBC_3D and method in (0x3810, 0x3850)
+                        and classes.get(key) != C797):
+                    raise ValueError("graphics oracle macro lacks the C797 class binding")
+                if subc == SUBC_3D and classes.get(key) == C797:
+                    if 0x3800 <= method < 0x4000 and (method - 0x3800) % 8 == 0:
+                        macro = (method - 0x3800) // 8
+                        if macro in OTHER_DRAW_MACROS:
+                            raise ValueError("unexpected draw macro in the bounded C797 phase")
+                        if macro in (CLEAR, DRAW):
+                            require_args = [0x3c, 1] if macro == CLEAR else [0, 3, 1, 0, 0]
+                            if packet["mode"] != "ONE_INC" or args != require_args:
+                                raise ValueError("C797 clear or draw macro arguments differ")
+                            target = verify_target(regs, targets, maps)
+                            operation = dict(location, target=target, target_memory=regs[0x0814], mme=uploaded_macro(
+                                macro, starts[key], instructions[key], macros))
+                            if macro == CLEAR:
+                                if clears:
+                                    raise ValueError("repeated C797 clear invocation")
+                                check_settings(regs, {0x341c: 0, 0x10f8: 0x10, 0xd6c: WIDTH << 16,
+                                                      0xd70: HEIGHT << 16, 0xd80: 0, 0xd84: 0,
+                                                      0xd88: 0x3f800000, 0xd8c: 0x3f800000},
+                                               "C797 clear is not the blue full-target clear")
+                                clears.append(operation)
+                            else:
+                                if not draw or draws or not clears or clears[0]["target"] != target or clears[0]["channel"] != channel:
+                                    raise ValueError("C797 draw lacks the single preceding clear on its target")
+                                check_settings(regs, {0x340c: 4, 0x341c: 0},
+                                               "C797 draw is not an ordinary triangle")
+                                operation["shaders"] = verify_shaders(regs, resources, maps)
+                                draws.append(operation)
+                            wait.pop(channel, None)
+                    elif method == 0x0110 and args == [0] and (draws or clears):
+                        wait[channel] = location
+                for i, arg in enumerate(args):
+                    delta = i if packet["mode"] == "INC" else int(packet["mode"] == "ONE_INC" and i > 0)
+                    at = method + delta * 4
+                    if subc == SUBC_3D and classes.get(key) == C797:
+                        if at in DIRECT_DRAW_METHODS:
+                            raise ValueError("unexpected direct C797 draw/clear instead of NVK macro")
+                        if at in (0x3810, 0x3814, 0x3850, 0x3854) and method not in (0x3810, 0x3850):
+                            raise ValueError("C797 oracle macro has split or ambiguous framing")
+                        if at == 0x011c:
+                            start_slot[key] = arg
+                        elif at == 0x0120:
+                            if key not in start_slot or arg >= 8192:
+                                raise ValueError("C797 MME start write lacks a bounded macro pointer")
+                            starts[key][start_slot.pop(key)] = arg, location
+                        elif at == 0x0114:
+                            instruction_cursor[key] = arg
+                        elif at == 0x0118:
+                            position = instruction_cursor.get(key, 8192)
+                            if position >= 8192:
+                                raise ValueError("C797 MME push exceeds instruction RAM bound")
+                            instructions[key][position] = arg
+                            instruction_cursor[key] = position + 1
+                    regs[at] = arg
+                if subc == SUBC_COPY and method == 0x0300 and clears:
+                    target = clears[0]["target"]
+                    source = address(regs, 0x0400, 0x1ffff)
+                    if source == target["va"]:
+                        copy_class = classes.get(key)
+                        if copy_class is not None and copy_class != C7B5:
+                            raise ValueError("graphics copy candidate has a conflicting copy class bind")
+                        if (channel != clears[0]["channel"] or channel not in wait
+                                or bool(draws) != draw or copies or args != [0x306]):
+                            raise ValueError("C797 framebuffer copy lacks ordered wait, layout or unique launch")
+                        tiled_memory = (draws[-1] if draws else clears[-1])["target_memory"]
+                        check_settings(regs, {0x0410: target["pitch"], 0x0414: 16, 0x0418: 16,
+                                              0x041c: HEIGHT, 0x0728: tiled_memory | 0x1000,
+                                              0x072c: target["pitch"], 0x0730: HEIGHT, 0x0734: 1,
+                                              0x0738: 0, 0x0744: 0, 0x0748: 0},
+                                       "graphics copy rectangle or pitch differs from the readback")
+                        if maps.resolve(source, 1) != target["gem"]:
+                            raise ValueError("graphics copy source binding changed")
+                        dest = address(regs, 0x0408, 0x1ffff)
+                        output = maps.resolve(dest, PAGE_BYTES)
+                        if output["handle"] == target["gem"]["handle"]:
+                            raise ValueError("graphics copy destination aliases the target GEM")
+                        copies.append(dict(location, source_va=source, destination_va=dest,
+                                           destination_gem=output, preceding_wait=wait[channel],
+                                           observed_copy_class=copy_class,
+                                           host_readback_identity_verified=False))
+    if len(clears) != 1 or len(copies) != 1 or len(draws) != int(draw):
+        raise ValueError("graphics phase lacks the expected clear, draw count or copy")
+    return {"clear": clears[0], "draw": draws[0] if draw else None, "copy_candidate": copies[0]}
+
+
+def verify_pair(control, draw):
+    result = {}
+    for name, phase in (("control", control), ("draw", draw)):
+        records, joins, hashes = read_phase(phase)
+        result[name] = dict(verify_commands(records, joins, name == "draw"),
+                            input_sha256=hashes, workload_output_sha256=phase_output(phase, name == "draw"))
+    if result["control"]["input_sha256"] == result["draw"]["input_sha256"]:
+        raise ValueError("graphics control and draw phases share the same raw streams")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("control", type=Path)
+    parser.add_argument("draw", type=Path)
+    args = parser.parse_args()
+    try:
+        result = verify_pair(args.control, args.draw)
+    except (KeyError, OSError, ValueError) as error:
+        parser.error(str(error))
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()
