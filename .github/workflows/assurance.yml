@@ -57,6 +57,7 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-font/**'
       - 'crates/sex-gl/**'
       - 'crates/sex-canvas/**'
+      - 'crates/sex-webaudio/**'
       - 'crates/sex-codecs/**'
       - 'crates/sex-js/**'
       - 'crates/sex-wasm/**'
@@ -125,6 +126,7 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-font/**'
       - 'crates/sex-gl/**'
       - 'crates/sex-canvas/**'
+      - 'crates/sex-webaudio/**'
       - 'crates/sex-codecs/**'
       - 'crates/sex-js/**'
       - 'crates/sex-wasm/**'
@@ -341,7 +343,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–23 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–24 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -367,7 +369,8 @@ jobs:
           --bin fuzz_sexdisplay_compositor --bin fuzz_sexnet_pipeline \
           --bin fuzz_js_fastvm_esm --bin fuzz_web_fetch_ws_fmp4 \
           --bin fuzz_x9_fabric_tether --bin fuzz_store_delta_usb_hid \
-          --bin fuzz_collar_enforcer_acpi --bin fuzz_brootlite_qupid_cinema
+          --bin fuzz_collar_enforcer_acpi --bin fuzz_brootlite_qupid_cinema \
+          --bin fuzz_webaudio_canvas_gl --bin fuzz_splicy_polyamour_studio
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -376,7 +379,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–23 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–24 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -402,7 +405,8 @@ jobs:
           fuzz_sexdisplay_compositor fuzz_sexnet_pipeline \
           fuzz_js_fastvm_esm fuzz_web_fetch_ws_fmp4 \
           fuzz_x9_fabric_tether fuzz_store_delta_usb_hid \
-          fuzz_collar_enforcer_acpi fuzz_brootlite_qupid_cinema; do
+          fuzz_collar_enforcer_acpi fuzz_brootlite_qupid_cinema \
+          fuzz_webaudio_canvas_gl fuzz_splicy_polyamour_studio; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \

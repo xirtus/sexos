@@ -4047,6 +4047,7 @@ dependencies = [
  "sex-vt",
  "sex-wasm",
  "sex-web",
+ "sex-webaudio",
  "sex-wg",
  "sex-wifi",
  "spindle-shell",
