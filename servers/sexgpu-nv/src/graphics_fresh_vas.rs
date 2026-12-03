@@ -810,6 +810,38 @@ fn probe_compute_child(
                                                         .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_vtd", error, true));
                                                     log!("{} complete client={:#x} vas={:#x} identified=1 chram={:#010x} backing=retained root_free=none",
                                                         VAS_FREE, rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE, after);
+                                                    #[cfg(feature = "diagnostic-graphics-gr-fresh-golden-root-free")]
+                                                    {
+                                                        const ROOT_FREE: &str = "[nvidia.graphics.golden_root_free]";
+                                                        if tree.identity().map(|identity| identity.0)
+                                                            != Some(rm_tree::FRESH_CLIENT)
+                                                        {
+                                                            stop_control(ROOT_FREE, "root_identity", Error::Gsp("golden GR root identity changed"), true);
+                                                        }
+                                                        log!("{} phase=attempt client={:#x} root={:#x} golden_vas=freed chram=0 backing=retained",
+                                                            ROOT_FREE, rm_tree::FRESH_CLIENT, rm_tree::FRESH_CLIENT);
+                                                        let reply = session.free_receipt(bar0, &mut clock,
+                                                            rm_tree::FRESH_CLIENT, rm_tree::FRESH_CLIENT)
+                                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "rm_free", error, true));
+                                                        if !matches!(reply, sex_gpu_nv::rm::FreeReply::Object { client, object }
+                                                            if client == rm_tree::FRESH_CLIENT && object == rm_tree::FRESH_CLIENT)
+                                                        {
+                                                            stop_control(ROOT_FREE, "free_identity", Error::Gsp("golden GR root FREE reply did not identify its handle"), true);
+                                                        }
+                                                        wait_child_quiet(session, bar0, &mut clock)
+                                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_quiet", error, true));
+                                                        let after = _golden_route.ga104_channel_state(bar0, chip, 0)
+                                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_chram", error, true));
+                                                        if after != 0 {
+                                                            stop_control(ROOT_FREE, "post_free_state", Error::Gsp("golden GR channel resident after root FREE"), true);
+                                                        }
+                                                        check_events(session, bar0, &mut clock)
+                                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_events", error, true));
+                                                        graphics_smoke::clean_vtd()
+                                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_vtd", error, true));
+                                                        log!("{} complete client={:#x} root={:#x} identified=1 chram={:#010x} backing=retained gsp=retained",
+                                                            ROOT_FREE, rm_tree::FRESH_CLIENT, rm_tree::FRESH_CLIENT, after);
+                                                    }
                                                 }
                                             }
                                         }
