@@ -18,6 +18,8 @@ pub mod capture;
 pub mod recorder;
 pub mod code_cache;
 pub mod document;
+pub mod es_modules;
+pub mod fast_vm;
 pub mod generational_gc;
 pub mod idb_store;
 pub mod promise_microtask;
@@ -33,6 +35,14 @@ pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
 pub use capture::{Capture, CaptureAsk, Decision};
 pub use recorder::Recorders;
 pub use code_cache::CodeCache;
+pub use es_modules::{
+    BindingValue, ExportBinding, ExportKind, ImportKind, ImportMap, ImportSpec, LiveBindingStore,
+    ModuleError, ModuleGraph, ModuleId, ModuleRecord, ResolvedBinding,
+};
+pub use fast_vm::{
+    FastFunction, FastOp, FastVm, FuncId, IcSlot, Reg, RegexIdx, VmConfig, VmError, VmMetrics,
+    VmValue,
+};
 pub use generational_gc::{
     GcColor, GcConfig, GcRef, GcStats, GenGcHeap, Generation, MajorPhase,
 };
