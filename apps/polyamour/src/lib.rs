@@ -13,6 +13,7 @@
 pub mod anim;
 pub mod app;
 pub mod armature;
+pub mod boolean_csg;
 pub mod bvh;
 pub mod compositing;
 pub mod denoise_atrous;
@@ -50,6 +51,7 @@ pub mod seqedit;
 pub mod screen;
 pub mod settings;
 pub mod studio_pipeline;
+pub mod subdiv_catmull;
 pub mod texture_bake;
 pub mod theme;
 pub mod transform;
