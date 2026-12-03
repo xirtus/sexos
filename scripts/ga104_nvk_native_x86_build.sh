@@ -122,8 +122,8 @@ run sudo chroot "$root" /bin/sh -ec '
     python3 /audit/producer/prepare_mesa.py /audit/mesa-25.0.3
     cd /audit/mesa-25.0.3
     # GCC 15 treats a padding warning in this standalone NAK header as an
-    # error. Removing only the diagnostic pragma preserves every ABI field.
-    sed -i "/PRAGMA_DIAGNOSTIC_ERROR(-Wpadded)/d" src/nouveau/compiler/nak.h
+    # error. Suppress that diagnostic without changing any ABI field.
+    sed -i "s/PRAGMA_DIAGNOSTIC_ERROR(-Wpadded)/PRAGMA_DIAGNOSTIC_IGNORED(-Wpadded)/" src/nouveau/compiler/nak.h
     meson setup build --buildtype=debug \
         -Dvulkan-drivers=nouveau -Dgallium-drivers=[] -Dplatforms=[] \
         -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
@@ -177,6 +177,7 @@ if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
     cd /audit/mesa-25.0.3
     cc -std=gnu11 -O2 -Wall -Wextra \
         -DUTIL_ARCH_LITTLE_ENDIAN=1 -DUTIL_ARCH_BIG_ENDIAN=0 \
+        -DHAVE_PTHREAD=1 -DHAVE_STRUCT_TIMESPEC=1 \
         -Iinclude -Isrc -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
         -Isrc/nouveau/headers -Ibuild/src -Ibuild/src/compiler \
         -Ibuild/src/compiler/nir -Ibuild/src/nouveau/compiler \
