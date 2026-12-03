@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 #![allow(static_mut_refs)]
+extern crate alloc;
+extern crate sex_rt;
 
 use sex_pdx::serial_println;
 static mut DISPLAY_LAST_OP: u64 = 0;
@@ -168,6 +170,8 @@ mod color_temp;
 mod a11y_filter;
 #[allow(dead_code)]
 mod monitors;
+#[allow(dead_code)]
+mod capture;
 mod desktop_widgets;
 mod decor_lut;
 mod decor;
