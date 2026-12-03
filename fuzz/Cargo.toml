@@ -488,5 +488,17 @@ path = "fuzz_targets/fuzz_sexfont_atlas_shaper.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_sexfiles_compress_aead"
+path = "fuzz_targets/fuzz_sexfiles_compress_aead.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_web_autofill_shields"
+path = "fuzz_targets/fuzz_web_autofill_shields.rs"
+test = false
+doc = false
+
 
 
