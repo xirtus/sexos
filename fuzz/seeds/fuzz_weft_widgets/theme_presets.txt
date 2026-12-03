@@ -1,0 +1,9 @@
+preset = rose-pine
+theme = tokyo-night
+accent = #e11d48
+scale = 1.25
+density = compact
+language = en
+noir
+alabaster
+nord

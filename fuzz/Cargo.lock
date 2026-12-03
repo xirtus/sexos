@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "accesskit"
+version = "0.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+dependencies = [
+ "uuid",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -883,6 +892,11 @@ checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
 ]
+
+[[package]]
+name = "dreamroot-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/dreamroot?rev=40ffa2d72cbcda868436c5ddbb9b07fd716802ea#40ffa2d72cbcda868436c5ddbb9b07fd716802ea"
 
 [[package]]
 name = "ecdsa"
@@ -2792,6 +2806,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-icons"
+version = "0.1.0"
+dependencies = [
+ "dreamroot-core",
+ "libm",
+ "sex-font",
+]
+
+[[package]]
 name = "sex-image"
 version = "0.1.0"
 dependencies = [
@@ -3051,6 +3074,7 @@ dependencies = [
  "spindle-shell",
  "splicy",
  "vellum-edit",
+ "weft",
  "wordcraft-engine",
 ]
 
@@ -3167,6 +3191,15 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slotmap"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
+dependencies = [
+ "version_check",
+]
 
 [[package]]
 name = "smallvec"
@@ -3286,6 +3319,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "taffy"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d"
+dependencies = [
+ "slotmap",
+ "smallvec",
 ]
 
 [[package]]
@@ -3783,6 +3826,19 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "weft"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "libm",
+ "sex-font",
+ "sex-icons",
+ "sex-theme",
+ "taffy",
+ "tiny-skia",
+]
 
 [[package]]
 name = "windows"
