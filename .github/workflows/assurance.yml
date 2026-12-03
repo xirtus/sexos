@@ -127,7 +127,8 @@ jobs:
       env:
         RUSTFLAGS: --cfg loom
       run: |
-        # Nightly: unbounded preemptions (every interleaving); PRs: bound 3.
+        # Nightly: unbounded preemptions (every interleaving), but for models that set
+        # their own bound (model_bounded: the three-thread timed wait, 5); PRs: bound 3.
         if [ "$DEEP" != true ]; then export LOOM_MAX_PREEMPTIONS=3; fi
         cargo test --locked --release --test model_loom_queues --test model_loom_v2 --test model_loom_scheduler
 
