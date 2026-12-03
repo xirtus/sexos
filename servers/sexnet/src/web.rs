@@ -16,6 +16,8 @@ use alloc::vec::Vec;
 pub mod loopback;
 #[path = "tcp_autotune.rs"]
 pub mod tcp_autotune;
+#[path = "portal.rs"]
+pub mod portal;
 
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];

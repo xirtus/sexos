@@ -30,6 +30,10 @@ mod dentry_cache;
 mod dir_cache;
 mod page_cache;
 #[allow(dead_code)]
+mod snapshot;
+#[allow(dead_code)]
+mod scrub;
+#[allow(dead_code)]
 mod ipc_v2;
 mod organize;
 mod recording_role;
