@@ -26,6 +26,8 @@ pub mod heic;
 pub mod image;
 pub mod isobmff;
 pub mod limits;
+pub mod mp4_fmp4_demux;
+pub mod webcodecs_api;
 pub mod webp;
 
 pub use animation::{AnimationDecoder, FrameTiming};
