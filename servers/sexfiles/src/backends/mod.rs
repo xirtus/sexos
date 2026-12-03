@@ -46,4 +46,5 @@ pub trait FsBackend: Send + Sync {
 
 pub mod ramfs;
 pub mod diskfs;
+pub mod diskfs_format;
 pub mod tmpfs;

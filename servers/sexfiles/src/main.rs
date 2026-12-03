@@ -39,6 +39,8 @@ mod search_index;
 mod trash;
 #[allow(dead_code)]
 mod ipc_v2;
+#[allow(dead_code)]
+mod x9_vfs;
 mod organize;
 mod recording_role;
 mod recording_image;
