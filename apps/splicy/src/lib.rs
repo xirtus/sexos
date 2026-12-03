@@ -13,18 +13,52 @@
 
 extern crate alloc;
 
+pub mod ai_index;
+pub mod ai_router;
 pub mod audio_duck;
+pub mod brand_style;
 pub mod cache;
 pub mod color_grade;
 pub mod compositor;
+pub mod editorial;
 pub mod media;
 pub mod proxy;
 pub mod render_dag;
+pub mod shorts;
 pub mod subtitles;
 pub mod view;
 pub mod vu;
 pub mod waveform;
 pub mod words;
+
+pub use ai_index::{
+    detect_filler_words, detect_retakes, detect_scene_cuts, detect_silence_from_rms_db,
+    detect_silence_spans, normalize_token, CutReason, EditCut, EditCutList, FillerMatch,
+    IndexedWord, LumaHistogram, MultimodalIndex, RetakeMatch, SceneCut, SilenceDetectorConfig,
+    SilenceSpan, TranscriptSegment, DEFAULT_INDEX_WINDOW_MS, LUMA_HIST_BINS,
+    MAX_INDEX_DURATION_MS,
+};
+pub use ai_router::{
+    parse_markdown_skill, AiJobSession, AiModelRouter, EditJob, JobRoute, JobSessionStatus,
+    MarkdownSkill, ModelEndpoint, ModelProvider, RedirectDirective, SkillParseError,
+    SkillRegistry, BUILTIN_DIALOGUE_PASS_MD, BUILTIN_SHORTS_PACK_MD,
+};
+pub use brand_style::{
+    BrandApplicationReport, BrandPalette, BrandStyle, BrandStyleError, CaptionPosition,
+    CaptionStyle, FontSpec, ProjectStyleState, RgbaColor, SfxStingerRef, TransitionKind,
+    TransitionSpec,
+};
+pub use editorial::{
+    format_chapter_timestamp, generate_split_screen_layout, generate_youtube_chapters,
+    ChapterMarker, Easing, FootageNote, FootageNoteBook, MotionGraphicSpec, NoteCategory,
+    PaneRect, RemoteEditOp, SampledGraphicState, SplitLayoutKind, SplitScreenLayout,
+    TitleKeyframe, X9EditDeltaPacket, X9PacketError, YouTubeChapterError, SXP9_MAGIC,
+    SXP9_VERSION, YOUTUBE_MIN_CHAPTER_GAP_MS,
+};
+pub use shorts::{
+    extract_top_shorts, CropRect, ReframeConfig, ShortCandidate, ShortsConfig, SmartReframer,
+    SubjectAnchor,
+};
 
 pub use audio_duck::{
     db_to_linear, linear_to_db, measure_integrated_lufs, measure_true_peak_dbtp,
