@@ -25,9 +25,11 @@ pub mod editorial;
 pub mod keyframe_curves;
 pub mod media;
 pub mod motion_track;
+pub mod optical_retime;
 pub mod proxy;
 pub mod render_dag;
 pub mod shorts;
+pub mod smart_ingest;
 pub mod subtitles;
 pub mod timeline_edit;
 pub mod view;
@@ -112,6 +114,19 @@ pub use dub_lipsync::{
     align_dub_segment, map_phoneme_to_viseme, AlignedSegment, CoarticulationConfig, DubError,
     DubProject, DubSegment, DubSubtitleCue, DubTrack, PhonemeEvent, VisemeCurve, VisemeId,
     VisemeSample, MAX_TEMPO_RATIO, MIN_TEMPO_RATIO, VISEME_COUNT,
+};
+pub use optical_retime::{
+    FrameBuffer, InterpolatedFrame, MotionField, MotionVector, OpticalFlowConfig,
+    OpticalFlowRetimer, RetimeError, RetimeSample, SceneCutAnalysis, SpeedKeyframe,
+    SpeedRampCurve, SpeedRampEasing, DEFAULT_BLOCK_SIZE, DEFAULT_SCENE_CUT_THRESHOLD,
+    DEFAULT_SEARCH_RADIUS, MAX_SPEED, MIN_SPEED,
+};
+pub use smart_ingest::{
+    format_sha256_hex, sha256, CameraColorSpace, IngestConfig, IngestDecision, IngestPipeline,
+    IngestStatus, IngestSummary, LutRecommendation, MediaAssetMeta, ProxyPriority,
+    ProxyTranscodeJob, Sha256Hasher, SmartBin, DEFAULT_AROLL_MIN_DURATION_MS,
+    DEFAULT_BROLL_HIGH_FPS, DEFAULT_PROXY_MIN_BITRATE_BPS, DEFAULT_PROXY_MIN_HEIGHT,
+    DEFAULT_PROXY_MIN_WIDTH,
 };
 pub use view::LayoutMode;
 pub use vu::{TrackMeter, VuStrip, VU_STRIP_H};
