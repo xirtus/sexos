@@ -58,6 +58,7 @@ pub mod fifo;
 pub mod fw;
 pub mod graphics_probe;
 pub mod gr_context;
+pub mod gr_golden;
 pub mod head_state;
 pub mod hdmi;
 pub mod hdmi_diagnostic;

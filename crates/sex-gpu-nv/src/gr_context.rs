@@ -52,7 +52,7 @@ impl ContextRequirements {
         if entries.len() != count {
             return Err(Error::Gsp("incomplete R535 GR context promotion set"));
         }
-        for (required, supplied) in self.buffers[..count].iter().zip(entries) {
+        for (index, (required, supplied)) in self.buffers[..count].iter().zip(entries).enumerate() {
             let allocate = kind == PromotionKind::Golden || !required.global;
             let initialize = allocate && required.initialize;
             let nonmapped = kind == PromotionKind::Golden && required.promote_id == 10;
@@ -66,6 +66,18 @@ impl ContextRequirements {
                 || !initialize && (supplied.gpu_physical != 0 || supplied.bytes != 0)
             {
                 return Err(Error::Gsp("R535 GR context promotion differs from KGR plan"));
+            }
+            if !nonmapped {
+                let end = supplied.gpu_virtual.checked_add(required.bytes)
+                    .filter(|end| *end <= 1 << 40)
+                    .ok_or(Error::Gsp("GR context GPU VA outside address space"))?;
+                for (prior_required, prior) in self.buffers[..index].iter().zip(&entries[..index]) {
+                    if !prior.nonmapped && prior.gpu_virtual < end
+                        && supplied.gpu_virtual < prior.gpu_virtual + prior_required.bytes
+                    {
+                        return Err(Error::Gsp("overlapping GR context GPU VAs"));
+                    }
+                }
             }
         }
         Ok(())
@@ -245,8 +257,8 @@ mod tests {
         for (i, r) in req.buffers.iter().enumerate() {
             let init = r.initialize;
             let nonmapped = r.promote_id == 10;
-            golden[i] = PromoteEntry { gpu_physical: init.then_some(0x5000_0000).unwrap_or(0),
-                gpu_virtual: if nonmapped { 0 } else { 0x0040_0000 },
+            golden[i] = PromoteEntry { gpu_physical: init.then_some(0x5000_0000 + i as u64 * 0x100000).unwrap_or(0),
+                gpu_virtual: if nonmapped { 0 } else { 0x0040_0000 + i as u64 * 0x100000 },
                 bytes: if init { r.bytes } else { 0 },
                 physical_attr: if init { 4 } else { 0 }, id: r.promote_id,
                 initialize: init, nonmapped };
@@ -261,7 +273,7 @@ mod tests {
                 entry.physical_attr = 0;
                 entry.initialize = false;
                 entry.nonmapped = false;
-                entry.gpu_virtual = 0x0040_0000;
+                entry.gpu_virtual = 0x0040_0000 + required.promote_id as u64 * 0x100000;
             }
         }
         assert!(req.validate_promotion(PromotionKind::Channel, &channel).is_ok());
