@@ -40,8 +40,11 @@ class/status/size at 0/4/8/12/16/20. [Snapshot analyzer](data/x17_r535_ventoy_v6
 
 At SexOS `fa9db69f9`, `bind_gr_channel_for` already encodes four bytes
 and checks the client, handle, command, status and reply length.
-`schedule_gr_channel` and its tests use an eight-byte body and require
-an eight-byte reply. The v6 two-byte exchange remains the wire mismatch.
+At that revision, `schedule_gr_channel` used an eight-byte body and required
+an eight-byte reply. The GR codec now sends `01 00` and checks those exact two
+bytes in the correlated reply. A host regression test compares the full
+26-byte RM body against the v6 capture. This codec change has no physical
+SexOS SCHEDULE receipt.
 Nouveau allocates and binds the ordinary channel, enables scheduling,
 then promotes the GR channel before the class constructor allocates the
 C7C0 object. [Nouveau FIFO sequence](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L162-L191) · [Nouveau GR promotion and object constructor](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/gr/r535.c)

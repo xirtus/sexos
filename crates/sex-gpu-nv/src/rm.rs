@@ -51,6 +51,7 @@ pub const CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN: u32 = 0xc36f_0108;
 /// R535 `ctrla06fgpfifo.h`: channel BIND and runlist SCHEDULE controls.
 pub const CTRL_GPFIFO_BIND: u32 = 0xa06f_0104;
 pub const CTRL_GPFIFO_SCHEDULE: u32 = 0xa06f_0103;
+const GR_SCHEDULE_ENABLE: [u8; 2] = [1, 0]; // bEnable, bSkipSubmit
 
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
@@ -506,12 +507,9 @@ impl<'m, 'a> Session<'m, 'a> {
     /// verified channel retirement or GPU reset.
     pub unsafe fn schedule_gr_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
         bound: GrBindReceipt) -> Result<GrScheduleReceipt, Error> {
-        let mut frame = [0u8; CONTROL_HDR + 8];
-        let mut params = [0u8; 8];
-        wr32(&mut params, 0, 1); // bEnable
-        control_request(&mut frame, bound.client, bound.channel, CTRL_GPFIFO_SCHEDULE, &params);
+        let frame = gr_schedule_request(bound);
         let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
-        channel_control_ack(reply, bound.client, bound.channel, CTRL_GPFIFO_SCHEDULE, 8)?;
+        gr_schedule_ack(reply, bound)?;
         Ok(GrScheduleReceipt { client: bound.client, channel: bound.channel, engine: bound.engine })
     }
 
@@ -963,7 +961,7 @@ mod gr_channel_control_tests {
     use super::*;
 
     #[test]
-    fn r535_bind_and_schedule_control_layouts() {
+    fn r535_bind_control_layout() {
         let mut bind = [0u8; CONTROL_HDR + 4];
         control_request(&mut bind, CLIENT, 0xf1f0_0008, CTRL_GPFIFO_BIND,
             &1u32.to_le_bytes());
@@ -976,40 +974,61 @@ mod gr_channel_control_tests {
         wr32(&mut wrong_engine, CONTROL_HDR, 2);
         assert_eq!(bind_ack(&wrong_engine, CLIENT, 0xf1f0_0008, 1u32.to_le_bytes()),
             Err(Error::Gsp("GR BIND reply engine differs from request")));
+    }
 
-        let mut schedule = [0u8; CONTROL_HDR + 8];
-        let mut params = [0u8; 8];
-        wr32(&mut params, 0, 1);
-        control_request(&mut schedule, CLIENT, 0xf1f0_0008,
-            CTRL_GPFIFO_SCHEDULE, &params);
-        assert_eq!(rd32(&schedule, 8), Some(0xa06f_0103));
-        assert_eq!(rd32(&schedule, 16), Some(8));
-        assert_eq!(rd32(&schedule, CONTROL_HDR), Some(1));
-        assert_eq!(rd32(&schedule, CONTROL_HDR + 4), Some(0));
-        assert!(channel_control_ack(&schedule, CLIENT, 0xf1f0_0008,
-            CTRL_GPFIFO_SCHEDULE, 8).is_ok());
-        assert!(channel_control_ack(&schedule, CLIENT, 0xf1f0_0000,
-            CTRL_GPFIFO_SCHEDULE, 8).is_err());
-        assert!(channel_control_ack(&schedule[..CONTROL_HDR], CLIENT, 0xf1f0_0008,
-            CTRL_GPFIFO_SCHEDULE, 8).is_err());
-        wr32(&mut schedule, 12, 0x1f);
-        assert_eq!(channel_control_ack(&schedule, CLIENT, 0xf1f0_0008,
-            CTRL_GPFIFO_SCHEDULE, 8),
+    #[test]
+    fn r535_gr_schedule_matches_captured_exchange() {
+        let bound = GrBindReceipt {
+            client: crate::rm_tree::CHILD_CLIENT, channel: 0xf1f0_0010, engine: 1,
+        };
+        // x17 v6 control.bin RM bodies at records 0x1a00 and 0x1a52.
+        let captured = [
+            0x03, 0x00, 0xd0, 0xc1, 0x10, 0x00, 0xf0, 0xf1,
+            0x03, 0x01, 0x6f, 0xa0, 0x00, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+        ];
+        assert_eq!(gr_schedule_request(bound), captured);
+        assert!(gr_schedule_ack(&captured, bound).is_ok());
+
+        let mut wrong_identity = captured;
+        for (at, wrong) in [(0, CLIENT), (4, 0xf1f0_0018), (8, CTRL_GPFIFO_BIND)] {
+            wr32(&mut wrong_identity, at, wrong);
+            assert!(gr_schedule_ack(&wrong_identity, bound).is_err());
+            wrong_identity = captured;
+        }
+        for (at, wrong) in [(CONTROL_HDR, 0), (CONTROL_HDR + 1, 1)] {
+            let mut wrong_echo = captured;
+            wrong_echo[at] = wrong;
+            assert_eq!(gr_schedule_ack(&wrong_echo, bound),
+                Err(Error::Gsp("GR SCHEDULE reply flags differ from request")));
+        }
+
+        assert!(gr_schedule_ack(&captured[..CONTROL_HDR + 1], bound).is_err());
+        let mut padded = [0; CONTROL_HDR + 8];
+        padded[..captured.len()].copy_from_slice(&captured);
+        assert!(gr_schedule_ack(&padded, bound).is_err());
+        wr32(&mut padded, 16, 8);
+        assert!(gr_schedule_ack(&padded, bound).is_err());
+        let mut wrong_size = captured;
+        wr32(&mut wrong_size, 16, 1);
+        assert!(gr_schedule_ack(&wrong_size, bound).is_err());
+
+        let mut failed = captured;
+        wr32(&mut failed, 12, 0x1f);
+        assert_eq!(gr_schedule_ack(&failed, bound),
             Err(Error::Rm { what: CTRL_GPFIFO_SCHEDULE, status: 0x1f }));
     }
 
     #[test]
-    fn fresh_channel_controls_reject_a_boot_reply_with_the_same_handle() {
+    fn fresh_bind_rejects_a_boot_reply_with_the_same_handle() {
         let client = crate::rm_tree::CHILD_CLIENT;
         let channel = 0xf1f0_0008;
-        for (command, params) in [(CTRL_GPFIFO_BIND, 4), (CTRL_GPFIFO_SCHEDULE, 8)] {
-            let mut frame = [0; CONTROL_HDR + 8];
-            let reply = &mut frame[..CONTROL_HDR + params];
-            control_header(reply, client, channel, command, params);
-            assert!(channel_control_ack(reply, client, channel, command, params).is_ok());
-            wr32(reply, 0, CLIENT);
-            assert!(channel_control_ack(reply, client, channel, command, params).is_err());
-        }
+        let engine = 1u32.to_le_bytes();
+        let mut reply = [0; CONTROL_HDR + 4];
+        control_request(&mut reply, client, channel, CTRL_GPFIFO_BIND, &engine);
+        assert!(bind_ack(&reply, client, channel, engine).is_ok());
+        wr32(&mut reply, 0, CLIENT);
+        assert!(bind_ack(&reply, client, channel, engine).is_err());
     }
 
     #[test]
@@ -1122,6 +1141,22 @@ fn bind_ack(reply: &[u8], client: u32, channel: u32, engine: [u8; 4]) -> Result<
     channel_control_ack(reply, client, channel, CTRL_GPFIFO_BIND, engine.len())?;
     if reply[CONTROL_HDR..] != engine {
         return Err(Error::Gsp("GR BIND reply engine differs from request"));
+    }
+    Ok(())
+}
+
+fn gr_schedule_request(bound: GrBindReceipt) -> [u8; CONTROL_HDR + GR_SCHEDULE_ENABLE.len()] {
+    let mut frame = [0; CONTROL_HDR + GR_SCHEDULE_ENABLE.len()];
+    control_request(&mut frame, bound.client, bound.channel, CTRL_GPFIFO_SCHEDULE,
+        &GR_SCHEDULE_ENABLE);
+    frame
+}
+
+fn gr_schedule_ack(reply: &[u8], bound: GrBindReceipt) -> Result<(), Error> {
+    channel_control_ack(reply, bound.client, bound.channel, CTRL_GPFIFO_SCHEDULE,
+        GR_SCHEDULE_ENABLE.len())?;
+    if reply[CONTROL_HDR..] != GR_SCHEDULE_ENABLE {
+        return Err(Error::Gsp("GR SCHEDULE reply flags differ from request"));
     }
     Ok(())
 }
