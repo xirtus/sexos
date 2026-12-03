@@ -9,6 +9,7 @@ extern crate alloc;
 #[cfg(target_arch = "x86_64")]
 pub mod serial;
 pub mod boot_cost;
+pub mod boot_dag;
 #[cfg(target_arch = "x86_64")]
 pub mod console;
 #[cfg(target_arch = "x86_64")]
