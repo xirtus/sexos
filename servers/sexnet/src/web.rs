@@ -27,6 +27,15 @@ pub mod vpn_policy;
 #[allow(dead_code)]
 #[path = "x9_mux.rs"]
 pub mod x9_mux;
+#[allow(dead_code)]
+#[path = "wireguard_fast.rs"]
+pub mod wireguard_fast;
+#[allow(dead_code)]
+#[path = "doh_doq.rs"]
+pub mod doh_doq;
+#[allow(dead_code)]
+#[path = "qos_shaper.rs"]
+pub mod qos_shaper;
 
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];
