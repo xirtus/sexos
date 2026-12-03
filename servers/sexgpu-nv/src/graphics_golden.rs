@@ -78,11 +78,22 @@ fn run_once<'a>(
     }
     let (table_bytes, _unused) = runtime_dma.cpu.split_at_mut(required);
     let tables = Dma::new(table_bytes, runtime_dma.bus);
-    // SAFETY: fresh mapped extents and private coherent table pages remain
-    // pinned in GoldenContext through the final park, including RPC errors.
+    // SAFETY: fresh mapped extents and the private table image remain pinned
+    // in GoldenContext through the final park, including RPC errors. In the
+    // local-root variant, every VRAM table page is read-back verified first.
+    #[cfg(feature = "diagnostic-gr-golden-local-root")]
+    let root = unsafe { golden.stage_and_attach_local(session, bar0, &mut clock,
+        0xf1e0_0000, tables, 0x0200_0000) }?;
+    #[cfg(not(feature = "diagnostic-gr-golden-local-root"))]
     let root = unsafe { golden.stage_and_attach(session, bar0, &mut clock,
         0xf1e0_0000, tables, 0x0200_0000) }?;
-    log!("{} phase=vas attached=1 root={:#x}", LABEL, root);
+    #[cfg(feature = "diagnostic-gr-golden-local-root")]
+    if let Some(extent) = golden.local_table_extent() {
+        log!("{} phase=vas_table phys={:#x} bytes={} aperture=local_vram staged_verified=1",
+            LABEL, extent.addr, extent.size);
+    }
+    log!("{} phase=vas attached=1 root={:#x} aperture={}", LABEL, root,
+        if cfg!(feature = "diagnostic-gr-golden-local-root") { "local_vram" } else { "coherent_sysmem" });
     let mut allocation = None;
     let allocated = unsafe { golden.allocate_channel(session, bar0, &mut clock,
         0xf1f0_0000, &mut allocation) };

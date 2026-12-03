@@ -112,6 +112,7 @@ pub struct GoldenContext<'a> {
     plan: GoldenPlan,
     buffers: [GrVramReservation; N],
     channel_backing: GrVramReservation,
+    local_tables: Option<GrVramReservation>,
     tables: Option<Dma<'static>>,
     vas: Option<ExternalVas>,
     mapping: Option<GoldenMappingPlan>,
@@ -134,7 +135,7 @@ impl<'a> GoldenContext<'a> {
         // Nouveau r535_gr_oneinit keeps 0x12000 bytes of local instance,
         // USERD and method-buffer backing for its privileged golden C56F.
         let channel_backing = epoch.reserve_gr_context(GOLDEN_CHANNEL_BYTES, 4096)?;
-        Ok(Self { epoch, plan, buffers, channel_backing,
+        Ok(Self { epoch, plan, buffers, channel_backing, local_tables: None,
             tables: None, vas: None, mapping: None,
             zero_state: ZeroState::Unstaged, channel: None,
             state: State::Reserved, receipt: None })
@@ -247,6 +248,55 @@ impl<'a> GoldenContext<'a> {
         self.mapping = Some(plan);
         self.state = State::Attached;
         Ok(root)
+    }
+
+    /// Stage the same golden mapping in a private local-VRAM hierarchy, as
+    /// Nouveau R535 does for its VAS root. The coherent DMA slice is only a
+    /// CPU staging image; every page is written and read back through PRAMIN
+    /// before the root is attached. Both leases remain retained on any error.
+    ///
+    /// # Safety
+    /// The caller owns the fresh GA104 host VRAM epoch, exclusive PRAMIN
+    /// selector, coherent staging slice, and all unpublished context extents.
+    /// No other GPU client may reference these pages until attach succeeds.
+    pub unsafe fn stage_and_attach_local(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
+        tables: Dma<'static>, start_va: u64) -> Result<u64, Error> {
+        if self.state != State::Reserved || self.zero_state != ZeroState::Verified
+            || self.tables.is_some() || self.vas.is_some() || self.local_tables.is_some() {
+            return Err(Error::Gsp("golden GR local VAS already attempted"));
+        }
+        self.state = State::StageUncertain;
+        let required = gr_vm::TABLE_PAGES * 4096;
+        if tables.len() < required {
+            return Err(Error::Gsp("insufficient golden GR staging image"));
+        }
+        self.tables = Some(tables);
+        self.local_tables = Some(self.epoch.reserve_gr_context(required as u64, 4096)?);
+        let local = self.local_tables.as_ref().unwrap().extent();
+        let local_range = local.addr..local.end();
+        let plan = self.mapping_plan(start_va)?;
+        let image = &mut self.tables.as_mut().unwrap().cpu[..required];
+        let root = gr_vm::stage_local_image(image, local_range.clone(), &plan.spans)?;
+        for offset in (0..required).step_by(4096) {
+            let page: &[u8; 4096] = image[offset..offset + 4096].try_into()
+                .map_err(|_| Error::Gsp("invalid golden GR table page"))?;
+            unsafe { pramin::stage_page(mmio, local_range.clone(),
+                local.addr + offset as u64, page) }?;
+        }
+        let vas = unsafe { ExternalVas::new(handle, root..root + 4096) }
+            .ok_or(Error::Gsp("invalid local golden GR VAS root"))?;
+        self.vas = Some(vas);
+        self.vas.as_mut().unwrap().allocate(session, mmio, clock)?;
+        unsafe { self.vas.as_mut().unwrap().attach(session, mmio, clock) }?;
+        unsafe { tlb::invalidate_new(mmio, clock, root, tlb::Aperture::LocalVram) }?;
+        self.mapping = Some(plan);
+        self.state = State::Attached;
+        Ok(root)
+    }
+
+    pub fn local_table_extent(&self) -> Option<Range> {
+        self.local_tables.as_ref().map(GrVramReservation::extent)
     }
 
     pub fn attached_vas(&self) -> Option<&ExternalVas> {

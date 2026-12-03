@@ -48,11 +48,31 @@ fn leaf(span: &MappedExtent, physical: u64) -> Option<u64> {
 /// No GPU may walk this hierarchy before `ExternalVas::attach`. A failed
 /// stage must never be attached or reused in the same GPU epoch.
 pub unsafe fn stage_coherent(tables: &mut Dma<'_>, spans: &[MappedExtent]) -> Result<u64, Error> {
+    stage_image(tables.cpu, tables.bus, Aperture::CoherentSystem, spans)
+}
+
+/// Build the bytes for a private VRAM-backed GR page-table hierarchy. This
+/// does not write VRAM or make the root live. The caller must copy and verify
+/// every page at `local.start` before attaching the returned root to RM.
+pub fn stage_local_image(bytes: &mut [u8], local: Range<u64>,
+    spans: &[MappedExtent]) -> Result<u64, Error> {
+    if local.end.checked_sub(local.start) != Some((TABLE_PAGES * PAGE as usize) as u64) {
+        return Err(Error::Gsp("invalid local GR table extent"));
+    }
+    stage_image(bytes, local.start, Aperture::LocalVideo, spans)
+}
+
+fn stage_image(bytes: &mut [u8], address: u64, table_aperture: Aperture,
+    spans: &[MappedExtent]) -> Result<u64, Error> {
     let invalid = Error::Gsp("invalid GR page-table plan");
     let required = TABLE_PAGES * PAGE as usize;
-    if tables.bus == 0 || tables.bus % PAGE != 0
-        || tables.cpu.as_ptr().align_offset(8) != 0 || tables.len() < required
-        || !tables.bus.checked_add(required as u64).is_some_and(|end| end <= 1 << 47)
+    let limit = match table_aperture {
+        Aperture::CoherentSystem => 1 << 47,
+        Aperture::LocalVideo => 1 << 37,
+    };
+    if address == 0 || address % PAGE != 0
+        || bytes.as_ptr().align_offset(8) != 0 || bytes.len() < required
+        || !address.checked_add(required as u64).is_some_and(|end| end <= limit)
         || spans.is_empty() || spans.len() > 16 {
         return Err(invalid);
     }
@@ -61,14 +81,14 @@ pub unsafe fn stage_coherent(tables: &mut Dma<'_>, spans: &[MappedExtent]) -> Re
         return Err(invalid);
     }
     let mut used = [false; MAX_WINDOWS];
-    let owned = tables.bus..tables.bus + required as u64;
+    let owned = address..address + required as u64;
     for (i, span) in spans.iter().enumerate() {
         let pages = span.pages().ok_or(invalid)?;
         let end = span.gpu_va.checked_add(pages * PAGE).ok_or(invalid)?;
         if span.gpu_va < base || end > base + REGION || pages > 8192
             || leaf(span, span.backing.start).is_none()
             || leaf(span, span.backing.end - PAGE).is_none()
-            || span.aperture == Aperture::CoherentSystem
+            || table_aperture == span.aperture
                 && span.backing.start < owned.end && owned.start < span.backing.end
             || spans[..i].iter().any(|prior| {
                 let prior_end = prior.gpu_va + (prior.backing.end - prior.backing.start);
@@ -89,40 +109,40 @@ pub unsafe fn stage_coherent(tables: &mut Dma<'_>, spans: &[MappedExtent]) -> Re
         if last >= MAX_WINDOWS { return Err(invalid); }
         used[first..=last].fill(true);
     }
-    tables.cpu[..required].fill(0);
+    bytes[..required].fill(0);
     let pd0_index = MAX_WINDOWS;
     let pd1_index = MAX_WINDOWS + 1;
     let pd2_index = MAX_WINDOWS + 2;
     let root_index = MAX_WINDOWS + 3;
     for (index, present) in used.into_iter().enumerate() {
         if !present { continue; }
-        let table_address = tables.bus + index as u64 * PAGE;
-        let pd0: &mut [u8; PAGE as usize] = (&mut tables.cpu[pd0_index * PAGE as usize..][..PAGE as usize])
+        let table_address = address + index as u64 * PAGE;
+        let pd0: &mut [u8; PAGE as usize] = (&mut bytes[pd0_index * PAGE as usize..][..PAGE as usize])
             .try_into().map_err(|_| invalid)?;
         pde::install_small_table(pd0, base, base + index as u64 * WINDOW,
-            owned.clone(), table_address, Aperture::CoherentSystem).ok_or(invalid)?;
+            owned.clone(), table_address, table_aperture).ok_or(invalid)?;
     }
     for span in spans {
-        let bytes = span.backing.end - span.backing.start;
-        for offset in (0..bytes).step_by(PAGE as usize) {
+        let span_bytes = span.backing.end - span.backing.start;
+        for offset in (0..span_bytes).step_by(PAGE as usize) {
             let va = span.gpu_va + offset;
             let table = ((va - base) / WINDOW) as usize;
             let slot = ((va % WINDOW) / PAGE) as usize;
             let physical = span.backing.start + offset;
             let encoded = leaf(span, physical).ok_or(invalid)?;
-            wr64(tables.cpu, table * PAGE as usize + slot * 8, encoded);
+            wr64(bytes, table * PAGE as usize + slot * 8, encoded);
         }
     }
-    let pd0 = pde::table_pointer(owned.clone(), tables.bus + pd0_index as u64 * PAGE,
-        Aperture::CoherentSystem).ok_or(invalid)?;
-    let pd1 = pde::table_pointer(owned.clone(), tables.bus + pd1_index as u64 * PAGE,
-        Aperture::CoherentSystem).ok_or(invalid)?;
-    let pd2 = pde::table_pointer(owned.clone(), tables.bus + pd2_index as u64 * PAGE,
-        Aperture::CoherentSystem).ok_or(invalid)?;
-    let root = tables.bus + root_index as u64 * PAGE;
-    wr64(tables.cpu, pd1_index * PAGE as usize + ((base >> 29) & 0x1ff) as usize * 8, pd0);
-    wr64(tables.cpu, pd2_index * PAGE as usize + ((base >> 38) & 0x1ff) as usize * 8, pd1);
-    wr64(tables.cpu, root_index * PAGE as usize + ((base >> 47) & 3) as usize * 8, pd2);
+    let pd0 = pde::table_pointer(owned.clone(), address + pd0_index as u64 * PAGE,
+        table_aperture).ok_or(invalid)?;
+    let pd1 = pde::table_pointer(owned.clone(), address + pd1_index as u64 * PAGE,
+        table_aperture).ok_or(invalid)?;
+    let pd2 = pde::table_pointer(owned.clone(), address + pd2_index as u64 * PAGE,
+        table_aperture).ok_or(invalid)?;
+    let root = address + root_index as u64 * PAGE;
+    wr64(bytes, pd1_index * PAGE as usize + ((base >> 29) & 0x1ff) as usize * 8, pd0);
+    wr64(bytes, pd2_index * PAGE as usize + ((base >> 38) & 0x1ff) as usize * 8, pd1);
+    wr64(bytes, root_index * PAGE as usize + ((base >> 47) & 3) as usize * 8, pd2);
     fence(Ordering::SeqCst);
     Ok(root)
 }
@@ -188,5 +208,23 @@ mod tests {
             aperture: Aperture::CoherentSystem,
             access: Access::ReadWrite, privileged: true };
         assert!(unsafe { stage_coherent(&mut dma, &[span]) }.is_err());
+    }
+
+    #[test]
+    fn stages_local_root_with_local_video_directory_apertures() {
+        let mut bytes = [0u8; TABLE_PAGES * PAGE as usize];
+        let local = 0x0400_0000..0x0400_0000 + (TABLE_PAGES as u64 * PAGE);
+        let span = MappedExtent { gpu_va: 0x0200_0000,
+            backing: 0x0210_0000..0x0210_1000,
+            aperture: Aperture::LocalVideo, access: Access::ReadWrite, privileged: true };
+        let root = stage_local_image(&mut bytes, local.clone(), &[span.clone()]).unwrap();
+        assert_eq!(root, local.start + (TABLE_PAGES as u64 - 1) * PAGE);
+        let pd0 = MAX_WINDOWS * PAGE as usize;
+        assert_eq!(word(&bytes, pd0 + 16 * 16 + 8) & 0xe, 0x2);
+        assert_eq!(word(&bytes, (MAX_WINDOWS + 1) * PAGE as usize) & 0xe, 0x2);
+        assert_eq!(word(&bytes, 16 * PAGE as usize),
+            pte::gr_context_leaf(span.backing.clone(), 0x0210_0000, Access::ReadWrite).unwrap());
+        assert!(stage_local_image(&mut bytes,
+            0x0210_0000..0x0210_0000 + TABLE_PAGES as u64 * PAGE, &[span]).is_err());
     }
 }
