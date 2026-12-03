@@ -78,6 +78,8 @@ echo "x17 v8 AUTO: startup=$startup gpu=$gpu"
 if [[ -r $startup/boot.bin ]]; then
   python3 /opt/x17/v8/extract_promotion.py "$startup/boot.bin" \
     > "$out/startup-promotion.json" 2> "$out/startup-promotion-error.txt" || true
+  python3 /opt/x17/v8/extract_vas.py "$startup/boot.bin" \
+    > "$out/startup-vas.json" 2> "$out/startup-vas-error.txt" || true
 fi
 
 {
@@ -93,6 +95,7 @@ fi
   echo "bound_stream_sha256=$(sha256sum /opt/x17/v7/bound_stream.py | cut -d' ' -f1)"
   echo "gpfifo_decoder_sha256=$(sha256sum /opt/x17/v7/decode_gpfifo.py | cut -d' ' -f1)"
   echo "promotion_extractor_sha256=$(sha256sum /opt/x17/v8/extract_promotion.py | cut -d' ' -f1)"
+  echo "vas_extractor_sha256=$(sha256sum /opt/x17/v8/extract_vas.py | cut -d' ' -f1)"
   echo "module_expected_sha256=$(cat /opt/x17/v8/module.sha256 2>/dev/null)"
   echo "nvk_package_sha256=$(sha256sum /opt/x17/vulkan-nouveau-25.0.3.pkg.tar.zst | cut -d' ' -f1)"
   echo "nouveau_module_sha256=$(sha256sum "$(modinfo -F filename nouveau)" | cut -d' ' -f1)"
@@ -148,6 +151,8 @@ PY
   python3 /opt/x17/v6/decode.py "$dir/rpc.bin" > "$dir/rpc.json" 2> "$dir/decode-error.txt" || rc=4
   python3 /opt/x17/v8/extract_promotion.py "$dir/rpc.bin" \
     > "$dir/promotion.json" 2> "$dir/promotion-error.txt" || rc=4
+  python3 /opt/x17/v8/extract_vas.py "$dir/rpc.bin" \
+    > "$dir/vas.json" 2> "$dir/vas-error.txt" || rc=4
   if ! python3 - "$dir/rpc.json" "$dir/stream.json" > "$dir/trace-status.txt" <<'PY'
 import json, sys
 rpc = json.load(open(sys.argv[1]))
@@ -181,7 +186,8 @@ printf 'render_node_ready=%s\ncopy_arm_present=%s\ngpfifo_arm_present=%s\n' "$re
   >> "$out/receipt.txt"
 tools_ready=no
 if [[ -r /opt/x17/v7/bound_stream.py && -r /opt/x17/v7/decode_gpfifo.py &&
-      -r /opt/x17/v8/extract_promotion.py && -s /opt/x17/v8/module.sha256 &&
+      -r /opt/x17/v8/extract_promotion.py && -r /opt/x17/v8/extract_vas.py &&
+      -s /opt/x17/v8/module.sha256 &&
       -x /opt/x17/v6/device-local-roundtrip &&
       $(sha256sum /opt/x17/v7/bound_stream.py | cut -d' ' -f1) == 2ef722113e61a71821d1c20246e9812cb5d7926304eb5a5da9dfc5d99af200c3 &&
       $(sha256sum /opt/x17/v7/decode_gpfifo.py | cut -d' ' -f1) == 0101674fd7a528482c9d550fee0a43636ec4bb10c089b137da01afe00daf9828 &&
@@ -259,6 +265,19 @@ PYV8
 if [[ $? != 0 && $status == CAPTURE_PASS ]]; then
   status=CAPTURE_INCOMPLETE
   reason=golden_promotion_pair_missing_or_lossy
+fi
+python3 - "$out/startup-vas.json" <<'PYVAS' > "$out/vas-summary.txt" 2> "$out/vas-summary-error.txt"
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+data = json.loads(path.read_text())
+print(f'startup_vas_pairs={len(data["pairs"])} successful={data["successful_pairs"]} '
+      f'dropped={data["dropped_records"]} truncated={data["truncated_records"]}')
+if not data['successful_pairs'] or data['dropped_records'] or data['truncated_records']:
+    raise SystemExit('successful startup VAS root control missing or lossy')
+PYVAS
+if [[ $? != 0 && $status == CAPTURE_PASS ]]; then
+  status=CAPTURE_INCOMPLETE
+  reason=startup_vas_root_missing_or_lossy
 fi
 printf 'status=%s\nreason=%s\n' "$status" "$reason" > "$out/result.txt"
 dmesg | tail -c 16777216 > "$out/dmesg-last16MiB.txt"

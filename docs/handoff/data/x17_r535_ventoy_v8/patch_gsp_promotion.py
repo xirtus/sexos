@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Add narrowly filtered, always-on PROMOTE_CTX capture to the patched v6 GSP source.
+"""Add narrowly filtered, always-on GR/VAS capture to the patched v6 GSP source.
 
 Run on Void's *copy* of the pinned 6.13.8 Artix tree after v5 and v6 patches.
 The golden GR context is promoted during Nouveau initialization, before the
 v7r3 worker can arm its general RPC window. This filter records only function
-76/control 0x2080012b while disarmed; the existing armed behavior is unchanged.
+76/control 0x2080012b (GR promotion) and 0x90f10106 (VAS reserved PDE roots)
+while disarmed; the existing armed behavior is unchanged.
 """
 import argparse
 from pathlib import Path
@@ -31,7 +32,8 @@ r535_boot_promote_rpc(const struct nvfw_gsp_rpc *rpc, u32 size)
 \tif (rpc->function != 76 || size < sizeof(*rpc) + 12)
 \t\treturn false;
 \tmemcpy(&command, payload + 8, sizeof(command));
-\treturn le32_to_cpu(command) == 0x2080012b;
+\treturn le32_to_cpu(command) == 0x2080012b ||
+\t       le32_to_cpu(command) == 0x90f10106;
 }
 '''
 OLD_RECV = '''captured = received >= sizeof(*msg) && r535_boot_rpc(msg->function) &&
