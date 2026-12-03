@@ -36,6 +36,12 @@ mod uvc;
 mod sleep;
 #[path = "eject_guard.rs"]
 mod eject_guard;
+#[allow(dead_code)]
+#[path = "isoc_stream.rs"]
+pub mod isoc_stream;
+#[allow(dead_code)]
+#[path = "hid_descriptor.rs"]
+pub mod hid_descriptor;
 
 use crate::{send_report_to_sexinput, record_device_wheel, OP_USB_KEYBOARD_REPORT, OP_USB_MOUSE_REPORT};
 
