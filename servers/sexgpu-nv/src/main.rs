@@ -37,6 +37,13 @@ compile_error!("diagnostic-compute-admission requires an exclusive fresh GPU epo
 #[cfg(all(feature = "diagnostic-compute-admission", not(feature = "diagnostic-ga104-flush-page")))]
 compile_error!("diagnostic-compute-admission requires the GA104 flush page");
 
+#[cfg(all(feature = "diagnostic-gr-golden-fresh-vas", any(
+    feature = "diagnostic-gr-golden",
+    feature = "diagnostic-gsp-empty-start",
+    feature = "diagnostic-hdmi-rm-inventory",
+)))]
+compile_error!("diagnostic-gr-golden-fresh-vas requires a standalone GA104 VAS capture");
+
 extern crate alloc;
 mod hdmi_probe;
 #[cfg(feature = "diagnostic-compute-admission")]
@@ -48,6 +55,8 @@ mod inventory;
 mod graphics_smoke;
 #[cfg(feature = "diagnostic-gr-golden")]
 mod graphics_golden;
+#[cfg(feature = "diagnostic-gr-golden-fresh-vas")]
+mod graphics_fresh_vas;
 #[cfg(feature = "diagnostic-compute-gr-child")]
 mod compute_child;
 #[cfg(feature = "diagnostic-boot-vtd-samples")]
@@ -462,6 +471,13 @@ pub extern "C" fn _start() -> ! {
         log!("[nvidia.gsp.failed] step=lease reason=register_view_missing"); park()
     };
     let Ok(bars) = bars else { log!("[nvidia.gsp.failed] step=lease reason=bars_unreadable"); park() };
+    #[cfg(feature = "diagnostic-gr-golden-fresh-vas")]
+    if (id.vendor, id.product, bars.bus, bars.devfn) != (0x10de, 0x24dd, 1, 0)
+        || sex_pdx::crash_log::self_epoch().ok() != Some(1)
+    {
+        log!("[nvidia.gr.fresh_vas] stopped phase=lease reason=x17_gpu_epoch_one_required submission=none");
+        park()
+    }
     log!("[nvidia.gpu] vendor={:#06x} device={:#06x} bar0={:#x} bar1={:#x} bar3={:#x} bus={:02x}:{:02x}.{} view_bytes={}",
         id.vendor, id.product, bars.bar0, bars.bar1, bars.bar3, bars.bus, bars.devfn >> 3, bars.devfn & 7, view.length);
 
@@ -542,7 +558,8 @@ pub extern "C" fn _start() -> ! {
     };
     // Size the pool for both signed Booters, then disallow fallback unloading
     // of firmware this diagnostic invocation did not start.
-    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc", feature = "diagnostic-copy-gsp-unload"))]
+    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc",
+        feature = "diagnostic-copy-gsp-unload", feature = "diagnostic-gr-golden-fresh-vas"))]
     let f = Firmware { booter_unload: None, ..f };
 
     // Memory: the DMA pool, cut into the boot's buffers.
@@ -645,7 +662,18 @@ pub extern "C" fn _start() -> ! {
         log!("[nvidia.gr.golden] unavailable reason=rm_bringup_failed submission=none");
         park()
     }
-    #[cfg(all(feature = "diagnostic-gr-preflight", not(feature = "diagnostic-gr-golden")))]
+    #[cfg(feature = "diagnostic-gr-golden-fresh-vas")]
+    {
+        if let Some((mut session, info)) = session {
+            graphics_fresh_vas::probe(&mut session, &mut bar0, &report, chip,
+                &info, id.vendor, id.product, bars, framebuffer_disjoint.ok());
+        }
+        log!("[nvidia.gr.fresh_vas] unavailable reason=rm_bringup_failed submission=none");
+        park()
+    }
+    #[cfg(all(feature = "diagnostic-gr-preflight", not(any(
+        feature = "diagnostic-gr-golden", feature = "diagnostic-gr-golden-fresh-vas",
+    ))))]
     {
         if let Some((mut session, info)) = session {
             match graphics_smoke::preflight(&mut session, &mut bar0, &report, chip, &info, id.vendor, id.product, bars) {

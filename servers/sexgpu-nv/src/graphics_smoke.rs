@@ -36,15 +36,7 @@ pub(super) fn preflight(
     if !entries.contains(&0xc56f) || !entries.contains(&AMPERE_B) {
         return Err(Error::Gsp("R535 did not report both C56F and C797"));
     }
-    let faults = dma_lend::drained_vtd_fault_counts()
-        .map_err(|_| Error::Gsp("GR preflight VT-d counters unavailable"))?;
-    log!("[nvidia.gr.preflight] phase=vtd domain={} drained={} zero={} overflow={:?}",
-        faults.domain, faults.drained, faults.page_zero_reads, faults.unit_overflows);
-    if faults.domain == 0 || faults.drained != 0 || faults.page_zero_reads != 0
-        || faults.unit_overflows != Some(0)
-    {
-        return Err(Error::Gsp("GR preflight requires clean VT-d domain"));
-    }
+    clean_vtd()?;
     let mut selected: Option<GrRoute> = None;
     let mut base = 0;
     loop {
@@ -94,6 +86,19 @@ pub(super) fn preflight(
     let events = session.poll_events(bar0, &mut Tsc, 16)?;
     if events == 16 || session.first_fault().is_some() {
         return Err(Error::Gsp("GR preflight found a GSP fault or saturated event drain"));
+    }
+    Ok(())
+}
+
+pub(super) fn clean_vtd() -> Result<(), Error> {
+    let faults = dma_lend::drained_vtd_fault_counts()
+        .map_err(|_| Error::Gsp("GR preflight VT-d counters unavailable"))?;
+    log!("[nvidia.gr.preflight] phase=vtd domain={} drained={} zero={} overflow={:?}",
+        faults.domain, faults.drained, faults.page_zero_reads, faults.unit_overflows);
+    if faults.domain == 0 || faults.drained != 0 || faults.page_zero_reads != 0
+        || faults.unit_overflows != Some(0)
+    {
+        return Err(Error::Gsp("GR preflight requires clean VT-d domain"));
     }
     Ok(())
 }

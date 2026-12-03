@@ -2,7 +2,7 @@
 
 This audit is based on SexOS `b46bc135f`, its v159/v161 status-31 golden
 promotion receipts, and Nouveau v6.13's R535 golden channel/VMM sequence. No
-new x17 command or golden RM allocation is enabled here.
+physical x17 run of the fresh golden VAS has been recorded here.
 
 ## Implementation update, Dec 3
 
@@ -11,9 +11,9 @@ PR #1020 now has host-side `RmTree`, `R535Vas`, an exact
 owner-parametric C56F/PROMOTE_CTX/C797 RM methods. `GoldenContext` can admit
 an already correlated fresh VAS and use those methods without silently
 falling back to the boot client. The existing diagnostic path still uses its
-separate `ExternalVas` path. These are API and state-machine steps only: no
-server path has yet staged the matching local page hierarchy, no fresh golden
-channel has run on the x17, and the v8 physical oracle remains pending.
+separate `ExternalVas` path. The standalone diagnostic below stages the
+fresh hierarchy and captures the VAS handoff. The v8 physical oracle and an
+x17 receipt for the fresh golden channel remain pending.
 The `accept_fresh_vas` safety contract requires independently verified local
 directory pages and privileged context mappings; a successful RM control
 reply alone cannot prove them. Do not enable this lane based only on host
@@ -57,6 +57,36 @@ binding and accepted level count with the golden oracle. The v6 child's
 correlated RPC validates the interval and wire shape only. Host-generated
 images and simulated readback do not establish GSP adoption, visibility to
 the GR engine, or the golden promotion result.
+
+## Standalone x17 capture
+
+Build `sexgpu-nv` for `x86_64-unknown-none` with
+`--features diagnostic-gr-golden-fresh-vas`. The service admits the VAS
+probe on PCI `10de:24dd` at `01:00.0` in service epoch 1. Admission also
+requires the R535.113.01 GA104 GR preflight, a clean VT-d domain, a complete
+firmware VRAM partition, disjoint boot framebuffers, sleeping heads, and a
+verified local PRAMIN aperture. The feature is exclusive of the older
+golden, compute, copy, reload, and VRAM probes.
+
+The server reserves the golden mapping backing and a 132-page table image
+in the qualified host pool. The staging image is CPU-only. Look for
+`[nvidia.gr.fresh_vas]` records showing the correlated ROOT, DEVICE,
+SUBDEVICE, and GPU_NEW VAS allocation statuses, the reserved interval,
+the three local descriptors, and the mapped golden spans. After the VAS
+allocation reply, the service compares all 132 pages through PRAMIN before
+sending `COPY_SERVER_RESERVED_PDES`. The after-control record follows a
+correlated full echo and a second full physical comparison. It records the
+root bytes and the opaque PD1 word at slot 8, the only permitted difference.
+An unchanged zero word leaves server population unobserved. A nonzero word
+is a physical observation and must be compared with the oracle before
+drawing conclusions about the server backing.
+
+A complete capture ends with clean GSP and VT-d observations and
+`complete capture=verified backing=retained submission=none`. An error
+logs the last boundary and parks with the existing reservations and RM
+session held. Use an independently verified fresh GPU epoch for another
+attempt. The next gate remains the physical x17 receipt and an oracle-backed
+C56F/PDB comparison before exercising fresh golden channel admission.
 
 ## The existing path and the source path
 
@@ -117,13 +147,8 @@ be required to prove the whole parent chain.
    epoch per hardware test. Retirement of a possibly live golden channel
    requires an independent idle/reset proof before any cascade free.
 
-The source-backed request templates make this feasible, but the present APIs
-cannot yet express the Nouveau VAS attach and fresh-parent constraints. An
-opt-in feature that merely allocates a fresh ROOT while continuing to use the
-old `ExternalVas` and fixed-parent golden methods would produce a misleading
-comparison. The next implementation should start with the `RmTree` and
-`ReservedPdeVas` host codecs/state tests, then wire golden after v8's raw
-root/promotion comparison identifies the exact level count and address
-conventions on this GA104.
+The standalone capture exercises only steps 1–3 through the correlated
+VAS receipt and local readback. Steps 4–5 require the physical comparison
+described above before enabling the fresh golden channel lane.
 
 Sources: [Nouveau VMM promotion](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/r535.c#L29-L88), [Nouveau golden GR path](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/gr/r535.c#L121-L195), [golden C56F parameters](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/gr/r535.c#L255-L364), [Nouveau R535 client/device allocation](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c#L491-L558), and [SexOS v161 result](X17_GA104_V161_GR_PRIV_PTE_2026_12_03.md).

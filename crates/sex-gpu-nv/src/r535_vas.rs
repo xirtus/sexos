@@ -142,11 +142,26 @@ impl<'a> R535Vas<'a> {
     /// mutate the tables while GSP may copy them.
     pub unsafe fn stage(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock) -> Result<(), Error> {
+        unsafe { self.stage_with_pre_control(session, mmio, clock, |_| Ok(())) }
+    }
+
+    /// Run a bounded host verification after the correlated VAS allocation
+    /// and before the reserved-PDE control. Verification failure consumes
+    /// the VAS owner without sending the control.
+    ///
+    /// # Safety
+    /// The same requirements as [Self::stage] apply. The callback may read
+    /// its pinned pages but must leave them stable for the GSP handoff.
+    pub unsafe fn stage_with_pre_control<M: Mmio>(
+        &mut self, session: &mut Session<'_, '_>, mmio: &mut M,
+        clock: &mut impl Clock, verify: impl FnOnce(&mut M) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if session.first_fault().is_some() {
             return Err(Error::Gsp("GSP fault before reserved PDE VAS stage"));
         }
         let frame = self.frame()?;
         let (client, device, _) = self.tree.identity().unwrap();
+        let mut verify = Some(verify);
         run_steps(&mut self.phase, |step| match step {
             Step::Allocate => {
                 session.alloc_va_space(mmio, clock, client, device, VAS_HANDLE)?;
@@ -156,6 +171,7 @@ impl<'a> R535Vas<'a> {
                 }
                 Ok(())
             }
+            Step::Verify => verify.take().unwrap()(mmio),
             Step::Control => {
                 let reply = session.call(mmio, clock, rm::FN_GSP_RM_CONTROL, frame.bytes())?;
                 frame.parse_reply(reply)?;
@@ -171,7 +187,7 @@ impl<'a> R535Vas<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Step { Allocate, Control }
+enum Step { Allocate, Verify, Control }
 
 fn run_steps(phase: &mut Phase, mut call: impl FnMut(Step) -> Result<(), Error>) -> Result<(), Error> {
     if *phase != Phase::New {
@@ -180,6 +196,7 @@ fn run_steps(phase: &mut Phase, mut call: impl FnMut(Step) -> Result<(), Error>)
     *phase = Phase::AllocationAttempted;
     call(Step::Allocate)?;
     *phase = Phase::Allocated;
+    call(Step::Verify)?;
     *phase = Phase::ControlAttempted;
     call(Step::Control)?;
     *phase = Phase::Ready;
@@ -202,12 +219,25 @@ mod tests {
     }
 
     #[test]
+    fn pre_control_verification_failure_consumes_allocated_vas() {
+        let mut phase = Phase::New;
+        assert!(run_steps(&mut phase, |step| match step {
+            Step::Allocate => Ok(()),
+            Step::Verify => Err(Error::Gsp("table readback mismatch")),
+            Step::Control => panic!("must not submit control"),
+        }).is_err());
+        assert_eq!(phase, Phase::Allocated);
+        assert!(run_steps(&mut phase, |_| panic!("must not retry")).is_err());
+    }
+
+    #[test]
     fn control_uncertainty_keeps_allocation_unpublished() {
         let mut phase = Phase::New;
         let mut calls = 0;
-        assert!(run_steps(&mut phase, |_| { calls += 1;
-            if calls == 2 { Err(Error::Gsp("ambiguous control reply")) } else { Ok(()) }
+        assert!(run_steps(&mut phase, |step| { calls += 1;
+            if matches!(step, Step::Control) { Err(Error::Gsp("ambiguous control reply")) } else { Ok(()) }
         }).is_err());
+        assert_eq!(calls, 3);
         assert_eq!(phase, Phase::ControlAttempted);
         assert!(run_steps(&mut phase, |_| panic!("must not retry")).is_err());
     }

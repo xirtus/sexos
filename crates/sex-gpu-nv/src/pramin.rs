@@ -44,12 +44,34 @@ pub(crate) fn observe_ga104_local_window(
 pub unsafe fn stage_page(
     mmio: &mut impl Mmio, owned_vram: Range<u64>, address: u64, bytes: &[u8; PAGE_BYTES],
 ) -> Result<(), Error> {
+    check_owned_page(owned_vram, address)?;
+    with_window(mmio, address, |mmio, offset| write_and_verify(mmio, offset, bytes))
+}
+
+/// Read one owned local VRAM page through PRAMIN, then restore the selector.
+///
+/// # Safety
+/// The caller retains the local allocation, has verified the aperture, has
+/// exclusive use of the selector, and has synchronized with any GPU writer.
+pub unsafe fn read_page(
+    mmio: &mut impl Mmio, owned_vram: Range<u64>, address: u64, bytes: &mut [u8; PAGE_BYTES],
+) -> Result<(), Error> {
+    check_owned_page(owned_vram, address)?;
+    with_window(mmio, address, |mmio, offset| {
+        for (index, word) in bytes.chunks_exact_mut(4).enumerate() {
+            word.copy_from_slice(&mmio.read(offset + index as u32 * 4).to_le_bytes());
+        }
+        Ok(())
+    })
+}
+
+fn check_owned_page(owned_vram: Range<u64>, address: u64) -> Result<(), Error> {
     let page = PAGE_BYTES as u64;
     let fits = address.checked_add(page).is_some_and(|end| end <= owned_vram.end.min(1 << 37));
     if address % page != 0 || address < owned_vram.start || !fits {
         return Err(Error::Gsp("PRAMIN page outside owned VRAM"));
     }
-    with_window(mmio, address, |mmio, offset| write_and_verify(mmio, offset, bytes))
+    Ok(())
 }
 
 pub(crate) fn with_window<M: Mmio, T>(
@@ -82,4 +104,44 @@ fn write_and_verify(mmio: &mut impl Mmio, start: u32, bytes: &[u8; PAGE_BYTES]) 
         return Err(Error::Gsp("PRAMIN page readback mismatch"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Aperture {
+        selector: u32,
+        reads: usize,
+        writes: usize,
+    }
+
+    impl Mmio for Aperture {
+        fn read(&mut self, offset: u32) -> u32 {
+            if offset == SELECTOR { return self.selector; }
+            assert!((APERTURE + 0xf_f000..APERTURE + WINDOW as u32).contains(&offset));
+            assert_eq!(self.selector, 0x20);
+            self.reads += 1;
+            offset
+        }
+
+        fn write(&mut self, offset: u32, value: u32) {
+            assert_eq!(offset, SELECTOR);
+            self.selector = value;
+            self.writes += 1;
+        }
+    }
+
+    #[test]
+    fn reads_only_owned_vram_and_restores_selector() {
+        let mut mmio = Aperture { selector: 7, reads: 0, writes: 0 };
+        let mut page = [0; PAGE_BYTES];
+        let owned = 0x2f_f000..0x30_0000;
+        assert!(unsafe { read_page(&mut mmio, owned.clone(), owned.end, &mut page) }.is_err());
+        assert_eq!((mmio.reads, mmio.writes), (0, 0));
+        unsafe { read_page(&mut mmio, owned.clone(), owned.start, &mut page) }.unwrap();
+        assert_eq!(&page[..4], &(APERTURE + 0xf_f000).to_le_bytes());
+        assert_eq!(&page[PAGE_BYTES - 4..], &(APERTURE + WINDOW as u32 - 4).to_le_bytes());
+        assert_eq!((mmio.selector, mmio.reads, mmio.writes), (7, PAGE_BYTES / 4, 2));
+    }
 }

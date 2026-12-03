@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! One-shot x17 R535 reserved-PDE handoff and physical table capture.
+
+use sex_gpu_nv::{
+    boot::Report,
+    chip::Chip,
+    display_vram::{
+        observe_headless_copy_pool, qualify_boot_copy_pool, DisplayVram, GrVramReservation,
+        HostVramEpoch,
+    },
+    gr_context,
+    gr_golden::{GoldenContext, GoldenPlan},
+    gr_vm::{self, R535LocalImage},
+    pramin,
+    r535_vas::{self, R535Vas},
+    rm::{Session, StaticInfo},
+    rm_tree::{self, RmTree},
+    Error,
+};
+use sex_pdx::{nvidia_gpu as n, serial_record as log};
+
+use super::{graphics_smoke, park, Bar0, Tsc};
+
+const LABEL: &str = "[nvidia.gr.fresh_vas]";
+const PAGE: usize = 4096;
+const IMAGE_BYTES: usize = gr_vm::TABLE_PAGES * PAGE;
+const GOLDEN_VA: u64 = 0x0200_0000;
+
+#[repr(align(8))]
+struct Staging([u8; IMAGE_BYTES]);
+static mut STAGING: Staging = Staging([0; IMAGE_BYTES]);
+
+pub(super) fn probe(
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    report: &Report,
+    chip: Chip,
+    info: &StaticInfo,
+    vendor: u16,
+    product: u16,
+    bars: n::Bars,
+    framebuffer_disjoint: Option<bool>,
+) -> ! {
+    let mut owner = DisplayVram::default();
+    let mut clock = Tsc;
+    let (tables, _golden, image) = prepare(
+        session,
+        bar0,
+        &mut clock,
+        report,
+        chip,
+        info,
+        vendor,
+        product,
+        bars,
+        framebuffer_disjoint,
+        &mut owner,
+    )
+    .unwrap_or_else(|error| stopped("prepare", error));
+    graphics_smoke::clean_vtd().unwrap_or_else(|error| stopped("pre_tree_vtd", error));
+    let mut tree = RmTree::claim().unwrap_or_else(|error| stopped("claim_tree", error));
+    let opened = tree.open(session, bar0, &mut clock);
+    log!(
+        "{} phase=rm_tree client={:#x} device={:#x} subdevice={:#x} state={:?} reply={:?}",
+        LABEL,
+        rm_tree::FRESH_CLIENT,
+        rm_tree::FRESH_DEVICE,
+        rm_tree::FRESH_SUBDEVICE,
+        tree.phase(),
+        opened
+    );
+    if let Err(error) = opened {
+        stopped("rm_tree", error);
+    }
+    log!(
+        "{} phase=rm_tree_receipt root_status=0 device_status=0 subdevice_status=0 correlated=1",
+        LABEL
+    );
+
+    let mut vas = R535Vas::from_local_image(&tree, &tables, &image)
+        .unwrap_or_else(|error| stopped("vas_create", error));
+    let [root, pd2, pd1] = image.levels();
+    let reserved = vas.reserved_interval();
+    let pd1_slot = (reserved.start >> pd1.page_shift) & 0x1ff;
+    let slot_phys = pd1.physical + pd1_slot * 8;
+    let root_offset = (root.physical - image.local_extent().start) as usize;
+    let root_bytes = &image.bytes()[root_offset..root_offset + root.bytes as usize];
+    log!("{} phase=vas_plan client={:#x} vas={:#x} command={:#x} tables={:#x}+{:#x} reserved={:#x}..{:#x} root={:#x} pd2={:#x} pd1={:#x} pd1_slot={} slot_phys={:#x}",
+        LABEL, rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE, sex_gpu_nv::reserved_pdes::COMMAND,
+        image.local_extent().start, IMAGE_BYTES, reserved.start, reserved.end,
+        root.physical, pd2.physical, pd1.physical, pd1_slot, slot_phys);
+
+    for level in [root, pd2, pd1] {
+        log!(
+            "{} phase=vas_level phys={:#x} bytes={:#x} aperture={} shift={}",
+            LABEL,
+            level.physical,
+            level.bytes,
+            level.aperture,
+            level.page_shift
+        );
+    }
+
+    // SAFETY: all context reservations, directory pages, and RM owners remain
+    // pinned through the final park. The new GPU_NEW VAS has no host mappings
+    // in the server interval, and no other caller can mutate this hierarchy.
+    let staged = unsafe {
+        vas.stage_with_pre_control(session, bar0, &mut clock, |bar0| {
+            log!("{} phase=vas_alloc status=0 correlated=1", LABEL);
+            image.verify_before_control(|address, page| read(bar0, &image, address, page))?;
+            log!("{} phase=before_control pages_verified={} root={:#x} root_bytes={:02x?} pd1_slot={} pd1_word={:#018x}",
+                LABEL, gr_vm::TABLE_PAGES, root.physical, root_bytes, pd1_slot, 0u64);
+            Ok(())
+        })
+    };
+    log!(
+        "{} phase=vas_stage state={:?} reply={:?}",
+        LABEL,
+        vas.phase(),
+        staged
+    );
+    if let Err(error) = staged {
+        stopped("vas_stage", error);
+    }
+    log!("{} phase=copy_reserved_pdes status=0 correlated=1", LABEL);
+
+    let word = image
+        .capture_after_control(|address, page| read(bar0, &image, address, page))
+        .unwrap_or_else(|error| stopped("after_control", error));
+    log!("{} phase=after_control pages_verified={} root={:#x} root_bytes={:02x?} pd1_slot={} pd1_word={:#018x} changed={} submission=none",
+        LABEL, gr_vm::TABLE_PAGES, root.physical, root_bytes, pd1_slot, word, (word != 0) as u8);
+    match session.poll_events(bar0, &mut clock, 16) {
+        Ok(count) if count < 16 && session.first_fault().is_none() => {}
+        Ok(_) => stopped(
+            "post_events",
+            Error::Gsp("GSP fault or saturated events after VAS capture"),
+        ),
+        Err(error) => stopped("post_events", error),
+    }
+    graphics_smoke::clean_vtd().unwrap_or_else(|error| stopped("post_vtd", error));
+    log!(
+        "{} complete capture=verified backing=retained submission=none",
+        LABEL
+    );
+    park()
+}
+
+fn prepare<'a>(
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    clock: &mut Tsc,
+    report: &Report,
+    chip: Chip,
+    info: &'a StaticInfo,
+    vendor: u16,
+    product: u16,
+    bars: n::Bars,
+    framebuffer_disjoint: Option<bool>,
+    owner: &'a mut DisplayVram,
+) -> Result<
+    (
+        GrVramReservation,
+        GoldenContext<'a>,
+        R535LocalImage<'static>,
+    ),
+    Error,
+> {
+    graphics_smoke::preflight(session, bar0, report, chip, info, vendor, product, bars)?;
+    let host = qualify_boot_copy_pool(info, report)?;
+    let display = session.display_static_info(bar0, clock, info)?;
+    let heads = session.ga104_head_modes(bar0, clock, chip, info, &display)?;
+    let pramin = observe_headless_copy_pool(
+        bar0,
+        info,
+        report,
+        framebuffer_disjoint,
+        heads,
+        session.first_fault().is_some(),
+    )?;
+    let raw =
+        session.gr_context_info(bar0, clock, info.internal_client, info.internal_subdevice)?;
+    let plan = GoldenPlan::from_kgr(gr_context::parse(raw, 0)?)?;
+    // SAFETY: first native GPU epoch, qualified complete firmware partition,
+    // disjoint boot framebuffers, sleeping heads, and no previous runtime owner.
+    let mut epoch =
+        unsafe { HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[]) }?;
+    let tables = epoch.reserve_gr_context(IMAGE_BYTES as u64, PAGE as u64)?;
+    let golden = GoldenContext::reserve(epoch, plan)?;
+    let local = tables.extent();
+    let mapping = golden.mapping_plan(GOLDEN_VA)?;
+    let backing = golden.channel_backing();
+    if local.addr < host.addr
+        || local.end() > host.end()
+        || backing.addr < host.addr
+        || backing.end() > host.end()
+        || golden.plan().slots.iter().any(|slot| {
+            golden
+                .extent(slot.id)
+                .is_none_or(|extent| extent.addr < host.addr || extent.end() > host.end())
+        })
+    {
+        return Err(Error::Gsp(
+            "fresh golden reservation outside qualified host VRAM",
+        ));
+    }
+    log!("{} phase=custody epoch=1 pci={:04x}:{:04x} bdf={:02x}:{:02x}.{} host={:#x}+{:#x} selector_base={:#x} table_slot={}",
+        LABEL, vendor, product, bars.bus, bars.devfn >> 3, bars.devfn & 7,
+        host.addr, host.size, pramin.current_pramin_base, tables.slot());
+    for (id, span) in golden
+        .plan()
+        .slots
+        .iter()
+        .filter(|slot| slot.id != 10)
+        .map(|slot| slot.id)
+        .zip(&mapping.spans)
+    {
+        log!(
+            "{} phase=mapping id={} va={:#x} phys={:#x} bytes={:#x} privileged={} access={:?}",
+            LABEL,
+            id,
+            span.gpu_va,
+            span.backing.start,
+            span.backing.end - span.backing.start,
+            span.privileged as u8,
+            span.access
+        );
+    }
+    // SAFETY: main enters this branch once, and it parks for the rest of
+    // the service epoch. This CPU staging image is never passed to the GPU.
+    let scratch = unsafe { &mut (*core::ptr::addr_of_mut!(STAGING)).0 };
+    let image = gr_vm::stage_r535_local_image(scratch, local.addr..local.end(), &mapping.spans)?;
+    for (index, page) in image.bytes().chunks_exact(PAGE).enumerate() {
+        // SAFETY: these table pages are exclusive, unpublished and within
+        // the qualified local PRAMIN aperture. No other path uses the selector.
+        unsafe {
+            pramin::stage_page(
+                bar0,
+                image.local_extent(),
+                local.addr + (index * PAGE) as u64,
+                page.try_into().unwrap(),
+            )
+        }?;
+    }
+    Ok((tables, golden, image))
+}
+
+fn read(
+    bar0: &mut Bar0,
+    image: &R535LocalImage<'_>,
+    address: u64,
+    page: &mut [u8; PAGE],
+) -> Result<(), Error> {
+    // SAFETY: the pre-control read precedes publication and the post-control
+    // read follows a correlated reply. No host writes follow the initial stage.
+    unsafe { pramin::read_page(bar0, image.local_extent(), address, page) }
+}
+
+fn stopped(phase: &str, error: Error) -> ! {
+    log!(
+        "{} stopped phase={} reason={:?} backing=retained submission=none",
+        LABEL,
+        phase,
+        error
+    );
+    park()
+}
