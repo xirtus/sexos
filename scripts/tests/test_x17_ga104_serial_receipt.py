@@ -848,6 +848,52 @@ class ReceiptTests(unittest.TestCase):
                   "pf_candidate=0x00000020 quiet_ms=250 backing=retained submission=none", 191)
         self.stop("inconsistent_receipt", serial(190) + attempt, 190)
 
+    def test_v191_token_stop_and_guard_park_cannot_be_followed_by_control(self):
+        log = serial(191)
+        before_token = log.split(receipt.TOKEN, 1)[0]
+        control = log[log.index(receipt.CONTROL):]
+        owner = next(line.split("phase=owner ", 1)[1] for line in log.splitlines()
+                     if line.startswith(receipt.TOKEN + "phase=owner "))
+        for token in (None, 0x21):
+            with self.subTest(token=token), self.assertRaises(receipt.Stop) as outcome:
+                receipt.Receipt(before_token + "\n".join(token_lines(owner, token)) + "\n" + control).verify(191)
+            self.assertEqual(outcome.exception.reason, "inconsistent_receipt")
+            self.assertEqual(outcome.exception.evidence_key, "control")
+            self.assertEqual(outcome.exception.evidence["submission"], "control_published")
+        pre_attempt = log.split(receipt.CONTROL, 1)[0]
+        nested = receipt.CHILD + 'stopped waiting_for_rm reason=Gsp("Intel VT-d drained fault classification unavailable") pool=retained'
+        with self.assertRaises(receipt.Stop) as outcome:
+            receipt.Receipt(pre_attempt + nested).verify(191)
+        self.assertEqual(outcome.exception.reason, "vtd_fault")
+        self.assertEqual(outcome.exception.evidence["submission"], "none")
+        self.assertNotIn("quiet_ms", outcome.exception.evidence)
+        self.stop("inconsistent_receipt", pre_attempt + nested + "\n" + control, 191)
+        self.stop("inconsistent_receipt", log + "[nvidia.graphics.fresh_control] phase=control_published put=1", 191)
+        self.stop("incomplete_log", log + "[nvidia.graphics.fresh_control]", 191)
+
+    def test_v191_vtd_change_retains_valid_following_stop(self):
+        log = serial(191)
+        prefix = log.split(receipt.CONTROL + "phase=control_fenced ", 1)[0]
+        change = receipt.CHILD + "vtd_changed did=7->7 drained=0->1 zero=0->1 pfo=Some(0)->Some(0)\n"
+        error = 'Gsp("VT-d counters changed during GPU diagnostic")'
+        for terminal in (
+            receipt.CHILD + f"stopped waiting_for_rm reason={error} pool=retained",
+            receipt.CONTROL + f"phase=control_error reason={error}\n" +
+            receipt.CONTROL + "stopped phase=control_wait backing=retained submission=control_published",
+        ):
+            with self.subTest(terminal=terminal):
+                with self.assertRaises(receipt.Stop) as outcome:
+                    receipt.Receipt(prefix + change + terminal).verify(191)
+                self.assertEqual(outcome.exception.reason, "vtd_fault")
+                self.assertEqual(outcome.exception.evidence["submission"], "control_published")
+                self.assertEqual(outcome.exception.evidence["backing"], "retained")
+                self.assertEqual(outcome.exception.evidence["stopped_reason"], error)
+                with self.assertRaises(receipt.Stop) as contradiction:
+                    receipt.Receipt(prefix + change + terminal + "\n" + log[len(prefix):]).verify(191)
+                self.assertEqual(contradiction.exception.reason, "vtd_fault")
+                self.assertNotIn("backing", contradiction.exception.evidence)
+        self.stop("vtd_fault", prefix + change + log[len(prefix):], 191)
+
     def test_v191_preserves_uncertain_and_published_failure_custody(self):
         log = serial(191)
         attempt, published, _, _ = [line for line in log.splitlines() if line.startswith(receipt.CONTROL)]

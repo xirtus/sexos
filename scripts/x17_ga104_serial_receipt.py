@@ -63,6 +63,7 @@ CONTROL_PUBLICATION = "phase=control_published "
 CONTROL_PUBLICATION_FIELDS = f"slot=0 entry={CONTROL_ENTRY} push_bytes=32 put=1 shader_dispatches=0"
 READY_CHRAM_MASK = 0x1ffe
 CONFLICTING_DIAGNOSTICS = (
+    "[nvidia.graphics.fresh_control] ",
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
     # vram_preflight is a read-only RM inventory marker present in all staged ELFs.
     "[nvidia.copy.kernel_bar0] ", "[nvidia.copy.kernel_flr] ", "[nvidia.copy.retire] ",
@@ -208,6 +209,7 @@ class Receipt:
                     if line.startswith(VT_D)]
         self.cursor = 0
         self.control_observed = {}
+        self.control_vtd_changes = []
 
     def check_stops(self, version):
         lines = self.lines
@@ -281,8 +283,12 @@ class Receipt:
                 domains.add(int(did[1]))
             if line.startswith((*GSP_FAILURE, RM_EVENTS + "first_fault=", RM_EVENTS + "stopped")):
                 raise Stop("gsp_failure", where)
-            if line.startswith(tuple(prefix + marker for prefix in RECEIPT_PREFIXES[1:]
-                                     for marker in ("vtd ", "vtd_changed "))):
+            if version == 191 and line.startswith(CHILD + "vtd_changed "):
+                # A later retained stop can corroborate custody. This marker
+                # independently disqualifies the stage through EOF.
+                self.control_vtd_changes.append(i)
+            elif line.startswith(tuple(prefix + marker for prefix in RECEIPT_PREFIXES[1:]
+                                       for marker in ("vtd ", "vtd_changed "))):
                 raise Stop("vtd_fault", where)
             stopped = tuple(prefix + "stopped " for prefix in RECEIPT_PREFIXES)
             scoped_park = version == 191 and line.startswith((CONTROL + "stopped ", CHILD + GUARD_PARK))
@@ -653,7 +659,8 @@ class Receipt:
                         final, before_c797 = self.c797(runlist, chram)
                     else:
                         final, before_c7c0 = self.c7c0(version, runlist, chram)
-        require(len(self.child_records) == 5 + changes + (version == 183) + (len(self.guard_parks) if version == 191 else 0)
+        guard_records = len(self.guard_parks) + len(self.control_vtd_changes) if version == 191 else 0
+        require(len(self.child_records) == 5 + changes + (version == 183) + guard_records
                 and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2}[version]
                 and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2}[version]
                 and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2}[version]
@@ -865,19 +872,33 @@ class Receipt:
             require(stopped_error == expected_stop and result == f"Err({expected_debug})",
                     "inconsistent_receipt", "token result and stopped reason contradict the trace")
             require(len(self.token_records) == count + 1, "inconsistent_receipt", "unexpected token records")
+            require(not self.control_records and not self.guard_parks, "inconsistent_receipt",
+                    "control or GuardClock records contradict terminal token error")
             raise Stop(reason, "driver parked after token RPC error",
                        dict(evidence, result=result, stopped_reason=stopped_error))
         require(valid, "inconsistent_receipt", "missing or uncorrelated successful token reply")
         token = struct.unpack_from("<I", reply, 24)[0]
         require(result == f"Ok({token:x})", "inconsistent_receipt", "result does not match raw RM token")
-        evidence.update(rm_token=f"{token:#010x}", quiet_ms=250)
+        evidence.update(rm_token=f"{token:#010x}")
         terminals = "quiet_ms=250 backing=retained submission=none"
-        if token not in (0, candidate):
+        conflict = token not in (0, candidate)
+        if conflict:
             take("phase=token_conflict ", f"rm_token={token:#010x} pf_candidate={candidate:#010x}")
+        if version == 191 and self.guard_parks and (
+            not self.control_records or self.guard_parks[0][0] < self.control_records[0][0]
+        ):
+            require(not self.control_records and len(self.token_records) == count + conflict,
+                    "inconsistent_receipt", "records contradict pre-attempt GuardClock park")
+            error = self.guard_park()
+            raise Stop("vtd_fault", "nested GuardClock parked before control attempt",
+                       dict(evidence, stopped_reason=error))
+        evidence["quiet_ms"] = 250
+        if conflict:
             take("phase=token_conflict_park ", terminals)
             require(len(self.token_records) == count + 2, "inconsistent_receipt", "unexpected token records")
-            raise Stop("token_conflict", "conflicting nonzero RM token, retained park",
-                       evidence)
+            require(not self.control_records and not self.guard_parks, "inconsistent_receipt",
+                    "control or GuardClock records contradict terminal token conflict")
+            raise Stop("token_conflict", "conflicting nonzero RM token, retained park", evidence)
         if version == 189:
             take("complete ", f"rm_token={token:#010x} pf_candidate={candidate:#010x} {terminals}")
         require(len(self.token_records) == count + (version == 189)
@@ -885,9 +906,13 @@ class Receipt:
                 "inconsistent_receipt", "token post-state is not enabled and idle or unexpected token records")
         return evidence, f"0x{after[1]}"
 
+    def guard_park(self):
+        return self.take(GUARD_PARK, r'reason=(Gsp\("[^"]*VT-d[^"]*"\)) pool=retained',
+                         records=self.guard_parks)[1]
+
     def control(self, runlist, chram):
-        def take(prefix, pattern, *, records=None):
-            return self.take(prefix, pattern, records=self.control_records if records is None else records)
+        def take(prefix, pattern):
+            return self.take(prefix, pattern, records=self.control_records)
 
         candidate = (runlist << 16) | CHILD_CHID
         take(CONTROL_ATTEMPT, f"channel={CHILD_CHANNEL:#x} runlist={runlist} chid={CHILD_CHID} token={candidate:#010x}")
@@ -897,11 +922,11 @@ class Receipt:
             take(CONTROL_PUBLICATION, CONTROL_PUBLICATION_FIELDS)
             evidence.update(submission="control_published", entry=CONTROL_ENTRY, entry_bytes=8, push_bytes=32)
         if self.guard_parks:
-            stopped = take(GUARD_PARK, r"reason=(.+) pool=retained", records=self.guard_parks)
+            error = self.guard_park()
             require(len(self.control_records) == 1 + has_publication, "inconsistent_receipt",
                     "nested GuardClock park has conflicting control records")
             raise Stop("vtd_fault", "nested GuardClock parked while waiting for RM",
-                       dict(evidence, backing="retained", stopped_reason=stopped[1]), evidence_key="control")
+                       dict(evidence, backing="retained", stopped_reason=error), evidence_key="control")
 
         if any(record.startswith("stopped ") for _, record in self.control_records):
             if any(record.startswith("stopped phase=pre_control_events ") for _, record in self.control_records):
@@ -934,8 +959,18 @@ class Receipt:
     def verify(self, version):
         try:
             self.check_stops(version)
-            return self.verify_sequence(version)
+            evidence = self.verify_sequence(version)
+            require(not self.control_vtd_changes, "vtd_fault", "GuardClock reported changed VT-d counters")
+            return evidence
         except Stop as exc:
+            if version == 191 and self.control_vtd_changes and exc.reason in (
+                "vtd_fault", "control_fault", "control_timeout", "incomplete_log", "inconsistent_receipt"
+            ):
+                line = self.control_vtd_changes[-1]
+                if exc.evidence is not None and self.cursor <= line:
+                    exc.evidence = None
+                exc.reason = "vtd_fault"
+                exc.detail = f"GuardClock reported changed VT-d counters at line {line}: {exc.detail}"
             if version == 191 and exc.evidence is None and self.control_observed:
                 # A global fault or truncated log may precede sequence checking.
                 # Report only the observed serial custody markers in that case.
