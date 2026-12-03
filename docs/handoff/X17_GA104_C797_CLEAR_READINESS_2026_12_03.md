@@ -111,12 +111,14 @@ assume uninitialized VRAM started at zero. [Mesa image binding](https://gitlab.f
 · [Nouveau BO map](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/winsys/nouveau_bo.c).
 
 This remains **unbuilt against the x17 Linux source and untested on silicon**.
-The original VRAM allocation lacks NVK's `CAN_MAP` flag, so Nouveau may
-reject CPU mapping; no raw witness then exists. Even a read-only BAR mapping
+The original device-local allocation lacks NVK's `CAN_MAP` flag and
+requests either VRAM or GART placement; the captured BO flags alone do not
+prove its actual domain. Nouveau may reject CPU mapping; no raw witness
+then exists. Even a read-only CPU mapping
 can change host page tables or timing, so preserve a separate capture
 without this hook and compare its producer/EXEC/ring bytes before treating
 the mapped run as a command oracle. Keep exported raw pages local because
-the pre-render page contains uninitialized owned VRAM. Do not substitute the
+the pre-render page contains uninitialized owned GPU memory. Do not substitute the
 converted copy destination for this witness.
 3. After physical fresh golden and ordinary admission, qualify a
    correlated C797 ALLOC-only stage and a bounded C797 no-op fence

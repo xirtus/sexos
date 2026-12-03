@@ -166,7 +166,7 @@ recorded as unavailable and the graphics phase fails closed. This
 does not change the Vulkan memory type, Nouveau BO flags or GPU
 commands, but the CPU map may affect BAR mapping state and timing.
 Keep a separate unmapped command capture as a control. Retain raw
-pre-render VRAM pages locally with checksums rather than publishing them.
+pre-render device-local pages locally with checksums rather than publishing them.
 The paired verifier requires the witness VA and offset to match the copy
 destination's unchanged producer-time GEM binding. The probe
 also saves `vertex_used.spv` and `fragment_used.spv` from the bytes passed
@@ -202,7 +202,9 @@ VK_DRIVER_FILES=/absolute/path/to/nouveau_icd.json \
 The Mac host compiled the C probe and both shaders but did not run them on
 GA104. The new target-map hook passed source-pin and host fixture checks,
 but has not been built in the x17 Linux environment or proven to map
-non-host-visible VRAM. The optimal-tiled Linux target is a command-stream oracle; compare
+non-host-visible local memory. The allocation requests VRAM or GART;
+the owner record does not prove which domain Nouveau selected. The
+optimal-tiled Linux target is a command-stream oracle; compare
 its layout metadata before applying its color-target methods to SexOS's
 separate linear clear reference. The converted 64-byte pixel readback
 does not prove the raw target page.
