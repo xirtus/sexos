@@ -49,6 +49,7 @@ pub mod sculpt;
 pub mod seqedit;
 pub mod screen;
 pub mod settings;
+pub mod studio_pipeline;
 pub mod texture_bake;
 pub mod theme;
 pub mod transform;
