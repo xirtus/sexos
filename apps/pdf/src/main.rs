@@ -40,6 +40,10 @@ mod zoom;
 mod text;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod outline;
+#[allow(dead_code)]
+mod annotations;
+#[allow(dead_code)]
+mod toc_search;
 #[cfg(target_os = "hermit")]
 mod viewer;
 
