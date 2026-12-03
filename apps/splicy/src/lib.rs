@@ -613,3 +613,6 @@ impl Editor {
 
 #[cfg(test)]
 mod tests;
+pub mod multicam;
+pub mod beat_voice;
+pub mod hdr_log;

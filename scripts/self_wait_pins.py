@@ -299,4 +299,7 @@ PINS = (
 
     ('timed', 'servers/sexnet/src/main.rs', '5fe557b29fd830b62c24673735fb7baa9c0b64519048b5cb0c131ce6b01d13b4'),  # Wave 1 L4: batched RX/TX drain & L1 DNS cache; timed-wait semantics unchanged, 2026-12-02
 
+
+    ('timed', 'servers/sexnet/src/main.rs', '8be98c8e560cce03db0eccb919b05ba194a1d0e17c04adbd78dbba582a997125'),  # Wave 9 L9: extract boot proof profile into diag_proof/tcp_proof/http_proof; timed-wait semantics unchanged, 2026-12-02
+
 )
