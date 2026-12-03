@@ -1,0 +1,23 @@
+# x17 R535 v7r2 hardware result — 2026-12-03
+
+Boot `a8a00dd1-c438-4ad9-8eb0-9ad1b77148bb` selected the v7r2 isolation ISO, bound Nouveau to the GA104M RTX 3070 (`10de:24dd`), exported startup and phase receipts, and rebooted automatically. The photo's `status=FAIL reason=diagnostic_phase_failed` describes the **third** diagnostic phase, not the baseline copy. The exact failure is `diagnostic_failed=interposer-control`.
+
+## Verified media and raw receipts
+
+- ISO: `x17-nouveau-r535-v7r2-AUTO-isolation-6.13.8.iso`, preboot and staged SHA-256 `ea473c4fd1fabf2a403626f33b27d46159684283d1f75e638c7d458a041ec503`.
+- Ventoy: external USB PARTUUID `a1f12885-01`, exFAT UUID `4E21-0000`, label `Ventoy`; appeared as `/dev/sda1` and mounted through `/dev/mapper/sda1` in the live boot. The Void readback used a read-only mount. The internal SexOS partitions remained unmounted.
+- Raw startup: `Ventoy/x17-nouveau-535/captures/v5-a8a00dd1-c438-4ad9-8eb0-9ad1b77148bb/`, SHA-256 of `SHA256SUMS` `535a4723fdf2761b502b0b110a5a647865c537c80b45df58212c202290253e62`.
+- Raw phases: `Ventoy/x17-nouveau-535/captures/v7-a8a00dd1-c438-4ad9-8eb0-9ad1b77148bb/`, SHA-256 of `SHA256SUMS` `188051dcef4f7663e271d3a89e09aacbf0e94160a8cba741463379bcf2b033d2`. Both manifests passed `sha256sum -c` on read-only Ventoy and after local copying. The exact source and commands are in the [v7r2 build receipt](V7R2_BUILD_RECEIPT_2026_12_02.md) and phase `command.txt` files.
+- Kernel `6.13.8-artix1-1-x17-r535-v5`; v7 Nouveau module SHA-256 `bfa7baeb964a35303555a2ff15eb7b4d8905e09ecd3bb592f2a39d8e2604a452`; NVK Mesa 25.0.3 package SHA-256 `8ae50cf7359cb85f2ee2734b971fa2d95ab92d6399619b2c27c43fbc3748202a`; probe binary SHA-256 `1e4fe59700fa3270363f49d878d15fa27e090f5ab3a51c4dbb2415b82b97a997`.
+
+## Successful uninstrumented baseline under the v7 kernel
+
+The `baseline-control` and `baseline-copy` phases each exited 0. Both used the same pinned NVK/probe with **no** `LD_PRELOAD`, `NVK_DEBUG`, or armed GPFIFO recorder. Each RPC window has 202 records (101 requests and 101 replies), zero dropped/truncated; each bounded output has zero dropped/truncated bytes. The selected queue was family 0, flags `0xf` (graphics, compute, transfer), count 1. Staging and readback used memory type 2, heap 1, property flags `0xe`, host visible; VRAM used memory type 0, heap 0 with `DEVICE_LOCAL` heap flags `0x1`, property flags `0x1`, host invisible.
+
+The no-copy control reported `copy_commands=0`, `fence_result=0`, 4,096-byte expected/actual FNV64 `f445382fdf747325`, and `full_byte_match=yes`. The copy phase reported `copy_commands=2`, `fence_result=0`, 4,096-byte expected/actual FNV64 `228d5a18db560325`, and `full_byte_match=yes`. Output SHA-256 values are `08956a7a2a2d8feb89376cf8fbffeaa0be18e4c84dc6429b11cf2a9fbbc7a333` (control) and `908a56da6d0579bef63ba09665cb5c0a72e7a581c1552686068291733b71e9c8` (copy). Raw RPC SHA-256 values are `82a9a425f2128809a009e01a4fab84a61360d221de07f2602ebf4e3ce035a1f5` and `2b33a1b69676183cba80a36738578a8ab66ab550f71a5451e2f97c74049a0db2`, respectively. This repeats the successful v6 behavioral reference **under the v7 patched module**, reducing concern that the module alone broke Vulkan initialization. It does not establish a copy-specific GPFIFO/pushbuffer stream or a physical CE instance.
+
+## Interposer failure
+
+The next no-copy phase added only `X17_EXEC_TRACE=<phase>/exec.txt` and `LD_PRELOAD=/opt/x17/v7/libexec_capture.so` to the baseline command. It returned `vkEnumeratePhysicalDevices(instance, &count, NULL): VkResult -3` (`VK_ERROR_INITIALIZATION_FAILED`), exactly the stage observed on v7r1. The bounded output retained 64 bytes with zero loss. The interposer file is only `Z 0 0 0 0`: no `DRM_NOUVEAU_EXEC` calls occurred. Its RPC window has 54 records, 27 request/reply pairs, zero dropped/truncated, then cleanup before the baseline's later channel setup. `interposer-control` exit 6 reflects the missing fence/match expected by the diagnostic gate; the underlying probe error is the Vulkan `-3` result. The worker stopped as designed and skipped all push-dump and combined phases. No copy was attempted with the interposer.
+
+The controlled adjacent phases strongly implicate the `LD_PRELOAD` interposer or its loading/early-call behavior in the initialization failure. They do not identify the exact failing userspace call or prove that its `drmCommandWriteRead` hook itself was invoked. Next, remove the interposer from the command-capture path, test `NVK_DEBUG=push_dump` alone, then combine that with the bounded kernel GPFIFO/USERD readback. Capture a separate pre-submit ioctl trace later if needed. Do not repeat v7r2 expecting its combined phase to run.
