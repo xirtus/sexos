@@ -141,6 +141,8 @@ out = pathlib.Path(os.environ['X17_ORACLE_OUTPUT'])
 out.joinpath('initial.bin').write_bytes(bytes(4096))
 out.joinpath('readback.bin').write_bytes(bytes(4096))
 out.joinpath('pixels.bin').write_bytes(bytes(63 if os.environ.get('BAD_PIXELS') else 64))
+if not os.environ.get('MISS_VA_WITNESS'):
+    out.joinpath('readback-witness.bin').write_bytes(bytes(4128))
 vertex = pathlib.Path(os.environ['NVK_ORACLE_VERTEX_SHADER']).read_bytes()
 if os.environ.get('BAD_SHADER'):
     vertex = vertex[:-1] + bytes([vertex[-1] ^ 1])
@@ -159,6 +161,7 @@ subprocess.run([sys.argv[1], 'ok'], check=True)
                              capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("pixels.bin", (graphics / "workload.sha256").read_text())
+        self.assertIn("readback-witness.bin", (graphics / "workload.sha256").read_text())
         self.assertIn("vertex.spv", (graphics / "shader.sha256").read_text())
         self.assertIn("fragment.spv", (graphics / "shader.sha256").read_text())
         self.assertIn("vertex_used.spv", (graphics / "used_shader.sha256").read_text())
@@ -171,6 +174,15 @@ subprocess.run([sys.argv[1], 'ok'], check=True)
         self.assertIn("not 64 bytes", run.stderr)
         self.assertTrue((short / "producer.bin").exists())
         self.assertFalse((short / "producer-export").exists())
+        missing = self.root / "phase_without_address_witness"
+        run = subprocess.run([str(runner), str(missing), sys.executable,
+                              str(wrapper), str(self.binary)],
+                             env=dict(graphics_env, MISS_VA_WITNESS="1"),
+                             capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("readback VA witness is missing or malformed", run.stderr)
+        self.assertTrue((missing / "producer.bin").exists())
+        self.assertFalse((missing / "producer-export").exists())
         altered = self.root / "phase_altered_shader"
         run = subprocess.run([str(runner), str(altered), sys.executable,
                               str(wrapper), str(self.binary)],
