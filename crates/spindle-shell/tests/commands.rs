@@ -107,8 +107,10 @@ fn filters() {
 
 #[test]
 fn group_update_insert_wrap() {
-    assert_eq!(val("ls | group-by type | get dir | length"), Value::Int(2));
-    assert_eq!(val("ls | group-by type | columns"), strs(&["file", "dir"]));
+    assert_eq!(val("ls | group-by type | where key == dir | get count.0"), Value::Int(2));
+    assert_eq!(val("ls | group-by type | columns"), strs(&["key", "count", "items"]));
+    assert_eq!(val("ls | group-by -r type | get dir | length"), Value::Int(2));
+    assert_eq!(val("ls | group-by -r type | columns"), strs(&["file", "dir"]));
     assert_eq!(val("open people.csv | update age (age + 1) | get age"), ints(&[37, 29, 46]));
     assert_eq!(val("open people.csv | update city unknown | get city.0"), s("unknown"));
     assert_eq!(val("open people.csv | insert adult (age >= 30) | get adult"), Value::List(vec![Value::Bool(true), Value::Bool(false), Value::Bool(true)]));

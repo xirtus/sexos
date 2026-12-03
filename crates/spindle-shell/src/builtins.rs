@@ -157,30 +157,8 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             other => Err(wrong_input(call, "a list or table", &other)),
         },
         "reverse" => { let mut items = list_input(input, call)?; items.reverse(); Ok(Value::List(items)) }
-        "uniq" => {
-            let items = list_input(input, call)?;
-            let mut out: Vec<Value> = Vec::new();
-            for it in items { if !out.iter().any(|o| *o == it) { out.push(it); } }
-            Ok(Value::List(out))
-        }
-        "group-by" => {
-            let (v, span) = a.required(ctx, &input, 0, "a column")?;
-            let col = text_arg(&v, span)?;
-            let whole = input.clone();
-            let items = list_input(input, call)?;
-            let mut groups = Record::new();
-            for it in items {
-                let key = match &it {
-                    Value::Record(r) => match r.get(&col) { Some(k) => k.to_abbreviated(), None => return Err(no_column(&col, span, &whole)) },
-                    other => other.to_abbreviated(),
-                };
-                match groups.get_mut(&key) {
-                    Some(Value::List(l)) => l.push(it),
-                    _ => groups.insert(key, Value::List(vec![it])),
-                }
-            }
-            Ok(Value::Record(groups))
-        }
+        "uniq" => uniq(&a, input),
+        "group-by" => group_by(ctx, &a, input),
         "update" | "insert" => update(ctx, &a, input, call.name == "insert"),
         "wrap" => {
             let (v, span) = a.required(ctx, &input, 0, "a column name")?;
@@ -195,7 +173,7 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             other => Err(wrong_input(call, "a table or record", other)),
         },
         "describe" => Ok(Value::String(describe(&input))),
-        "math sum" | "math avg" | "math min" | "math max" => math(call, input),
+        "math sum" | "math avg" | "math min" | "math max" => math(ctx, &a, input),
         "str contains" | "str replace" | "str upcase" | "str downcase" | "str trim" | "str length" => strings(ctx, &a, input),
         "split row" => {
             let (v, span) = a.required(ctx, &input, 0, "a separator")?;
@@ -785,8 +763,115 @@ fn update(ctx: &mut Ctx, a: &Args, input: Value, insert: bool) -> Result<Value, 
     }
 }
 
-fn math(call: &Call, input: Value) -> Result<Value, ShellError> {
+fn uniq(a: &Args, input: Value) -> Result<Value, ShellError> {
+    let items = list_input(input, a.call)?;
+    let consecutive = a.has("consecutive");
+    let with_count = a.has("count");
+
+    if consecutive {
+        let mut runs: Vec<(Value, i64)> = Vec::new();
+        for it in items {
+            if let Some(last) = runs.last_mut() {
+                if last.0 == it {
+                    last.1 += 1;
+                    continue;
+                }
+            }
+            runs.push((it, 1));
+        }
+        if with_count {
+            return Ok(Value::List(
+                runs.into_iter()
+                    .map(|(v, c)| Value::Record(Record::new().with("value", v).with("count", Value::Int(c))))
+                    .collect(),
+            ));
+        }
+        return Ok(Value::List(runs.into_iter().map(|(v, _)| v).collect()));
+    }
+
+    let mut unique: Vec<(Value, i64)> = Vec::new();
+    for it in items {
+        if let Some(existing) = unique.iter_mut().find(|(v, _)| *v == it) {
+            existing.1 += 1;
+        } else {
+            unique.push((it, 1));
+        }
+    }
+    if with_count {
+        Ok(Value::List(
+            unique
+                .into_iter()
+                .map(|(v, c)| Value::Record(Record::new().with("value", v).with("count", Value::Int(c))))
+                .collect(),
+        ))
+    } else {
+        Ok(Value::List(unique.into_iter().map(|(v, _)| v).collect()))
+    }
+}
+
+fn group_by(ctx: &mut Ctx, a: &Args, input: Value) -> Result<Value, ShellError> {
+    let (v, span) = a.required(ctx, &input, 0, "a column")?;
+    let col = text_arg(&v, span)?;
+    let whole = input.clone();
+    let items = list_input(input, a.call)?;
+
+    if a.has("record") {
+        let mut groups = Record::new();
+        for it in items {
+            let key = match &it {
+                Value::Record(r) => match r.get(&col) {
+                    Some(k) => k.to_abbreviated(),
+                    None => return Err(no_column(&col, span, &whole)),
+                },
+                other => other.to_abbreviated(),
+            };
+            match groups.get_mut(&key) {
+                Some(Value::List(l)) => l.push(it),
+                _ => groups.insert(key, Value::List(vec![it])),
+            }
+        }
+        return Ok(Value::Record(groups));
+    }
+
+    let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+    for it in items {
+        let key = match &it {
+            Value::Record(r) => match r.get(&col) {
+                Some(k) => k.clone(),
+                None => return Err(no_column(&col, span, &whole)),
+            },
+            other => other.clone(),
+        };
+        if let Some((_, bucket)) = groups.iter_mut().find(|(k, _)| *k == key) {
+            bucket.push(it);
+        } else {
+            groups.push((key, vec![it]));
+        }
+    }
+
+    Ok(Value::List(
+        groups
+            .into_iter()
+            .map(|(key, bucket)| {
+                let len = bucket.len() as i64;
+                Value::Record(
+                    Record::new()
+                        .with("key", key)
+                        .with("count", Value::Int(len))
+                        .with("items", Value::List(bucket)),
+                )
+            })
+            .collect(),
+    ))
+}
+
+fn math(ctx: &mut Ctx, a: &Args, input: Value) -> Result<Value, ShellError> {
+    let call = a.call;
     let op = call.name.trim_start_matches("math ");
+    let col_arg = match a.optional(ctx, &input, 0)? {
+        Some((v, span)) => Some((text_arg(&v, span)?, span)),
+        None => None,
+    };
     let reduce = |vals: &[Value]| -> Result<Value, String> {
         match op {
             "sum" | "avg" => {
@@ -819,6 +904,35 @@ fn math(call: &Call, input: Value) -> Result<Value, ShellError> {
         }
     };
     let err = |e: String| ShellError::at(e, call.head_span, "");
+
+    if let Some((col, span)) = col_arg {
+        let whole = input.clone();
+        return match input {
+            Value::List(items) => {
+                if items.is_empty() {
+                    return reduce(&[]).map_err(err);
+                }
+                let mut vals = Vec::with_capacity(items.len());
+                for it in &items {
+                    match it {
+                        Value::Record(r) => match r.get(&col) {
+                            Some(v) => vals.push(v.clone()),
+                            None => return Err(no_column(&col, span, &whole)),
+                        },
+                        other => return Err(wrong_input(call, "a table", other)),
+                    }
+                }
+                reduce(&vals).map_err(err)
+            }
+            Value::Record(r) => match r.get(&col) {
+                Some(v) => reduce(&[v.clone()]).map_err(err),
+                None => Err(no_column(&col, span, &whole)),
+            },
+            Value::Nothing if op == "sum" => Ok(Value::Int(0)),
+            other => Err(wrong_input(call, "a table", &other)),
+        };
+    }
+
     match input {
         Value::List(items) if !items.is_empty() && items.iter().all(|i| matches!(i, Value::Record(_))) => {
             let whole = Value::List(items);
