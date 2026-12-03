@@ -201,7 +201,7 @@ pub(super) fn probe(
         core::hint::black_box((&tables, &golden, &image, &tree, &vas, &golden_reservation));
         #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
         probe_compute_child(session, bar0, chip, info, &mut golden, runtime_dma, &mut channels,
-            &_route, channel);
+            &_route, channel, &vas);
         #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
         {
             core::hint::black_box(&channels);
@@ -308,6 +308,7 @@ fn probe_compute_child(
     channels: &mut HostCopyChannels,
     _golden_route: &GrRoute,
     _golden_channel: u32,
+    _golden_vas: &R535Vas<'_>,
 ) -> ! {
     use super::{
         compute_child::{command_spans, log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
@@ -778,6 +779,38 @@ fn probe_compute_child(
                                                     .unwrap_or_else(|error| stop_control(FREE, "post_free_vtd", error, true));
                                                 log!("{} complete client={:#x} channel={:#x} identified=1 chram={:#010x} backing=retained vas_free=none",
                                                     FREE, rm_tree::FRESH_CLIENT, _golden_channel, after);
+                                                #[cfg(feature = "diagnostic-graphics-gr-fresh-golden-vas-free")]
+                                                {
+                                                    const VAS_FREE: &str = "[nvidia.graphics.golden_vas_free]";
+                                                    if _golden_vas.attached_identity()
+                                                        != Some((rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE))
+                                                    {
+                                                        stop_control(VAS_FREE, "identity", Error::Gsp("golden GR VAS identity changed"), true);
+                                                    }
+                                                    log!("{} phase=attempt client={:#x} vas={:#x} golden_channel=freed backing=retained",
+                                                        VAS_FREE, rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE);
+                                                    let reply = session.free_receipt(bar0, &mut clock,
+                                                        rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE)
+                                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "rm_free", error, true));
+                                                    if !matches!(reply, sex_gpu_nv::rm::FreeReply::Object { client, object }
+                                                        if client == rm_tree::FRESH_CLIENT && object == r535_vas::VAS_HANDLE)
+                                                    {
+                                                        stop_control(VAS_FREE, "free_identity", Error::Gsp("golden GR VAS FREE reply did not identify its handle"), true);
+                                                    }
+                                                    wait_child_quiet(session, bar0, &mut clock)
+                                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_quiet", error, true));
+                                                    let after = _golden_route.ga104_channel_state(bar0, chip, 0)
+                                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_chram", error, true));
+                                                    if after != 0 {
+                                                        stop_control(VAS_FREE, "post_free_state", Error::Gsp("golden GR channel resident after VAS FREE"), true);
+                                                    }
+                                                    check_events(session, bar0, &mut clock)
+                                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_events", error, true));
+                                                    graphics_smoke::clean_vtd()
+                                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_vtd", error, true));
+                                                    log!("{} complete client={:#x} vas={:#x} identified=1 chram={:#010x} backing=retained root_free=none",
+                                                        VAS_FREE, rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE, after);
+                                                }
                                             }
                                         }
                                     }
