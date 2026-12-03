@@ -628,6 +628,13 @@ pub extern "C" fn _start() -> ! {
                             log!("[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0");
                             #[cfg(feature = "diagnostic-copy-gsp-unload")]
                             {
+                                if framebuffer_disjoint != Ok(true)
+                                    || cfg.system.boot_console.is_none_or(|console| console.bytes() != 0)
+                                    || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2
+                                {
+                                    log!("[nvidia.copy.unload] stopped reason=unqualified_boot_display_or_firmware pool=retained");
+                                    park()
+                                }
                                 let (Some(unload), Ok(bios)) =
                                     (booter_unload, Vbios::parse(&vbios[..report.vbios_len])) else {
                                         log!("[nvidia.copy.unload] stopped reason=missing_authenticated_unload_or_vbios pool=retained");
