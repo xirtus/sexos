@@ -43,6 +43,7 @@ wordcraft-engine = { git = "https://github.com/storytold/wordcraft", rev = "a4b8
 serde_json = "1"
 crc32fast = "1.4"
 miniz_oxide = "0.9"
+libm = "0.2"
 sex-extensions = { path = "../crates/sex-extensions" }
 sex-shields = { path = "../crates/sex-shields" }
 burlesque-core = { path = "../crates/burlesque-core" }
@@ -583,6 +584,18 @@ doc = false
 [[bin]]
 name = "fuzz_fde_uvc_ipp_ctap2"
 path = "fuzz_targets/fuzz_fde_uvc_ipp_ctap2.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_local_ai_gguf_llm"
+path = "fuzz_targets/fuzz_local_ai_gguf_llm.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_speech_tts_ai_guard"
+path = "fuzz_targets/fuzz_speech_tts_ai_guard.rs"
 test = false
 doc = false
 
