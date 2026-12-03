@@ -321,7 +321,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–17 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–18 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -341,7 +341,8 @@ jobs:
           --bin fuzz_pwa_sxui --bin fuzz_weft_editor_chart \
           --bin fuzz_splicy_track_dub --bin fuzz_moan_spectral_reverb \
           --bin fuzz_js_regexp_promise --bin fuzz_css_container_xr \
-          --bin fuzz_gc_intern_sched --bin fuzz_hpack_wasm_opt
+          --bin fuzz_gc_intern_sched --bin fuzz_hpack_wasm_opt \
+          --bin fuzz_interop_bridges --bin fuzz_sexfont_atlas_shaper
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -350,7 +351,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–17 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–18 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -370,7 +371,8 @@ jobs:
           fuzz_pwa_sxui fuzz_weft_editor_chart \
           fuzz_splicy_track_dub fuzz_moan_spectral_reverb \
           fuzz_js_regexp_promise fuzz_css_container_xr \
-          fuzz_gc_intern_sched fuzz_hpack_wasm_opt; do
+          fuzz_gc_intern_sched fuzz_hpack_wasm_opt \
+          fuzz_interop_bridges fuzz_sexfont_atlas_shaper; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \

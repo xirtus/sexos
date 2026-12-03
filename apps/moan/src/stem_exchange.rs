@@ -431,6 +431,9 @@ impl MoanStemSession {
             let pan = r.read_f32()?;
             let muted = r.read_u8()? != 0;
             let frame_count = r.read_u32()? as usize;
+            if frame_count > r.remaining() / 8 {
+                return Err(StemExchangeError::UnexpectedEof);
+            }
             let mut left = Vec::with_capacity(frame_count);
             let mut right = Vec::with_capacity(frame_count);
             for _ in 0..frame_count {
@@ -788,6 +791,11 @@ struct ByteReader<'a> {
 impl<'a> ByteReader<'a> {
     fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
+    }
+
+    #[inline]
+    fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.pos)
     }
 
     fn read_exact<const N: usize>(&mut self) -> Result<[u8; N], StemExchangeError> {

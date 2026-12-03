@@ -476,5 +476,17 @@ path = "fuzz_targets/fuzz_hpack_wasm_opt.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_interop_bridges"
+path = "fuzz_targets/fuzz_interop_bridges.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_sexfont_atlas_shaper"
+path = "fuzz_targets/fuzz_sexfont_atlas_shaper.rs"
+test = false
+doc = false
+
 
 
