@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Owned, unpublished input/output/fence pages for one GA104 compute trial.
+//!
+//! The eight-page layout matches the child GR command span checked by
+//! `ChannelContextOwner::stage_and_attach`: program, root, QMD, scratch,
+//! output, push, fence and GPFIFO. One scalar input occupies otherwise unused
+//! space after the 0x280-byte root constant table. No shader, QMD or GPFIFO
+//! is installed here. The caller moves the returned DMA lease into the child
+//! channel owner and retains it on timeout until verified teardown/reset.
+
+use core::{ops::Range, sync::atomic::{fence, Ordering}};
+use sex_satin::root::Root;
+use crate::{compute_probe::Windows, gr_channel_context::ChannelContextOwner,
+    gr_vm::MappedExtent, pte::{Access, Aperture}, rm::{ComputeObjectReceipt, GrScheduleReceipt},
+    Dma, Error};
+
+const PAGE: usize = 4096;
+pub const COMMAND_BYTES: usize = 8 * PAGE;
+const INPUT_OFFSET: usize = PAGE + 0x300;
+const OUTPUT_OFFSET: usize = 4 * PAGE;
+const FENCE_OFFSET: usize = 6 * PAGE;
+const OUTPUT_SENTINEL: u32 = 0xdead_beef;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase { New, Prepared }
+
+pub struct ComputePages<'a> { dma: Dma<'a>, base_va: u64, phase: Phase }
+
+impl<'a> ComputePages<'a> {
+    pub fn new(dma: Dma<'a>, base_va: u64) -> Result<Self, Error> {
+        if dma.bus == 0 || dma.bus % PAGE as u64 != 0 || dma.len() != COMMAND_BYTES
+            || !dma.bus.checked_add(COMMAND_BYTES as u64)
+                .is_some_and(|end| end <= 1 << 47)
+            || base_va == 0 || base_va % (1 << 21) != 0
+            || base_va > (1 << 40) - COMMAND_BYTES as u64 {
+            return Err(Error::Gsp("invalid owned compute command pages"));
+        }
+        Ok(Self { dma, base_va, phase: Phase::New })
+    }
+
+    /// Prepare the root ABI's input/output descriptors and distinct initial
+    /// output/fence values. The intended tiny shader computes `input + 1`;
+    /// hardware execution remains unavailable until its exact GA104 program,
+    /// QMD and push bytes are validated against a dispatch oracle.
+    pub fn prepare(&mut self, input: u32, token: u32) -> Result<PreparedPlan, Error> {
+        if self.phase != Phase::New || token == 0 || token == OUTPUT_SENTINEL {
+            return Err(Error::Gsp("compute pages already prepared or invalid fence"));
+        }
+        let page = |index| self.base_va + (index * PAGE) as u64;
+        let mut root = Root::default();
+        root.set_groups([1, 1, 1]);
+        root.set_buffer(0, page(1) + 0x300, 4)
+            .map_err(|_| Error::Gsp("invalid compute input descriptor"))?;
+        root.set_buffer(1, page(4), 4)
+            .map_err(|_| Error::Gsp("invalid compute output descriptor"))?;
+        self.phase = Phase::Prepared;
+        self.dma.cpu.fill(0);
+        for (index, word) in root.0.iter().enumerate() {
+            self.dma.cpu[PAGE + index * 4..PAGE + index * 4 + 4]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        self.dma.cpu[INPUT_OFFSET..INPUT_OFFSET + 4].copy_from_slice(&input.to_le_bytes());
+        self.dma.cpu[OUTPUT_OFFSET..OUTPUT_OFFSET + 4]
+            .copy_from_slice(&OUTPUT_SENTINEL.to_le_bytes());
+        fence(Ordering::Release);
+        let windows = Windows {
+            program: page(0)..page(1), root: page(1)..page(2),
+            qmd: page(2)..page(3), scratch: page(3)..page(4),
+            output: page(4)..page(5), push: page(5)..page(6),
+            fence: page(6)..page(7),
+        };
+        let spans = core::array::from_fn(|index| {
+            let physical = self.dma.bus + (index * PAGE) as u64;
+            MappedExtent { gpu_va: page(index), backing: physical..physical + PAGE as u64,
+                aperture: Aperture::CoherentSystem,
+                access: if matches!(index, 3 | 4 | 6 | 7) {
+                    Access::ReadWrite } else { Access::ReadOnly },
+                privileged: false }
+        });
+        Ok(PreparedPlan { bus: self.dma.bus, windows,
+            ring: page(7)..page(8), spans, input_va: page(1) + 0x300,
+            input, expected: input.wrapping_add(1), token })
+    }
+
+    /// Transfer the prepared, pinned pages to the existing GR child owner.
+    /// The plan alone is never a GPU capability and does not retire DMA.
+    pub fn into_dma(self) -> Result<Dma<'a>, Error> {
+        if self.phase != Phase::Prepared {
+            return Err(Error::Gsp("compute command pages not prepared"));
+        }
+        Ok(self.dma)
+    }
+}
+
+pub struct PreparedPlan {
+    bus: u64,
+    windows: Windows,
+    ring: Range<u64>,
+    spans: [MappedExtent; 8],
+    input_va: u64,
+    input: u32,
+    expected: u32,
+    token: u32,
+}
+
+impl PreparedPlan {
+    pub fn windows(&self) -> &Windows { &self.windows }
+    pub fn ring(&self) -> &Range<u64> { &self.ring }
+    pub fn spans(&self) -> &[MappedExtent; 8] { &self.spans }
+    pub fn input_va(&self) -> u64 { self.input_va }
+    pub fn input_word(&self) -> u32 { self.input }
+    pub fn expected_word(&self) -> u32 { self.expected }
+    pub fn fence_token(&self) -> u32 { self.token }
+
+    /// Observe a coherent DMA lease with the same bus identity. A matching
+    /// fence is insufficient without the exact output word. Any mismatch or
+    /// timeout leaves all channel and DMA ownership with the caller.
+    pub fn observe(&self, dma: &Dma<'_>) -> Result<Observation, Error> {
+        if dma.bus != self.bus || dma.len() != COMMAND_BYTES {
+            return Err(Error::Gsp("compute readback uses a different DMA lease"));
+        }
+        let read = |offset| u32::from_le_bytes(core::array::from_fn(|index| unsafe {
+            core::ptr::read_volatile(dma.cpu.as_ptr().add(offset + index))
+        }));
+        let completed = read(FENCE_OFFSET);
+        if completed == 0 { return Ok(Observation::Pending); }
+        if completed != self.token { return Ok(Observation::Mismatch); }
+        fence(Ordering::Acquire);
+        let output = read(OUTPUT_OFFSET);
+        Ok(if output == self.expected { Observation::Complete }
+            else { Observation::Mismatch })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observation { Pending, Complete, Mismatch }
+
+/// Borrow the full child context owner, which itself retains its initialized
+/// golden lease and all context/command DMA. A `PromotedGrChannel` can only be
+/// produced by golden admission after a correlated child promotion. This is
+/// still only an admission receipt: it cannot publish a GPFIFO entry.
+pub struct Admission<'a, 'golden, 'epoch, 'dma> {
+    _owner: &'a ChannelContextOwner<'golden, 'epoch, 'dma>,
+    channel: u32,
+    object: u32,
+}
+
+impl<'a, 'golden, 'epoch, 'dma> Admission<'a, 'golden, 'epoch, 'dma> {
+    pub fn new(owner: &'a ChannelContextOwner<'golden, 'epoch, 'dma>,
+        scheduled: GrScheduleReceipt, object: ComputeObjectReceipt,
+    ) -> Result<Self, Error> {
+        let promoted = owner.promoted_identity()
+            .ok_or(Error::Gsp("compute child lacks golden GR admission"))?;
+        if owner.promotion_receipt().is_none() || owner.attached_vas()
+            .and_then(|vas| vas.attached_handle()).is_none()
+            || owner.channel_backing().is_none()
+            || scheduled.engine() != 1
+            || scheduled.channel() != promoted.channel()
+            || object.channel() != promoted.channel() {
+            return Err(Error::Gsp("compute C7C0 object lacks admitted GR channel"));
+        }
+        Ok(Self { _owner: owner, channel: promoted.channel(), object: object.object() })
+    }
+
+    pub fn channel(&self) -> u32 { self.channel }
+    pub fn object(&self) -> u32 { self.object }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn stages_exact_eight_page_child_layout_with_owned_io_and_fence() {
+        let mut bytes = [0xa5u8; COMMAND_BYTES];
+        let dma = Dma::new(&mut bytes, 0x5100_0000);
+        let mut owner = ComputePages::new(dma, 0x0060_0000).unwrap();
+        let plan = owner.prepare(7, 42).unwrap();
+        assert_eq!(plan.input_va(), 0x0060_1300);
+        assert_eq!(plan.input_word(), 7);
+        assert_eq!(plan.expected_word(), 8);
+        assert_eq!(plan.ring(), &(0x0060_7000..0x0060_8000));
+        assert_eq!(plan.spans()[4].backing, 0x5100_4000..0x5100_5000);
+        assert_eq!(plan.spans()[6].access, Access::ReadWrite);
+        assert_eq!(plan.spans()[1].access, Access::ReadOnly);
+        assert!(owner.prepare(8, 43).is_err());
+        let dma = owner.into_dma().unwrap();
+        assert_eq!(word(dma.cpu, INPUT_OFFSET), 7);
+        assert_eq!(word(dma.cpu, OUTPUT_OFFSET), OUTPUT_SENTINEL);
+        assert_eq!(word(dma.cpu, FENCE_OFFSET), 0);
+        // sex-bobbin root ABI stores binding addresses at byte offset 0x100.
+        assert_eq!(word(dma.cpu, PAGE + 0x100), 0x0060_1300);
+        assert_eq!(word(dma.cpu, PAGE + 0x108), 0x0060_4000);
+        assert_eq!(plan.observe(&dma), Ok(Observation::Pending));
+        dma.cpu[OUTPUT_OFFSET..OUTPUT_OFFSET + 4].copy_from_slice(&8u32.to_le_bytes());
+        dma.cpu[FENCE_OFFSET..FENCE_OFFSET + 4].copy_from_slice(&42u32.to_le_bytes());
+        assert_eq!(plan.observe(&dma), Ok(Observation::Complete));
+        dma.cpu[OUTPUT_OFFSET..OUTPUT_OFFSET + 4].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(plan.observe(&dma), Ok(Observation::Mismatch));
+    }
+
+    #[test]
+    fn rejects_short_or_unaligned_dma_before_writing() {
+        let mut bytes = [0xa5u8; COMMAND_BYTES - 1];
+        assert!(ComputePages::new(Dma::new(&mut bytes, 0x5100_0000), 0x0060_0000).is_err());
+        assert!(bytes.iter().all(|&value| value == 0xa5));
+        let mut bytes = [0xa5u8; COMMAND_BYTES];
+        assert!(ComputePages::new(Dma::new(&mut bytes, 0x5100_0001), 0x0060_0000).is_err());
+        assert!(bytes.iter().all(|&value| value == 0xa5));
+    }
+}

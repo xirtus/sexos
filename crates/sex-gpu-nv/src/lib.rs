@@ -46,6 +46,7 @@ pub mod copy_dma;
 pub mod copy_probe;
 pub mod copy_userd;
 pub mod compute_probe;
+pub mod compute_owned;
 pub mod compute_channel;
 pub mod copy_vm;
 pub mod dcb;
