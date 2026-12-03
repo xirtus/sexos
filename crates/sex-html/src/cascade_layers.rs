@@ -696,7 +696,7 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if s.len() < prefix.len() {
         return None;
     }
-    if s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    if s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) {
         Some(&s[prefix.len()..])
     } else {
         None
@@ -738,8 +738,15 @@ fn parse_line_name_list(input: &str) -> Vec<Vec<String>> {
                 if let Some(comma) = inner.find(',') {
                     if let Ok(count) = inner[..comma].trim().parse::<usize>() {
                         let pattern = parse_line_name_list(inner[comma + 1..].trim());
-                        for _ in 0..count {
+                        let capped = count.min(256);
+                        for _ in 0..capped {
+                            if out.len() >= 1024 {
+                                break;
+                            }
                             for line in &pattern {
+                                if out.len() >= 1024 {
+                                    break;
+                                }
                                 out.push(line.clone());
                             }
                         }
