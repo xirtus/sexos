@@ -52,6 +52,8 @@ pub mod monitor_workspaces;
 pub mod command_palette;
 #[path = "quick_settings.rs"]
 pub mod quick_settings;
+#[path = "shell_router.rs"]
+pub mod shell_router;
 
 #[cfg(not(test))]
 use crate::{
@@ -79,6 +81,10 @@ pub use quick_settings::{
     StatusPillSummary,
 };
 pub use scratchpad::{ScratchpadAction, ScratchpadManager};
+pub use shell_router::{
+    CollarConsentState, CollarDecision, CollarDeferReason, CollarPromptEntry, MonitorProfile,
+    ShellEffect, ShellEvent, ShellEventRouter, SystemIpcCommand,
+};
 pub use session_restore::{
     DecodeError, ScratchpadSnapshot, SessionSnapshot, WindowPlacement, WindowSnapshot,
 };
