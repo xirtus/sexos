@@ -362,4 +362,10 @@ path = "fuzz_targets/fuzz_session_subtitles.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_yt_mse"
+path = "fuzz_targets/fuzz_yt_mse.rs"
+test = false
+doc = false
+
 
