@@ -71,16 +71,20 @@ RM_EVENTS = "[nvidia.rm.events] "
 GSP_FAILURE = ("[nvidia.gsp.failed] ", "[nvidia.rm.failed] ")
 LEGACY_GOLDEN = "[nvidia.gr.golden] "
 EPOCH_CHANGE = (
-    "[nvidia.kernel_fresh_epoch] ", "[nvidia.swap.image] ", "[service.hotswap.gpu] ",
+    "[nvidia.kernel_fresh_epoch] ", "[nvidia.kernel_fresh_epoch.msi] ", "[nvidia.swap.image] ", "[service.hotswap.gpu] ",
     "[service.restart.gpu_containment] ", "[nvidia.kernel_flr.begin] ",
     "[nvidia.kernel_flr.pci_after] ", "[nvidia.kernel_flr.restore] ",
     "[nvidia.kernel_flr.bar0_postflight] ", "[nvidia.kernel_flr.vtd_detach] ",
     "[nvidia.kernel_flr.vtd_reattach] ",
 )
+GPU_RESTART = (
+    "[service.restart.gpu_sibling] ", "[service.restart.gpu_dma_custody] ",
+    "[service.restart.gpu_power_cut] ",
+)
 MONITORED_TAGS = frozenset(prefix.rstrip() for prefix in (
     *RECEIPT_PREFIXES, *CONFLICTING_DIAGNOSTICS, PREFLIGHT, BOOT_VT_D, DRIVER_EPOCH, DMA_ONSET,
     GSP_READY, KGR, IOMMU, *IOMMU_FAULT, IOMMU_OVERFLOW, CRASH, QUARANTINE,
-    RM_EVENTS, *GSP_FAILURE, LEGACY_GOLDEN, *EPOCH_CHANGE,
+    RM_EVENTS, *GSP_FAILURE, LEGACY_GOLDEN, *EPOCH_CHANGE, *GPU_RESTART,
 ))
 BOOT_VT_D_SAMPLE = re.compile(
     r"phase=\w+ point=(?:enter|leave|wait|return) boot_us=\d+ phase_us=\d+ "
@@ -249,7 +253,9 @@ class Receipt:
                 if re.search(r"(?:GSP|RM) fault|event (?:drain|backlog)|saturated events|Timeout", line):
                     raise Stop("gsp_failure", where)
                 raise Stop("driver_stopped", where)
-            if line.startswith(EPOCH_CHANGE):
+            if line.startswith(EPOCH_CHANGE) or (
+                line.startswith(GPU_RESTART) and re.search(r"(?:^|\s)pd=53(?=\s|$)", line)
+            ):
                 raise Stop("wrong_gpu_epoch", where)
             schedule_allowed = "acknowledged" if line.startswith(SCHEDULE + "complete ") else "none"
             if line.startswith(RECEIPT_PREFIXES) and re.search(
@@ -756,7 +762,19 @@ class Receipt:
                 expected_debug = expected_stop = f'Gsp("work submit token: {description}")'
             elif reply_bytes is None:
                 rpc = re.fullmatch(r"Rpc \{ function: 76, status: ([1-9][0-9]{0,9}) \}", stopped_error)
-                if rpc:
+                timeout = re.fullmatch(r"Timeout \{ reg: (0|[1-9][0-9]{0,9}), last: (0|[1-9][0-9]{0,9}) \}",
+                                       stopped_error)
+                falcon = re.fullmatch(r'FalconFailed \{ falcon: "sec2-resume", mbox0: ([1-9][0-9]{0,9}), mbox1: 0 \}',
+                                      stopped_error)
+                if timeout:
+                    reg, last = map(int, timeout.groups())
+                    require(max(reg, last) < 2**32, "inconsistent_receipt", "invalid sequencer timeout word")
+                    expected_debug = f"Timeout {{ reg: {reg:x}, last: {last:x} }}"
+                elif falcon:
+                    mbox0 = int(falcon[1])
+                    require(mbox0 < 2**32, "inconsistent_receipt", "invalid SEC2 resume mailbox word")
+                    expected_debug = f'FalconFailed {{ falcon: "sec2-resume", mbox0: {mbox0:x}, mbox1: 0 }}'
+                elif rpc:
                     outer_status = int(rpc[1])
                     require(outer_status < 2**32, "inconsistent_receipt", "invalid outer RPC status")
                     expected_debug = f"Rpc {{ function: 4c, status: {outer_status:x} }}"

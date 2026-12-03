@@ -699,6 +699,21 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(outcome.exception.reason, "vtd_fault")
         self.assertEqual(outcome.exception.evidence["stopped_reason"], vtd)
         self.assertEqual(len(outcome.exception.evidence["request_sha256"]), 64)
+        for debug, stop in (
+            ("Timeout { reg: 120, last: beef }", "Timeout { reg: 288, last: 48879 }"),
+            ('FalconFailed { falcon: "sec2-resume", mbox0: a, mbox1: 0 }',
+             'FalconFailed { falcon: "sec2-resume", mbox0: 10, mbox1: 0 }'),
+        ):
+            with self.subTest(stop=stop):
+                with self.assertRaises(receipt.Stop) as outcome:
+                    receipt.Receipt(error_log(None, debug, stop)).verify(189)
+                self.assertEqual(outcome.exception.reason, "token_transport_uncertain")
+                self.assertEqual(outcome.exception.evidence["stopped_reason"], stop)
+                self.assertEqual(len(outcome.exception.evidence["request_sha256"]), 64)
+                self.stop("inconsistent_receipt", error_log(None, "QueueFull", stop), 189)
+        self.stop("inconsistent_receipt",
+                  error_log(None, "Timeout { reg: 100000000, last: 0 }",
+                            "Timeout { reg: 4294967296, last: 0 }"), 189)
 
     def test_v189_rejects_reset_and_legacy_diagnostic_through_eof(self):
         raw = serial(189)
@@ -706,12 +721,23 @@ class ReceiptTests(unittest.TestCase):
             ("[nvidia.kernel_flr.vtd_reattach]",
              "ok=1 pd=53 did=7 unit=0 context_present=1 iotlb_invalidated=1 bus_master=0 pool_reusable=0",
              "wrong_gpu_epoch"),
+            ("[nvidia.kernel_fresh_epoch.msi]", "pd=53 vector=64 vectors=1 masked=1 bus_master=0",
+             "wrong_gpu_epoch"),
+            ("[service.restart.gpu_sibling]",
+             "pd=53 epoch=1 gpu_bdf=01:00.0 unavailable=1 reset_verified=0", "wrong_gpu_epoch"),
+            ("[service.restart.gpu_dma_custody]",
+             "pd=53 epoch=1 unavailable=1 pool_quarantined=1 reset_verified=0", "wrong_gpu_epoch"),
+            ("[service.restart.gpu_power_cut]", "pd=53 epoch=1 ready=0 pool_quarantined=1", "wrong_gpu_epoch"),
             ("[nvidia.gr.golden]", "phase=vas attached=1 root=0x525ea000", "inconsistent_receipt"),
         ):
             with self.subTest(tag=tag):
                 self.stop(reason, raw + f"{tag} {payload}", 189)
                 self.stop("incomplete_log", raw + tag, 189)
                 self.stop("incomplete_log", raw + f"{tag}\t{payload}", 189)
+
+        self.stop("wrong_gpu_epoch", raw + "[service.restart.gpu_power_cut] pd=53", 189)
+        self.assertIn("token", receipt.Receipt(raw + "[service.restart.gpu_power_cut] pd=530 epoch=1")
+                      .verify(189)["child"])
 
     def test_v189_rejects_malformed_contradictory_and_faulting_evidence(self):
         log = serial(189)
