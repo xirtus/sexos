@@ -4051,6 +4051,7 @@ dependencies = [
  "sex-webaudio",
  "sex-wg",
  "sex-wifi",
+ "sha2 0.10.9",
  "spindle-shell",
  "splicy",
  "vellum-edit",
