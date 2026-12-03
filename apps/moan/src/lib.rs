@@ -28,6 +28,7 @@ pub mod spectral_fft;
 pub mod stem_exchange;
 pub mod stem_freeze;
 pub mod step;
+pub mod studio_pipeline;
 pub mod studio_rack_ui;
 pub mod synth_engine;
 pub mod time_stretch;
