@@ -367,6 +367,40 @@ class HandoffLedgerAuditTests(unittest.TestCase):
                 + ["wave23", "other"],
             )
 
+    def test_wave28_and_wave29_plus_ledger_classification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_synthetic_repo(root)
+            for wave_num in (9, 28, 29, 30):
+                _write(
+                    root / f"docs/handoff/ledger/2026-12-02-w{wave_num}-l4-milestone.md",
+                    f"# 2026-12-02 Wave {wave_num} Lane 4 — Milestone\n\n- **Branch**: `next-wave/w{wave_num}-l4`\n",
+                )
+            _write(
+                root / "docs/handoff/ledger/2026-12-02-wave29-rc-summary.md",
+                "# 2026-12-02 Wave 29 RC Summary\n",
+            )
+            _write(
+                root / "docs/handoff/ledger/2026-12-02-w28-l10-fuzz.md",
+                "# 2026-12-02 Wave 28 Lane 10 — Fuzz\n",
+            )
+            _write(
+                root / "docs/handoff/ledger/2026-12-02-misc.md",
+                "# Misc\n",
+            )
+
+            res = wra.audit_handoff_ledger(root)
+            self.assertEqual(res["status"], "green")
+            self.assertEqual(res["waves"]["wave28"], 2)
+            self.assertEqual(res["waves"]["wave29"], 2)
+            self.assertEqual(res["waves"]["wave30"], 1)
+            self.assertEqual(res["waves"]["wave9"], 1)
+            self.assertEqual(res["waves"]["other"], 1)
+            self.assertEqual(
+                list(res["waves"].keys()),
+                ["wave1", "wave2", "wave3", "wave9", "wave28", "wave29", "wave30", "other"],
+            )
+
 
 class CoreTestsAndCLITests(unittest.TestCase):
     def test_core_tests_skipped_pass_and_fail(self):
@@ -425,16 +459,25 @@ class CoreTestsAndCLITests(unittest.TestCase):
                     "handoff_ledger",
                     "core_tests",
                     "efficiency",
+                    "formal_proofs",
+                    "release_benchmarks",
+                    "rc_artifacts",
                 },
             )
             self.assertEqual(payload["sections"]["efficiency"]["status"], "skipped")
             self.assertFalse(payload["sections"]["efficiency"]["report_exists"])
+            self.assertEqual(payload["sections"]["formal_proofs"]["status"], "skipped")
+            self.assertEqual(payload["sections"]["release_benchmarks"]["status"], "skipped")
+            self.assertEqual(payload["sections"]["rc_artifacts"]["status"], "skipped")
             md_text = md_out.read_text(encoding="utf-8")
             self.assertIn("# SexOS Unified Release Readiness Dashboard", md_text)
             self.assertIn("Overall Status: **GREEN**", md_text)
             self.assertIn("## 1. Kernel Line Budget", md_text)
             self.assertIn("## 6. Core Guardrail & Recovery Tests", md_text)
             self.assertIn("## 7. Resource & Architecture Efficiency", md_text)
+            self.assertIn("## 8. Formal Verification Proofs", md_text)
+            self.assertIn("## 9. Release Benchmarks", md_text)
+            self.assertIn("## 10. Live-ISO & ELF Baselines", md_text)
 
             # Switch scoreboard to pending -> warn -> exit 0 without --strict, 1 with --strict
             _write(root / "docs/perf/SCOREBOARD.md", SAMPLE_SCOREBOARD_PENDING)
@@ -500,6 +543,200 @@ class EfficiencyAuditTests(unittest.TestCase):
         self.assertTrue(res["report_exists"])
         self.assertIn(res["status"], ("green", "warn", "fail"))
         self.assertGreaterEqual(len(res["pillars"]), 3)
+
+
+SAMPLE_FORMAL_PROOFS_PASS = """# SexOS Unified Formal Verification Proof Report
+
+- **Overall Gate:** **PASS**
+- **Generated:** `2026-12-03T18:57:09Z`
+- **Suites:** `2` / `2` passed (`0` failed)
+- **Proofs:** `25` passed, `0` failed, `0` ignored
+
+## Suite Results
+
+| Suite | Runner | Source | Status | Passed | Failed | Ignored | Duration (s) |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| `kernel-invariants` | `rustc --test` | `tests/formal_kernel_invariants.rs` | **PASS** | 5 | 0 | 0 | 0.79 |
+| `zc-transport` | `rustc --test` | `tests/formal_zc_transport.rs` | **PASS** | 20 | 0 | 0 | 0.40 |
+"""
+
+SAMPLE_FORMAL_PROOFS_FAIL = """# SexOS Unified Formal Verification Proof Report
+
+- **Overall Gate:** **FAIL**
+- **Suites:** `1` / `2` passed (`1` failed)
+- **Proofs:** `24` passed, `1` failed, `0` ignored
+
+## Suite Results
+
+| Suite | Runner | Source | Status | Passed | Failed | Ignored | Duration (s) |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| `kernel-invariants` | `rustc --test` | `tests/formal_kernel_invariants.rs` | **PASS** | 5 | 0 | 0 | 0.79 |
+| `zc-transport` | `rustc --test` | `tests/formal_zc_transport.rs` | **FAIL** | 19 | 1 | 0 | 0.40 |
+"""
+
+SAMPLE_BENCHMARKS_W29_PASS = """# Wave 29 Release Benchmarks
+
+- **Overall Status:** **PASS**
+
+| Benchmark | Result | Status |
+| :--- | :---: | :---: |
+| `boot_dag` | 1.24 ms | **PASS** |
+| `storage_net` | 4.80 GB/s | **PASS** |
+"""
+
+SAMPLE_BENCHMARKS_W29_FAIL = """# Wave 29 Release Benchmarks
+
+- **Overall Status:** **FAIL**
+
+| Benchmark | Result | Status |
+| :--- | :---: | :---: |
+| `boot_dag` | 99.0 ms | **REGRESSION** |
+"""
+
+
+class FormalProofsAuditTests(unittest.TestCase):
+    def test_absent_pending_pass_and_fail_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Neither suites nor report -> skipped
+            absent = wra.audit_formal_proofs(root)
+            self.assertEqual(absent["status"], "skipped")
+            self.assertFalse(absent["report_exists"])
+            self.assertEqual(absent["suite_file_count"], 0)
+
+            # 2. Suites present, report pending -> warn
+            _write(root / "tests/formal_kernel_invariants.rs", "#[test] fn ok() {}\n")
+            _write(root / "tests/formal_zc_transport.rs", "#[test] fn ok() {}\n")
+            pending = wra.audit_formal_proofs(root)
+            self.assertEqual(pending["status"], "warn")
+            self.assertFalse(pending["report_exists"])
+            self.assertEqual(pending["suite_file_count"], 2)
+            self.assertEqual(pending["report_gate"], "pending")
+
+            # 3. Report PASS -> green
+            _write(root / "docs/perf/FORMAL_PROOFS.md", SAMPLE_FORMAL_PROOFS_PASS)
+            passed = wra.audit_formal_proofs(root)
+            self.assertEqual(passed["status"], "green")
+            self.assertTrue(passed["report_exists"])
+            self.assertEqual(passed["suites_passed"], 2)
+            self.assertEqual(passed["suites_total"], 2)
+            self.assertEqual(passed["suites_failed"], 0)
+            self.assertEqual(passed["proofs_passed"], 25)
+            self.assertEqual(passed["proofs_failed"], 0)
+            self.assertEqual(len(passed["suites"]), 2)
+
+            # 4. Report FAIL -> fail
+            _write(root / "docs/perf/FORMAL_PROOFS.md", SAMPLE_FORMAL_PROOFS_FAIL)
+            failed = wra.audit_formal_proofs(root)
+            self.assertEqual(failed["status"], "fail")
+            self.assertEqual(failed["suites_failed"], 1)
+            self.assertEqual(failed["proofs_failed"], 1)
+
+    def test_live_repo_formal_proofs_parse_cleanly(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        res = wra.audit_formal_proofs(repo_root)
+        self.assertTrue(res["report_exists"])
+        self.assertEqual(res["status"], "green")
+        self.assertGreaterEqual(res["suite_file_count"], 5)
+        self.assertGreaterEqual(res["suites_total"], 5)
+
+
+class ReleaseBenchmarksAuditTests(unittest.TestCase):
+    def test_absent_fallback_pass_and_fail_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Neither suites nor report -> skipped
+            absent = wra.audit_release_benchmarks(root)
+            self.assertEqual(absent["status"], "skipped")
+            self.assertEqual(absent["suite_count"], 0)
+            self.assertEqual(absent["report_status"], "pending")
+
+            # 2. Suites present without BENCHMARKS_W29.md -> graceful fallback to suite count
+            _write(root / "tests/bench_boot_dag.rs", "fn main() {}\n")
+            _write(root / "tests/bench_storage_and_net.rs", "fn main() {}\n")
+            fallback = wra.audit_release_benchmarks(root)
+            self.assertEqual(fallback["status"], "green")
+            self.assertFalse(fallback["report_exists"])
+            self.assertEqual(fallback["report_status"], "pending")
+            self.assertEqual(fallback["suite_count"], 2)
+            self.assertIn("2 benchmark suite(s)", fallback["summary"])
+
+            # 3. BENCHMARKS_W29.md present PASS -> green
+            _write(root / "docs/perf/BENCHMARKS_W29.md", SAMPLE_BENCHMARKS_W29_PASS)
+            passed = wra.audit_release_benchmarks(root)
+            self.assertEqual(passed["status"], "green")
+            self.assertTrue(passed["report_exists"])
+            self.assertEqual(passed["measured_count"], 2)
+            self.assertEqual(passed["failed_count"], 0)
+
+            # 4. BENCHMARKS_W29.md present FAIL -> fail
+            _write(root / "docs/perf/BENCHMARKS_W29.md", SAMPLE_BENCHMARKS_W29_FAIL)
+            failed = wra.audit_release_benchmarks(root)
+            self.assertEqual(failed["status"], "fail")
+            self.assertEqual(failed["failed_count"], 1)
+
+    def test_live_repo_benchmarks_parse_cleanly(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        res = wra.audit_release_benchmarks(repo_root)
+        self.assertGreaterEqual(res["suite_count"], 3)
+        self.assertIn(res["status"], ("green", "warn", "fail"))
+
+
+class RcArtifactsAuditTests(unittest.TestCase):
+    def test_pending_partial_present_and_invalid_rc_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_synthetic_repo(root, kernel_lines=50, kernel_budget=100, scoreboard=SAMPLE_SCOREBOARD_GREEN)
+
+            # 1. Both pending -> skipped
+            pending = wra.audit_rc_artifacts(root)
+            self.assertEqual(pending["status"], "skipped")
+            self.assertEqual(pending["present_count"], 0)
+            self.assertEqual(pending["pending_count"], 2)
+            self.assertEqual(pending["live_iso_manifest"]["state"], "pending")
+            self.assertEqual(pending["elf_baselines"]["state"], "pending")
+
+            # 2. One present, one pending -> warn
+            _write(
+                root / "docs/perf/LIVE_ISO_MANIFEST.json",
+                json.dumps({"schema_version": 1, "artifacts": [{"name": "sexos.iso", "size": 12345}]}),
+            )
+            partial = wra.audit_rc_artifacts(root)
+            self.assertEqual(partial["status"], "warn")
+            self.assertEqual(partial["present_count"], 1)
+            self.assertEqual(partial["pending_count"], 1)
+            self.assertEqual(partial["live_iso_manifest"]["state"], "present")
+            self.assertEqual(partial["live_iso_manifest"]["entry_count"], 1)
+            self.assertEqual(partial["elf_baselines"]["state"], "pending")
+
+            # 3. Both present -> green + verify markdown rendering
+            _write(
+                root / "docs/perf/elf_baselines_w29.json",
+                json.dumps({"schema_version": 1, "binaries": {"sex-kernel": {"bytes": 4096}, "sexdisplay": {"bytes": 8192}}}),
+            )
+            both = wra.audit_rc_artifacts(root)
+            self.assertEqual(both["status"], "green")
+            self.assertEqual(both["present_count"], 2)
+            self.assertEqual(both["pending_count"], 0)
+            self.assertEqual(both["elf_baselines"]["state"], "present")
+            self.assertEqual(both["elf_baselines"]["entry_count"], 2)
+
+            report = wra.collect_readiness_report(root, run_tests=False)
+            self.assertEqual(report["overall_status"], "green")
+            md = wra.render_markdown(report)
+            self.assertIn("8. Formal Verification Proofs", md)
+            self.assertIn("9. Release Benchmarks", md)
+            self.assertIn("10. Live-ISO & ELF Baselines", md)
+            self.assertIn("LIVE_ISO_MANIFEST.json", md)
+            self.assertIn("elf_baselines_w29.json", md)
+            self.assertIn("**PRESENT**", md)
+
+            # 4. Invalid JSON -> fail
+            _write(root / "docs/perf/elf_baselines_w29.json", "{broken")
+            invalid = wra.audit_rc_artifacts(root)
+            self.assertEqual(invalid["status"], "fail")
+            self.assertEqual(invalid["invalid_count"], 1)
+            self.assertEqual(invalid["elf_baselines"]["state"], "invalid")
 
 
 if __name__ == "__main__":
