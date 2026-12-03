@@ -147,5 +147,7 @@ object and channel. The terminal receipt requires a further 250 ms of clean
 RM/VT-d observations and reports `c7c0=allocated backing=retained
 submission=none`. Raw CHRAM words are observations only. The checkpoint
 parks on every outcome with the RM objects, VAS, VRAM and DMA retained. It
-does not issue a FREE, write GPFIFO or USERD, or ring a doorbell. Physical
-SexOS C7C0 allocation and GPU execution remain unverified.
+issues no C7C0 FREE, publishes no GPFIFO entry, updates no USERD GP_PUT,
+and rings no channel doorbell. The inherited setup frees the golden C797
+object and zeroes the child USERD page. Physical SexOS C7C0 allocation
+and GPU execution remain unverified.
