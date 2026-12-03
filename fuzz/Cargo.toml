@@ -574,6 +574,18 @@ path = "fuzz_targets/fuzz_av1_opus_sse_glb.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_wifi_tbt_kms_edid"
+path = "fuzz_targets/fuzz_wifi_tbt_kms_edid.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_fde_uvc_ipp_ctap2"
+path = "fuzz_targets/fuzz_fde_uvc_ipp_ctap2.rs"
+test = false
+doc = false
+
 
 
 
