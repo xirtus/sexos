@@ -16,12 +16,18 @@ extern crate alloc;
 pub mod cache;
 pub mod compositor;
 pub mod media;
+pub mod proxy;
 pub mod view;
 pub mod vu;
 pub mod waveform;
 pub mod words;
 
 pub use cache::{CacheConfig, CachedFrame, FrameCache};
+pub use proxy::{
+    align_macroblock_16, compute_proxy_dimensions, estimate_bitrate_bps, estimate_storage_bytes,
+    ConformMode, ConformedFrame, FrameRate, FrameRateConformer, MediaSource, ProxyClipPlan,
+    ProxyCodec, ProxyPlanner, ProxyScale, ProxyStatus, RenderPurpose, MACROBLOCK_ALIGN,
+};
 pub use waveform::{
     PeakBucket, PeakMipLevel, WaveformCacheConfig, WaveformMipmap, WaveformPeakCache,
     DEFAULT_BASE_BUCKET_SAMPLES, MAX_MIP_LEVELS,

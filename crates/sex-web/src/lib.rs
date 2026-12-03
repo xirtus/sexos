@@ -18,21 +18,30 @@ use sex_font::{Font, GlyphId};
 use sex_html::layout::{Bullet, FontKey, Host, Item, Page};
 pub use sex_html;
 
+pub mod blocker;
 pub mod cache;
 pub mod canvas;
 pub mod chrome;
 pub mod find_in_page;
 pub mod smooth_scroll;
 pub mod svg;
+pub mod tab_suspend;
 pub mod mse;
 pub mod reader;
 pub mod selftest;
 pub mod session;
+pub use blocker::{
+    extract_host, fnv1a_domain, fnv1a_lower_bytes, BlockDecision, BlockStats, DomainBlocker,
+    DEFAULT_TRACKER_RULES,
+};
 pub use find_in_page::{
     paint_find_highlights, FindMatch, FindState, ACTIVE_MATCH_BORDER, ACTIVE_MATCH_COLOR,
     MATCH_HIGHLIGHT_COLOR,
 };
 pub use smooth_scroll::{SmoothScroll, SmoothScrollConfig};
+pub use tab_suspend::{
+    SuspendDecision, SuspendReason, TabRecord, TabState, TabSuspendConfig, TabSuspender,
+};
 pub use chrome::{
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
     context_menu_hit_at, context_menu_rect, default_bookmarks, encode_query, frame_with,
