@@ -1,0 +1,1 @@
+{"manifest_version":3,"id":"ext-fuzz","name":"Fuzz","version":"1.0","host_permissions":["https://example.com/*"],"content_scripts":[{"matches":["https://example.com/*"],"js":["c.js"],"run_at":"document_idle"}]}
