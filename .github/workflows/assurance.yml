@@ -319,7 +319,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–13 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–14 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -335,7 +335,8 @@ jobs:
           --bin fuzz_splicy_scarlet --bin fuzz_gltf_pbr \
           --bin fuzz_h2_h3_mux --bin fuzz_wasm_webgpu \
           --bin fuzz_threejs_canvas_idb --bin fuzz_splicy_timeline \
-          --bin fuzz_webrtc_webauthn --bin fuzz_html_a11y_tree
+          --bin fuzz_webrtc_webauthn --bin fuzz_html_a11y_tree \
+          --bin fuzz_pwa_sxui --bin fuzz_weft_editor_chart
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -344,7 +345,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–13 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–14 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -360,7 +361,8 @@ jobs:
           fuzz_splicy_scarlet fuzz_gltf_pbr \
           fuzz_h2_h3_mux fuzz_wasm_webgpu \
           fuzz_threejs_canvas_idb fuzz_splicy_timeline \
-          fuzz_webrtc_webauthn fuzz_html_a11y_tree; do
+          fuzz_webrtc_webauthn fuzz_html_a11y_tree \
+          fuzz_pwa_sxui fuzz_weft_editor_chart; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
