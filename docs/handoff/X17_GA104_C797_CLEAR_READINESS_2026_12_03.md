@@ -50,6 +50,18 @@ offline one-word semaphore tail is a comparison reference.
 · [NVIDIA C797 ABI](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc797.h)
 · [Pinned NVK clear](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_clear.c).
 
+The current NVK blue-clear producer/verifier uses an **optimal-tiled**
+attachment, not that pitch-linear target: one Fermi8 64×8 GOB, target
+width 16 dwords, array pitch 128 dwords and memory layout 0. The new
+`TiledClearState` comparison decodes Mesa NIL's byte interleave for the
+4×4 pixels and checks the 3584 bytes after the owned GOB stay zero, but it is
+only an offline readback model. A C797 clear still needs the joined
+initialization/MME/EXEC/ring sequence and a raw target-page witness after
+an independent fence. The existing verifier's converted 4 KiB readback
+does not prove the tiled page's unused bytes stayed zero.
+[Mesa NIL Fermi8 byte layout](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/nil/copy.rs)
+· [Existing tiled verifier](data/x17_r535_ventoy_gr/verify_graphics_capture.py).
+
 ## Smallest paired capture and physical gate
 
 1. Capture no-clear and one opaque-blue clear on distinct fresh queues
@@ -61,7 +73,7 @@ offline one-word semaphore tail is a comparison reference.
    view and can be checked for the required actual pitch-method stream.
    Keep the existing optimal-tiled blue-control/red-triangle pair as
    a separate, tiling-specific reference. Its 4 KiB copy witness does
-   not establish linear target layout or raw VRAM padding.
+   not establish linear target layout or raw tiled VRAM padding.
    [NVK format features](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_image.c)
    · [Linear color target source](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_draw.c)
    · [Existing paired verifier](data/x17_r535_ventoy_gr/README.md#byte-level-c797-clear-and-triangle-join).
@@ -76,6 +88,12 @@ offline one-word semaphore tail is a comparison reference.
    rows at offsets 0, 128, 256 and 384 must stay zero in control and
    become `00 00 ff ff` per pixel in the clear. All padding and tail
    bytes stay zero. An unreadable physical page leaves that check open.
+   For the existing tiled NVK workload, require a separately captured
+   raw target page after the fence. Its four pixel rows occupy byte
+   offsets `0x00`, `0x10`, `0x40`, and `0x50` within the 512-byte GOB;
+   the 3584-byte page tail stays zero. Record unused GOB bytes without
+   assuming that a hardware clear must preserve them. This requirement
+   cannot be discharged by the converted copy destination.
 3. After physical fresh golden and ordinary admission, qualify a
    correlated C797 ALLOC-only stage and a bounded C797 no-op fence
    on the same ownership path. A first clear then needs its own
