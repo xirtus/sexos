@@ -661,6 +661,33 @@ fn probe_compute_child(
                                 log!("{} complete object_id={} channel_id={} chram={:#010x} get={} put={} fence={:#x} guard={:#x} backing=retained",
                                     CLOSE, object_identified as u8, channel_identified as u8, chram, sample.gp_get,
                                     sample.gp_put, sample.fence, sample.guard);
+                                #[cfg(feature = "diagnostic-graphics-gr-fresh-free-vas")]
+                                {
+                                    const VAS_FREE: &str = "[nvidia.graphics.fresh_vas_free]";
+                                    if !object_identified || !channel_identified || chram != 0
+                                        || !sample.completed
+                                        || vas.attached_identity() != Some((object.client(), r535_vas::VAS_HANDLE))
+                                    {
+                                        stop_control(VAS_FREE, "pre_vas_free", Error::Gsp("fresh GR close is not qualified for VAS FREE"), true);
+                                    }
+                                    log!("{} phase=attempt client={:#x} vas={:#x} backing=retained",
+                                        VAS_FREE, object.client(), r535_vas::VAS_HANDLE);
+                                    let freed = session.free_receipt(bar0, &mut clock, object.client(), r535_vas::VAS_HANDLE)
+                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "rm_free", error, true));
+                                    let identified = matches!(freed,
+                                        sex_gpu_nv::rm::FreeReply::Object { client, object: handle }
+                                        if client == object.client() && handle == r535_vas::VAS_HANDLE);
+                                    log!("{} phase=ack identified={} backing=retained", VAS_FREE, identified as u8);
+                                    wait_child_quiet(session, bar0, &mut clock)
+                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_quiet", error, true));
+                                    let chram = route.ga104_channel_state(bar0, chip, CHID)
+                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_chram", error, true));
+                                    let sample = control.sample(bar0)
+                                        .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_fence", error, true));
+                                    log!("{} complete identified={} chram={:#010x} get={} put={} fence={:#x} guard={:#x} backing=retained root_free=none",
+                                        VAS_FREE, identified as u8, chram, sample.gp_get,
+                                        sample.gp_put, sample.fence, sample.guard);
+                                }
                             }
                         }
                         core::hint::black_box(&control);
