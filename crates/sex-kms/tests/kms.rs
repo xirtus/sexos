@@ -41,6 +41,36 @@ fn tv_edid_has_cta_modes_and_hdmi() {
 }
 
 #[test]
+fn hdmi_forum_capabilities_are_sink_receipts() {
+    let mut bytes = tv_edid();
+    // HDMI Forum VSDB: 600 MHz TMDS, SCDC + low-rate scrambling, FRL code 6,
+    // ALLM, and 40..144 Hz VRR. No source support follows from these bytes.
+    {
+        let cta = &mut bytes[128..256];
+        cta[4..15].copy_from_slice(&[0x6a, 0xd8, 0x5d, 0xc4, 1, 120, 0x88, 0x60, 0x02, 40, 144]);
+        cta[2] = 15;
+        cta[15..127].fill(0);
+        fixtures::fix(cta);
+    }
+    let edid = Edid::parse(&bytes).unwrap();
+    let caps = edid.hdmi_forum.unwrap();
+    assert_eq!(edid.max_tmds_clock_khz, Some(600_000));
+    assert!(caps.scdc && caps.scrambling && caps.scramble_low_rates);
+    assert_eq!(caps.max_frl_rate_code, 6);
+    assert!(caps.allm && caps.vrr_supported);
+    assert_eq!((caps.vrr_min_hz, caps.vrr_max_hz), (Some(40), Some(144)));
+
+    // Truncated gaming fields cannot become an affirmative capability.
+    let cta = &mut bytes[128..256];
+    cta[4] = 0x67;
+    cta[2] = 12;
+    cta[11..127].fill(0);
+    fixtures::fix(cta);
+    let short = Edid::parse(&bytes).unwrap().hdmi_forum.unwrap();
+    assert!(!short.allm && !short.vrr_supported);
+}
+
+#[test]
 fn edid_errors_and_bad_extension() {
     assert_eq!(Edid::parse(&[0u8; 10]), Err(EdidError::TooShort));
     let mut b = panel_edid(); b[0] = 1;

@@ -17,6 +17,21 @@ pub enum EdidError { TooShort, BadHeader, BadChecksum }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Range { pub min_hz: u8, pub max_hz: u8, pub max_clock_khz: u32 }
 
+/// Sink-advertised HDMI Forum capabilities. This is a read-only EDID receipt;
+/// link training and source support must be established independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct HdmiForumCaps {
+    pub scdc: bool,
+    pub scrambling: bool,
+    pub scramble_low_rates: bool,
+    /// Raw Max_FRL_Rate code from HF-VSDB/HF-SCDB, not a source capability.
+    pub max_frl_rate_code: u8,
+    pub allm: bool,
+    pub vrr_min_hz: Option<u8>,
+    pub vrr_max_hz: Option<u16>,
+    pub vrr_supported: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Edid {
     /// Three-letter PNP id, e.g. "SHP", "AUO", "DEL".
@@ -37,6 +52,7 @@ pub struct Edid {
     pub hdmi: bool,
     /// Maximum TMDS character rate advertised in CTA HDMI data, in kHz.
     pub max_tmds_clock_khz: Option<u32>,
+    pub hdmi_forum: Option<HdmiForumCaps>,
     pub audio: bool,
     /// Extension blocks the header announced.
     pub extensions: u8,
@@ -146,6 +162,7 @@ impl Edid {
                         }
                     } else if oui == 0xC45DD8 {
                         self.hdmi = true;
+                        self.hdmi_forum = Some(forum_caps(body));
                     }
                 }
                 _ => {}
@@ -158,6 +175,10 @@ impl Edid {
             {
                 let rate = u32::from(body[4]) * 5_000;
                 if rate > 340_000 { *forum_tmds_clock_khz = Some(rate); }
+            }
+            if tag == 7 && body.first() == Some(&0x79) {
+                self.hdmi = true;
+                self.hdmi_forum = Some(forum_caps(body));
             }
             i = end;
         }
@@ -174,6 +195,28 @@ impl Edid {
         self.modes.iter().copied().find(|m| m.preferred()).or_else(|| self.modes.first().copied())
     }
     pub fn vendor_str(&self) -> &str { core::str::from_utf8(&self.vendor).unwrap_or("???") }
+}
+
+fn forum_caps(body: &[u8]) -> HdmiForumCaps {
+    // Linux DRM v7.4 drm_parse_hdmi_forum_scds(): body[4..] correspond to
+    // hf_scds[5..] after the CTA data-block header. Short blocks advertise
+    // only the fields actually present.
+    let max_tmds = body.get(4).copied().unwrap_or(0);
+    let flags = body.get(5).copied().unwrap_or(0);
+    let scdc = flags & 0x80 != 0;
+    let vrr_min = body.get(8).map(|byte| byte & 0x3f);
+    let vrr_max = body.get(9).map(|low| u16::from(*low) | (u16::from(body[8] & 0xc0) << 2));
+    HdmiForumCaps {
+        scdc,
+        scrambling: scdc && max_tmds != 0,
+        scramble_low_rates: scdc && max_tmds != 0 && flags & 0x08 != 0,
+        max_frl_rate_code: body.get(6).copied().unwrap_or(0) >> 4,
+        allm: body.get(7).is_some_and(|byte| byte & 0x02 != 0),
+        vrr_min_hz: vrr_min,
+        vrr_max_hz: vrr_max,
+        vrr_supported: vrr_min.is_some_and(|min| min > 0 && min <= 48)
+            && vrr_max.is_none_or(|max| max == 0 || max >= 100),
+    }
 }
 
 /// A detailed timing descriptor: the mode and its image size in millimetres.

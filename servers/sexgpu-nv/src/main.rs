@@ -310,6 +310,8 @@ fn report_hdmi_monitor(
                 path.dcb_index, monitor.connector.index, hpd, monitor.display_id, monitor.edid_bytes, monitor.edid_fingerprint, edid.vendor_str(), edid.product,
                 edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz,
                 monitor.dfp.flags, monitor.dfp.flags2, monitor.dfp.hdmi_capable() as u8, monitor.dfp.hdmi_allowed() as u8);
+            log!("[nvidia.display.hdmi_forum] path={} display={:#x} sink_caps={:?} source_link=unverified",
+                path.dcb_index, monitor.display_id, edid.hdmi_forum);
             false
         }
         Ok(None) => {
