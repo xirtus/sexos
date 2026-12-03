@@ -485,11 +485,44 @@ fn probe_compute_child(
                 );
                 wait_child_quiet(session, bar0, &mut clock)
                     .unwrap_or_else(|error| stop(PROMOTE, "post_promotion_quiet", error));
+                #[cfg(not(feature = "diagnostic-compute-gr-fresh-c7c0"))]
                 log!(
                     "{} complete client={:#x} vas={:#x} channel={:#x} entries={} runlist={} chid={} chram_after={:#010x} child_promotion=acknowledged c7c0=unallocated quiet_ms={} backing=retained submission=none",
                     PROMOTE, receipt.client(), r535_vas::VAS_HANDLE, receipt.channel(),
                     receipt.entries(), route.runlist, CHID, bar0.read(chram), vtd_guard::QUIET_MS
                 );
+                #[cfg(feature = "diagnostic-compute-gr-fresh-c7c0")]
+                {
+                    const C7C0: &str = "[nvidia.compute.fresh_c7c0]";
+                    const OBJECT: u32 = 0xbeff_00c0;
+                    let promoted = owner.promoted_identity().unwrap_or_else(|| stop(
+                        C7C0, "promotion_identity", Error::Gsp("fresh GR child promotion missing"),
+                    ));
+                    log!(
+                        "{} phase=c7c0_attempt client={:#x} vas={:#x} channel={:#x} object={:#x} chram_before={:#010x}",
+                        C7C0, scheduled.client(), r535_vas::VAS_HANDLE, scheduled.channel(),
+                        OBJECT, bar0.read(chram)
+                    );
+                    check_events(session, bar0, &mut clock)
+                        .unwrap_or_else(|error| stop(C7C0, "pre_c7c0_events", error));
+                    // SAFETY: both receipts refer to the same live adopted child,
+                    // with its channel, context, VAS and backing retained through park.
+                    let object = unsafe { session.alloc_compute_object(
+                        bar0, &mut clock, scheduled, promoted, OBJECT
+                    ) }.unwrap_or_else(|error| stop(C7C0, "c7c0_alloc", error));
+                    log!(
+                        "{} phase=c7c0_reply client={:#x} channel={:#x} object={:#x} class=0xc7c0 status=0 params=0 body=32 echo=exact correlated=1",
+                        C7C0, object.client(), object.channel(), object.object()
+                    );
+                    wait_child_quiet(session, bar0, &mut clock)
+                        .unwrap_or_else(|error| stop(C7C0, "post_c7c0_quiet", error));
+                    log!(
+                        "{} complete client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={} chram_after={:#010x} c7c0=allocated quiet_ms={} backing=retained submission=none",
+                        C7C0, object.client(), r535_vas::VAS_HANDLE, object.channel(),
+                        object.object(), route.runlist, CHID, bar0.read(chram),
+                        vtd_guard::QUIET_MS
+                    );
+                }
             }
         }
     }

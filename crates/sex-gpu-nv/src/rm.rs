@@ -524,12 +524,10 @@ impl<'m, 'a> Session<'m, 'a> {
         scheduled: GrScheduleReceipt,
         promoted: crate::gr_golden::PromotedGrChannel,
         object: u32) -> Result<ComputeObjectReceipt, Error> {
-        const CLASS: u32 = crate::compute_probe::COMPUTE_CLASS;
         if !scheduled.matches_promoted(promoted) || !scheduled.valid_object_handle(object) {
             return Err(Error::Gsp("compute object lacks scheduled promoted GR channel"));
         }
-        let mut frame = [0u8; ALLOC_HDR];
-        alloc_request(&mut frame, scheduled.client, scheduled.channel, object, CLASS, &[]);
+        let frame = compute_object_request(scheduled, object);
         let reply = self.call(m, c, FN_GSP_RM_ALLOC, &frame)?;
         compute_object_ack(&frame, reply)?;
         Ok(ComputeObjectReceipt { client: scheduled.client, channel: scheduled.channel, object })
@@ -1110,20 +1108,31 @@ mod gr_channel_control_tests {
 
     #[test]
     fn c7c0_requires_exact_parent_object_and_zero_parameter_reply() {
-        let mut request = [0u8; ALLOC_HDR];
-        alloc_request(&mut request, crate::rm_tree::CHILD_CLIENT, 0xf1f0_0008, 0xc7c0_0008,
-            crate::compute_probe::COMPUTE_CLASS, &[]);
-        assert_eq!(rd32(&request, 12), Some(0xc7c0));
-        assert!(compute_object_ack(&request, &request).is_ok());
-        let mut wrong_client = request;
-        wr32(&mut wrong_client, 0, CLIENT);
-        assert!(compute_object_ack(&request, &wrong_client).is_err());
-        let mut wrong_parent = request;
-        wr32(&mut wrong_parent, 4, DEVICE);
-        assert!(compute_object_ack(&request, &wrong_parent).is_err());
-        let mut wrong_size = request;
-        wr32(&mut wrong_size, 20, 4);
-        assert!(compute_object_ack(&request, &wrong_size).is_err());
+        let scheduled = GrScheduleReceipt {
+            client: crate::rm_tree::CHILD_CLIENT, channel: 0xf1f0_0010, engine: 1,
+        };
+        let request = compute_object_request(scheduled, 0xbeff_00c0);
+        // x17 v6 control.bin fn103 bodies at records 0x2274 and 0x22cc.
+        let captured = [
+            0x03, 0x00, 0xd0, 0xc1, 0x10, 0x00, 0xf0, 0xf1,
+            0xc0, 0x00, 0xff, 0xbe, 0xc0, 0xc7, 0x00, 0x00,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(request, captured);
+        assert!(compute_object_ack(&request, &captured).is_ok());
+        for at in [0, 4, 8, 12, 20, 24, 28] {
+            let mut changed = captured;
+            changed[at] ^= 1;
+            assert!(compute_object_ack(&request, &changed).is_err());
+        }
+        assert!(compute_object_ack(&request, &captured[..ALLOC_HDR - 1]).is_err());
+
+        let boot = compute_object_request(GrScheduleReceipt { client: CLIENT, ..scheduled },
+            0xbeff_00c0);
+        let mut boot_reply = boot;
+        boot_reply[28] = 1;
+        assert!(compute_object_ack(&boot, &boot_reply).is_ok());
+
         let mut failure = request;
         wr32(&mut failure, 16, 0x1f);
         assert_eq!(compute_object_ack(&request, &failure),
@@ -1257,6 +1266,13 @@ fn gr_schedule_ack(reply: &[u8], bound: GrBindReceipt) -> Result<(), Error> {
     Ok(())
 }
 
+fn compute_object_request(scheduled: GrScheduleReceipt, object: u32) -> [u8; ALLOC_HDR] {
+    let mut frame = [0; ALLOC_HDR];
+    alloc_request(&mut frame, scheduled.client, scheduled.channel, object,
+        crate::compute_probe::COMPUTE_CLASS, &[]);
+    frame
+}
+
 fn compute_object_ack(request: &[u8; ALLOC_HDR], reply: &[u8]) -> Result<(), Error> {
     let class = crate::compute_probe::COMPUTE_CLASS;
     if reply.len() != ALLOC_HDR || reply[..16] != request[..16]
@@ -1264,6 +1280,11 @@ fn compute_object_ack(request: &[u8; ALLOC_HDR], reply: &[u8]) -> Result<(), Err
         return Err(Error::Gsp("uncorrelated C7C0 allocation reply"));
     }
     match rd32(reply, 16) {
+        // All six successful v6 ordinary-child exchanges echo the full
+        // parameterless ALLOC body, including the trailing zero words.
+        Some(0) if rd32(request, 0) == Some(crate::rm_tree::CHILD_CLIENT)
+            && reply != request =>
+                Err(Error::Gsp("fresh C7C0 allocation reply differs from request")),
         Some(0) => Ok(()),
         Some(status) => Err(Error::Rm { what: class, status }),
         None => Err(Error::Gsp("missing C7C0 allocation status")),

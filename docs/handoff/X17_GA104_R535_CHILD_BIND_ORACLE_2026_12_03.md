@@ -128,3 +128,24 @@ diagnostic parks on every outcome and holds the VAS, RM tree and all
 VRAM/DMA leases. It sends no C7C0 ALLOC and publishes no GPFIFO entry or
 doorbell. This receipt establishes RM acknowledgment. The v183, v184 and
 v185 feature options retain their original stop points.
+
+## SexOS C7C0 ALLOC-only checkpoint
+
+Require a successful physical fresh ordinary PROMOTE_CTX checkpoint before
+deploying `diagnostic-compute-gr-fresh-c7c0` in a new verified GPU epoch.
+The default-off feature runs the existing setup through the child PROMOTE_CTX
+quiet period and checks RM events and VT-d again before sending one
+parameterless C7C0 ALLOC. It uses the retained scheduled and promoted child
+receipts and the v6 object handle `0xbeff00c0` under that child.
+
+The fresh branch requires the complete 32-byte reply to echo the request,
+including client, parent channel, object, class and the trailing zero
+words, with zero status and zero parameters. The v6 records listed above
+contain six such exchanges across the two capture windows. The
+`[nvidia.compute.fresh_c7c0]` attempt and reply markers identify the same
+object and channel. The terminal receipt requires a further 250 ms of clean
+RM/VT-d observations and reports `c7c0=allocated backing=retained
+submission=none`. Raw CHRAM words are observations only. The checkpoint
+parks on every outcome with the RM objects, VAS, VRAM and DMA retained. It
+does not issue a FREE, write GPFIFO or USERD, or ring a doorbell. Physical
+SexOS C7C0 allocation and GPU execution remain unverified.
