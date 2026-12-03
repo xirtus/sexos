@@ -4,7 +4,7 @@
 > Audits live server decomposition, kernel line budget & zero-copy adoption, and duplicated static font/asset bloat across `apps/`.
 
 - **Overall Status:** **GREEN**
-- **Git / Generated:** `next-wave/integrated` @ `3178178b4` (`2026-12-03T18:25:30Z`)
+- **Git / Generated:** `next-wave/integrated` @ `65ea8f9cc` (`2026-12-03T18:41:31Z`)
 
 ## Executive Summary
 
@@ -27,8 +27,8 @@ Thresholds: monolith alert `> 10,000` lines, decomposition watchlist `> 5,000` l
 | `sexdrive` | 0 | 1 | 52 | `src/driver.rs` (52) | **GREEN** |
 | `sexbell` | 1,559 | 15 | 9,279 | `src/main.rs` (1,559) | **GREEN** |
 | `sexinput` | 1,470 | 6 | 6,377 | `src/chord_engine.rs` (1,655) | **GREEN** |
-| `collar` | 257 | 9 | 4,880 | `src/service.rs` (1,374) | **GREEN** |
-| **Total (8/8 present)** | — | **298** | **176,128** | **0 monolith / 0 watch** | **GREEN** |
+| `collar` | 257 | 9 | 4,885 | `src/service.rs` (1,374) | **GREEN** |
+| **Total (8/8 present)** | — | **298** | **176,133** | **0 monolith / 0 watch** | **GREEN** |
 
 ## 2. Kernel Budget & Zero-Copy Adoption Inventory
 
