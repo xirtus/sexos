@@ -124,12 +124,18 @@ clear or scanout methods. [Signed v174 control](X17_GA104_C797_CONTROL_V174_2026
 · [Pinned NVK class binding](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_draw.c)
 · [NVIDIA C797 methods](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc797.h).
 
-The same-channel R535 token RPC must succeed. Accept a zero reply or
-one equal to the Nouveau PF route token `(runlist << 16) | CHID`.
+The same-channel R535 token RPC must succeed. Separate serial records
+identify the owner and before/after CHRAM and USERD. The request and
+available reply RM bodies use bounded byte rows and SHA-256 digests.
+After a received reply, record the immediate state and require a clean
+250 ms RM/VT-d window before accepting a zero token or one equal to the
+Nouveau PF route token `(runlist << 16) | CHID`. A conflicting token,
+invalid post-RPC CHRAM or USERD, or a failed RM reply still goes through
+that quiet window. A transport failure without a reply can park directly.
 Require zero GET/PUT and enabled idle CHRAM before and after the RPC,
-then a clean post-token RM/VT-d window and a fresh idle/empty check
-before publication. The source and earlier copy receipts qualify the PF
-token formula. A fresh C797 token and execution receipt remain pending.
+and a fresh idle/empty check before publication. The source and earlier
+copy receipts qualify the PF token formula. A fresh C797 token and
+execution receipt remain pending.
 [Nouveau R535 FIFO token](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L44-L48)
 · [NVIDIA R535 PF GSP token](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/gpu/fifo/arch/ampere/kernel_fifo_ga100.c#L171-L256)
 · [x17 doorbell receipts](X17_GA104_DOORBELL_V100_2026_12_01.md).
@@ -138,12 +144,15 @@ The `[nvidia.graphics.fresh_control]` receipt must show one publication
 with `put=1`, then `get=1 put=1 fence=0xc7970001 guard=0x513ba710`,
 enabled idle CHRAM and a 250 ms clean completion interval within the
 1,000 ms bound. The terminal is `submission=control_fenced`. Stops
-before publication report `submission=none`; an error at publication
-reports `submission=uncertain`, and an error after acknowledged
-publication reports `submission=control_published`. Every outcome
+before publication report `submission=none` at the C797 stop site. A
+publication-call error reports `submission=uncertain`. The completion
+loop reports `submission=control_published` on a returned error. A
+nested GuardClock stop can instead emit `[nvidia.compute.fresh_c56f]
+stopped waiting_for_rm` with `pool=retained`, including after publication.
+Use its preceding publication marker to interpret custody. Every outcome
 parks with backing retained. The first matched hardware fence would
-qualify this C797 no-op control. A render clear needs its own capture
-and physical pixel receipt.
+qualify this C797 no-op control. A render clear needs its own capture and
+physical pixel receipt.
 
 ## HDMI is a separate scanout gate
 

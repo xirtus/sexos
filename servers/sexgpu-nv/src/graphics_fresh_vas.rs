@@ -535,10 +535,12 @@ fn probe_compute_child(
                         let (get, put) = owner.observe_fresh_graphics_userd(&reservation, &route, object)
                             .unwrap_or_else(|error| stop(CONTROL, "pre_token_userd", error));
                         let before = bar0.read(chram);
-                        log!(
-                            "{} phase=before client={:#x} channel={:#x} object={:#x} runlist={} chid={} chram={:#010x} gp_get={} gp_put={}",
-                            CONTROL, object.client(), object.channel(), object.object(), route.runlist,
-                            CHID, before, get, put
+                        super::token_serial::owner(
+                            CONTROL, object.client(), r535_vas::VAS_HANDLE, object.channel(),
+                            object.object(), (route.runlist, CHID), sex_pdx::write_serial_record
+                        );
+                        super::token_serial::state(
+                            CONTROL, "before", before, Some((get, put)), sex_pdx::write_serial_record
                         );
                         if (get, put) != (0, 0) || route.runlist >= 128
                             || !sex_gpu_nv::fifo::gr_channel_ready(before)
@@ -546,27 +548,48 @@ fn probe_compute_child(
                         {
                             stop(CONTROL, "pre_token_state", Error::Gsp("fresh C797 requires an idle empty channel"));
                         }
-                        let token = session.channel_work_submit_token(
-                            bar0, &mut clock, object.client(), object.channel()
-                        ).unwrap_or_else(|error| stop(CONTROL, "token_rpc", error));
-                        let (get, put) = owner.observe_fresh_graphics_userd(&reservation, &route, object)
-                            .unwrap_or_else(|error| stop(CONTROL, "post_token_userd", error));
-                        let after = bar0.read(chram);
                         let pf_candidate = (route.runlist << 16) | u32::from(CHID);
-                        log!(
-                            "{} phase=token rm_token={:#010x} pf_candidate={:#010x} chram={:#010x} gp_get={} gp_put={}",
-                            CONTROL, token, pf_candidate, after, get, put
+                        let mut trace = sex_gpu_nv::rm::WorkSubmitTokenTrace::new(
+                            object.client(), object.channel()
                         );
+                        log!(
+                            "{} phase=token_request function=76 command=0xc36f0108 pf_candidate={:#010x} layer=rm_body",
+                            CONTROL, pf_candidate
+                        );
+                        super::token_serial::body(
+                            CONTROL, "request", Some(trace.request().len()), Some(trace.request()),
+                            sex_pdx::write_serial_record
+                        );
+                        let result = session.channel_work_submit_token_observed(bar0, &mut clock, &mut trace);
+                        let userd_after = owner.observe_fresh_graphics_userd(&reservation, &route, object);
+                        let after = bar0.read(chram);
+                        log!("{} phase=token_reply layer=rm_body", CONTROL);
+                        super::token_serial::body(
+                            CONTROL, "reply", trace.reply_len(), trace.reply(), sex_pdx::write_serial_record
+                        );
+                        log!("{} phase=token_result result={:x?}", CONTROL, result);
+                        super::token_serial::state(
+                            CONTROL, "after", after, userd_after.as_ref().ok().copied(),
+                            sex_pdx::write_serial_record
+                        );
+                        if let (Err(error), None) = (&result, trace.reply_len()) {
+                            stop(CONTROL, "token_transport", *error);
+                        }
+                        // RM can change token state during this RPC. Observe a quiet
+                        // window before rejecting any outcome with a captured reply.
+                        wait_child_quiet(session, bar0, &mut clock)
+                            .unwrap_or_else(|error| stop(CONTROL, "post_token_quiet", error));
+                        let token = result.unwrap_or_else(|error| stop(CONTROL, "token_rpc", error));
                         if token != 0 && token != pf_candidate {
                             stop(CONTROL, "token_conflict", Error::Gsp("fresh C797 token differs from PF route"));
                         }
+                        let (get, put) = userd_after
+                            .unwrap_or_else(|error| stop(CONTROL, "post_token_userd", error));
                         if (get, put) != (0, 0) || !sex_gpu_nv::fifo::gr_channel_ready(after)
                             .unwrap_or_else(|error| stop(CONTROL, "post_token_chram", error))
                         {
                             stop(CONTROL, "post_token_state", Error::Gsp("fresh C797 state changed after token query"));
                         }
-                        wait_child_quiet(session, bar0, &mut clock)
-                            .unwrap_or_else(|error| stop(CONTROL, "post_token_quiet", error));
                         // SAFETY: the C797 receipt and token identify this same retained
                         // fresh VAS and reservation. Every backing lease survives park.
                         let control = unsafe { owner.submit_fresh_graphics_control(
@@ -635,14 +658,13 @@ fn probe_compute_child(
                         #[cfg(feature = "diagnostic-compute-gr-fresh-token")]
                         {
                             let chram_before = bar0.read(chram);
-                            log!(
-                                "{} phase=owner client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={}",
+                            super::token_serial::owner(
                                 TOKEN, object.client(), r535_vas::VAS_HANDLE, object.channel(),
-                                object.object(), route.runlist, CHID
+                                object.object(), (route.runlist, CHID), sex_pdx::write_serial_record
                             );
-                            log!(
-                                "{} phase=before chram={:#010x} gp_get={} gp_put={}",
-                                TOKEN, chram_before, gp_get, gp_put
+                            super::token_serial::state(
+                                TOKEN, "before", chram_before, Some((gp_get, gp_put)),
+                                sex_pdx::write_serial_record
                             );
                             if route.runlist >= 128 || (gp_get, gp_put) != (0, 0)
                                 || !sex_gpu_nv::fifo::gr_channel_ready(chram_before)
@@ -682,9 +704,9 @@ fn probe_compute_child(
                             log!("{} phase=token_result result={:x?}", TOKEN, result);
                             let (get_after, put_after) = userd_after
                                 .unwrap_or_else(|error| stop(TOKEN, "after_userd", error));
-                            log!(
-                                "{} phase=after chram={:#010x} gp_get={} gp_put={}",
-                                TOKEN, chram_after, get_after, put_after
+                            super::token_serial::state(
+                                TOKEN, "after", chram_after, Some((get_after, put_after)),
+                                sex_pdx::write_serial_record
                             );
                             let token = result.unwrap_or_else(|error| stop(TOKEN, "token_rpc", error));
                             let conflict = token != 0 && token != pf_candidate;
