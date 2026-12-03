@@ -2,8 +2,10 @@
 extern crate alloc;
 
 pub mod damage;
+pub mod decor_lut;
 pub mod glass;
 pub mod simd_blit;
+pub mod spring;
 
 use sex_pdx::Rect;
 

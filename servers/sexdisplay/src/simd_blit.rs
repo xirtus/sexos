@@ -1401,6 +1401,86 @@ pub fn find_changed_span(a: &[u32], b: &[u32]) -> Option<(usize, usize)> {
     find_changed_span_scalar(a, b)
 }
 
+/// Statistics returned by a SIMD row-diff scanout flush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowDiffStats {
+    pub rows_scanned: usize,
+    pub rows_written: usize,
+    pub pixels_total: usize,
+    pub pixels_written: usize,
+    pub touched_first: usize,
+    pub touched_end: usize,
+}
+
+impl RowDiffStats {
+    /// Percentage of pixels skipped in basis points (`0..=10_000`, e.g. `9500` = `95.00%`).
+    #[inline]
+    pub const fn skip_bps(&self) -> u32 {
+        if self.pixels_total == 0 {
+            return 10_000;
+        }
+        let skipped = self.pixels_total.saturating_sub(self.pixels_written);
+        ((skipped as u64 * 10_000) / self.pixels_total as u64) as u32
+    }
+}
+
+/// Flushes only the SIMD-detected changed spans of `curr` (compared against
+/// optional previous-frame shadow buffer `prev`) into `dst` (at `dst_pitch`
+/// pixels per row) using volatile MMIO/VRAM stores, skipping unchanged rows
+/// and unchanged leading/trailing pixel spans.
+pub unsafe fn flush_diff_rows_volatile(
+    dst: *mut u32,
+    dst_pitch: usize,
+    curr: &[u32],
+    prev: Option<&[u32]>,
+    w: usize,
+    row_first: usize,
+    row_end: usize,
+) -> RowDiffStats {
+    let mut rows_written = 0usize;
+    let mut pixels_written = 0usize;
+    let mut touched_first = usize::MAX;
+    let mut touched_end = 0usize;
+    let rows_scanned = row_end.saturating_sub(row_first);
+    let pixels_total = rows_scanned.saturating_mul(w);
+
+    for y in row_first..row_end {
+        let off = y * w;
+        if off + w > curr.len() {
+            break;
+        }
+        let row = &curr[off..off + w];
+        let (first, end) = match prev {
+            Some(old) if off + w <= old.len() => {
+                let Some(span) = find_changed_span(row, &old[off..off + w]) else {
+                    continue;
+                };
+                span
+            }
+            _ => (0, w),
+        };
+        if end > first {
+            let out = dst.add(y * dst_pitch);
+            for (index, &pixel) in row[first..end].iter().enumerate() {
+                core::ptr::write_volatile(out.add(first + index), pixel);
+            }
+            rows_written += 1;
+            pixels_written += end - first;
+            touched_first = touched_first.min(y);
+            touched_end = y + 1;
+        }
+    }
+
+    RowDiffStats {
+        rows_scanned,
+        rows_written,
+        pixels_total,
+        pixels_written,
+        touched_first,
+        touched_end,
+    }
+}
+
 // ── Host unit tests & microbenchmarks ────────────────────────────────────────
 
 #[cfg(test)]
@@ -1588,6 +1668,110 @@ mod tests {
             scalar_mix,
             simd_mix,
             scalar_mix.as_secs_f64() / simd_mix.as_secs_f64().max(1e-9),
+        );
+    }
+
+    #[test]
+    fn flush_diff_rows_matches_full_copy_and_benchmarks_skip_ratio() {
+        const W: usize = 1920;
+        const H: usize = 1080;
+        const PIXELS: usize = W * H;
+
+        let mut seed = 0xCAFE_BABE_9876_5432u64;
+        let prev: Vec<u32> = (0..PIXELS).map(|_| lcg(&mut seed)).collect();
+        let mut fb = prev.clone();
+
+        // 1. Identical frame: 100.00% skipped, 0 rows written.
+        let st_idle = unsafe {
+            flush_diff_rows_volatile(fb.as_mut_ptr(), W, &prev, Some(&prev), W, 0, H)
+        };
+        assert_eq!(st_idle.rows_written, 0);
+        assert_eq!(st_idle.pixels_written, 0);
+        assert_eq!(st_idle.skip_bps(), 10_000);
+
+        // 2. Caret / cursor blink (16x24 rect): >99.98% skipped.
+        let mut curr_caret = prev.clone();
+        for y in 400..424 {
+            for x in 900..916 {
+                curr_caret[y * W + x] ^= 0x00FF_FFFF;
+            }
+        }
+        fb.copy_from_slice(&prev);
+        let st_caret = unsafe {
+            flush_diff_rows_volatile(fb.as_mut_ptr(), W, &curr_caret, Some(&prev), W, 0, H)
+        };
+        assert_eq!(fb, curr_caret);
+        assert_eq!(st_caret.rows_written, 24);
+        assert_eq!(st_caret.pixels_written, 24 * 16);
+        assert!(st_caret.skip_bps() >= 9998);
+
+        // 3. Status bar clock / tray update (1920x28): ~97.41% skipped.
+        let mut curr_bar = prev.clone();
+        for y in 0..28 {
+            for x in 1600..1900 {
+                curr_bar[y * W + x] ^= 0x0011_2233;
+            }
+        }
+        fb.copy_from_slice(&prev);
+        let st_bar = unsafe {
+            flush_diff_rows_volatile(fb.as_mut_ptr(), W, &curr_bar, Some(&prev), W, 0, H)
+        };
+        assert_eq!(fb, curr_bar);
+        assert_eq!(st_bar.rows_written, 28);
+        assert_eq!(st_bar.pixels_written, 28 * 300);
+        assert!(st_bar.skip_bps() >= 9950);
+
+        // 4. Floating window update (400x300): ~94.21% skipped.
+        let mut curr_win = prev.clone();
+        for y in 200..500 {
+            for x in 300..700 {
+                curr_win[y * W + x] ^= 0x0055_AA33;
+            }
+        }
+        fb.copy_from_slice(&prev);
+        let st_win = unsafe {
+            flush_diff_rows_volatile(fb.as_mut_ptr(), W, &curr_win, Some(&prev), W, 0, H)
+        };
+        assert_eq!(fb, curr_win);
+        assert_eq!(st_win.rows_written, 300);
+        assert_eq!(st_win.pixels_written, 300 * 400);
+        assert!(st_win.skip_bps() >= 9420);
+
+        // Benchmark SIMD vs scalar row-diff scan over 50 partial frames (400x300 dirty).
+        const ITERS: usize = 50;
+        let t_scalar = Instant::now();
+        let mut scalar_px = 0usize;
+        for _ in 0..ITERS {
+            for y in 0..H {
+                if let Some((a, b)) = find_changed_span_scalar(&curr_win[y * W..(y + 1) * W], &prev[y * W..(y + 1) * W]) {
+                    scalar_px += b - a;
+                }
+            }
+        }
+        let dur_scalar = t_scalar.elapsed();
+
+        let t_simd = Instant::now();
+        let mut simd_px = 0usize;
+        for _ in 0..ITERS {
+            for y in 0..H {
+                if let Some((a, b)) = find_changed_span(&curr_win[y * W..(y + 1) * W], &prev[y * W..(y + 1) * W]) {
+                    simd_px += b - a;
+                }
+            }
+        }
+        let dur_simd = t_simd.elapsed();
+        assert_eq!(scalar_px, simd_px);
+
+        std::eprintln!(
+            "[simd_blit row-diff scanout 1920x1080]\n  idle skip:   {:.2}% ({}/{} px)\n  caret skip:  {:.2}% ({}/{} px)\n  bar skip:    {:.2}% ({}/{} px)\n  window skip: {:.2}% ({}/{} px)\n  scan x{}:    scalar={:?} simd={:?} ({:.2}x)",
+            st_idle.skip_bps() as f64 / 100.0, st_idle.pixels_written, st_idle.pixels_total,
+            st_caret.skip_bps() as f64 / 100.0, st_caret.pixels_written, st_caret.pixels_total,
+            st_bar.skip_bps() as f64 / 100.0, st_bar.pixels_written, st_bar.pixels_total,
+            st_win.skip_bps() as f64 / 100.0, st_win.pixels_written, st_win.pixels_total,
+            ITERS,
+            dur_scalar,
+            dur_simd,
+            dur_scalar.as_secs_f64() / dur_simd.as_secs_f64().max(1e-9),
         );
     }
 }

@@ -691,3 +691,24 @@ pub const fn bell_icon_pixel(
     }
     None
 }
+
+/// Blends `fg` over `bg` for pixel `(lx, ly)` inside a `w x h` rounded chrome
+/// surface of radius `r`, using the precomputed 8x8 subpixel-supersampled corner
+/// LUT (`decor_lut::corner_coverage`) for zero-`sqrt` anti-aliased edges.
+#[inline]
+pub fn rounded_chrome_pixel(lx: i32, ly: i32, w: u32, h: u32, r: u32, fg: u32, bg: u32) -> u32 {
+    let cov = crate::decor_lut::corner_coverage(lx, ly, w, h, r).unwrap_or_else(|| {
+        if lx < 0 || ly < 0 || lx >= w as i32 || ly >= h as i32 {
+            0
+        } else {
+            255
+        }
+    });
+    if cov == 255 {
+        fg & 0x00FF_FFFF
+    } else if cov == 0 {
+        bg
+    } else {
+        mix_u8(bg, fg & 0x00FF_FFFF, cov)
+    }
+}
