@@ -30,10 +30,21 @@ pub mod smooth_scroll;
 pub mod svg;
 pub mod tab_suspend;
 pub mod mse;
+pub mod mse_buffer;
 pub mod reader;
 pub mod selftest;
 pub mod session;
 pub mod session_tabs;
+pub mod yt_compat;
+pub use mse_buffer::{
+    coalesce_ranges, AbrConfig, AbrController, AbrDecision, AbrReason, AppendResult, MediaSegment,
+    QualityRung, SourceBuffer, SourceBufferError, TimeRange, DEFAULT_GAP_TOLERANCE_MS,
+};
+pub use yt_compat::{
+    extract_yt_player_metadata, parse_description_chapters, ConsentBypassHint, MediaHandoffTarget,
+    ResolvedSiteCompat, SiteCompatRule, SiteCompatRules, SpaRoutingMode, UserAgentProfile,
+    YtCaptionTrack, YtChapter, YtFormat, YtVideoInfo,
+};
 pub use session_tabs::{
     decode_session, encode_session, ClosedTab, GroupColor, GroupId, SessionDecodeError,
     SessionTab, SessionTabError, TabGroup as SessionTabGroup, TabId, TabSession, MAX_CLOSED,
