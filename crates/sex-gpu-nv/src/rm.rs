@@ -371,6 +371,81 @@ impl<'m, 'a> Session<'m, 'a> {
         }
     }
 
+    /// Submit a fully owned R535 GR context to GSP-RM. A correlated success
+    /// acknowledges promotion, not GPU execution or permission to free any
+    /// underlying context memory.
+    ///
+    /// # Safety
+    /// The caller must hold the original client/channel, all VRAM context
+    /// allocations and their VAS mappings in this GPU generation. Keep them
+    /// pinned on every error, including an uncertain RPC reply, until a
+    /// verified channel teardown or device reset.
+    pub unsafe fn promote_gr_context(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        client: u32, subdevice: u32,
+        params: &[u8; crate::gr_context::PROMOTE_BYTES],
+    ) -> Result<GrPromotionReceipt, Error> {
+        use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
+        let channel = rd32(params, 16).ok_or(Error::Gsp("missing GR promotion channel"))?;
+        let count = rd32(params, 40).ok_or(Error::Gsp("missing GR promotion entries"))?;
+        if client == 0 || subdevice == 0 || rd32(params, 0) != Some(1)
+            || rd32(params, 12) != Some(client) || channel == 0
+            || !(1..=16).contains(&count)
+        {
+            return Err(Error::Gsp("invalid R535 GR promotion identity"));
+        }
+        let mut frame = [0u8; CONTROL_HDR + PROMOTE_BYTES];
+        control_request(&mut frame, client, subdevice, PROMOTE_CTX, params);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
+        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(subdevice)
+            || rd32(reply, 8) != Some(PROMOTE_CTX)
+        {
+            return Err(Error::Gsp("uncorrelated R535 GR promotion reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(PROMOTE_BYTES as u32)
+                && reply.len() == frame.len() =>
+                Ok(GrPromotionReceipt { client, channel, entries: count }),
+            Some(0) => Err(Error::Gsp("invalid R535 GR promotion reply size")),
+            Some(status) => Err(Error::Rm { what: PROMOTE_CTX, status }),
+            None => Err(Error::Gsp("missing R535 GR promotion status")),
+        }
+    }
+
+    /// Nouveau R535's golden-context trigger: allocate AMPERE_B on its
+    /// promoted channel, then close that temporary object. The channel and
+    /// all context buffers remain owned by the caller on every outcome.
+    ///
+    /// # Safety
+    /// The supplied channel has a correlated golden GR PROMOTE_CTX receipt
+    /// in this RM generation. Retain all GPU mappings and VRAM backing even
+    /// if either RPC fails or returns an ambiguous acknowledgment.
+    pub unsafe fn initialize_golden_gr_object(&mut self, m: &mut impl Mmio,
+        c: &mut impl Clock, channel: u32, object: u32,
+    ) -> Result<FreeReply, Error> {
+        const CLASS: u32 = crate::graphics_probe::AMPERE_B;
+        if channel == 0 || object == 0 || [CLIENT, DEVICE, SUBDEVICE, channel].contains(&object) {
+            return Err(Error::Gsp("invalid golden GR class object identity"));
+        }
+        let mut req = [0u8; ALLOC_HDR];
+        alloc_request(&mut req, CLIENT, channel, object, CLASS, &[]);
+        let reply = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
+        if reply.len() != ALLOC_HDR || reply[..16] != req[..16]
+            || rd32(reply, 20) != Some(0)
+        {
+            return Err(Error::Gsp("uncorrelated golden GR class allocation reply"));
+        }
+        match rd32(reply, 16) {
+            Some(0) => {},
+            Some(status) => return Err(Error::Rm { what: CLASS, status }),
+            None => return Err(Error::Gsp("missing golden GR class allocation status")),
+        }
+        let free = self.free_receipt(m, c, CLIENT, object)?;
+        if !matches!(free, FreeReply::Object { client: CLIENT, object: reply } if reply == object) {
+            return Err(Error::Gsp("uncorrelated golden GR class close reply"));
+        }
+        Ok(free)
+    }
+
     /// Submit a frame whose caller initialized the parameter area. Large controls
     /// can prepare it directly without a second stack copy of their parameters.
     pub(crate) fn control_frame(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
@@ -557,6 +632,21 @@ mod class_tests {
 pub enum FreeReply {
     HeaderOnly,
     Object { client: u32, object: u32 },
+}
+
+/// Correlated R535 GR context promotion control reply. All physical and GPU
+/// mappings remain the caller's responsibility after this receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrPromotionReceipt {
+    client: u32,
+    channel: u32,
+    entries: u32,
+}
+
+impl GrPromotionReceipt {
+    pub fn client(self) -> u32 { self.client }
+    pub fn channel(self) -> u32 { self.channel }
+    pub fn entries(self) -> u32 { self.entries }
 }
 
 /// `rpc_gsp_rm_alloc_v03_00` + params.

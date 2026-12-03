@@ -8,6 +8,7 @@ use crate::Error;
 
 pub const INSTANCE_SIZE: u64 = 65536;
 pub const COPY_BATCH_BYTES: u64 = 8 * 4096;
+pub const GR_CONTEXT_SLOTS: usize = 32;
 
 #[derive(Debug)]
 pub struct DisplayInstance {
@@ -173,6 +174,20 @@ pub struct CopyVramReservation {
     extent: Range,
 }
 
+/// One pinned GR context extent in the exclusive host VRAM allocator.
+/// Dropping this receipt does not free the slot; `DisplayVram` retains it
+/// until the entire GPU generation has been independently reset/retired.
+#[derive(Debug)]
+pub struct GrVramReservation {
+    extent: Range,
+    slot: usize,
+}
+
+impl GrVramReservation {
+    pub fn extent(&self) -> Range { self.extent }
+    pub fn slot(&self) -> usize { self.slot }
+}
+
 impl CopyVramReservation {
     pub fn extent(&self) -> Range { self.extent }
 }
@@ -270,6 +285,16 @@ impl<'a> HostVramEpoch<'a> {
         )?;
         Ok(CopyVramReservation { extent })
     }
+
+    /// Reserve a GR context allocation using the same exclusive allocator as
+    /// CE and display. R535 KGR supplies the size and Nouveau's page/attribute
+    /// rules supply alignment. The slot remains occupied on any later error.
+    pub fn reserve_gr_context(&mut self, bytes: u64, alignment: u64)
+        -> Result<GrVramReservation, Error>
+    {
+        self.owner.reserve_gr_context_extent(self.info, self.firmware.ceiling,
+            Some(self.inherited), Some(self.firmware.bar1_root), bytes, alignment)
+    }
 }
 
 /// Service-owned slot. A successful reservation stays occupied when callers
@@ -278,6 +303,7 @@ impl<'a> HostVramEpoch<'a> {
 pub struct DisplayVram {
     instance: Option<DisplayInstance>,
     copy_batch: Option<Range>,
+    gr_context: [Option<Range>; GR_CONTEXT_SLOTS],
     scanout: Option<LinearScanout>,
     sync: Option<crate::display_notifier::SyncPage>,
 }
@@ -287,9 +313,30 @@ impl DisplayVram {
 
     pub(crate) fn instance_mut(&mut self) -> Option<&mut DisplayInstance> { self.instance.as_mut() }
 
-    fn reservations(&self) -> [Option<Range>; 4] {
-        [self.instance().map(DisplayInstance::extent), self.copy_batch,
-         self.scanout.as_ref().map(LinearScanout::extent), self.sync.as_ref().map(|p| p.extent())]
+    fn reservations(&self) -> [Option<Range>; 4 + GR_CONTEXT_SLOTS] {
+        let mut all = [None; 4 + GR_CONTEXT_SLOTS];
+        all[..4].copy_from_slice(&[self.instance().map(DisplayInstance::extent), self.copy_batch,
+            self.scanout.as_ref().map(LinearScanout::extent), self.sync.as_ref().map(|p| p.extent())]);
+        all[4..].copy_from_slice(&self.gr_context);
+        all
+    }
+
+    fn reserve_gr_context_extent(&mut self, info: &StaticInfo, upper_bound: u64,
+        live: Option<&[Range]>, firmware_bar1_root: Option<Range>, bytes: u64,
+        alignment: u64) -> Result<GrVramReservation, Error>
+    {
+        if bytes == 0 || bytes > 1 << 30 || bytes % 4096 != 0 || alignment < 4096
+            || alignment > 1 << 30 || !alignment.is_power_of_two()
+        {
+            return Err(Error::Gsp("invalid GR context allocation size/alignment"));
+        }
+        let slot = self.gr_context.iter().position(Option::is_none)
+            .ok_or(Error::Gsp("GR context VRAM slots exhausted"))?;
+        let limit = upper_bound.min(info.fb_length).min(1 << 37);
+        let exclusions = self.reservations().into_iter().flatten().chain(firmware_bar1_root);
+        let extent = find_extent(info, limit, live, exclusions, bytes, alignment)?;
+        self.gr_context[slot] = Some(extent);
+        Ok(GrVramReservation { extent, slot })
     }
 
     /// `firmware_start` is Report.layout.non_wpr_heap.addr, the exclusive upper
@@ -541,4 +588,37 @@ fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, exclusions
         }
     }
     Err(Error::Gsp("no eligible VRAM extent"))
+}
+
+#[cfg(test)]
+mod gr_context_tests {
+    use super::*;
+
+    fn host_region() -> StaticInfo {
+        let mut raw = [0u8; crate::rm::STATIC_INFO_SIZE];
+        raw[840..844].copy_from_slice(&1u32.to_le_bytes());
+        raw[848..856].copy_from_slice(&0x0010_0000u64.to_le_bytes());
+        raw[856..864].copy_from_slice(&0x003f_ffffu64.to_le_bytes());
+        raw[848 + 28] = 1; // compressed
+        raw[848 + 29] = 1; // ISO
+        raw[1752..1760].copy_from_slice(&0x0040_0000u64.to_le_bytes());
+        StaticInfo::parse(&raw).unwrap()
+    }
+
+    #[test]
+    fn gr_reservations_remain_occupied_across_other_allocator_uses() {
+        let info = host_region();
+        let mut owner = DisplayVram::default();
+        let first = owner.reserve_gr_context_extent(&info, info.fb_length,
+            Some(&[]), None, 0x2000, 0x1000).unwrap();
+        assert_eq!(first.extent(), Range { addr: 0x100000, size: 0x2000 });
+        drop(first); // receipt drop cannot release the VRAM slot
+        let second = owner.reserve_gr_context_extent(&info, info.fb_length,
+            Some(&[]), None, 0x2000, 0x2000).unwrap();
+        assert_eq!(second.extent(), Range { addr: 0x102000, size: 0x2000 });
+        let copy = owner.reserve_copy_batch(&info, info.fb_length, Some(&[])).unwrap();
+        assert_eq!(copy.addr, 0x104000);
+        assert!(owner.reserve_gr_context_extent(&info, info.fb_length,
+            Some(&[]), None, 0, 0x1000).is_err());
+    }
 }
