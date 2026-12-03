@@ -1,0 +1,4 @@
+[nvidia.gsp.ready] chipset=0x174 vram_mib=8192 wpr2_lo=0x1ffe000 wpr2_hi=0x1ffee00 events=6 ms=2006
+[nvidia.gr.preflight] phase=class_list c56f=1 c797=1 count=58
+[nvidia.gr.preflight] phase=vtd domain=7 drained=106 zero=106 overflow=Some(18)
+[nvidia.gr.preflight] stopped reason=Gsp("GR preflight requires clean VT-d domain") submission=none
