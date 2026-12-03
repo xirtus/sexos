@@ -41,6 +41,13 @@ pub fn region(panel: Rect, w: usize, h: usize, bar: usize, scale: u32) -> (usize
     glass::region(panel, glass::margin(glass::radius(scale)), (0, bar, w, h))
 }
 
+/// Effective blur radius for `scale` under the adaptive `FramePacer` glass quality tier.
+#[inline]
+#[allow(dead_code)]
+pub const fn governed_radius(scale: u32, quality: crate::frame_pace::GlassQuality) -> usize {
+    quality.blur_radius(glass::radius(scale))
+}
+
 static mut BAND: [u32; glass::BAND_LEN] = [0; glass::BAND_LEN];
 const LINE: usize = crate::MAX_FB_W + 2 * glass::margin(glass::radius(glass::MAX_SCALE));
 static mut LINE_A: [u32; LINE] = [0; LINE];

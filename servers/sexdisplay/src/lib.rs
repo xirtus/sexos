@@ -3,6 +3,7 @@ extern crate alloc;
 
 pub mod damage;
 pub mod decor_lut;
+pub mod frame_pace;
 pub mod glass;
 pub mod simd_blit;
 pub mod spring;

@@ -5,7 +5,8 @@
 use sex_pdx::serial_println;
 
 use crate::{
-    desk_theme, dreamspell_cross, frost, glass, glyphs, noir_spaces, pacing, scene, simd_blit,
+    chrome_candy, desk_theme, dreamspell_cross, frost, glass, glyphs, noir_spaces, pacing, scene,
+    simd_blit,
     surface_lifecycle::MAX_SURFACES,
     ATLAS_CARD_BORDER_COLOR, ATLAS_CARD_BORDER_PX, ATLAS_CARD_MAX_CARDS,
     ATLAS_PHASE_C_RENDER_STUB_PROOF_ENABLED, ATLAS_PHASE_D_FRAME_PREVIEW_STUB_PROOF_ENABLED,
@@ -107,6 +108,108 @@ pub fn blend_bitmap_row<const N: usize>(
         simd_blit::blend_straight_over_xrgb_span(&mut out[off..off + src.len()], src);
     } else {
         bitmaps.blend_row(owner, sid, view, x0, y, out);
+    }
+}
+
+/// SIMD-backed subtle dimming (8–12%) for one horizontal pixel row of an
+/// inactive window via `chrome_candy::dim_inactive_row` (`simd_blit::mix_uniform_span`).
+#[inline]
+#[allow(dead_code)]
+pub fn dim_inactive_row(row: &mut [u32], mode_id: u8) {
+    chrome_candy::dim_inactive_row(row, mode_id);
+}
+
+/// Applies SIMD-backed subtle inactive-window dimming (8–12%) across a clipped
+/// framebuffer rectangle so unfocused windows visually recede without hurting readability.
+///
+/// # Safety
+/// `fb` must be valid for `total` pixels (`fb_w * fb_h <= total` or clipped to `total`).
+#[allow(dead_code)]
+pub unsafe fn dim_inactive_rect(
+    fb: *mut u32,
+    fb_w: usize,
+    fb_h: usize,
+    total: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    mode_id: u8,
+) {
+    let x1 = x.saturating_add(w).min(fb_w);
+    let y1 = y.saturating_add(h).min(fb_h);
+    if x >= x1 || y >= y1 {
+        return;
+    }
+    let span = x1 - x;
+    for row_y in y..y1 {
+        let base = row_y * fb_w + x;
+        if base + span > total {
+            break;
+        }
+        let slice = core::slice::from_raw_parts_mut(fb.add(base), span);
+        chrome_candy::dim_inactive_row(slice, mode_id);
+    }
+}
+
+/// Draws the active-window candy focus glow around `rect` `(rx, ry, rw, rh)`:
+/// a crisp 2 logical-px outer accent halo plus a 1 logical-px inner specular rim.
+///
+/// # Safety
+/// `fb` must be valid for `total` pixels.
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_active_border_glow(
+    fb: *mut u32,
+    fb_w: usize,
+    fb_h: usize,
+    total: usize,
+    rect: (usize, usize, usize, usize),
+    scale: usize,
+    candy_hue: u32,
+    mode_id: u8,
+) {
+    let (rx, ry, rw, rh) = rect;
+    if rw == 0 || rh == 0 || fb_w == 0 || fb_h == 0 {
+        return;
+    }
+    let s = scale.max(1);
+    let outer_px = chrome_candy::ACTIVE_GLOW_OUTER_PX * s;
+    let inner_px = chrome_candy::ACTIVE_GLOW_INNER_PX * s;
+    let gx0 = rx.saturating_sub(outer_px);
+    let gy0 = ry.saturating_sub(outer_px);
+    let gx1 = rx.saturating_add(rw).saturating_add(outer_px).min(fb_w);
+    let gy1 = ry.saturating_add(rh).saturating_add(outer_px).min(fb_h);
+    let ix0 = rx.saturating_add(inner_px);
+    let iy0 = ry.saturating_add(inner_px);
+    let ix1 = rx.saturating_add(rw).saturating_sub(inner_px);
+    let iy1 = ry.saturating_add(rh).saturating_sub(inner_px);
+
+    let blend_pixel = |px: usize, py: usize, dist_logical: usize| {
+        let idx = py * fb_w + px;
+        if idx >= total {
+            return;
+        }
+        let bg = core::ptr::read_volatile(fb.add(idx));
+        if let Some(c) = chrome_candy::active_border_glow_color(dist_logical, candy_hue, mode_id, bg) {
+            core::ptr::write_volatile(fb.add(idx), c);
+        }
+    };
+
+    for py in gy0..gy1 {
+        let dy_outer = py.saturating_sub(gy0).min(gy1.saturating_sub(1).saturating_sub(py));
+        for px in gx0..gx1 {
+            // Skip interior inside the 1px inner specular rim.
+            if px >= ix0 && px < ix1 && py >= iy0 && py < iy1 {
+                continue;
+            }
+            let dx_outer = px.saturating_sub(gx0).min(gx1.saturating_sub(1).saturating_sub(px));
+            let dist_px = dx_outer.min(dy_outer);
+            let dist_logical = dist_px / s;
+            if dist_logical < chrome_candy::ACTIVE_GLOW_TOTAL_PX {
+                blend_pixel(px, py, dist_logical);
+            }
+        }
     }
 }
 

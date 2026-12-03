@@ -2,7 +2,47 @@
 //! Candy UI window chrome, clear 4-button micro-glyphs, and modern Apple-style
 //! SilkBar glass helpers. Pure integer pixel functions — no heap, no state.
 
+#[cfg(not(all(test, not(feature = "no_std"))))]
 use sex_pdx::desktop_style::chrome::{Metrics, CONTROLS};
+
+#[cfg(all(test, not(feature = "no_std")))]
+#[allow(dead_code)]
+#[path = "decor_lut.rs"]
+mod decor_lut;
+
+#[cfg(all(test, not(feature = "no_std")))]
+#[allow(dead_code)]
+#[path = "simd_blit.rs"]
+mod simd_blit;
+
+#[cfg(all(test, not(feature = "no_std")))]
+mod host_chrome_stub {
+    pub const CONTROLS: u32 = 4;
+    #[derive(Clone, Copy)]
+    pub struct ControlRect {
+        pub x: u32,
+        pub y: u32,
+        pub w: u32,
+        pub h: u32,
+    }
+    #[derive(Clone, Copy)]
+    pub struct Metrics {
+        scale: u32,
+    }
+    impl Metrics {
+        pub const fn scale(self) -> u32 { self.scale }
+        pub const fn px(self, logical: u32) -> u32 { logical * self.scale }
+        pub const fn control(self, index: u32) -> Option<ControlRect> {
+            if index < CONTROLS {
+                Some(ControlRect { x: index * 20, y: 4, w: 16, h: 16 })
+            } else {
+                None
+            }
+        }
+    }
+}
+#[cfg(all(test, not(feature = "no_std")))]
+use host_chrome_stub::{Metrics, CONTROLS};
 
 /// Theme mode IDs matching `sex_theme::Mode::setting()` (0=Light, 1=Dark, 2=HighContrast).
 pub const MODE_LIGHT: u8 = 0;
@@ -710,5 +750,161 @@ pub fn rounded_chrome_pixel(lx: i32, ly: i32, w: u32, h: u32, r: u32, fg: u32, b
         bg
     } else {
         mix_u8(bg, fg & 0x00FF_FFFF, cov)
+    }
+}
+
+/// Active-window candy focus glow geometry (logical pixels):
+/// 2 px outer accent halo + 1 px inner specular rim = 3 px total.
+pub const ACTIVE_GLOW_OUTER_PX: usize = 2;
+pub const ACTIVE_GLOW_INNER_PX: usize = 1;
+pub const ACTIVE_GLOW_TOTAL_PX: usize = ACTIVE_GLOW_OUTER_PX + ACTIVE_GLOW_INNER_PX;
+
+/// Inactive-window subtle dimming parameters (8–12% darkening/desaturation):
+/// - Dark mode: `28/255 ≈ 11.0%` blend toward obsidian neutral `#0B0D12`.
+/// - Light mode: `24/255 ≈ 9.4%` blend toward cool slate neutral `#141822`.
+pub const INACTIVE_DIM_DARK_TINT: u32 = 0x000B_0D12;
+pub const INACTIVE_DIM_DARK_ALPHA: u8 = 28;
+pub const INACTIVE_DIM_LIGHT_TINT: u32 = 0x0014_1822;
+pub const INACTIVE_DIM_LIGHT_ALPHA: u8 = 24;
+
+/// Computes the crisp active-window border glow pixel at logical distance
+/// `dist_from_outer` from the outside of the 3 px focus halo:
+/// - `0`: outermost outer-halo pixel (soft luminous accent falloff)
+/// - `1`: inner outer-halo pixel (vivid candy accent ring)
+/// - `2`: 1 px inner specular rim (high-key glass catchlight tinted by `candy_hue`)
+///
+/// Returns `None` for `dist_from_outer >= ACTIVE_GLOW_TOTAL_PX`.
+#[inline]
+pub const fn active_border_glow_color(
+    dist_from_outer: usize,
+    candy_hue: u32,
+    mode_id: u8,
+    bg: u32,
+) -> Option<u32> {
+    let hue = candy_hue & 0x00FF_FFFF;
+    let base = bg & 0x00FF_FFFF;
+    match mode_id {
+        MODE_HIGH_CONTRAST => match dist_from_outer {
+            0 => Some(mix_u8(base, 0x00FF_E600, 180)),
+            1 => Some(0x00FF_E600),
+            2 => Some(0x00FF_FFFF),
+            _ => None,
+        },
+        MODE_DARK => match dist_from_outer {
+            0 => Some(mix_u8(base, hue, 112)),
+            1 => Some(mix_u8(base, mix_u8(hue, 0x00FF_FFFF, 32), 204)),
+            2 => Some(mix_u8(base, mix_u8(hue, 0x00FF_FFFF, 192), 224)),
+            _ => None,
+        },
+        _ => match dist_from_outer {
+            0 => Some(mix_u8(base, hue, 96)),
+            1 => Some(mix_u8(base, hue, 192)),
+            2 => Some(mix_u8(base, mix_u8(hue, 0x00FF_FFFF, 210), 232)),
+            _ => None,
+        },
+    }
+}
+
+/// SIMD-backed subtle dimming and desaturation (8–12%) for a horizontal pixel
+/// row of an inactive window, using `simd_blit::mix_uniform_span`.
+///
+/// Unfocused windows visually recede like Omarchy/macOS without reducing text
+/// readability. High-contrast mode is left untouched to preserve accessibility.
+pub fn dim_inactive_row(row: &mut [u32], mode_id: u8) {
+    let (tint, alpha) = match mode_id {
+        MODE_HIGH_CONTRAST => return,
+        MODE_DARK => (INACTIVE_DIM_DARK_TINT, INACTIVE_DIM_DARK_ALPHA),
+        _ => (INACTIVE_DIM_LIGHT_TINT, INACTIVE_DIM_LIGHT_ALPHA),
+    };
+    if row.is_empty() || alpha == 0 {
+        return;
+    }
+    let mut tmp = [0u32; 256];
+    for chunk in row.chunks_mut(256) {
+        let n = chunk.len();
+        crate::simd_blit::mix_uniform_span(&mut tmp[..n], chunk, tint, alpha);
+        crate::simd_blit::blit_span(chunk, &tmp[..n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luma(rgb: u32) -> u32 {
+        let r = (rgb >> 16) & 0xFF;
+        let g = (rgb >> 8) & 0xFF;
+        let b = rgb & 0xFF;
+        (r * 77 + g * 150 + b * 29) >> 8
+    }
+
+    #[test]
+    fn active_border_glow_has_two_outer_halo_and_one_inner_specular_ring() {
+        let bg = 0x000B_0D12;
+        let hue = CANDY_PALETTE[0]; // Crimson / Rose
+        let r0 = active_border_glow_color(0, hue, MODE_DARK, bg).unwrap();
+        let r1 = active_border_glow_color(1, hue, MODE_DARK, bg).unwrap();
+        let r2 = active_border_glow_color(2, hue, MODE_DARK, bg).unwrap();
+        assert_eq!(active_border_glow_color(3, hue, MODE_DARK, bg), None);
+
+        // Outward falloff: inner specular rim (r2) > inner halo (r1) > outer halo (r0) > bg.
+        assert!(luma(r0) > luma(bg), "outer halo must brighten dark backdrop");
+        assert!(luma(r1) > luma(r0), "inner halo must be stronger than outer halo");
+        assert!(luma(r2) > luma(r1), "1px inner specular rim must be brightest");
+
+        // Light mode and HighContrast also emit 3 valid rings and None at 3+.
+        for mode in [MODE_LIGHT, MODE_HIGH_CONTRAST] {
+            for d in 0..ACTIVE_GLOW_TOTAL_PX {
+                let c = active_border_glow_color(d, hue, mode, 0x00EE_EEF2).unwrap();
+                assert_eq!(c >> 24, 0, "XRGB upper byte must be 0");
+            }
+            assert_eq!(active_border_glow_color(ACTIVE_GLOW_TOTAL_PX, hue, mode, 0), None);
+        }
+    }
+
+    #[test]
+    fn dim_inactive_row_darkens_by_8_to_12_percent_and_matches_scalar() {
+        // Multi-chunk row (> 256 px) to exercise SIMD chunking and tail handling.
+        let mut row = [0u32; 313];
+        for (i, px) in row.iter_mut().enumerate() {
+            let r = ((i * 37) & 0xFF) as u32;
+            let g = ((i * 73) & 0xFF) as u32;
+            let b = ((i * 113) & 0xFF) as u32;
+            *px = (r << 16) | (g << 8) | b;
+        }
+        let orig = row;
+        dim_inactive_row(&mut row, MODE_DARK);
+        for i in 0..row.len() {
+            let expected = mix_u8(orig[i], INACTIVE_DIM_DARK_TINT, INACTIVE_DIM_DARK_ALPHA);
+            assert_eq!(row[i], expected, "SIMD dark dim mismatch at pixel {i}");
+        }
+
+        // Verify white pixel darkens within the 8–12% band in both Dark and Light modes.
+        let mut white_dark = [0x00FF_FFFFu32; 8];
+        dim_inactive_row(&mut white_dark, MODE_DARK);
+        let dark_drop_pct = ((255 - (white_dark[0] & 0xFF)) * 100) / 255;
+        assert!(
+            (8..=12).contains(&dark_drop_pct),
+            "dark dim drop {dark_drop_pct}% outside 8..=12%"
+        );
+
+        let mut white_light = [0x00FF_FFFFu32; 8];
+        dim_inactive_row(&mut white_light, MODE_LIGHT);
+        let light_drop_pct = ((255 - (white_light[0] & 0xFF)) * 100) / 255;
+        assert!(
+            (8..=12).contains(&light_drop_pct),
+            "light dim drop {light_drop_pct}% outside 8..=12%"
+        );
+    }
+
+    #[test]
+    fn dim_inactive_row_preserves_high_contrast_and_handles_empty() {
+        let mut empty: [u32; 0] = [];
+        dim_inactive_row(&mut empty, MODE_DARK);
+
+        let mut hc = [0x00FF_FFFFu32, 0x0000_0000, 0x00FF_E600];
+        let orig = hc;
+        dim_inactive_row(&mut hc, MODE_HIGH_CONTRAST);
+        assert_eq!(hc, orig, "high-contrast mode must never be dimmed");
     }
 }

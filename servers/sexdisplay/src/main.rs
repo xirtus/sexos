@@ -171,6 +171,8 @@ mod noir_spaces;
 mod glass;
 mod frost;
 mod pacing;
+#[allow(dead_code)]
+mod frame_pace;
 mod damage;
 mod simd_blit;
 mod spring;
