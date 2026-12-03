@@ -26,3 +26,37 @@ The x17 [v7r3 Linux/NVK capture](data/x17_r535_ventoy_v7/HARDWARE_RESULT_A896622
 The next Void R535 capture should compare **no draw** and **one deterministic tiny triangle** on a 32×32 RGBA target using the same queue family, fixed shaders and clear color. Submit/fence both, copy the image to host readback, compare all bytes and record hashes. Keep separate bounded windows for setup, no-draw and draw; require zero trace drops. Use the v7r3 `NVK_DEBUG` push dump and armed GPFIFO readback, then add a direct producer-to-EXEC descriptor VA/length join so the ring entry is linked to the actual 3D push. Capture `0xc797` class/object allocation, GR engine/runlist binding, `DRAW_VERTEX_ARRAY` methods, shader and target state, semaphore/fence, and any GSP/IRQ/fault events. `vkCmdClearColorImage` alone is not a sufficient GR oracle because it may run on a copy or compute path. Powered HDMI scanout is a separate test.
 
 Primary R535 method source: [NVIDIA `clc797.h`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc797.h). Mesa's [NVK hardware docs](https://docs.mesa3d.org/drivers/nvk/hardware_docs.html) explain the push header forms, subchannel 0 for 3D, and fence/barrier behavior. The x17 v7r3 record remains the authority for its Linux command transport; SexOS must prove its own GR execution and data integrity.
+
+## Bounded 4×4 attachment clear comparison
+
+The offline `ClearState` reference covers an uncompressed, pitch-linear
+target with 128 bytes per row, one layer, and explicit 1×1 sampling. It
+describes the effective `CLEAR_SURFACE` method from NVK's MME expansion.
+Preserve that distinction when decoding the producer push and the methods
+emitted by the macro. The reference completion tail places a render
+`WAIT_FOR_IDLE` after the effective clear, followed by the proposed SexOS
+one-word C797 report release with report and ROP flushing enabled. NVK
+selects the render wait for attachment writes. The class header supplies
+the report fields. These sources establish the encodings. Physical
+visibility through PRAMIN still needs a hardware receipt. [Mesa 25.0.3
+attachment state](https://github.com/chaotic-cx/mesa-mirror/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_draw.c#L1048-L1078),
+[clear macro and payload](https://github.com/chaotic-cx/mesa-mirror/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_clear.c),
+[render barrier](https://github.com/chaotic-cx/mesa-mirror/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_buffer.c#L385-L515),
+[R535 class fields](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc797.h).
+
+Before opening graphics publication, collect a lossless Linux GA104/R535
+attachment-clear reference with a fenced no-clear control, known initial
+pixels, and an exact pitched RGBA8 readback. Correlate the ordinary C56F
+channel, C797 object, decoded setup and effective clear, completion, and
+physical target bytes in one channel and submission epoch. Keep the Linux
+completion mechanism in the evidence if it differs from the proposed SexOS
+report. The v6 raw promotion pairs cover ordinary children and the v7r3 ring
+capture covers CE copy. Fresh golden VAS adoption and C56F/PDB binding,
+successful golden promotion and C797 init, ordinary child admission, and the
+standalone SexOS C797 fence remain prerequisites before a SexOS clear.
+
+The comparison helper requires a distinct nonzero fence sentinel before
+publication, the expected token after completion, the entire proposed
+completion tail in order, and all 16 target pixels. On an ambiguous
+result, retain the channel, RM objects, VAS, target and DMA leases until
+independently verified retirement or reset.
