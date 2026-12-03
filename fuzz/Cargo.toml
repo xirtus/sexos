@@ -350,4 +350,10 @@ path = "fuzz_targets/fuzz_weft_widgets.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_bookmarks_color"
+path = "fuzz_targets/fuzz_bookmarks_color.rs"
+test = false
+doc = false
+
 

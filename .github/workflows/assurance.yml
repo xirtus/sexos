@@ -305,7 +305,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–5 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–6 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -315,7 +315,8 @@ jobs:
           --bin fuzz_collar_rules --bin fuzz_html_css --bin fuzz_vt_escape \
           --bin fuzz_dns_wire --bin fuzz_spindle_shell --bin fuzz_web_cache \
           --bin fuzz_web_blocker --bin fuzz_splicy_proxy \
-          --bin fuzz_reader_downloads --bin fuzz_weft_widgets
+          --bin fuzz_reader_downloads --bin fuzz_weft_widgets \
+          --bin fuzz_bookmarks_color
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -324,7 +325,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–5 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–6 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -335,7 +336,7 @@ jobs:
           fuzz_wg fuzz_ssh fuzz_dav fuzz_wifi_protocol fuzz_bt_profiles \
           fuzz_collar_rules fuzz_html_css fuzz_vt_escape fuzz_dns_wire \
           fuzz_spindle_shell fuzz_web_cache fuzz_web_blocker fuzz_splicy_proxy \
-          fuzz_reader_downloads fuzz_weft_widgets; do
+          fuzz_reader_downloads fuzz_weft_widgets fuzz_bookmarks_color; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
