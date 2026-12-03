@@ -8,6 +8,7 @@ pub mod automation_fx;
 pub mod europarack_ui;
 pub mod lv2_catalog;
 pub mod meter_history;
+pub mod midi_learn;
 pub mod midi_ops;
 pub mod muse_ui;
 pub mod piano;
@@ -16,6 +17,7 @@ pub mod plugins;
 pub mod project;
 #[cfg(feature = "sexos")]
 pub mod project_io;
+pub mod sampler_slicer;
 pub mod stem_freeze;
 pub mod step;
 pub mod studio_rack_ui;
