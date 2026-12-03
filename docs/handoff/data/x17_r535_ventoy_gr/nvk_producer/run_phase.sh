@@ -18,7 +18,14 @@ case "${NVK_ORACLE_WORKLOAD:-generic}" in
     compute)
         [ -n "${NVK_ORACLE_SHADER_PATH:-}" ] || {
             echo 'compute capture requires NVK_ORACLE_SHADER_PATH' >&2; exit 2;
-        } ;;
+        }
+        [ -n "${NVK_ORACLE_ICD_PATH:-}" ] &&
+            [ -n "${NVK_ORACLE_MANIFEST_PATH:-}" ] &&
+            [ -n "${NVK_ORACLE_MODULE_PATH:-}" ] &&
+            [ -n "${NVK_ORACLE_GSP_PATH:-}" ] || {
+                echo 'compute capture requires ICD, manifest, Nouveau module and GSP paths' >&2
+                exit 2
+            } ;;
     graphics)
         [ -n "${NVK_ORACLE_VERTEX_SHADER:-}" ] &&
             [ -n "${NVK_ORACLE_FRAGMENT_SHADER:-}" ] || {
@@ -58,6 +65,12 @@ if [ -f "$1" ]; then
 fi
 if [ -n "${NVK_ORACLE_ICD_PATH:-}" ]; then
     sha256sum "$NVK_ORACLE_ICD_PATH" > "$out/icd.sha256"
+fi
+if [ -n "${NVK_ORACLE_MODULE_PATH:-}" ]; then
+    sha256sum "$NVK_ORACLE_MODULE_PATH" > "$out/module.sha256"
+fi
+if [ -n "${NVK_ORACLE_GSP_PATH:-}" ]; then
+    sha256sum "$NVK_ORACLE_GSP_PATH" > "$out/gsp.sha256"
 fi
 if [ -n "${NVK_ORACLE_MANIFEST_PATH:-}" ]; then
     cp "$NVK_ORACLE_MANIFEST_PATH" "$out/icd_manifest.json"
