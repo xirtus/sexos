@@ -36,6 +36,7 @@ pub mod capability;
 #[cfg(target_arch = "x86_64")]
 pub mod capability_slot;
 pub mod capability_table;
+pub mod cap_fast_cache;
 #[cfg(target_arch = "x86_64")]
 pub mod pci_command;
 pub mod virtio_boot;
