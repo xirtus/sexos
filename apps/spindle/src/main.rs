@@ -119,6 +119,10 @@ mod play_command;
 mod profiler_trace;
 #[allow(dead_code)]
 mod git_diff_ui;
+#[allow(dead_code)]
+mod build_watch;
+#[allow(dead_code)]
+mod workspace_tasks;
 static mut HISTORY_STATUS:sex_pdx::spindle_status::Publisher=sex_pdx::spindle_status::Publisher::new(0,0);
 static mut HISTORY_IO:history_persistence::Client=history_persistence::Client::new();
 
