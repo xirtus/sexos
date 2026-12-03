@@ -172,8 +172,8 @@ printf 'icd_smoke_exit=%s\n' "$smoke_status" >> "$log"
 # bitfield encoder. It runs on the native x86 CI host without a GPU.
 if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
     cd /audit/mesa-25.0.3
-    cc -std=c11 -O2 -Wall -Wextra -Werror \
-        -Isrc -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
+    cc -std=c11 -O2 -Wall -Wextra -Werror -DUTIL_ARCH_LITTLE_ENDIAN=1 \
+        -Isrc -Isrc/util -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
         -Isrc/nouveau/headers -Ibuild/src -Ibuild/src/compiler \
         -Ibuild/src/compiler/nir -Ibuild/src/nouveau/compiler \
         /audit/qmd-oracle.c -ldl -o /audit/qmd-oracle
