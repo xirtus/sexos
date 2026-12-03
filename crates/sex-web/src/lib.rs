@@ -18,6 +18,7 @@ use sex_font::{Font, GlyphId};
 use sex_html::layout::{Bullet, FontKey, Host, Item, Page};
 pub use sex_html;
 
+pub mod accessibility_ime;
 pub mod autofill_passkey;
 pub mod blocker;
 pub mod bookmarks;
@@ -206,6 +207,14 @@ pub use web_workers::{
     MessageChannel, MessagePayload, MessagePort, PortId, SharedWorkerId, SharedWorkerKey,
     SharedWorkerRegistry, TransferableBuffer, WebWorker, WorkerError, WorkerId, WorkerMessage,
     WorkerPool, WorkerState, MAX_WORKERS_PER_ORIGIN,
+};
+pub use accessibility_ime::{
+    AnnounceOutcome, Announcement, AriaLive, CandidateList, CandidatePopupRect, CaretAnchorRect,
+    ElementKind, FocusError, FocusManager, FocusModality, FocusRingState, FocusableNode,
+    ImeBridgeEvent, ImeCandidate, ImeCandidateBridge, ImeCompositionState, LiveRegionAnnouncer,
+    LiveRegionConfig, LiveRegionId, LiveRegionStats, NodeId, PopupPlacement, PopupSize,
+    ViewportSize, DEFAULT_DEDUP_WINDOW_MS, DEFAULT_IME_PAGE_SIZE, DEFAULT_IME_POPUP_GAP_PX,
+    DEFAULT_IME_VIEWPORT_MARGIN_PX, DEFAULT_MAX_ANNOUNCEMENT_QUEUE,
 };
 pub use sex_image::Image;
 
