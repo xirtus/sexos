@@ -28,10 +28,14 @@ pub mod coach;
 pub mod code_editor;
 #[forbid(unsafe_code)]
 pub mod command_bar;
+#[forbid(unsafe_code)]
+pub mod design_tokens;
 pub mod dnd;
 mod draw;
 pub mod edit;
 mod events;
+#[forbid(unsafe_code)]
+pub mod focus_ring;
 pub mod geom;
 pub mod i18n;
 pub mod icons;
@@ -72,10 +76,16 @@ pub use command_bar::{
     CommandBar, CommandBarCategory, CommandBarEntry, CommandBarLayout, CommandBarOutcome,
     CommandBarPayload, CommandBarRow,
 };
+pub use design_tokens::{
+    contrast_ratio, relative_luminance, ColorTokens, ContrastFailure, DesignTokens,
+    ElevationTokens, RadiusScale, ShadowSpec, SpacingScale, TypeRamp, TypeStyle,
+    WCAG_AA_LARGE_TEXT, WCAG_AA_NORMAL_TEXT, WCAG_AAA_LARGE_TEXT, WCAG_AAA_NORMAL_TEXT,
+};
 pub use dnd::{
     DragOutcome, DragPayload, DragSession, DragState, DropTarget, QuickOpen, QuickOpenAction,
     QuickOpenItem, QuickOpenKind, QuickOpenMatch, DRAG_THRESHOLD_PX,
 };
+pub use focus_ring::{FocusDirection, FocusNode, FocusRingController, FocusTrapScope};
 pub use geom::{Point, Rect};
 pub use sex_font::Style as FontStyle;
 pub use split_view::{SplitAxis, SplitEvent, SplitLayout, SplitPane, SplitView};
