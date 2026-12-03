@@ -8,6 +8,7 @@
 //! `run +net vegavis` on SexOS. On a host, `cargo run -p vegavis -- shot.png` paints a
 //! sample chat into a PNG (the same drawing the program does).
 mod app;
+pub(crate) mod context_budget;
 mod hub;
 mod md;
 mod net;
@@ -15,6 +16,7 @@ mod platform;
 mod qlue;
 pub(crate) mod skills;
 pub(crate) mod store;
+pub(crate) mod tool_planner;
 
 #[cfg(target_os = "hermit")]
 fn main() {
