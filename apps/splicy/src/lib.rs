@@ -24,6 +24,7 @@ pub mod dub_lipsync;
 pub mod editorial;
 pub mod export_presets;
 pub mod keyframe_curves;
+pub mod local_ai_captions;
 pub mod media;
 pub mod motion_import;
 pub mod motion_track;
@@ -116,6 +117,12 @@ pub use subtitles::{
 pub use keyframe_curves::{
     evaluate_cubic_bezier, evaluate_curve, AnimProperty, BezierHandles, ClipKeyframes,
     CurveInterpolation, EvaluatedProperties, Keyframe, KeyframeTrack,
+};
+pub use local_ai_captions::{
+    detect_auto_chapters, format_auto_chapters_youtube, is_filler_word, ActiveWordSpan,
+    AutoChapter, CaptionEngineConfig, CaptionGenerationOutput, CaptionLayoutStyle,
+    LocalCaptionEngine, SpeakerChangeBehavior, StyledCaptionCue, TextTilingConfig, TimedWord,
+    DEFAULT_MAX_PAUSE_MS, DEFAULT_MIN_DEPTH_SCORE, DEFAULT_TILING_BLOCK_WORDS,
 };
 pub use timeline_edit::{
     solve_three_column_layout, ClipId, EditTool, EditTrackKind, EditorCommand, KeyCode,
