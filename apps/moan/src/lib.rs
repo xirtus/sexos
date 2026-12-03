@@ -9,6 +9,7 @@ pub mod automation_fx;
 pub mod conv_reverb;
 pub mod europarack_ui;
 pub mod lv2_catalog;
+pub mod mastering_chain;
 pub mod meter_history;
 pub mod midi_humanize;
 pub mod midi_learn;
@@ -20,6 +21,7 @@ pub mod plugins;
 pub mod project;
 #[cfg(feature = "sexos")]
 pub mod project_io;
+pub mod project_template;
 pub mod sampler_slicer;
 pub mod smpte_sync;
 pub mod spectral_fft;
