@@ -4,8 +4,7 @@ Both signed bundles are staged under `/tmp/sexos-handoff-20261130`.
 v183 stops after ordinary child C56F allocation. v184 also performs one
 BIND for that child and then parks. Both repeat the fresh golden
 initialization sequence in their own boot. The prior images remain
-available. The physical x17 remains in Void, and hardware validation is
-pending.
+available. No x17 deployment or physical run was performed for these images.
 
 ## Source and signed identities
 
@@ -100,7 +99,7 @@ receipts.
 
 ## Physical prerequisites and receipt gates
 
-Preserve the Void R535 export. Once physical testing is authorized, use
+Preserve the Void R535 export. When x17 is back in SexOS, use
 separate qualified GPU epochs in this order. Keep original raw serial,
 signed image identity and VT-d counters for every stage.
 
