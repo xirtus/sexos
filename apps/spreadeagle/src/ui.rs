@@ -157,7 +157,6 @@ mod code {
     pub const G: u8 = 0x22;
     pub const O: u8 = 0x18;
     pub const P: u8 = 0x19;
-    pub const O: u8 = 0x18;
     pub const MINUS: u8 = 0x0C;
     pub const EQUALS: u8 = 0x0D;
     /// The digit row: 1 to 6, and the key left of 1 (` and ~).
