@@ -28,7 +28,9 @@ that same build, because installed copies override the program store.
 * x86-64 release PIE checks passed for the GA104 add-one `sexgpu-nv` server,
   `sexbell`, and the standalone NVK resource and submit service features.
   `nvk-resource-v2-plan` also compiles inside the actual x86-64 GPU service;
-  the v2 planner is feature gated and does not advertise a live device.
+  the v2 planner and authenticated inbox adapter are feature gated and do not
+  advertise a live device. Host tests cover six bounded objects, same-epoch
+  tickets, owed replies, and physical alias rejection against native spans.
   The resource+submit combined feature remains compile-guarded: one shared
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
