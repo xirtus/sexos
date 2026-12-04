@@ -1,0 +1,3340 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index d5a3a997..68218c75 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -17,17 +17,52 @@ version = "2.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+ 
++[[package]]
++name = "aead"
++version = "0.5.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
++dependencies = [
++ "crypto-common 0.1.7",
++ "generic-array",
++]
++
++[[package]]
++name = "aes"
++version = "0.8.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
++dependencies = [
++ "cfg-if",
++ "cipher 0.4.4",
++ "cpufeatures 0.2.17",
++]
++
+ [[package]]
+ name = "aes"
+ version = "0.9.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "66bd29a732b644c0431c6140f370d097879203d79b80c94a6747ba0872adaef8"
+ dependencies = [
+- "cipher",
++ "cipher 0.5.1",
+  "cpubits",
+  "cpufeatures 0.3.0",
+ ]
+ 
++[[package]]
++name = "aes-gcm"
++version = "0.10.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
++dependencies = [
++ "aead",
++ "aes 0.8.4",
++ "cipher 0.4.4",
++ "ctr",
++ "ghash",
++ "subtle",
++]
++
+ [[package]]
+ name = "aho-corasick"
+ version = "1.1.4"
+@@ -43,6 +78,12 @@ version = "0.2.21"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
+ 
++[[package]]
++name = "allocator-api2"
++version = "0.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c880a97d28a3681c0267bd29cff89621202715b065127cd445fa0f0fe0aa2880"
++
+ [[package]]
+ name = "android_system_properties"
+ version = "0.1.5"
+@@ -184,6 +225,23 @@ dependencies = [
+  "object 0.37.3",
+ ]
+ 
++[[package]]
++name = "arbitrary"
++version = "1.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
++
++[[package]]
++name = "argon2"
++version = "0.5.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
++dependencies = [
++ "base64ct",
++ "blake2",
++ "cpufeatures 0.2.17",
++]
++
+ [[package]]
+ name = "arrayref"
+ version = "0.3.9"
+@@ -285,6 +343,12 @@ dependencies = [
+  "windows-targets",
+ ]
+ 
++[[package]]
++name = "base16ct"
++version = "0.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
++
+ [[package]]
+ name = "base64"
+ version = "0.21.7"
+@@ -297,6 +361,12 @@ version = "0.22.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+ 
++[[package]]
++name = "base64ct"
++version = "1.8.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
++
+ [[package]]
+ name = "basic-toml"
+ version = "0.1.10"
+@@ -306,12 +376,33 @@ dependencies = [
+  "serde",
+ ]
+ 
++[[package]]
++name = "bit_field"
++version = "0.10.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cb2907cc03d08cdb1c6724ad0670ce67c4a71e1c45a6d7635224011714cfc4b1"
++
++[[package]]
++name = "bitflags"
++version = "1.3.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
++
+ [[package]]
+ name = "bitflags"
+ version = "2.10.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "812e12b5285cc515a9c72a5c1d3b6d46a19dac5acfef5265968c166106e31dd3"
+ 
++[[package]]
++name = "blake2"
++version = "0.10.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
++dependencies = [
++ "digest",
++]
++
+ [[package]]
+ name = "blake3"
+ version = "1.8.2"
+@@ -397,6 +488,9 @@ name = "bumpalo"
+ version = "3.20.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
++dependencies = [
++ "allocator-api2 0.2.21",
++]
+ 
+ [[package]]
+ name = "bytecheck"
+@@ -427,6 +521,12 @@ version = "0.6.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
+ 
++[[package]]
++name = "bytemuck"
++version = "1.25.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
++
+ [[package]]
+ name = "bytes"
+ version = "1.11.1"
+@@ -619,6 +719,16 @@ dependencies = [
+  "phf 0.12.1",
+ ]
+ 
++[[package]]
++name = "cipher"
++version = "0.4.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
++dependencies = [
++ "crypto-common 0.1.7",
++ "inout 0.1.4",
++]
++
+ [[package]]
+ name = "cipher"
+ version = "0.5.1"
+@@ -626,7 +736,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e34d8227fe1ba289043aeb13792056ff80fd6de1a9f49137a5f499de8e8c78ea"
+ dependencies = [
+  "crypto-common 0.2.1",
+- "inout",
++ "inout 0.2.2",
+ ]
+ 
+ [[package]]
+@@ -871,7 +981,7 @@ version = "3.1.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
+ dependencies = [
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -922,6 +1032,18 @@ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+ 
++[[package]]
++name = "const-oid"
++version = "0.9.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
++
++[[package]]
++name = "const_fn"
++version = "0.4.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "413d67b29ef1021b4d60f4aa1e925ca031751e213832b4b1d588fae623c05c60"
++
+ [[package]]
+ name = "constant_time_eq"
+ version = "0.3.1"
+@@ -934,6 +1056,15 @@ version = "0.8.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+ 
++[[package]]
++name = "core_maths"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
++dependencies = [
++ "libm",
++]
++
+ [[package]]
+ name = "coverage-dump"
+ version = "0.1.0"
+@@ -971,6 +1102,189 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "cranelift-assembler-x64"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3d521bdbc6098937af83ef4ab6d5c07398126bc71878f7ef4ea9499977978ef5"
++dependencies = [
++ "cranelift-assembler-x64-meta",
++]
++
++[[package]]
++name = "cranelift-assembler-x64-meta"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3dde0b83164d4a497860af4236271178bc640512b067101e0853e4f74eaa4df5"
++dependencies = [
++ "cranelift-srcgen",
++]
++
++[[package]]
++name = "cranelift-bforest"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0111d110b72b4efad69a372e29e21628652fd0bcab66967e5c8350ab679affd5"
++dependencies = [
++ "cranelift-entity",
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-bitset"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cf01ecc92fc5499789d79c3b817299d5a8ddd828d31dcf0f9cc3cc66f38dbb36"
++dependencies = [
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-codegen"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6cd2563bead0090c3879a7ff7327f7550c9d59bb5d05ecc8cd7886977aa3125a"
++dependencies = [
++ "bumpalo",
++ "cranelift-assembler-x64",
++ "cranelift-bforest",
++ "cranelift-bitset",
++ "cranelift-codegen-meta",
++ "cranelift-codegen-shared",
++ "cranelift-control",
++ "cranelift-entity",
++ "cranelift-isle",
++ "gimli 0.33.0",
++ "hashbrown 0.17.0",
++ "libm",
++ "log",
++ "regalloc2",
++ "rustc-hash 2.1.1",
++ "serde",
++ "smallvec",
++ "target-lexicon",
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-codegen-meta"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9640d250d26f9381a73dc7f9862b27928d4809119aec73be0e556612e67b6a99"
++dependencies = [
++ "cranelift-assembler-x64-meta",
++ "cranelift-codegen-shared",
++ "cranelift-srcgen",
++ "heck",
++]
++
++[[package]]
++name = "cranelift-codegen-shared"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a07f156b90efc94371ddb3536f76e4ab671ad2e093bfa5511e10198cadbb0c47"
++
++[[package]]
++name = "cranelift-control"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d75a76fd9dd37dcbc3d2d2e00abe3281a7e88adc035fba3b8114cc69981576ec"
++dependencies = [
++ "arbitrary",
++]
++
++[[package]]
++name = "cranelift-entity"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2eea22522144ba08c7e7ef94bfc25d474ef016c2771974b8ab1986734ac85965"
++dependencies = [
++ "cranelift-bitset",
++ "wasmtime-internal-core",
++]
++
++[[package]]
++name = "cranelift-frontend"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "efa2826c80dff1d93b19b3cfbcaf9fae44c78d739a98d146dd5bd89c51e14367"
++dependencies = [
++ "cranelift-codegen",
++ "log",
++ "smallvec",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-isle"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e238a69b95c5415456f22189494a12db94f313bb72b6ec9cc88ddf2f1056e28e"
++
++[[package]]
++name = "cranelift-jit"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a7def01f2b14f97421558d1db33e396b97b97ab2ed40dedc8165ba00d13088e6"
++dependencies = [
++ "anyhow",
++ "cranelift-codegen",
++ "cranelift-control",
++ "cranelift-entity",
++ "cranelift-module",
++ "cranelift-native",
++ "libc",
++ "log",
++ "memmap2",
++ "region",
++ "target-lexicon",
++ "wasmtime-internal-jit-icache-coherence",
++ "windows-sys 0.61.2",
++]
++
++[[package]]
++name = "cranelift-module"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "985df7eceefc91cb75bf7f51b32b7f1739d0fc0e25ddf023b1de407cb3c93d77"
++dependencies = [
++ "anyhow",
++ "cranelift-codegen",
++ "cranelift-control",
++]
++
++[[package]]
++name = "cranelift-native"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "eceb0ebd8d6aef6bb287e8d532a164b0db1c0062961211e9c22a91f67521c098"
++dependencies = [
++ "cranelift-codegen",
++ "libc",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-object"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2a476f25c5740a43ad0ba7ac398fb5484f1e9dfd662bba127a111d591e90350d"
++dependencies = [
++ "anyhow",
++ "cranelift-codegen",
++ "cranelift-control",
++ "cranelift-module",
++ "log",
++ "object 0.39.1",
++ "target-lexicon",
++]
++
++[[package]]
++name = "cranelift-srcgen"
++version = "0.132.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "004643f39a7bec553de5263d650db30e5b9caec1d5cbe065fd732b7ec9ae40d0"
++
+ [[package]]
+ name = "crc32fast"
+ version = "1.5.0"
+@@ -1014,6 +1328,18 @@ version = "0.8.21"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
+ 
++[[package]]
++name = "crypto-bigint"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0dc92fb57ca44df6db8059111ab3af99a63d5d0f8375d9972e319a379c6bab76"
++dependencies = [
++ "generic-array",
++ "rand_core 0.6.4",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "crypto-common"
+ version = "0.1.7"
+@@ -1033,6 +1359,15 @@ dependencies = [
+  "hybrid-array",
+ ]
+ 
++[[package]]
++name = "ctr"
++version = "0.9.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
++dependencies = [
++ "cipher 0.4.4",
++]
++
+ [[package]]
+ name = "ctrlc"
+ version = "3.5.1"
+@@ -1181,6 +1516,16 @@ checksum = "a0afaad2b26fa326569eb264b1363e8ae3357618c43982b3f285f0774ce76b69"
+ name = "declare_clippy_lint"
+ version = "0.1.99"
+ 
++[[package]]
++name = "der"
++version = "0.7.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
++dependencies = [
++ "const-oid",
++ "zeroize",
++]
++
+ [[package]]
+ name = "derive-where"
+ version = "1.6.1"
+@@ -1254,7 +1599,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+ dependencies = [
+  "block-buffer",
++ "const-oid",
+  "crypto-common 0.1.7",
++ "subtle",
+ ]
+ 
+ [[package]]
+@@ -1284,7 +1631,7 @@ dependencies = [
+  "libc",
+  "option-ext",
+  "redox_users",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -1293,7 +1640,7 @@ version = "0.3.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "block2",
+  "libc",
+  "objc2",
+@@ -1322,12 +1669,50 @@ version = "1.0.20"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+ 
++[[package]]
++name = "ecdsa"
++version = "0.16.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
++dependencies = [
++ "der",
++ "digest",
++ "elliptic-curve",
++ "rfc6979",
++ "signature",
++]
++
++[[package]]
++name = "ed25519-compact"
++version = "2.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
++
+ [[package]]
+ name = "either"
+ version = "1.15.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
+ 
++[[package]]
++name = "elliptic-curve"
++version = "0.13.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
++dependencies = [
++ "base16ct",
++ "crypto-bigint",
++ "digest",
++ "ff",
++ "generic-array",
++ "group",
++ "hkdf",
++ "rand_core 0.6.4",
++ "sec1",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "elsa"
+ version = "1.11.2"
+@@ -1411,7 +1796,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+ dependencies = [
+  "libc",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -1457,6 +1842,16 @@ dependencies = [
+  "tidy",
+ ]
+ 
++[[package]]
++name = "ff"
++version = "0.13.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c0b50bfb653653f9ca9095b427bed08ab8d75a137839d9ad64eb11810d5b6393"
++dependencies = [
++ "rand_core 0.6.4",
++ "subtle",
++]
++
+ [[package]]
+ name = "filetime"
+ version = "0.2.27"
+@@ -1589,6 +1984,7 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
+ dependencies = [
+  "typenum",
+  "version_check",
++ "zeroize",
+ ]
+ 
+ [[package]]
+@@ -1648,6 +2044,16 @@ dependencies = [
+  "wasip3",
+ ]
+ 
++[[package]]
++name = "ghash"
++version = "0.5.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
++dependencies = [
++ "opaque-debug",
++ "polyval",
++]
++
+ [[package]]
+ name = "gimli"
+ version = "0.31.1"
+@@ -1670,13 +2076,25 @@ dependencies = [
+  "stable_deref_trait",
+ ]
+ 
++[[package]]
++name = "gimli"
++version = "0.33.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c"
++dependencies = [
++ "fnv",
++ "hashbrown 0.16.1",
++ "indexmap",
++ "stable_deref_trait",
++]
++
+ [[package]]
+ name = "git2"
+ version = "0.20.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2deb07a133b1520dc1a5690e9bd08950108873d7ed5de38dcc74d3b5ebffa110"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "libc",
+  "libgit2-sys",
+  "log",
+@@ -1704,6 +2122,17 @@ dependencies = [
+  "regex-syntax",
+ ]
+ 
++[[package]]
++name = "group"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0f9ef7462f7c099f518d754361858f86d8a07af53ba9af0fe635bbccb151a63"
++dependencies = [
++ "ff",
++ "rand_core 0.6.4",
++ "subtle",
++]
++
+ [[package]]
+ name = "gsgdt"
+ version = "0.1.2"
+@@ -1719,11 +2148,17 @@ version = "0.15.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
+ dependencies = [
+- "allocator-api2",
++ "allocator-api2 0.2.21",
+  "equivalent",
+  "foldhash 0.1.5",
+ ]
+ 
++[[package]]
++name = "hashbrown"
++version = "0.16.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
++
+ [[package]]
+ name = "hashbrown"
+ version = "0.17.0"
+@@ -1759,6 +2194,24 @@ version = "0.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "242402749acf71e6f32f5857598b7002c4058a4e3c3b22b4c7d51cab9aea754e"
+ 
++[[package]]
++name = "hkdf"
++version = "0.12.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
++dependencies = [
++ "hmac",
++]
++
++[[package]]
++name = "hmac"
++version = "0.12.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
++dependencies = [
++ "digest",
++]
++
+ [[package]]
+ name = "home"
+ version = "0.5.12"
+@@ -2048,6 +2501,15 @@ version = "1.0.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "bfa799dd5ed20a7e349f3b4639aa80d74549c81716d9ec4f994c9b5815598306"
+ 
++[[package]]
++name = "inout"
++version = "0.1.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
++dependencies = [
++ "generic-array",
++]
++
+ [[package]]
+ name = "inout"
+ version = "0.2.2"
+@@ -2198,7 +2660,7 @@ dependencies = [
+  "portable-atomic",
+  "portable-atomic-util",
+  "serde_core",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -2306,6 +2768,30 @@ version = "0.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
+ 
++[[package]]
++name = "leeloo-accounts"
++version = "0.1.0"
++dependencies = [
++ "hmac",
++ "leeloo-wink",
++ "sha1",
++ "sha2",
++]
++
++[[package]]
++name = "leeloo-wink"
++version = "0.1.0"
++dependencies = [
++ "aes 0.8.4",
++ "aes-gcm",
++ "ed25519-compact",
++ "hmac",
++ "leeloo-wink",
++ "p256",
++ "sha2",
++ "zeroize",
++]
++
+ [[package]]
+ name = "levenshtein"
+ version = "1.0.5"
+@@ -2320,9 +2806,9 @@ checksum = "803ec87c9cfb29b9d2633f20cba1f488db3fd53f2158b1024cbefb47ba05d413"
+ 
+ [[package]]
+ name = "libc"
+-version = "0.2.183"
++version = "0.2.191"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b5b646652bf6661599e1da8901b3b9522896f01e736bad5f723fe7a3a27f899d"
++checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+ 
+ [[package]]
+ name = "libffi"
+@@ -2378,9 +2864,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "libm"
+-version = "0.2.15"
++version = "0.2.16"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de"
++checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+ 
+ [[package]]
+ name = "libredox"
+@@ -2388,7 +2874,7 @@ version = "0.1.10"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "416f7e718bdb06000964960ffa43b4335ad4012ae8b99060261aa4a8088d5ccb"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "libc",
+  "redox_syscall",
+ ]
+@@ -2486,6 +2972,15 @@ dependencies = [
+  "pkg-config",
+ ]
+ 
++[[package]]
++name = "mach2"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
++dependencies = [
++ "libc",
++]
++
+ [[package]]
+ name = "markup5ever"
+ version = "0.39.0"
+@@ -2592,8 +3087,8 @@ dependencies = [
+ name = "miri"
+ version = "0.1.0"
+ dependencies = [
+- "aes",
+- "bitflags",
++ "aes 0.9.0",
++ "bitflags 2.10.0",
+  "capstone",
+  "chrono",
+  "chrono-tz",
+@@ -2654,7 +3149,7 @@ version = "0.30.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "74523f3a35e05aba87a1d978330aef40f67b0304ac79c1c00b294c9830543db6"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "cfg-if",
+  "cfg_aliases",
+  "libc",
+@@ -2685,7 +3180,7 @@ version = "0.50.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+ dependencies = [
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -2786,7 +3281,7 @@ version = "0.3.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+ ]
+ 
+ [[package]]
+@@ -2834,6 +3329,18 @@ dependencies = [
+  "wasmparser 0.236.1",
+ ]
+ 
++[[package]]
++name = "object"
++version = "0.39.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
++dependencies = [
++ "crc32fast",
++ "hashbrown 0.17.0",
++ "indexmap",
++ "memchr",
++]
++
+ [[package]]
+ name = "odht"
+ version = "0.3.1"
+@@ -2855,6 +3362,12 @@ version = "1.70.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+ 
++[[package]]
++name = "opaque-debug"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
++
+ [[package]]
+ name = "opener"
+ version = "0.8.4"
+@@ -2928,6 +3441,18 @@ version = "4.2.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9c6901729fa79e91a0913333229e9ca5dc725089d1c363b2f4b4760709dc4a52"
+ 
++[[package]]
++name = "p256"
++version = "0.13.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
++dependencies = [
++ "ecdsa",
++ "elliptic-curve",
++ "primeorder",
++ "sha2",
++]
++
+ [[package]]
+ name = "papergrid"
+ version = "0.11.0"
+@@ -3099,11 +3624,23 @@ checksum = "7edddbd0b52d732b21ad9a5fab5c704c14cd949e5e9a1ec5929a24fded1b904c"
+ name = "polonius-engine"
+ version = "0.13.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c4e8e505342045d397d0b6674dcb82d6faf5cf40484d30eeb88fc82ef14e903f"
++checksum = "c4e8e505342045d397d0b6674dcb82d6faf5cf40484d30eeb88fc82ef14e903f"
++dependencies = [
++ "datafrog",
++ "log",
++ "rustc-hash 1.1.0",
++]
++
++[[package]]
++name = "polyval"
++version = "0.6.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
+ dependencies = [
+- "datafrog",
+- "log",
+- "rustc-hash 1.1.0",
++ "cfg-if",
++ "cpufeatures 0.2.17",
++ "opaque-debug",
++ "universal-hash",
+ ]
+ 
+ [[package]]
+@@ -3205,6 +3742,15 @@ dependencies = [
+  "syn",
+ ]
+ 
++[[package]]
++name = "primeorder"
++version = "0.13.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
++dependencies = [
++ "elliptic-curve",
++]
++
+ [[package]]
+ name = "proc-macro-hack"
+ version = "0.5.20+deprecated"
+@@ -3220,6 +3766,21 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "psl"
++version = "2.1.267"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "41badd9c120917987e15fc27477d50af1a0b906c856ac270ea7bcaf4f04fb0b1"
++dependencies = [
++ "psl-types",
++]
++
++[[package]]
++name = "psl-types"
++version = "2.0.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
++
+ [[package]]
+ name = "psm"
+ version = "0.1.26"
+@@ -3255,7 +3816,7 @@ version = "0.11.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "679341d22c78c6c649893cbd6c3278dcbe9fc4faa62fea3a9296ae2b50c14625"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "memchr",
+  "pulldown-cmark-escape",
+  "unicase",
+@@ -3340,6 +3901,12 @@ dependencies = [
+  "rand_core 0.9.3",
+ ]
+ 
++[[package]]
++name = "rand_core"
++version = "0.6.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
++
+ [[package]]
+ name = "rand_core"
+ version = "0.9.3"
+@@ -3399,7 +3966,7 @@ version = "0.5.18"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+ ]
+ 
+ [[package]]
+@@ -3433,6 +4000,20 @@ dependencies = [
+  "syn",
+ ]
+ 
++[[package]]
++name = "regalloc2"
++version = "0.15.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "34f923657880712029496c2e68bb40bef163806b2011adde559b28bbcedc82ea"
++dependencies = [
++ "allocator-api2 0.2.21",
++ "bumpalo",
++ "hashbrown 0.17.0",
++ "log",
++ "rustc-hash 2.1.1",
++ "smallvec",
++]
++
+ [[package]]
+ name = "regex"
+ version = "1.12.2"
+@@ -3474,6 +4055,18 @@ version = "0.8.8"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7a2d987857b319362043e95f5353c0535c1f58eec5336fdfcf626430af7def58"
+ 
++[[package]]
++name = "region"
++version = "3.0.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e6b6ebd13bc009aef9cd476c1310d49ac354d36e240cf1bd753290f3dc7199a7"
++dependencies = [
++ "bitflags 1.3.2",
++ "libc",
++ "mach2",
++ "windows-sys 0.52.0",
++]
++
+ [[package]]
+ name = "remote-test-client"
+ version = "0.1.0"
+@@ -3502,6 +4095,16 @@ dependencies = [
+  "walkdir",
+ ]
+ 
++[[package]]
++name = "rfc6979"
++version = "0.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
++dependencies = [
++ "hmac",
++ "subtle",
++]
++
+ [[package]]
+ name = "rkyv"
+ version = "0.8.16"
+@@ -3597,6 +4200,7 @@ dependencies = [
+  "rustc_public",
+  "rustc_public_bridge",
+  "rustc_windows_rc",
++ "sex-std",
+  "tikv-jemalloc-sys",
+  "wasi 0.14.2+wasi-0.2.4",
+ ]
+@@ -3629,7 +4233,7 @@ version = "1.0.1"
+ name = "rustc_abi"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "rand 0.9.3",
+  "rand_xoshiro",
+  "rustc_data_structures",
+@@ -3649,7 +4253,7 @@ version = "0.2.3+llvm-462a31f5a5ab"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "486c2179b4796f65bfe2ee33679acf0927ac83ecf583ad6c91c3b4570911b9ad"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "smallvec",
+ ]
+ 
+@@ -3664,7 +4268,7 @@ dependencies = [
+ name = "rustc_ast"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "memchr",
+  "rustc-literal-escaper",
+  "rustc_ast_ir",
+@@ -3825,11 +4429,43 @@ dependencies = [
+  "tracing",
+ ]
+ 
++[[package]]
++name = "rustc_codegen_cranelift"
++version = "0.1.0"
++dependencies = [
++ "cranelift-codegen",
++ "cranelift-frontend",
++ "cranelift-jit",
++ "cranelift-module",
++ "cranelift-native",
++ "cranelift-object",
++ "gimli 0.33.0",
++ "indexmap",
++ "libloading 0.9.0",
++ "object 0.39.1",
++ "rustc_abi",
++ "rustc_ast",
++ "rustc_codegen_ssa",
++ "rustc_const_eval",
++ "rustc_data_structures",
++ "rustc_errors",
++ "rustc_hir",
++ "rustc_index",
++ "rustc_log",
++ "rustc_middle",
++ "rustc_session",
++ "rustc_span",
++ "rustc_symbol_mangling",
++ "rustc_target",
++ "smallvec",
++ "target-lexicon",
++]
++
+ [[package]]
+ name = "rustc_codegen_llvm"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "gimli 0.31.1",
+  "itertools 0.15.0",
+  "libc",
+@@ -3864,7 +4500,7 @@ name = "rustc_codegen_ssa"
+ version = "0.0.0"
+ dependencies = [
+  "ar_archive_writer",
+- "bitflags",
++ "bitflags 2.10.0",
+  "bstr",
+  "find-msvc-tools",
+  "itertools 0.15.0",
+@@ -3930,7 +4566,7 @@ name = "rustc_data_structures"
+ version = "0.0.0"
+ dependencies = [
+  "arrayvec",
+- "bitflags",
++ "bitflags 2.10.0",
+  "either",
+  "elsa",
+  "ena",
+@@ -4111,7 +4747,7 @@ dependencies = [
+ name = "rustc_hir"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "odht",
+  "rustc_abi",
+  "rustc_arena",
+@@ -4273,6 +4909,7 @@ dependencies = [
+  "rustc_attr_parsing",
+  "rustc_borrowck",
+  "rustc_builtin_macros",
++ "rustc_codegen_cranelift",
+  "rustc_codegen_llvm",
+  "rustc_codegen_ssa",
+  "rustc_const_eval",
+@@ -4322,7 +4959,7 @@ dependencies = [
+ name = "rustc_lint"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "rustc_abi",
+  "rustc_apfloat",
+  "rustc_ast",
+@@ -4396,7 +5033,7 @@ dependencies = [
+ name = "rustc_metadata"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "libc",
+  "libloading 0.8.9",
+  "odht",
+@@ -4426,7 +5063,7 @@ dependencies = [
+ name = "rustc_middle"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "either",
+  "gsgdt",
+  "parking_lot",
+@@ -4563,7 +5200,7 @@ dependencies = [
+ name = "rustc_parse"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "rustc-literal-escaper",
+  "rustc_ast",
+  "rustc_ast_pretty",
+@@ -4737,7 +5374,7 @@ dependencies = [
+ name = "rustc_sanitizers"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "rustc_abi",
+  "rustc_data_structures",
+  "rustc_hir",
+@@ -4789,7 +5426,7 @@ dependencies = [
+ name = "rustc_span"
+ version = "0.0.0"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "blake3",
+  "derive-where",
+  "indexmap",
+@@ -4829,7 +5466,7 @@ name = "rustc_target"
+ version = "0.0.0"
+ dependencies = [
+  "arrayvec",
+- "bitflags",
++ "bitflags 2.10.0",
+  "object 0.37.3",
+  "rustc_abi",
+  "rustc_data_structures",
+@@ -4943,7 +5580,7 @@ name = "rustc_type_ir"
+ version = "0.0.0"
+ dependencies = [
+  "arrayvec",
+- "bitflags",
++ "bitflags 2.10.0",
+  "derive-where",
+  "ena",
+  "indexmap",
+@@ -5109,11 +5746,11 @@ version = "1.1.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "cd15f8a2c5551a84d56efdc1cd049089e409ac19a3072d5037a17fd70719ff3e"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "errno",
+  "libc",
+  "linux-raw-sys",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -5122,6 +5759,24 @@ version = "1.0.22"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
+ 
++[[package]]
++name = "rustybuzz"
++version = "0.20.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fd3c7c96f8a08ee34eff8857b11b49b07d71d1c3f4e88f8a88d4c9e9f90b1702"
++dependencies = [
++ "bitflags 2.10.0",
++ "bytemuck",
++ "core_maths",
++ "log",
++ "smallvec",
++ "ttf-parser",
++ "unicode-bidi-mirroring",
++ "unicode-ccc",
++ "unicode-properties",
++ "unicode-script",
++]
++
+ [[package]]
+ name = "ruzstd"
+ version = "0.7.3"
+@@ -5207,6 +5862,19 @@ version = "1.0.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d68f2ec51b097e4c1a75b681a8bec621909b5e91f15bb7b840c4f2f7b01148b2"
+ 
++[[package]]
++name = "sec1"
++version = "0.7.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
++dependencies = [
++ "base16ct",
++ "der",
++ "generic-array",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "self_cell"
+ version = "1.2.1"
+@@ -5328,11 +5996,118 @@ dependencies = [
+  "serde_core",
+ ]
+ 
++[[package]]
++name = "sex-app"
++version = "0.1.0"
++dependencies = [
++ "sex-config",
++ "sex-fetch",
++ "sex-font",
++ "sex-pdx",
++ "sex-spell",
++ "sex-textedit",
++ "sex-theme",
++ "talc",
++ "zeroize",
++]
++
++[[package]]
++name = "sex-config"
++version = "0.1.0"
++dependencies = [
++ "argon2",
++ "leeloo-accounts",
++]
++
++[[package]]
++name = "sex-fetch"
++version = "0.1.0"
++dependencies = [
++ "psl",
++ "zune-inflate",
++]
++
++[[package]]
++name = "sex-font"
++version = "0.1.0"
++dependencies = [
++ "ttf-parser",
++]
++
++[[package]]
++name = "sex-net-config"
++version = "0.1.0"
++
++[[package]]
++name = "sex-pdx"
++version = "0.1.0"
++dependencies = [
++ "serde",
++ "sex-config",
++ "sex-net-config",
++ "sex-trust-config",
++ "spin",
++ "x86_64",
++]
++
++[[package]]
++name = "sex-shape"
++version = "0.1.0"
++dependencies = [
++ "rustybuzz",
++ "unicode-bidi",
++ "unicode-width 0.2.2",
++]
++
++[[package]]
++name = "sex-spell"
++version = "0.1.0"
++
++[[package]]
++name = "sex-std"
++version = "0.1.0"
++dependencies = [
++ "sex-app",
++ "sex-pdx",
++ "sex-vt",
++]
++
++[[package]]
++name = "sex-textedit"
++version = "0.1.0"
++dependencies = [
++ "sex-spell",
++]
++
++[[package]]
++name = "sex-theme"
++version = "0.1.0"
++dependencies = [
++ "libm",
++ "sex-font",
++]
++
++[[package]]
++name = "sex-trust-config"
++version = "0.1.0"
++
++[[package]]
++name = "sex-vt"
++version = "0.1.0"
++dependencies = [
++ "miniz_oxide",
++ "regex-automata",
++ "rustybuzz",
++ "sex-font",
++ "sex-shape",
++ "vte",
++]
++
+ [[package]]
+ name = "sha1"
+-version = "0.10.6"
++version = "0.10.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
++checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+ dependencies = [
+  "cfg-if",
+  "cpufeatures 0.2.17",
+@@ -5365,6 +6140,16 @@ version = "1.3.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
+ 
++[[package]]
++name = "signature"
++version = "2.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
++dependencies = [
++ "digest",
++ "rand_core 0.6.4",
++]
++
+ [[package]]
+ name = "simd-adler32"
+ version = "0.3.7"
+@@ -5416,6 +6201,15 @@ dependencies = [
+  "color-eyre",
+ ]
+ 
++[[package]]
++name = "spin"
++version = "0.9.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
++dependencies = [
++ "lock_api",
++]
++
+ [[package]]
+ name = "stable_deref_trait"
+ version = "1.2.1"
+@@ -5480,6 +6274,12 @@ version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+ 
++[[package]]
++name = "subtle"
++version = "2.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
++
+ [[package]]
+ name = "syn"
+ version = "2.0.117"
+@@ -5524,6 +6324,16 @@ dependencies = [
+  "unicode-width 0.1.14",
+ ]
+ 
++[[package]]
++name = "talc"
++version = "5.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "53f8ad14fa1c1b8635114abf9721076fe1e869572a5f26a52690f407292c80dc"
++dependencies = [
++ "allocator-api2 0.4.0",
++ "lock_api",
++]
++
+ [[package]]
+ name = "tar"
+ version = "0.4.46"
+@@ -5535,6 +6345,12 @@ dependencies = [
+  "xattr",
+ ]
+ 
++[[package]]
++name = "target-lexicon"
++version = "0.13.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
++
+ [[package]]
+ name = "tempfile"
+ version = "3.23.0"
+@@ -5545,7 +6361,7 @@ dependencies = [
+  "getrandom 0.3.3",
+  "once_cell",
+  "rustix",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -5564,7 +6380,7 @@ version = "1.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d8c27177b12a6399ffc08b98f76f7c9a1f4fe9fc967c784c5a071fa8d93cf7e1"
+ dependencies = [
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -5966,6 +6782,15 @@ dependencies = [
+  "tracing-subscriber",
+ ]
+ 
++[[package]]
++name = "ttf-parser"
++version = "0.25.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
++dependencies = [
++ "core_maths",
++]
++
+ [[package]]
+ name = "twox-hash"
+ version = "1.6.3"
+@@ -6099,6 +6924,24 @@ version = "2.8.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "75b844d17643ee918803943289730bec8aac480150456169e647ed0b576ba539"
+ 
++[[package]]
++name = "unicode-bidi"
++version = "0.3.18"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
++
++[[package]]
++name = "unicode-bidi-mirroring"
++version = "0.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5dfa6e8c60bb66d49db113e0125ee8711b7647b5579dc7f5f19c42357ed039fe"
++
++[[package]]
++name = "unicode-ccc"
++version = "0.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ce61d488bcdc9bc8b5d1772c404828b17fc481c0a582b5581e95fb233aef503e"
++
+ [[package]]
+ name = "unicode-ident"
+ version = "1.0.24"
+@@ -6183,6 +7026,16 @@ version = "0.5.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
+ 
++[[package]]
++name = "universal-hash"
++version = "0.5.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
++dependencies = [
++ "crypto-common 0.1.7",
++ "subtle",
++]
++
+ [[package]]
+ name = "unstable-book-gen"
+ version = "0.1.0"
+@@ -6262,6 +7115,22 @@ version = "0.9.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+ 
++[[package]]
++name = "volatile"
++version = "0.4.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "442887c63f2c839b346c192d047a7c87e73d0689c9157b00b53dcc27dd5ea793"
++
++[[package]]
++name = "vte"
++version = "0.15.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
++dependencies = [
++ "arrayvec",
++ "memchr",
++]
++
+ [[package]]
+ name = "wait-timeout"
+ version = "0.2.1"
+@@ -6453,7 +7322,7 @@ version = "0.219.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "5220ee4c6ffcc0cb9d7c47398052203bc902c8ef3985b0c8134118440c0b2921"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "indexmap",
+ ]
+ 
+@@ -6463,7 +7332,7 @@ version = "0.236.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a9b1e81f3eb254cf7404a82cee6926a4a3ccc5aad80cc3d43608a070c67aa1d7"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "indexmap",
+ ]
+ 
+@@ -6473,7 +7342,7 @@ version = "0.244.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "47b807c72e1bac69382b3a6fb3dbe8ea4c0ed87ff5629b8685ae6b9a611028fe"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "hashbrown 0.15.5",
+  "indexmap",
+  "semver",
+@@ -6485,13 +7354,35 @@ version = "0.253.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "19db11f87d2486580e1e8b6f494c54df7e0566b87d0b599db843c24019667339"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+  "hashbrown 0.17.0",
+  "indexmap",
+  "semver",
+  "serde",
+ ]
+ 
++[[package]]
++name = "wasmtime-internal-core"
++version = "45.0.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3073c03f97f871fe6400e68621c863b93ba79296f8e570285231952d23fcc804"
++dependencies = [
++ "hashbrown 0.17.0",
++ "libm",
++]
++
++[[package]]
++name = "wasmtime-internal-jit-icache-coherence"
++version = "45.0.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "37dee05e8c35759826f6b926cd949c51f771b6a58619d8e60c63c3f3d3e5e59b"
++dependencies = [
++ "cfg-if",
++ "libc",
++ "wasmtime-internal-core",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "wast"
+ version = "253.0.0"
+@@ -6542,7 +7433,7 @@ version = "0.1.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+ dependencies = [
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -6737,6 +7628,15 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
++[[package]]
++name = "windows-sys"
++version = "0.52.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
++dependencies = [
++ "windows-targets",
++]
++
+ [[package]]
+ name = "windows-sys"
+ version = "0.59.0"
+@@ -6902,7 +7802,7 @@ version = "0.39.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6f42320e61fe2cfd34354ecb597f86f413484a798ba44a8ca1165c58d42da6c1"
+ dependencies = [
+- "bitflags",
++ "bitflags 2.10.0",
+ ]
+ 
+ [[package]]
+@@ -6943,7 +7843,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9d66ea20e9553b30172b5e831994e35fbde2d165325bec84fc43dbf6f4eb9cb2"
+ dependencies = [
+  "anyhow",
+- "bitflags",
++ "bitflags 2.10.0",
+  "indexmap",
+  "log",
+  "serde",
+@@ -6962,7 +7862,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "dbbd2500ac3488489ee8c6e59b79d7e47e6da5bfb019efd35d5dca57b78af624"
+ dependencies = [
+  "anyhow",
+- "bitflags",
++ "bitflags 2.10.0",
+  "indexmap",
+  "log",
+  "serde",
+@@ -7021,6 +7921,19 @@ checksum = "9edde0db4769d2dc68579893f2306b26c6ecfbe0ef499b013d731b7b9247e0b9"
+ name = "x"
+ version = "0.1.1"
+ 
++[[package]]
++name = "x86_64"
++version = "0.15.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "be4ec631e1a81d50e46c35a4a00322bd076c47491b64c2fb10a7ffa89002c697"
++dependencies = [
++ "bit_field",
++ "bitflags 2.10.0",
++ "const_fn",
++ "rustversion",
++ "volatile",
++]
++
+ [[package]]
+ name = "xattr"
+ version = "1.6.1"
+@@ -7104,6 +8017,12 @@ dependencies = [
+  "synstructure",
+ ]
+ 
++[[package]]
++name = "zeroize"
++version = "1.9.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
++
+ [[package]]
+ name = "zerotrie"
+ version = "0.2.4"
+@@ -7144,3 +8063,12 @@ name = "zlib-rs"
+ version = "0.6.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3be3d40e40a133f9c916ee3f9f4fa2d9d63435b5fbe1bfc6d9dae0aa0ada1513"
++
++[[package]]
++name = "zune-inflate"
++version = "0.2.54"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02"
++dependencies = [
++ "simd-adler32",
++]
+diff --git a/Cargo.toml b/Cargo.toml
+index 67c7a9d6..ee6a1d52 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -51,7 +51,6 @@ members = [
+ 
+ exclude = [
+   "build",
+-  "compiler/rustc_codegen_cranelift",
+   "compiler/rustc_codegen_gcc",
+   "src/bootstrap",
+   "tests/rustdoc-gui",
+@@ -59,6 +58,16 @@ exclude = [
+   "obj",
+ ]
+ 
++[workspace.package]
++license = "GPL-3.0-only"
++
++[profile.lean]
++inherits = "release"
++opt-level = "s"
++debug = 0
++strip = true
++panic = "abort"
++
+ [profile.release.package.rustc_thread_pool]
+ # The rustc fork of Rayon has deadlock detection code which intermittently
+ # causes overflows in the CI (see https://github.com/rust-lang/rust/issues/90227)
+diff --git a/compiler/rustc/Cargo.toml b/compiler/rustc/Cargo.toml
+index 8cef9e06..74ae7446 100644
+--- a/compiler/rustc/Cargo.toml
++++ b/compiler/rustc/Cargo.toml
+@@ -26,6 +26,9 @@ rustc_public_bridge = { path = "../rustc_public_bridge" }
+ getrandom = "=0.3.3"
+ wasi = "=0.14.2"
+ 
++[target.'cfg(target_os = "hermit")'.dependencies]
++sex-std = { path = "../../sexos-tree/crates/sex-std" }
++
+ 
+ [dependencies.tikv-jemalloc-sys]
+ version = "0.6.1"
+@@ -35,6 +38,7 @@ features = ['override_allocator_on_supported_platforms']
+ [features]
+ # tidy-alphabetical-start
+ check_only = ['rustc_driver_impl/check_only']
++cranelift = ['rustc_driver_impl/cranelift']
+ jemalloc = ['dep:tikv-jemalloc-sys']
+ llvm = ['rustc_driver_impl/llvm']
+ llvm_enzyme = ['rustc_driver_impl/llvm_enzyme']
+diff --git a/compiler/rustc/build.rs b/compiler/rustc/build.rs
+index 9b5def53..ddd4a095 100644
+--- a/compiler/rustc/build.rs
++++ b/compiler/rustc/build.rs
+@@ -7,6 +7,15 @@ fn main() {
+     let target_env = env::var("CARGO_CFG_TARGET_ENV");
+     if Ok("windows") == target_os.as_deref() && Ok("msvc") == target_env.as_deref() {
+         set_windows_exe_options();
++    } else if Ok("hermit") == target_os.as_deref() {
++        // SexOS program stack (8 MiB) and PKU key-byte layout seed retry.
++        println!("cargo:rustc-link-arg-bins=-zstack-size=8388608");
++        println!("cargo:rerun-if-changed=build.rs");
++        println!("cargo:rerun-if-env-changed=SEX_LAYOUT_SEED");
++        if let Some(seed) = env::var("SEX_LAYOUT_SEED").ok().filter(|s| !s.is_empty() && s != "0") {
++            println!("cargo:rustc-link-arg-bins=--shuffle-sections=.rodata*={seed}");
++            println!("cargo:rustc-link-arg-bins=--shuffle-sections=.text*={seed}");
++        }
+     } else {
+         // Avoid rerunning the build script every time.
+         println!("cargo:rerun-if-changed=build.rs");
+diff --git a/compiler/rustc/src/main.rs b/compiler/rustc/src/main.rs
+index 30d64b05..df2aeb0e 100644
+--- a/compiler/rustc/src/main.rs
++++ b/compiler/rustc/src/main.rs
+@@ -40,6 +40,9 @@
+ #[cfg(feature = "jemalloc")]
+ use tikv_jemalloc_sys as _;
+ 
++#[cfg(target_os = "hermit")]
++use sex_std as _;
++
+ fn main() -> ExitCode {
+     rustc_driver::main()
+ }
+diff --git a/compiler/rustc_codegen_cranelift/Cargo.toml b/compiler/rustc_codegen_cranelift/Cargo.toml
+index 17ddbada..cec8fa11 100644
+--- a/compiler/rustc_codegen_cranelift/Cargo.toml
++++ b/compiler/rustc_codegen_cranelift/Cargo.toml
+@@ -4,9 +4,24 @@ version = "0.1.0"
+ edition = "2024"
+ 
+ [lib]
+-crate-type = ["dylib"]
++crate-type = ["rlib"]
+ 
+ [dependencies]
++rustc_abi = { path = "../rustc_abi" }
++rustc_ast = { path = "../rustc_ast" }
++rustc_codegen_ssa = { path = "../rustc_codegen_ssa" }
++rustc_const_eval = { path = "../rustc_const_eval" }
++rustc_data_structures = { path = "../rustc_data_structures" }
++rustc_errors = { path = "../rustc_errors" }
++rustc_hir = { path = "../rustc_hir" }
++rustc_index = { path = "../rustc_index" }
++rustc_log = { path = "../rustc_log" }
++rustc_middle = { path = "../rustc_middle" }
++rustc_session = { path = "../rustc_session" }
++rustc_span = { path = "../rustc_span" }
++rustc_symbol_mangling = { path = "../rustc_symbol_mangling" }
++rustc_target = { path = "../rustc_target" }
++
+ # These have to be in sync with each other
+ cranelift-codegen = { version = "0.132.0", default-features = false, features = ["std", "timing", "unwind", "all-native-arch"] }
+ cranelift-frontend = { version = "0.132.0" }
+diff --git a/compiler/rustc_codegen_cranelift/src/global_asm.rs b/compiler/rustc_codegen_cranelift/src/global_asm.rs
+index 769c008c..21c980c5 100644
+--- a/compiler/rustc_codegen_cranelift/src/global_asm.rs
++++ b/compiler/rustc_codegen_cranelift/src/global_asm.rs
+@@ -194,6 +194,11 @@ pub(crate) fn compile_global_asm(
+     global_asm.push('\n');
+ 
+     // Assemble `global_asm`
++    #[cfg(target_os = "hermit")]
++    if !Path::new("/bin/as").exists() {
++        return assemble_sexos_x86_64(&global_asm, global_asm_object_file);
++    }
++
+     if option_env!("CG_CLIF_FORCE_GNU_AS").is_some() {
+         let mut child = Command::new(&config.assembler)
+             .arg("-o")
+@@ -261,3 +266,176 @@ pub(crate) fn compile_global_asm(
+ 
+     Ok(())
+ }
++
++#[cfg(target_os = "hermit")]
++fn reg64_code(name: &str) -> Option<(u8, u8)> {
++    // Returns (reg_num 0..15, size_bytes: 8, 4, 2, or 1).
++    match name {
++        "rax" => Some((0, 8)), "rcx" => Some((1, 8)), "rdx" => Some((2, 8)), "rbx" => Some((3, 8)),
++        "rsp" => Some((4, 8)), "rbp" => Some((5, 8)), "rsi" => Some((6, 8)), "rdi" => Some((7, 8)),
++        "r8" => Some((8, 8)), "r9" => Some((9, 8)), "r10" => Some((10, 8)), "r11" => Some((11, 8)),
++        "r12" => Some((12, 8)), "r13" => Some((13, 8)), "r14" => Some((14, 8)), "r15" => Some((15, 8)),
++        "eax" => Some((0, 4)), "ecx" => Some((1, 4)), "edx" => Some((2, 4)), "ebx" => Some((3, 4)),
++        "esp" => Some((4, 4)), "ebp" => Some((5, 4)), "esi" => Some((6, 4)), "edi" => Some((7, 4)),
++        "r8d" => Some((8, 4)), "r9d" => Some((9, 4)), "r10d" => Some((10, 4)), "r11d" => Some((11, 4)),
++        "r12d" => Some((12, 4)), "r13d" => Some((13, 4)), "r14d" => Some((14, 4)), "r15d" => Some((15, 4)),
++        "ax" => Some((0, 2)), "cx" => Some((1, 2)), "dx" => Some((2, 2)), "bx" => Some((3, 2)),
++        "sp" => Some((4, 2)), "bp" => Some((5, 2)), "si" => Some((6, 2)), "di" => Some((7, 2)),
++        "al" => Some((0, 1)), "cl" => Some((1, 1)), "dl" => Some((2, 1)), "bl" => Some((3, 1)),
++        "spl" => Some((4, 1)), "bpl" => Some((5, 1)), "sil" => Some((6, 1)), "dil" => Some((7, 1)),
++        "r8b" => Some((8, 1)), "r9b" => Some((9, 1)), "r10b" => Some((10, 1)), "r11b" => Some((11, 1)),
++        "r12b" => Some((12, 1)), "r13b" => Some((13, 1)), "r14b" => Some((14, 1)), "r15b" => Some((15, 1)),
++        _ => None,
++    }
++}
++
++#[cfg(target_os = "hermit")]
++fn parse_rbx_mem(op: &str) -> Option<u32> {
++    let inner = op.trim().strip_prefix("[rbx+")?.strip_suffix(']')?;
++    let hex = inner.strip_prefix("0x").unwrap_or(inner);
++    u32::from_str_radix(hex, 16).ok()
++}
++
++#[cfg(target_os = "hermit")]
++fn emit_rbx_disp(code: &mut Vec<u8>, opcode: u8, reg_low: u8, disp: u32) {
++    code.push(opcode);
++    if disp == 0 {
++        code.push((reg_low << 3) | 3);
++    } else if let Ok(d8) = i8::try_from(disp as i32) {
++        code.push(0x40 | (reg_low << 3) | 3);
++        code.push(d8 as u8);
++    } else {
++        code.push(0x80 | (reg_low << 3) | 3);
++        code.extend_from_slice(&disp.to_le_bytes());
++    }
++}
++
++#[cfg(target_os = "hermit")]
++fn encode_x86_line(stmt: &str, code: &mut Vec<u8>) -> Result<(), String> {
++    let s = stmt.trim();
++    if s.is_empty() {
++        return Ok(());
++    }
++    match s {
++        "push rbp" => { code.push(0x55); return Ok(()); }
++        "push rbx" => { code.push(0x53); return Ok(()); }
++        "pop rbx" => { code.push(0x5b); return Ok(()); }
++        "pop rbp" => { code.push(0x5d); return Ok(()); }
++        "mov rbp,rsp" | "mov rbp, rsp" => { code.extend_from_slice(&[0x48, 0x89, 0xe5]); return Ok(()); }
++        "mov rbx,rdi" | "mov rbx, rdi" => { code.extend_from_slice(&[0x48, 0x89, 0xfb]); return Ok(()); }
++        "ret" => { code.push(0xc3); return Ok(()); }
++        "ud2" => { code.extend_from_slice(&[0x0f, 0x0b]); return Ok(()); }
++        "syscall" => { code.extend_from_slice(&[0x0f, 0x05]); return Ok(()); }
++        "nop" => { code.push(0x90); return Ok(()); }
++        "pause" => { code.extend_from_slice(&[0xf3, 0x90]); return Ok(()); }
++        "rdtsc" => { code.extend_from_slice(&[0x0f, 0x31]); return Ok(()); }
++        "cpuid" => { code.extend_from_slice(&[0x0f, 0xa2]); return Ok(()); }
++        "lfence" => { code.extend_from_slice(&[0x0f, 0xae, 0xe8]); return Ok(()); }
++        "mfence" => { code.extend_from_slice(&[0x0f, 0xae, 0xf0]); return Ok(()); }
++        "sfence" => { code.extend_from_slice(&[0x0f, 0xae, 0xf8]); return Ok(()); }
++        "int3" => { code.push(0xcc); return Ok(()); }
++        _ => {}
++    }
++    if let Some(rest) = s.strip_prefix("mov ") {
++        let (lhs, rhs) = rest.split_once(',').ok_or_else(|| format!("unsupported asm `{s}`"))?;
++        let (lhs, rhs) = (lhs.trim(), rhs.trim());
++        if let Some(disp) = parse_rbx_mem(lhs)
++            && let Some((reg, sz)) = reg64_code(rhs)
++        {
++            if sz == 2 { code.push(0x66); }
++            let rex = (if sz == 8 { 0x48 } else { 0 })
++                | (if reg >= 8 { 0x44 } else { 0 })
++                | (if sz == 1 && reg >= 4 { 0x40 } else { 0 });
++            if rex != 0 { code.push(rex); }
++            emit_rbx_disp(code, if sz == 1 { 0x88 } else { 0x89 }, reg & 7, disp);
++            return Ok(());
++        }
++        if let Some(disp) = parse_rbx_mem(rhs)
++            && let Some((reg, sz)) = reg64_code(lhs)
++        {
++            if sz == 2 { code.push(0x66); }
++            let rex = (if sz == 8 { 0x48 } else { 0 })
++                | (if reg >= 8 { 0x44 } else { 0 })
++                | (if sz == 1 && reg >= 4 { 0x40 } else { 0 });
++            if rex != 0 { code.push(rex); }
++            emit_rbx_disp(code, if sz == 1 { 0x8a } else { 0x8b }, reg & 7, disp);
++            return Ok(());
++        }
++        if let (Some((dst, sz1)), Some((src, sz2))) = (reg64_code(lhs), reg64_code(rhs))
++            && sz1 == sz2
++        {
++            if sz1 == 2 { code.push(0x66); }
++            let rex = (if sz1 == 8 { 0x48 } else { 0 })
++                | (if src >= 8 { 0x44 } else { 0 })
++                | (if dst >= 8 { 0x41 } else { 0 })
++                | (if sz1 == 1 && (src >= 4 || dst >= 4) { 0x40 } else { 0 });
++            if rex != 0 { code.push(rex); }
++            code.push(if sz1 == 1 { 0x88 } else { 0x89 });
++            code.push(0xc0 | ((src & 7) << 3) | (dst & 7));
++            return Ok(());
++        }
++    }
++    Err(format!("SexOS built-in inline-asm encoder does not yet support `{s}` (install `/bin/as` for general global_asm)"))
++}
++
++#[cfg(target_os = "hermit")]
++fn assemble_sexos_x86_64(asm_src: &str, out_path: &Path) -> Result<(), String> {
++    use cranelift_object::object::write::{Object, Symbol, SymbolSection};
++    use cranelift_object::object::{
++        Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
++    };
++
++    let mut obj = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
++    let mut cur_fn: Option<(String, Vec<u8>)> = None;
++    let flush_fn = |obj: &mut Object<'_>, cur: &mut Option<(String, Vec<u8>)>| {
++        if let Some((name, bytes)) = cur.take() {
++            let sec = obj.add_section(Vec::new(), format!(".text.{name}").into_bytes(), SectionKind::Text);
++            let off = obj.append_section_data(sec, &bytes, 16);
++            obj.add_symbol(Symbol {
++                name: name.into_bytes(),
++                value: off,
++                size: bytes.len() as u64,
++                kind: SymbolKind::Text,
++                scope: SymbolScope::Linkage,
++                weak: false,
++                section: SymbolSection::Section(sec),
++                flags: SymbolFlags::None,
++            });
++        }
++    };
++
++    for line in asm_src.lines() {
++        for piece in line.split(';') {
++            let t = piece.trim();
++            if t.is_empty()
++                || t.starts_with(".globl ")
++                || t.starts_with(".type ")
++                || t.starts_with(".size ")
++                || t.starts_with(".intel_syntax")
++                || t.starts_with(".att_syntax")
++                || t == ".text"
++            {
++                continue;
++            }
++            if let Some(rest) = t.strip_prefix(".section .text.") {
++                flush_fn(&mut obj, &mut cur_fn);
++                let fn_name = rest.split(',').next().unwrap_or(rest).trim().to_owned();
++                cur_fn = Some((fn_name, Vec::new()));
++                continue;
++            }
++            if let Some(label) = t.strip_suffix(':') {
++                if cur_fn.as_ref().is_none_or(|(n, _)| n != label) {
++                    flush_fn(&mut obj, &mut cur_fn);
++                    cur_fn = Some((label.to_owned(), Vec::new()));
++                }
++                continue;
++            }
++            let (_, ref mut code) =
++                cur_fn.get_or_insert_with(|| ("__sexos_asm".to_owned(), Vec::new()));
++            encode_x86_line(t, code)?;
++        }
++    }
++    flush_fn(&mut obj, &mut cur_fn);
++    let bytes = obj.write().map_err(|e| format!("failed to write asm object: {e}"))?;
++    std::fs::write(out_path, bytes).map_err(|e| format!("failed to save asm object: {e}"))
++}
+diff --git a/compiler/rustc_codegen_cranelift/src/lib.rs b/compiler/rustc_codegen_cranelift/src/lib.rs
+index f5c852a2..f4751942 100644
+--- a/compiler/rustc_codegen_cranelift/src/lib.rs
++++ b/compiler/rustc_codegen_cranelift/src/lib.rs
+@@ -26,9 +26,10 @@
+ extern crate rustc_symbol_mangling;
+ extern crate rustc_target;
+ 
+-// This prevents duplicating functions and statics that are already part of the host rustc process.
++// When built statically into rustc, rustc_driver is above us in the crate graph.
++#[cfg(not(target_os = "hermit"))]
+ #[allow(unused_extern_crates)]
+-extern crate rustc_driver;
++use std as _;
+ 
+ use std::any::Any;
+ use std::cell::OnceCell;
+@@ -156,7 +157,9 @@ fn thin_lto_supported(&self) -> bool {
+     fn target_config(&self, sess: &Session) -> TargetConfig {
+         // FIXME return the actually used target features. this is necessary for #[cfg(target_feature)]
+         let target_features = match sess.target.arch {
+-            Arch::X86_64 if sess.target.os != Os::None => {
++            Arch::X86_64
++                if sess.target.os != Os::None || sess.target.features.contains("+sse2") =>
++            {
+                 // x86_64 mandates SSE2 support and rustc requires the x87 feature to be enabled
+                 vec![sym::fxsr, sym::sse, sym::sse2, Symbol::intern("x87")]
+             }
+diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
+index 105093e3..d30b737e 100644
+--- a/compiler/rustc_codegen_ssa/src/back/link.rs
++++ b/compiler/rustc_codegen_ssa/src/back/link.rs
+@@ -1941,6 +1941,15 @@ fn exec_linker(
+             Err(ref e) if command_line_too_big(e) => {
+                 info!("command line to linker was too big: {}", e);
+             }
++            #[cfg(target_os = "hermit")]
++            Err(ref e) if e.kind() == io::ErrorKind::NotFound => {
++                super::sexos_ld::link_elf64(cmd.get_args(), out_filename)?;
++                return Ok(Output {
++                    status: std::process::ExitStatus::default(),
++                    stdout: Vec::new(),
++                    stderr: Vec::new(),
++                });
++            }
+             Err(e) => return Err(e),
+         }
+     }
+@@ -1980,6 +1989,17 @@ fn exec_linker(
+     cmd2.arg(format!("@{}", file.display()));
+     info!("invoking linker {:?}", cmd2);
+     let output = cmd2.output();
++    #[cfg(target_os = "hermit")]
++    if let Err(ref e) = output
++        && e.kind() == io::ErrorKind::NotFound
++    {
++        super::sexos_ld::link_elf64(cmd.get_args(), out_filename)?;
++        return Ok(Output {
++            status: std::process::ExitStatus::default(),
++            stdout: Vec::new(),
++            stderr: Vec::new(),
++        });
++    }
+     flush_linked_file(&output, out_filename)?;
+     return output;
+ 
+@@ -2023,7 +2043,12 @@ fn command_line_too_big(err: &io::Error) -> bool {
+         err.raw_os_error() == Some(ERROR_FILENAME_EXCED_RANGE)
+     }
+ 
+-    #[cfg(not(any(unix, windows)))]
++    #[cfg(target_os = "hermit")]
++    fn command_line_too_big(err: &io::Error) -> bool {
++        err.raw_os_error() == Some(7)
++    }
++
++    #[cfg(not(any(unix, windows, target_os = "hermit")))]
+     fn command_line_too_big(_: &io::Error) -> bool {
+         false
+     }
+diff --git a/compiler/rustc_codegen_ssa/src/back/mod.rs b/compiler/rustc_codegen_ssa/src/back/mod.rs
+index 0f5050a9..d7c37917 100644
+--- a/compiler/rustc_codegen_ssa/src/back/mod.rs
++++ b/compiler/rustc_codegen_ssa/src/back/mod.rs
+@@ -11,6 +11,7 @@
+ pub mod metadata;
+ pub mod rmeta_link;
+ pub(crate) mod rpath;
++pub mod sexos_ld;
+ mod symbol_edit;
+ pub mod symbol_export;
+ pub mod write;
+diff --git a/compiler/rustc_data_structures/Cargo.toml b/compiler/rustc_data_structures/Cargo.toml
+index 6db3a624..a6c46952 100644
+--- a/compiler/rustc_data_structures/Cargo.toml
++++ b/compiler/rustc_data_structures/Cargo.toml
+@@ -11,7 +11,6 @@ either = "1.0"
+ elsa = "1.11.0"
+ ena = "0.14.3"
+ indexmap = "2.14.0"
+-jobserver_crate = { version = "0.1.28", package = "jobserver" }
+ measureme = "12.0.1"
+ parking_lot = "0.12"
+ rustc-hash = "2.0.0"
+@@ -28,12 +27,15 @@ smallvec = { version = "1.8.1", features = [
+     "union",
+     "may_dangle",
+ ] }
+-stacker = "0.1.17"
+ tempfile = "3.2"
+ thin-vec = "0.2.18"
+ tracing = "0.1"
+ # tidy-alphabetical-end
+ 
++[target.'cfg(not(target_os = "hermit"))'.dependencies]
++jobserver_crate = { version = "0.1.28", package = "jobserver" }
++stacker = "0.1.17"
++
+ [dependencies.hashbrown]
+ version = "0.17.0"
+ default-features = false
+@@ -54,7 +56,7 @@ features = [
+ libc = "0.2"
+ # tidy-alphabetical-end
+ 
+-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++[target.'cfg(not(any(target_arch = "wasm32", target_os = "hermit")))'.dependencies]
+ # tidy-alphabetical-start
+ memmap2 = "0.2.1"
+ # tidy-alphabetical-end
+diff --git a/compiler/rustc_data_structures/src/flock/unsupported.rs b/compiler/rustc_data_structures/src/flock/unsupported.rs
+index 9245fca3..32cf0e63 100644
+--- a/compiler/rustc_data_structures/src/flock/unsupported.rs
++++ b/compiler/rustc_data_structures/src/flock/unsupported.rs
+@@ -6,8 +6,15 @@
+ 
+ impl Lock {
+     pub fn new(_p: &Path, _wait: bool, _create: bool, _exclusive: bool) -> io::Result<Lock> {
+-        let msg = "file locks not supported on this platform";
+-        Err(io::Error::new(io::ErrorKind::Other, msg))
++        #[cfg(target_os = "hermit")]
++        {
++            return Ok(Lock(()));
++        }
++        #[cfg(not(target_os = "hermit"))]
++        {
++            let msg = "file locks not supported on this platform";
++            Err(io::Error::new(io::ErrorKind::Other, msg))
++        }
+     }
+ 
+     pub fn error_unsupported(_err: &io::Error) -> bool {
+diff --git a/compiler/rustc_data_structures/src/jobserver.rs b/compiler/rustc_data_structures/src/jobserver.rs
+index 6f275d10..ccc55835 100644
+--- a/compiler/rustc_data_structures/src/jobserver.rs
++++ b/compiler/rustc_data_structures/src/jobserver.rs
+@@ -1,196 +1,210 @@
+-use std::sync::{Arc, LazyLock, OnceLock};
+-
+-pub use jobserver_crate::Acquired;
+-use jobserver_crate::{Client, FromEnv, FromEnvErrorKind, HelperThread};
+-use parking_lot::{Condvar, Mutex};
+-
+-// We stick the jobserver client into a global and initialize it once, because there could be
+-// multiple compiler instances in this process, and the jobserver is per-process.
+-static GLOBAL_CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
+-    // Safety: the checked client construction ensures that the jobserver file descriptors
+-    // (if any) are open and valid. We also try to initialize the jobserver as early as possible
+-    // to avoid unrelated file descriptors with matching values becoming open and valid between
+-    // the process start and the jobserver initialization.
+-    let FromEnv { client, var } = unsafe { Client::from_env_ext(true) };
+-
+-    let error = match client {
+-        Ok(client) => return Ok(client),
+-        Err(e) => e,
+-    };
+-
+-    if matches!(
+-        error.kind(),
+-        FromEnvErrorKind::NoEnvVar
+-            | FromEnvErrorKind::NoJobserver
+-            | FromEnvErrorKind::NegativeFd
+-            | FromEnvErrorKind::Unsupported
+-    ) {
+-        return Ok(default_client());
++#[cfg(not(target_os = "hermit"))]
++mod imp {
++    use std::sync::{Arc, LazyLock, OnceLock};
++
++    pub use jobserver_crate::{Acquired, Client, HelperThread};
++    use jobserver_crate::{FromEnv, FromEnvErrorKind};
++    use parking_lot::{Condvar, Mutex};
++
++    static GLOBAL_CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
++        let FromEnv { client, var } = unsafe { Client::from_env_ext(true) };
++
++        let error = match client {
++            Ok(client) => return Ok(client),
++            Err(e) => e,
++        };
++
++        if matches!(
++            error.kind(),
++            FromEnvErrorKind::NoEnvVar
++                | FromEnvErrorKind::NoJobserver
++                | FromEnvErrorKind::NegativeFd
++                | FromEnvErrorKind::Unsupported
++        ) {
++            return Ok(default_client());
++        }
++
++        let (name, value) = var.unwrap();
++        Err(format!(
++            "failed to connect to jobserver from environment variable `{name}={:?}`: {error}",
++            value
++        ))
++    });
++
++    fn default_client() -> Client {
++        let client = Client::new(32).expect("failed to create jobserver");
++        client.acquire_raw().ok();
++        client
+     }
+ 
+-    // Environment specifies jobserver, but it looks incorrect.
+-    // Safety: `error.kind()` should be `NoEnvVar` if `var == None`.
+-    let (name, value) = var.unwrap();
+-    Err(format!(
+-        "failed to connect to jobserver from environment variable `{name}={:?}`: {error}",
+-        value
+-    ))
+-});
+-
+-// Creates a new jobserver if there's no inherited one.
+-fn default_client() -> Client {
+-    // Pick a "reasonable maximum" capping out at 32
+-    // so we don't take everything down by hogging the process run queue.
+-    // The fixed number is used to have deterministic compilation across machines.
+-    let client = Client::new(32).expect("failed to create jobserver");
+-
+-    // Acquire the single token that is always held by the rustc process.
+-    // This is an equivalent of the single token held by a higher level build tool while running
+-    // this instance of rustc. This token is never released - if we are here, then rustc owns the
+-    // jobserver, it is teared down when rustc exits, and there's no one to return the token to.
+-    client.acquire_raw().ok();
+-
+-    client
+-}
++    static GLOBAL_CLIENT_CHECKED: OnceLock<Client> = OnceLock::new();
+ 
+-static GLOBAL_CLIENT_CHECKED: OnceLock<Client> = OnceLock::new();
+-
+-/// Initializes a jobserver client for the current rustc process.
+-/// If inheriting jobserver from the environment fails for some reason, an new jobserver owned by
+-/// the current rustc process will be created. If the inheritance failure reason is non-benign,
+-/// the passed callback will be used to report the error.
+-pub fn initialize_checked(report: impl FnOnce(&'static str)) {
+-    let client_checked = match &*GLOBAL_CLIENT {
+-        Ok(client) => client.clone(),
+-        Err(e) => {
+-            report(e);
+-            default_client()
+-        }
+-    };
+-    GLOBAL_CLIENT_CHECKED.set(client_checked).ok();
+-}
++    pub fn initialize_checked(report: impl FnOnce(&'static str)) {
++        let client_checked = match &*GLOBAL_CLIENT {
++            Ok(client) => client.clone(),
++            Err(e) => {
++                report(e);
++                default_client()
++            }
++        };
++        GLOBAL_CLIENT_CHECKED.set(client_checked).ok();
++    }
+ 
+-/// Returns the jobserver client previously initialized by `initialize_checked`.
+-///
+-/// # Assumptions about holding jobserver tokens
+-///
+-/// Rustc process must always hold a single token to avoid being permanently starved and blocked.
+-/// - If the jobserver is inherited from a higher level build tool, the assumption is that the tool
+-///   will hold the token and not release it until the rustc process exits.
+-/// - If the jobserver is owned by the current rustc, the token is acquired by `default_client`.
+-///
+-/// To avoid releasing the last token, users of the client returned by this function must ensure
+-/// that they never release more tokens than was previously explicitly acquired.
+-/// Example of a sequence that can accidentally release the last token:
+-/// `release_raw` -> `wait` -> `acquire_raw`.
+-/// To avoid situations like this use the `jobserver::Proxy` wrapper instead,
+-/// it will ensure that the last token is never released.
+-pub fn client() -> Client {
+-    GLOBAL_CLIENT_CHECKED.get().expect("uninitialized jobserver client").clone()
+-}
++    pub fn client() -> Client {
++        GLOBAL_CLIENT_CHECKED.get().expect("uninitialized jobserver client").clone()
++    }
+ 
+-struct ProxyData {
+-    /// The number of tokens assigned to actively working threads,
+-    /// possibly including the single permanently held token.
+-    /// If this number is 0, the single token is still held by the process,
+-    /// but is not currently used for active CPU work.
+-    /// This can happen, for example, if the main thread is waiting for something,
+-    /// in that case some other thread can start using this token to do work.
+-    used: u16,
+-    /// The number of threads currently requesting a token and waiting.
+-    /// If the proxy releases a token it can immediately give it to one of these threads
+-    /// without going through the real jobserver.
+-    pending: u16,
+-}
++    struct ProxyData {
++        used: u16,
++        pending: u16,
++    }
+ 
+-/// A wrapper around jobserver client used for two purposes:
+-/// - Ensuring that the single token that must be permanently held by the rustc process
+-///   cannot be accidentally released.
+-/// - "Token buffering", immediately acquiring freshly released tokens if necessary,
+-///   without going through the real jobserver.
+-pub struct Proxy {
+-    /// The wrapped jobserver client.
+-    client: Client,
+-    /// Helper thread associated with the wrapped client.
+-    helper: OnceLock<HelperThread>,
+-    /// The proxy's own data.
+-    data: Mutex<ProxyData>,
+-    /// Threads which are currently waiting for a token will wait on this condvar.
+-    wake_pending: Condvar,
+-}
++    pub struct Proxy {
++        client: Client,
++        helper: OnceLock<HelperThread>,
++        data: Mutex<ProxyData>,
++        wake_pending: Condvar,
++    }
+ 
+-impl Proxy {
+-    pub fn new() -> Arc<Self> {
+-        let proxy = Arc::new(Proxy {
+-            client: client(),
+-            // Assume that the main thread is actively doing work when it creates the proxy.
+-            data: Mutex::new(ProxyData { used: 1, pending: 0 }),
+-            wake_pending: Condvar::new(),
+-            helper: OnceLock::new(),
+-        });
+-        let proxy_ = Arc::clone(&proxy);
+-        let helper = proxy
+-            .client
+-            .clone()
+-            .into_helper_thread(move |token| {
+-                // Reminder: this callback runs when the helper acquires a token.
+-                if let Ok(token) = token {
+-                    let mut data = proxy_.data.lock();
+-                    if data.pending > 0 {
+-                        // The token is still needed, give it to one of the waiting threads.
+-                        token.drop_without_releasing();
+-                        assert!(data.used > 0);
+-                        data.used += 1;
+-                        data.pending -= 1;
+-                        proxy_.wake_pending.notify_one();
+-                    } else {
+-                        // The token is no longer needed, release it by dropping.
+-                        drop(data);
+-                        drop(token);
++    impl Proxy {
++        pub fn new() -> Arc<Self> {
++            let proxy = Arc::new(Proxy {
++                client: client(),
++                data: Mutex::new(ProxyData { used: 1, pending: 0 }),
++                wake_pending: Condvar::new(),
++                helper: OnceLock::new(),
++            });
++            let proxy_ = Arc::clone(&proxy);
++            let helper = proxy
++                .client
++                .clone()
++                .into_helper_thread(move |token| {
++                    if let Ok(token) = token {
++                        let mut data = proxy_.data.lock();
++                        if data.pending > 0 {
++                            token.drop_without_releasing();
++                            assert!(data.used > 0);
++                            data.used += 1;
++                            data.pending -= 1;
++                            proxy_.wake_pending.notify_one();
++                        } else {
++                            drop(data);
++                            drop(token);
++                        }
+                     }
++                })
++                .expect("failed to spawn helper thread");
++            proxy.helper.set(helper).unwrap();
++            proxy
++        }
++
++        pub fn acquire_thread(&self) {
++            let mut data = self.data.lock();
++
++            if data.used == 0 {
++                assert_eq!(data.pending, 0);
++                data.used += 1;
++            } else {
++                self.helper.get().unwrap().request_token();
++                data.pending += 1;
++                self.wake_pending.wait(&mut data);
++            }
++        }
++
++        pub fn release_thread(&self) {
++            let mut data = self.data.lock();
++
++            if data.pending > 0 {
++                data.pending -= 1;
++                self.wake_pending.notify_one();
++            } else {
++                data.used -= 1;
++
++                if data.used > 0 {
++                    drop(data);
++                    self.client.release_raw().ok();
+                 }
+-            })
+-            .expect("failed to spawn helper thread");
+-        proxy.helper.set(helper).unwrap();
+-        proxy
++            }
++        }
++    }
++}
++
++#[cfg(target_os = "hermit")]
++mod imp {
++    use std::io;
++    use std::sync::Arc;
++
++    use parking_lot::{Condvar, Mutex};
++
++    #[derive(Debug)]
++    pub struct Acquired(());
++
++    impl Acquired {
++        pub fn drop_without_releasing(self) {}
++    }
++
++    #[derive(Clone, Debug)]
++    pub struct Client;
++
++    pub struct HelperThread {
++        callback: Mutex<Box<dyn FnMut(io::Result<Acquired>) + Send>>,
+     }
+ 
+-    /// Acquires a token, possibly using some buffered tokens as an optimization.
+-    /// May block and wait until the token is available.
+-    pub fn acquire_thread(&self) {
+-        let mut data = self.data.lock();
+-
+-        if data.used == 0 {
+-            // No threads are doing any active work, but we are still holding the last token.
+-            // Give that token to the current thread.
+-            assert_eq!(data.pending, 0);
+-            data.used += 1;
+-        } else {
+-            // Request a token from the helper thread, this is a non-blocking operation.
+-            // Then wait until this or some other request succeeds.
+-            self.helper.get().unwrap().request_token();
+-            data.pending += 1;
+-            self.wake_pending.wait(&mut data);
++    impl Client {
++        pub fn into_helper_thread<F>(self, f: F) -> io::Result<HelperThread>
++        where
++            F: FnMut(io::Result<Acquired>) + Send + 'static,
++        {
++            Ok(HelperThread { callback: Mutex::new(Box::new(f)) })
++        }
++
++        pub fn acquire_raw(&self) -> io::Result<()> {
++            Ok(())
++        }
++
++        pub fn release_raw(&self) -> io::Result<()> {
++            Ok(())
+         }
+     }
+ 
+-    /// Releases a token, possibly immediately giving it to some other thread as an optimization.
+-    /// Makes sure that the last token is never actually released to the wrapped jobserver.
+-    pub fn release_thread(&self) {
+-        let mut data = self.data.lock();
+-
+-        if data.pending > 0 {
+-            // Immediately give the released token to one of the waiting threads.
+-            data.pending -= 1;
+-            self.wake_pending.notify_one();
+-        } else {
+-            data.used -= 1;
+-
+-            // Release the token to the wrapped jobserver, unless it's the last one in the process.
+-            if data.used > 0 {
+-                drop(data);
+-                self.client.release_raw().ok();
++    impl HelperThread {
++        pub fn request_token(&self) {
++            (self.callback.lock())(Ok(Acquired(())));
++        }
++    }
++
++    pub fn initialize_checked(_report: impl FnOnce(&'static str)) {}
++
++    pub fn client() -> Client {
++        Client
++    }
++
++    pub struct Proxy {
++        used: Mutex<u16>,
++        wake: Condvar,
++    }
++
++    impl Proxy {
++        const MAX_TOKENS: u16 = 32;
++
++        pub fn new() -> Arc<Self> {
++            Arc::new(Proxy { used: Mutex::new(1), wake: Condvar::new() })
++        }
++
++        pub fn acquire_thread(&self) {
++            let mut used = self.used.lock();
++            while *used >= Self::MAX_TOKENS {
++                self.wake.wait(&mut used);
+             }
++            *used += 1;
++        }
++
++        pub fn release_thread(&self) {
++            let mut used = self.used.lock();
++            *used = used.saturating_sub(1);
++            self.wake.notify_one();
+         }
+     }
+ }
++
++pub use imp::{Acquired, Client, HelperThread, Proxy, client, initialize_checked};
+diff --git a/compiler/rustc_data_structures/src/marker.rs b/compiler/rustc_data_structures/src/marker.rs
+index 2fe2a30c..e771dc99 100644
+--- a/compiler/rustc_data_structures/src/marker.rs
++++ b/compiler/rustc_data_structures/src/marker.rs
+@@ -62,7 +62,7 @@ macro_rules! already_send {
+     [std::sync::atomic::AtomicBool][std::sync::atomic::AtomicUsize][std::sync::atomic::AtomicU8]
+         [std::sync::atomic::AtomicU32][std::backtrace::Backtrace][std::io::Stdout][std::io::Stderr]
+         [std::io::Error][std::fs::File][std::panic::Location<'_>][rustc_arena::DroplessArena]
+-        [jobserver_crate::Client][jobserver_crate::HelperThread][crate::memmap::Mmap]
++        [crate::jobserver::Client][crate::jobserver::HelperThread][crate::memmap::Mmap]
+         [crate::profiling::SelfProfiler][crate::owned_slice::OwnedSlice]
+         [rustc_serialize::opaque::FileEncoder<'_>]
+ );
+@@ -142,7 +142,7 @@ macro_rules! already_sync {
+ already_sync!(
+     [std::sync::atomic::AtomicBool][std::sync::atomic::AtomicUsize][std::sync::atomic::AtomicU8]
+         [std::sync::atomic::AtomicU32][std::backtrace::Backtrace][std::io::Error][std::fs::File][std::panic::Location<'_>]
+-        [jobserver_crate::Client][jobserver_crate::HelperThread][crate::memmap::Mmap]
++        [crate::jobserver::Client][crate::jobserver::HelperThread][crate::memmap::Mmap]
+         [crate::profiling::SelfProfiler][crate::owned_slice::OwnedSlice]
+ );
+ 
+diff --git a/compiler/rustc_data_structures/src/memmap.rs b/compiler/rustc_data_structures/src/memmap.rs
+index d64a5862..7ab7ee07 100644
+--- a/compiler/rustc_data_structures/src/memmap.rs
++++ b/compiler/rustc_data_structures/src/memmap.rs
+@@ -2,14 +2,14 @@
+ use std::io;
+ use std::ops::{Deref, DerefMut};
+ 
+-/// A trivial wrapper for [`memmap2::Mmap`] (or `Vec<u8>` on WASM).
+-#[cfg(not(any(miri, target_arch = "wasm32")))]
++/// A trivial wrapper for [`memmap2::Mmap`] (or `Vec<u8>` on WASM / SexOS).
++#[cfg(not(any(miri, target_arch = "wasm32", target_os = "hermit")))]
+ pub struct Mmap(memmap2::Mmap);
+ 
+-#[cfg(any(miri, target_arch = "wasm32"))]
++#[cfg(any(miri, target_arch = "wasm32", target_os = "hermit"))]
+ pub struct Mmap(Vec<u8>);
+ 
+-#[cfg(not(any(miri, target_arch = "wasm32")))]
++#[cfg(not(any(miri, target_arch = "wasm32", target_os = "hermit")))]
+ impl Mmap {
+     /// # Safety
+     ///
+@@ -29,7 +29,7 @@ pub unsafe fn map(file: File) -> io::Result<Self> {
+     }
+ }
+ 
+-#[cfg(any(miri, target_arch = "wasm32"))]
++#[cfg(any(miri, target_arch = "wasm32", target_os = "hermit"))]
+ impl Mmap {
+     #[inline]
+     pub unsafe fn map(mut file: File) -> io::Result<Self> {
+@@ -56,13 +56,13 @@ fn as_ref(&self) -> &[u8] {
+     }
+ }
+ 
+-#[cfg(not(any(miri, target_arch = "wasm32")))]
++#[cfg(not(any(miri, target_arch = "wasm32", target_os = "hermit")))]
+ pub struct MmapMut(memmap2::MmapMut);
+ 
+-#[cfg(any(miri, target_arch = "wasm32"))]
++#[cfg(any(miri, target_arch = "wasm32", target_os = "hermit"))]
+ pub struct MmapMut(Vec<u8>);
+ 
+-#[cfg(not(any(miri, target_arch = "wasm32")))]
++#[cfg(not(any(miri, target_arch = "wasm32", target_os = "hermit")))]
+ impl MmapMut {
+     #[inline]
+     pub fn map_anon(len: usize) -> io::Result<Self> {
+@@ -82,11 +82,11 @@ pub fn make_read_only(self) -> std::io::Result<Mmap> {
+     }
+ }
+ 
+-#[cfg(any(miri, target_arch = "wasm32"))]
++#[cfg(any(miri, target_arch = "wasm32", target_os = "hermit"))]
+ impl MmapMut {
+     #[inline]
+     pub fn map_anon(len: usize) -> io::Result<Self> {
+-        let data = Vec::with_capacity(len);
++        let data = vec![0u8; len];
+         Ok(MmapMut(data))
+     }
+ 
+diff --git a/compiler/rustc_data_structures/src/stack.rs b/compiler/rustc_data_structures/src/stack.rs
+index 3d6d0003..6b4797d5 100644
+--- a/compiler/rustc_data_structures/src/stack.rs
++++ b/compiler/rustc_data_structures/src/stack.rs
+@@ -1,11 +1,12 @@
+ // This is the amount of bytes that need to be left on the stack before increasing the size.
+ // It must be at least as large as the stack required by any code that does not call
+ // `ensure_sufficient_stack`.
++#[cfg(not(target_os = "hermit"))]
+ const RED_ZONE: usize = 100 * 1024; // 100k
+ 
+ // Only the first stack that is pushed, grows exponentially (2^n * STACK_PER_RECURSION) from then
+ // on. This flag has performance relevant characteristics. Don't set it too high.
+-#[cfg(not(target_os = "aix"))]
++#[cfg(all(not(target_os = "aix"), not(target_os = "hermit")))]
+ const STACK_PER_RECURSION: usize = 1024 * 1024; // 1MB
+ // LLVM for AIX doesn't feature TCO, increase recursion size for workaround.
+ #[cfg(target_os = "aix")]
+@@ -17,6 +18,13 @@
+ ///
+ /// Should not be sprinkled around carelessly, as it causes a little bit of overhead.
+ #[inline]
++#[cfg(not(target_os = "hermit"))]
+ pub fn ensure_sufficient_stack<R>(f: impl FnOnce() -> R) -> R {
+     stacker::maybe_grow(RED_ZONE, STACK_PER_RECURSION, f)
+ }
++
++#[inline]
++#[cfg(target_os = "hermit")]
++pub fn ensure_sufficient_stack<R>(f: impl FnOnce() -> R) -> R {
++    f()
++}
+diff --git a/compiler/rustc_driver/Cargo.toml b/compiler/rustc_driver/Cargo.toml
+index 51909719..a7cc7cbd 100644
+--- a/compiler/rustc_driver/Cargo.toml
++++ b/compiler/rustc_driver/Cargo.toml
+@@ -4,7 +4,7 @@ version = "0.0.0"
+ edition = "2024"
+ 
+ [lib]
+-crate-type = ["dylib"]
++crate-type = ["rlib"]
+ 
+ [dependencies]
+ # tidy-alphabetical-start
+diff --git a/compiler/rustc_driver_impl/Cargo.toml b/compiler/rustc_driver_impl/Cargo.toml
+index aeb2063e..24a59ab1 100644
+--- a/compiler/rustc_driver_impl/Cargo.toml
++++ b/compiler/rustc_driver_impl/Cargo.toml
+@@ -49,7 +49,7 @@ features = [
+     "Win32_System_Diagnostics_Debug",
+ ]
+ 
+-[target.'cfg(not(target_family = "wasm"))'.dependencies]
++[target.'cfg(not(any(target_family = "wasm", target_os = "hermit")))'.dependencies]
+ # tidy-alphabetical-start
+ ctrlc = "3.4.4"
+ # tidy-alphabetical-end
+@@ -57,6 +57,7 @@ ctrlc = "3.4.4"
+ [features]
+ # tidy-alphabetical-start
+ check_only = ['rustc_interface/check_only']
++cranelift = ['rustc_interface/cranelift']
+ llvm = ['rustc_interface/llvm']
+ llvm_enzyme = ['rustc_interface/llvm_enzyme']
+ llvm_offload = ['rustc_interface/llvm_offload']
+diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
+index a3cb2fa8..38538fae 100644
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -1658,7 +1658,7 @@ pub fn init_logger_with_additional_layer<F, T>(
+ /// Install our usual `ctrlc` handler, which sets [`rustc_const_eval::CTRL_C_RECEIVED`].
+ /// Making this handler optional lets tools can install a different handler, if they wish.
+ pub fn install_ctrlc_handler() {
+-    #[cfg(all(not(miri), not(target_family = "wasm")))]
++    #[cfg(all(not(miri), not(target_family = "wasm"), not(target_os = "hermit")))]
+     ctrlc::set_handler(move || {
+         // Indicate that we have been signaled to stop, then give the rest of the compiler a bit of
+         // time to check CTRL_C_RECEIVED and run its own shutdown logic, but after a short amount
+diff --git a/compiler/rustc_fs_util/src/lib.rs b/compiler/rustc_fs_util/src/lib.rs
+index e21da4cd..f337ba02 100644
+--- a/compiler/rustc_fs_util/src/lib.rs
++++ b/compiler/rustc_fs_util/src/lib.rs
+@@ -84,9 +84,11 @@ pub fn link_or_copy<P: AsRef<Path>, Q: AsRef<Path>>(p: P, q: Q) -> io::Result<Li
+     fs::copy(p, q).map(|_| LinkOrCopy::Copy)
+ }
+ 
+-#[cfg(any(unix, all(target_os = "wasi", target_env = "p1")))]
++#[cfg(any(unix, target_os = "hermit", all(target_os = "wasi", target_env = "p1")))]
+ pub fn path_to_c_string(p: &Path) -> CString {
+     use std::ffi::OsStr;
++    #[cfg(target_os = "hermit")]
++    use std::os::hermit::ffi::OsStrExt;
+     #[cfg(unix)]
+     use std::os::unix::ffi::OsStrExt;
+     #[cfg(all(target_os = "wasi", target_env = "p1"))]
+diff --git a/compiler/rustc_interface/Cargo.toml b/compiler/rustc_interface/Cargo.toml
+index 9c115736..c84f8ba6 100644
+--- a/compiler/rustc_interface/Cargo.toml
++++ b/compiler/rustc_interface/Cargo.toml
+@@ -13,6 +13,7 @@ rustc_ast_pretty = { path = "../rustc_ast_pretty" }
+ rustc_attr_parsing = { path = "../rustc_attr_parsing" }
+ rustc_borrowck = { path = "../rustc_borrowck" }
+ rustc_builtin_macros = { path = "../rustc_builtin_macros" }
++rustc_codegen_cranelift = { path = "../rustc_codegen_cranelift", optional = true }
+ rustc_codegen_llvm = { path = "../rustc_codegen_llvm", optional = true }
+ rustc_codegen_ssa = { path = "../rustc_codegen_ssa" }
+ rustc_const_eval = { path = "../rustc_const_eval" }
+@@ -56,6 +57,7 @@ rustc_abi = { path = "../rustc_abi" }
+ [features]
+ # tidy-alphabetical-start
+ check_only = ['rustc_codegen_llvm?/check_only']
++cranelift = ['dep:rustc_codegen_cranelift']
+ llvm = ['dep:rustc_codegen_llvm']
+ llvm_enzyme = ['rustc_builtin_macros/llvm_enzyme', 'rustc_codegen_llvm/llvm_enzyme']
+ llvm_offload = ['rustc_codegen_llvm/llvm_offload']
+diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
+index 39c5ee81..8c7b89f4 100644
+--- a/compiler/rustc_interface/src/util.rs
++++ b/compiler/rustc_interface/src/util.rs
+@@ -344,6 +344,8 @@ pub fn get_codegen_backend(
+                 load_backend_from_dylib(early_dcx, filename.as_ref())
+             }
+             "dummy" => || Box::new(DummyCodegenBackend { target_config_override: None }),
++            #[cfg(feature = "cranelift")]
++            "cranelift" => rustc_codegen_cranelift::__rustc_codegen_backend,
+             #[cfg(feature = "llvm")]
+             "llvm" => rustc_codegen_llvm::LlvmCodegenBackend::new,
+             backend_name => get_codegen_sysroot(early_dcx, sysroot, backend_name),
+diff --git a/compiler/rustc_metadata/Cargo.toml b/compiler/rustc_metadata/Cargo.toml
+index 2fce131e..ad45dbca 100644
+--- a/compiler/rustc_metadata/Cargo.toml
++++ b/compiler/rustc_metadata/Cargo.toml
+@@ -6,7 +6,6 @@ edition = "2024"
+ [dependencies]
+ # tidy-alphabetical-start
+ bitflags = "2.4.1"
+-libloading = "0.8.0"
+ odht = { version = "0.3.1", features = ["nightly"] }
+ rustc_abi = { path = "../rustc_abi" }
+ rustc_ast = { path = "../rustc_ast" }
+@@ -32,6 +31,9 @@ tempfile = "3.7.1"
+ tracing = "0.1"
+ # tidy-alphabetical-end
+ 
++[target.'cfg(not(target_os = "hermit"))'.dependencies]
++libloading = "0.8.0"
++
+ [target.'cfg(target_os = "aix")'.dependencies]
+ # tidy-alphabetical-start
+ libc = "0.2"
+diff --git a/compiler/rustc_metadata/src/host_dylib.rs b/compiler/rustc_metadata/src/host_dylib.rs
+index 9bd2a57f..c21a04bc 100644
+--- a/compiler/rustc_metadata/src/host_dylib.rs
++++ b/compiler/rustc_metadata/src/host_dylib.rs
+@@ -1,7 +1,10 @@
++#[cfg(not(target_os = "hermit"))]
+ use std::error::Error;
+ use std::path::Path;
++#[cfg(not(target_os = "hermit"))]
+ use std::time::Duration;
+ 
++#[cfg(not(target_os = "hermit"))]
+ use rustc_fs_util::try_canonicalize;
+ use rustc_proc_macro::bridge::client::Client as ProcMacroClient;
+ use rustc_session::StableCrateId;
+@@ -9,10 +12,12 @@
+ 
+ use crate::locator::CrateError;
+ 
++#[cfg(not(target_os = "hermit"))]
+ fn format_dlopen_err(e: &(dyn std::error::Error + 'static)) -> String {
+     e.sources().map(|e| format!(": {e}")).collect()
+ }
+ 
++#[cfg(not(target_os = "hermit"))]
+ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Error> {
+     #[cfg(target_os = "aix")]
+     if let Some(ext) = path.extension()
+@@ -40,6 +45,7 @@ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Er
+ // proc-macro DLL with `Error::LoadLibraryExW`. It is suspected that something in the
+ // system still holds a lock on the file, so we retry a few times before calling it
+ // an error.
++#[cfg(not(target_os = "hermit"))]
+ fn load_dylib(path: &Path, max_attempts: usize) -> Result<libloading::Library, String> {
+     assert!(max_attempts > 0);
+ 
+@@ -103,6 +109,7 @@ fn from(err: DylibError) -> CrateError {
+     }
+ }
+ 
++#[cfg(not(target_os = "hermit"))]
+ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+     path: &Path,
+     sym_name: &str,
+@@ -123,6 +130,17 @@ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+     Ok(*sym)
+ }
+ 
++#[cfg(target_os = "hermit")]
++pub unsafe fn load_symbol_from_dylib<T: Copy>(
++    path: &Path,
++    _sym_name: &str,
++) -> Result<T, DylibError> {
++    Err(DylibError::DlOpen(
++        path.display().to_string(),
++        ": dynamic library loading (dlopen) is not yet available on SexOS (tracked by B2)".into(),
++    ))
++}
++
+ pub(crate) fn dlsym_proc_macros(
+     path: &Path,
+     stable_crate_id: StableCrateId,
+diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
+index 37488ebb..061891c1 100644
+--- a/compiler/rustc_session/src/config.rs
++++ b/compiler/rustc_session/src/config.rs
+@@ -2304,6 +2304,22 @@ pub fn parse_target_triple(early_dcx: &EarlyDiagCtxt, matches: &getopts::Matches
+     match matches.opt_str("target") {
+         Some(target) if target.ends_with(".json") => {
+             let path = Path::new(&target);
++            #[cfg(target_os = "hermit")]
++            if !path.exists() {
++                if let Some(name) = path.file_name() {
++                    let sysroot_target = Path::new("/sysroot/targets").join(name);
++                    if sysroot_target.exists() {
++                        return TargetTuple::from_path(&sysroot_target).unwrap_or_else(|_| {
++                            early_dcx.early_fatal(format!("target file {path:?} does not exist"))
++                        });
++                    }
++                    if let Some(stem) = Path::new(name).file_stem().and_then(|s| s.to_str()) {
++                        if matches!(stem, "x86_64-sex-app" | "x86_64-sex-std") {
++                            return TargetTuple::TargetTuple(stem.to_owned());
++                        }
++                    }
++                }
++            }
+             TargetTuple::from_path(path).unwrap_or_else(|_| {
+                 early_dcx.early_fatal(format!("target file {path:?} does not exist"))
+             })
+diff --git a/compiler/rustc_session/src/filesearch.rs b/compiler/rustc_session/src/filesearch.rs
+index bf1e1f5f..259884fd 100644
+--- a/compiler/rustc_session/src/filesearch.rs
++++ b/compiler/rustc_session/src/filesearch.rs
+@@ -179,9 +179,9 @@ fn current_dll_path() -> Result<PathBuf, String> {
+     Ok(rustc_fs_util::fix_windows_verbatim_for_gcc(&path))
+ }
+ 
+-#[cfg(target_os = "wasi")]
++#[cfg(any(target_os = "wasi", target_os = "hermit"))]
+ fn current_dll_path() -> Result<PathBuf, String> {
+-    Err("current_dll_path is not supported on WASI".to_string())
++    Err("current_dll_path is not supported on this target".to_string())
+ }
+ 
+ /// This function checks if sysroot is found using env::args().next(), and if it
+@@ -251,6 +251,15 @@ fn from_env_args_next() -> Option<PathBuf> {
+         rustlib_path.exists().then_some(p)
+     }
+ 
++    #[cfg(target_os = "hermit")]
++    {
++        if let Some(p) = from_env_args_next() {
++            return p;
++        }
++        return PathBuf::from("/sysroot");
++    }
++
++    #[cfg(not(target_os = "hermit"))]
+     from_env_args_next()
+         .unwrap_or_else(|| default_from_rustc_driver_dll().expect("Failed finding sysroot"))
+ }
+diff --git a/compiler/rustc_target/src/spec/mod.rs b/compiler/rustc_target/src/spec/mod.rs
+index a747b0ae..11b78c04 100644
+--- a/compiler/rustc_target/src/spec/mod.rs
++++ b/compiler/rustc_target/src/spec/mod.rs
+@@ -1675,6 +1675,8 @@ fn $module() {
+     ("aarch64-unknown-hermit", aarch64_unknown_hermit),
+     ("riscv64gc-unknown-hermit", riscv64gc_unknown_hermit),
+     ("x86_64-unknown-hermit", x86_64_unknown_hermit),
++    ("x86_64-sex-std", x86_64_sex_std),
++    ("x86_64-sex-app", x86_64_sex_app),
+     ("x86_64-unknown-motor", x86_64_unknown_motor),
+ 
+     ("x86_64-unikraft-linux-musl", x86_64_unikraft_linux_musl),
+@@ -3802,7 +3804,9 @@ fn load_file(
+ 
+                 Err(format!("could not find specification for target {target_tuple:?}"))
+             }
+-            TargetTuple::TargetJson { ref contents, .. } if !unstable_options => {
++            TargetTuple::TargetJson { ref contents, .. }
++                if !unstable_options && !cfg!(target_os = "hermit") =>
++            {
+                 Err("custom targets are unstable and require `-Zunstable-options`".to_string())
+             }
+             TargetTuple::TargetJson { ref contents, .. } => Target::from_json(contents),
+diff --git a/library/std/src/sys/fs/hermit.rs b/library/std/src/sys/fs/hermit.rs
+index 5f695609..691ea97c 100644
+--- a/library/std/src/sys/fs/hermit.rs
++++ b/library/std/src/sys/fs/hermit.rs
+@@ -10,12 +10,20 @@
+ use crate::path::{Path, PathBuf};
+ use crate::sync::Arc;
+ use crate::sys::fd::FileDesc;
+-pub use crate::sys::fs::common::{Dir, copy, exists};
++pub use crate::sys::fs::common::{Dir, copy, exists, remove_dir_all};
+ use crate::sys::helpers::run_path_with_cstr;
+ use crate::sys::time::SystemTime;
+-use crate::sys::{AsInner, AsInnerMut, FromInner, IntoInner, cvt, unsupported, unsupported_err};
++use crate::sys::{AsInner, AsInnerMut, FromInner, IntoInner, cvt, unsupported};
+ use crate::{fmt, mem};
+ 
++// crates/sex-std/src/sys.rs provides these on SexOS.
++unsafe extern "C" {
++    fn sys_rename(from: *const c_char, to: *const c_char) -> i32;
++    fn sys_fsync(fd: i32) -> i32;
++    fn sys_ftruncate(fd: i32, size: i64) -> i32;
++    fn sys_dup(fd: i32) -> i32;
++}
++
+ #[derive(Debug)]
+ pub struct File(FileDesc);
+ 
+@@ -352,7 +360,7 @@ pub fn file_attr(&self) -> io::Result<FileAttr> {
+     }
+ 
+     pub fn fsync(&self) -> io::Result<()> {
+-        Err(Error::from_raw_os_error(22))
++        cvt(unsafe { sys_fsync(self.as_raw_fd()) }).map(|_| ())
+     }
+ 
+     pub fn datasync(&self) -> io::Result<()> {
+@@ -360,27 +368,28 @@ pub fn datasync(&self) -> io::Result<()> {
+     }
+ 
+     pub fn lock(&self) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn lock_shared(&self) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+     pub fn try_lock(&self) -> Result<(), TryLockError> {
+-        Err(TryLockError::Error(unsupported_err()))
++        Ok(())
+     }
+ 
+     pub fn try_lock_shared(&self) -> Result<(), TryLockError> {
+-        Err(TryLockError::Error(unsupported_err()))
++        Ok(())
+     }
+ 
+     pub fn unlock(&self) -> io::Result<()> {
+-        unsupported()
++        Ok(())
+     }
+ 
+-    pub fn truncate(&self, _size: u64) -> io::Result<()> {
+-        Err(Error::from_raw_os_error(22))
++    pub fn truncate(&self, size: u64) -> io::Result<()> {
++        let size = i64::try_from(size).map_err(|_| Error::from(ErrorKind::InvalidInput))?;
++        cvt(unsafe { sys_ftruncate(self.as_raw_fd(), size) }).map(|_| ())
+     }
+ 
+     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+@@ -431,15 +440,16 @@ pub fn tell(&self) -> io::Result<u64> {
+     }
+ 
+     pub fn duplicate(&self) -> io::Result<File> {
+-        Err(Error::from_raw_os_error(22))
++        let fd = cvt(unsafe { sys_dup(self.as_raw_fd()) })?;
++        Ok(File(unsafe { FileDesc::from_raw_fd(fd as i32) }))
+     }
+ 
+     pub fn set_permissions(&self, _perm: FilePermissions) -> io::Result<()> {
+-        Err(Error::from_raw_os_error(22))
++        Ok(())
+     }
+ 
+     pub fn set_times(&self, _times: FileTimes) -> io::Result<()> {
+-        Err(Error::from_raw_os_error(22))
++        Ok(())
+     }
+ }
+ 
+@@ -529,7 +539,7 @@ pub fn readdir(path: &Path) -> io::Result<ReadDir> {
+         let readlen = unsafe {
+             hermit_abi::getdents64(fd.as_raw_fd(), vec.as_mut_ptr() as *mut dirent64, sz)
+         };
+-        if readlen > 0 {
++        if readlen >= 0 {
+             // shrink down to the minimal size
+             vec.resize(readlen.try_into().unwrap(), 0);
+             break;
+@@ -538,7 +548,7 @@ pub fn readdir(path: &Path) -> io::Result<ReadDir> {
+         // if the buffer is too small, getdents64 returns EINVAL
+         // otherwise, getdents64 returns an error number
+         if readlen != (-hermit_abi::errno::EINVAL).into() {
+-            return Err(Error::from_raw_os_error(readlen.try_into().unwrap()));
++            return Err(Error::from_raw_os_error((-readlen).try_into().unwrap()));
+         }
+ 
+         // we don't have enough memory => try to increase the vector size
+@@ -558,30 +568,30 @@ pub fn unlink(path: &Path) -> io::Result<()> {
+     run_path_with_cstr(path, &|path| cvt(unsafe { hermit_abi::unlink(path.as_ptr()) }).map(|_| ()))
+ }
+ 
+-pub fn rename(_old: &Path, _new: &Path) -> io::Result<()> {
+-    unsupported()
++pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
++    run_path_with_cstr(old, &|old| {
++        run_path_with_cstr(new, &|new| {
++            cvt(unsafe { sys_rename(old.as_ptr(), new.as_ptr()) }).map(|_| ())
++        })
++    })
+ }
+ 
+ pub fn set_perm(_p: &Path, _perm: FilePermissions) -> io::Result<()> {
+-    Err(Error::from_raw_os_error(22))
++    Ok(())
+ }
+ 
+ pub fn set_times(_p: &Path, _times: FileTimes) -> io::Result<()> {
+-    Err(Error::from_raw_os_error(22))
++    Ok(())
+ }
+ 
+ pub fn set_times_nofollow(_p: &Path, _times: FileTimes) -> io::Result<()> {
+-    Err(Error::from_raw_os_error(22))
++    Ok(())
+ }
+ 
+ pub fn rmdir(path: &Path) -> io::Result<()> {
+     run_path_with_cstr(path, &|path| cvt(unsafe { hermit_abi::rmdir(path.as_ptr()) }).map(|_| ()))
+ }
+ 
+-pub fn remove_dir_all(_path: &Path) -> io::Result<()> {
+-    unsupported()
+-}
+-
+ pub fn readlink(_p: &Path) -> io::Result<PathBuf> {
+     unsupported()
+ }
+@@ -610,6 +620,37 @@ pub fn lstat(path: &Path) -> io::Result<FileAttr> {
+     })
+ }
+ 
+-pub fn canonicalize(_p: &Path) -> io::Result<PathBuf> {
+-    unsupported()
++pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
++    let raw = p.as_os_str().as_encoded_bytes();
++    let base = if raw.starts_with(b"/") || raw.starts_with(b"@/") {
++        PathBuf::new()
++    } else {
++        crate::sys::paths::getcwd()?
++    };
++    let joined = if base.as_os_str().is_empty() { p.to_path_buf() } else { base.join(p) };
++    let bytes = joined.as_os_str().as_encoded_bytes();
++    let grant = bytes.starts_with(b"@/");
++    let rest = if grant { &bytes[2..] } else { bytes.strip_prefix(b"/").unwrap_or(bytes) };
++    let mut parts: Vec<&[u8]> = Vec::new();
++    for piece in rest.split(|b| *b == b'/') {
++        match piece {
++            b"" | b"." => {}
++            b".." => {
++                if parts.pop().is_none() {
++                    return Err(Error::from(ErrorKind::PermissionDenied));
++                }
++            }
++            part => parts.push(part),
++        }
++    }
++    let mut out = if grant { b"@/".to_vec() } else { b"/".to_vec() };
++    for (i, part) in parts.iter().enumerate() {
++        if i > 0 {
++            out.push(b'/');
++        }
++        out.extend_from_slice(part);
++    }
++    let resolved = PathBuf::from(OsString::from_vec(out));
++    stat(&resolved)?;
++    Ok(resolved)
+ }
+diff --git a/library/std/src/sys/paths/hermit.rs b/library/std/src/sys/paths/hermit.rs
+index 36f667d3..e9d86219 100644
+--- a/library/std/src/sys/paths/hermit.rs
++++ b/library/std/src/sys/paths/hermit.rs
+@@ -1,8 +1,44 @@
++// SPDX-License-Identifier: MIT OR Apache-2.0
++//! `std::env::current_dir` and `set_current_dir` for SexOS programs (x86_64-sex-std.json).
++//!
++//! Not compiled in the SexOS tree: scripts/sex_std_source.py puts it in place of std's
++//! `sys/paths/hermit.rs` and has the Hermit arm take `chdir` from it. The working folder
++//! lives in the program's library (`crates/sex-std`, path.rs): the program's own folder
++//! (`/`), a folder in it, or a granted folder (`@/absolute/path`) that the program which
++//! started this run handed over with `Command::current_dir`.
++
++use crate::ffi::OsStr;
+ use crate::io;
+-use crate::path::PathBuf;
++use crate::os::hermit::ffi::OsStrExt;
++use crate::path::{self, PathBuf};
++
++// crates/sex-std/src/sys.rs.
++unsafe extern "C" {
++    /// The working folder and a NUL into `out[..len]`: its length, or `-ERANGE`.
++    fn sys_sexos_getcwd(out: *mut u8, len: usize) -> isize;
++    /// The working folder becomes `path[..len]`: 0, or `-errno`.
++    fn sys_sexos_chdir(path: *const u8, len: usize) -> i32;
++}
+ 
+ pub fn getcwd() -> io::Result<PathBuf> {
+-    Ok(PathBuf::from("/"))
++    let mut buf = vec![0u8; 1024];
++    loop {
++        let r = unsafe { sys_sexos_getcwd(buf.as_mut_ptr(), buf.len()) };
++        if r >= 0 {
++            buf.truncate(r as usize);
++            return Ok(PathBuf::from(OsStr::from_bytes(&buf)));
++        }
++        if buf.len() >= 64 * 1024 {
++            return Err(io::Error::from_raw_os_error(-r as i32));
++        }
++        buf.resize(buf.len() * 4, 0);
++    }
++}
++
++pub fn chdir(p: &path::Path) -> io::Result<()> {
++    let bytes = p.as_os_str().as_bytes();
++    let r = unsafe { sys_sexos_chdir(bytes.as_ptr(), bytes.len()) };
++    if r < 0 { Err(io::Error::from_raw_os_error(-r)) } else { Ok(()) }
+ }
+ 
+ pub fn temp_dir() -> PathBuf {
+diff --git a/library/std/src/sys/paths/mod.rs b/library/std/src/sys/paths/mod.rs
+index 8880a837..5f270b01 100644
+--- a/library/std/src/sys/paths/mod.rs
++++ b/library/std/src/sys/paths/mod.rs
+@@ -4,8 +4,81 @@
+         #[expect(dead_code)]
+         mod unsupported;
+         mod imp {
+-            pub use super::hermit::{getcwd, temp_dir};
+-            pub use super::unsupported::{chdir, SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};
++            use crate::ffi::{OsStr, OsString};
++            use crate::os::hermit::ffi::{OsStrExt, OsStringExt};
++            use crate::path::PathBuf;
++            use crate::{fmt, io};
++
++            pub use super::hermit::{chdir, getcwd};
++            pub use super::unsupported::home_dir;
++
++            pub fn temp_dir() -> PathBuf {
++                let p = super::hermit::temp_dir();
++                let _ = crate::fs::create_dir(&p);
++                p
++            }
++
++            pub fn current_exe() -> io::Result<PathBuf> {
++                Ok(crate::env::args_os()
++                    .next()
++                    .filter(|s| !s.is_empty())
++                    .map(PathBuf::from)
++                    .unwrap_or_else(|| PathBuf::from("/bin/rustc")))
++            }
++
++            pub struct SplitPaths<'a> {
++                iter: core::iter::Map<core::slice::Split<'a, u8, fn(&u8) -> bool>, fn(&'a [u8]) -> PathBuf>,
++            }
++
++            pub fn split_paths(unparsed: &OsStr) -> SplitPaths<'_> {
++                fn is_sep(b: &u8) -> bool {
++                    *b == b':'
++                }
++                fn to_path(b: &[u8]) -> PathBuf {
++                    PathBuf::from(OsStr::from_bytes(b))
++                }
++                SplitPaths { iter: unparsed.as_bytes().split(is_sep as fn(&u8) -> bool).map(to_path) }
++            }
++
++            impl<'a> Iterator for SplitPaths<'a> {
++                type Item = PathBuf;
++                fn next(&mut self) -> Option<PathBuf> {
++                    self.iter.next()
++                }
++                fn size_hint(&self) -> (usize, Option<usize>) {
++                    self.iter.size_hint()
++                }
++            }
++
++            #[derive(Debug)]
++            pub struct JoinPathsError;
++
++            pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
++            where
++                I: Iterator<Item = T>,
++                T: AsRef<OsStr>,
++            {
++                let mut joined = Vec::new();
++                for (i, path) in paths.enumerate() {
++                    let path = path.as_ref().as_bytes();
++                    if path.contains(&b':') {
++                        return Err(JoinPathsError);
++                    }
++                    if i > 0 {
++                        joined.push(b':');
++                    }
++                    joined.extend_from_slice(path);
++                }
++                Ok(OsString::from_vec(joined))
++            }
++
++            impl fmt::Display for JoinPathsError {
++                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++                    "path segment contains separator `:`".fmt(f)
++                }
++            }
++
++            impl crate::error::Error for JoinPathsError {}
+         }
+     }
+     target_os = "motor" => {
+diff --git a/library/std/src/sys/process/mod.rs b/library/std/src/sys/process/mod.rs
+index ee61175a..76068322 100644
+--- a/library/std/src/sys/process/mod.rs
++++ b/library/std/src/sys/process/mod.rs
+@@ -15,6 +15,11 @@
+         mod motor;
+         use motor as imp;
+     }
++    target_os = "hermit" => {
++        // SexOS (patches/rust-std/process_sexos.rs).
++        mod sexos;
++        use sexos as imp;
++    }
+     _ => {
+         mod unsupported;
+         use unsupported as imp;
