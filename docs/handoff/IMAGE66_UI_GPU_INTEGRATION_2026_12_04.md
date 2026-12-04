@@ -35,9 +35,11 @@ that same build, because installed copies override the program store.
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
 * The pinned Mesa 25.0.3 native port pilot linked a SexOS x86-64 static PIE
-  with upstream NAK `bitview` and reached full Meson NVK configuration.
-  Its first C executable probe cannot link until the SDK supplies an
-  authentic `crt0.o`, target compiler builtins, and libc. See
+  with upstream NAK `bitview`, then added a C/C++ link profile using the real
+  SexOS startup, `sex-libc`, and compiler builtins. Meson configured all 195
+  targets, generated NIR bindings, and compiled native Mesa objects. The next
+  observed build stop is the missing `asprintf` declaration/entry point in
+  `src/util/anon_file.c:146`. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 
 ## Kernel separation
