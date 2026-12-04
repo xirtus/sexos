@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! One-shot registration of an exclusively reserved 32 KiB VRAM range.
-//! The host does not write the selected VRAM range, map it into a GPU VAS,
-//! create a channel, or submit CE work. GSP-RM may update its own metadata.
+//! The memory-list diagnostic leaves VRAM untouched. With the NVK resource
+//! feature the requesting task can bind the allocation to a private GPU VAS.
 
 use sex_gpu_nv::{
     boot::Report, chip::Chip,
@@ -31,14 +31,18 @@ pub(super) fn probe(
 ) -> ! {
     let mut owner = DisplayVram::default();
     #[cfg(feature = "nvk-resource-service")]
-    let mut client = super::nvk_resource::Client::await_allocation();
+    let Some(client) = super::nvk_resource::Client::await_allocation() else {
+        log!("{} unavailable reason=resource_epoch", LABEL);
+        park()
+    };
     let result = run_once(session, bar0, report, chip, info, id, bars, framebuffer_disjoint, &mut owner,
-        #[cfg(feature = "nvk-resource-service")] &mut client,
+        #[cfg(feature = "nvk-resource-service")] &client,
         #[cfg(feature = "nvk-resource-service")] runtime_dma);
     #[cfg(feature = "nvk-resource-service")]
     client.finish(result.is_ok());
     match result {
-        Ok(free) => log!("{} complete registration=correlated free={:?} range=retained_by_owner", LABEL, free),
+        Ok(Some(free)) => log!("{} complete registration=correlated free={:?} range=retained_by_owner", LABEL, free),
+        Ok(None) => log!("{} complete memory=coherent_sysmem pool=retained_by_owner", LABEL),
         Err(e) => log!("{} stopped reason={:?} range=retained_by_owner", LABEL, e),
     }
     // The owner and its reservation remain live for this GPU generation even
@@ -51,9 +55,9 @@ fn run_once(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
     owner: &mut DisplayVram,
-    #[cfg(feature = "nvk-resource-service")] client: &mut super::nvk_resource::Client,
+    #[cfg(feature = "nvk-resource-service")] client: &super::nvk_resource::Client,
     #[cfg(feature = "nvk-resource-service")] runtime_dma: sex_gpu_nv::Dma,
-) -> Result<FreeReply, Error> {
+) -> Result<Option<FreeReply>, Error> {
     let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
     if id.vendor != 0x10de || !GA104_LAPTOP_IDS.contains(&id.product)
         || lease.vendor != id.vendor || lease.device != id.product || lease.class >> 16 != 3
@@ -68,6 +72,12 @@ fn run_once(
         return Err(Error::Gsp("unqualified fresh GA104/R535 memory-list lease"));
     }
     let mut clock = GuardClock(vtd_guard::establish_baseline(session, bar0, LABEL)?, LABEL);
+    #[cfg(feature = "nvk-resource-service")]
+    if client.memory() == n::resource::Memory::CoherentSystem {
+        client.serve(session, bar0, &mut clock, None, runtime_dma)?;
+        return Ok(None);
+    }
+
     // SAFETY: this branch has the sole fresh BOOT GPU lease and no host
     // allocations have run. The caller retains the owner through park().
     let reservation = unsafe {
@@ -96,7 +106,7 @@ fn run_once(
         LABEL, HANDLE, reply.len(), shape);
     check_events(session, bar0, &mut clock)?;
 
-    // Observe a quiet postflight before freeing this never-mapped registration.
+    // Observe a quiet postflight before exposing or freeing the registration.
     let start = sex_pdx::get_ticks();
     while sex_pdx::get_ticks().wrapping_sub(start) < QUIET_MS {
         check_events(session, bar0, &mut clock)?;
@@ -104,7 +114,7 @@ fn run_once(
     }
     #[cfg(feature = "nvk-resource-service")]
     {
-        client.serve(session, bar0, &mut clock, extent, runtime_dma)?;
+        client.serve(session, bar0, &mut clock, Some(extent), runtime_dma)?;
         check_events(session, bar0, &mut clock)?;
     }
     log!("{} free_attempt client={:#x} handle={:#x}", LABEL, rm::CLIENT, HANDLE);
@@ -114,7 +124,7 @@ fn run_once(
             check_events(session, bar0, &mut clock)?;
             log!("{} freed client={:#x} handle={:#x} receipt=object never_submitted=1",
                 LABEL, client, object);
-            Ok(free)
+            Ok(Some(free))
         }
         FreeReply::HeaderOnly => {
             // Nouveau R535 also accepts a function-10 acknowledgment with no
@@ -124,7 +134,7 @@ fn run_once(
             check_events(session, bar0, &mut clock)?;
             log!("{} freed handle={:#x} receipt=header_only never_submitted=1",
                 LABEL, HANDLE);
-            Ok(free)
+            Ok(Some(free))
         }
         _ => Err(Error::Gsp("memory-list FREE identified a different object")),
     }

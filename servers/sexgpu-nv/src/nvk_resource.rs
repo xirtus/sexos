@@ -6,40 +6,57 @@ use super::{
 use sex_gpu_nv::{
     copy_vm, external_vas::ExternalVas, layout::Range, pte, rm::Session, tlb, Dma, Error,
 };
-use sex_pdx::{nvidia_gpu::resource as r, PdxMessage};
+use sex_pdx::{
+    nvidia_gpu::{self, resource as r},
+    PdxMessage,
+};
 
-pub(super) struct Client {
-    owner: (u32, u32),
-}
+pub(super) struct Client(r::Owner);
 
-fn next_request(owner: Option<(u32, u32)>) -> PdxMessage {
+fn next_request() -> PdxMessage {
     loop {
         while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-            if m.type_id != r::OP {
-                super::reply_or_reject(m);
-                continue;
+            if m.type_id == r::OP {
+                return m;
             }
-            match r::validate(owner, (m.caller_pd, m.caller_task), m.arg0, m.arg1, m.arg2) {
-                Ok(()) => return m,
-                Err(e) => {
-                    let _ = sex_pdx::pdx_reply(m.caller_pd, e);
-                }
-            }
+            super::reply_or_reject(m);
         }
         sex_pdx::sys_wait_self();
     }
 }
 
+fn first_epoch() -> Result<u64, Error> {
+    match (
+        nvidia_gpu::current_epoch(nvidia_gpu::SLOT),
+        sex_pdx::crash_log::self_epoch(),
+    ) {
+        (Ok(1), Ok(1)) => Ok(1),
+        _ => Err(Error::Gsp(
+            "NVK resource requires the original GPU lease and service epoch",
+        )),
+    }
+}
+
 impl Client {
-    pub(super) fn await_allocation() -> Self {
-        let m = next_request(None);
-        Self {
-            owner: (m.caller_pd, m.caller_task),
+    pub(super) fn await_allocation() -> Option<Self> {
+        let epoch = first_epoch().ok()?;
+        loop {
+            let m = next_request();
+            match r::Owner::new((m.caller_pd, m.caller_task), epoch, m.arg0, m.arg1, m.arg2) {
+                Ok(owner) => return Some(Self(owner)),
+                Err(e) => {
+                    let _ = sex_pdx::pdx_reply(m.caller_pd, e);
+                }
+            }
         }
     }
 
+    pub(super) fn memory(&self) -> r::Memory {
+        self.0.allocation().memory()
+    }
+
     fn reply(&self, word: u64) -> Result<(), Error> {
-        if sex_pdx::pdx_reply(self.owner.0, word) == 0 {
+        if sex_pdx::pdx_reply(self.0.pd(), word) == 0 {
             Ok(())
         } else {
             Err(Error::Gsp("NVK resource reply failed"))
@@ -51,14 +68,79 @@ impl Client {
         session: &mut Session<'_, '_>,
         io: &mut Bar0,
         clock: &mut GuardClock,
-        extent: Range,
-        mut dma: Dma,
+        vram: Option<Range>,
+        dma: Dma,
     ) -> Result<(), Error> {
         let mut state = r::VaState::Fresh;
         let mut vas = None;
-        self.reply(r::HANDLE)?;
+        let bytes = self.0.allocation().bytes();
+        let table_bytes = copy_vm::TABLE_PAGES * copy_vm::PAGE_BYTES;
+        let sysmem_bytes = if self.memory() == r::Memory::CoherentSystem {
+            bytes
+        } else {
+            0
+        };
+        let required = table_bytes + sysmem_bytes as usize;
+        let iommu = sex_pdx::dma_lend::info();
+        if !iommu.active
+            || iommu.domain != clock.0.domain
+            || iommu.pages_lent != 0
+            || dma.bus == 0
+            || dma.bus % r::ALIGN != 0
+            || dma
+                .bus
+                .checked_add(required as u64)
+                .is_none_or(|end| end > 1 << 47)
+            || dma.len() < required
+        {
+            return Err(Error::Gsp("unqualified NVK DMA backing"));
+        }
+        let (tables, tail) = dma.cpu.split_at_mut(table_bytes);
+        let mut tables = Dma::new(tables, dma.bus);
+        let (aperture, backing) = match (self.memory(), vram) {
+            (r::Memory::CoherentSystem, None) => {
+                let start = dma.bus + table_bytes as u64;
+                tail[..sysmem_bytes as usize].fill(0);
+                (pte::Aperture::CoherentSystem, start..start + bytes)
+            }
+            (r::Memory::Vram, Some(extent)) if extent.size == r::BYTES => {
+                let end = extent
+                    .addr
+                    .checked_add(bytes)
+                    .ok_or(Error::Gsp("invalid NVK VRAM backing"))?;
+                (pte::Aperture::LocalVideo, extent.addr..end)
+            }
+            _ => return Err(Error::Gsp("missing NVK memory backing")),
+        };
+        if pte::copy_leaf(
+            aperture,
+            backing.clone(),
+            backing.start,
+            pte::Access::ReadWrite,
+        )
+        .is_none()
+            || pte::copy_leaf(
+                aperture,
+                backing.clone(),
+                backing.end - r::ALIGN,
+                pte::Access::ReadWrite,
+            )
+            .is_none()
+        {
+            return Err(Error::Gsp("unqualified NVK memory backing"));
+        }
+        first_epoch()?;
+        check_events(session, io, clock)?;
+        self.reply(self.0.handle())?;
         loop {
-            let m = next_request(Some(self.owner));
+            let m = next_request();
+            if let Err(error) =
+                self.0
+                    .validate((m.caller_pd, m.caller_task), m.arg0, m.arg1, m.arg2)
+            {
+                let _ = sex_pdx::pdx_reply(m.caller_pd, error);
+                continue;
+            }
             let next = match state.transition(m.arg0) {
                 Ok(next) => next,
                 Err(error) => {
@@ -66,54 +148,50 @@ impl Client {
                     continue;
                 }
             };
-            if m.arg0 == r::FREE {
-                return Ok(());
-            }
+            first_epoch()?;
             check_events(session, io, clock)?;
             match m.arg0 {
+                r::FREE => return Ok(()),
                 r::MAP => {
-                    let iommu = sex_pdx::dma_lend::info();
-                    if !iommu.active
-                        || iommu.domain == 0
-                        || iommu.pages_lent != 0
-                        || dma.bus == 0
-                        || dma.bus % r::ALIGN != 0
-                        || extent.size != r::BYTES
-                    {
-                        return Err(Error::Gsp("unqualified NVK table backing"));
-                    }
-                    let pages: [_; 8] = core::array::from_fn(|index| {
+                    const MAX_PAGES: usize = (r::BYTES / r::ALIGN) as usize;
+                    let pages: [_; MAX_PAGES] = core::array::from_fn(|index| {
                         let offset = index as u64 * r::ALIGN;
                         copy_vm::Mapping {
                             va: r::VA + offset,
-                            aperture: pte::Aperture::LocalVideo,
-                            backing: extent.addr..extent.end(),
-                            page: extent.addr + offset,
+                            aperture,
+                            backing: backing.clone(),
+                            page: backing.start + offset,
                             access: pte::Access::ReadWrite,
                         }
                     });
-                    // The exclusive DMA tail outlives this boot-only service. The new
-                    // hierarchy has no channels or other users. No submit op exists.
-                    let root = unsafe { copy_vm::stage_coherent(&mut dma, r::VA, &pages) }?;
-                    let mut space =
+                    // This exclusive DMA tail and the leaf backing stay pinned
+                    // through reset. No channels can reference this VAS.
+                    let root = unsafe {
+                        copy_vm::stage_coherent(
+                            &mut tables,
+                            r::VA,
+                            &pages[..(bytes / r::ALIGN) as usize],
+                        )
+                    }?;
+                    let space =
                         unsafe { ExternalVas::coherent_sysmem(0x90f1_0001, root..root + r::ALIGN) }
                             .ok_or(Error::Gsp("invalid NVK VAS root"))?;
+                    let space = vas.insert(space);
                     space.allocate(session, io, clock)?;
                     unsafe {
                         space.attach(session, io, clock)?;
                         tlb::invalidate_new(io, clock, root, tlb::Aperture::CoherentSystem)?;
                     }
-                    vas = Some(space);
                 }
                 r::UNMAP => {
                     let space = vas.as_mut().ok_or(Error::Gsp("missing NVK VAS"))?;
-                    // The VAS has never had a channel and no command can reference
-                    // it. Destroy the whole address space and keep both allocations
-                    // pinned, even after a timeout or an ambiguous reply.
+                    // The VAS has no channels. Teardown retains the table and
+                    // leaf backing through reset, including ambiguous replies.
                     unsafe { space.request_teardown(session, io, clock) }?;
                 }
                 _ => {}
             }
+            first_epoch()?;
             check_events(session, io, clock)?;
             state = next;
             self.reply(if m.arg0 == r::RESERVE { r::VA } else { 0 })?;
@@ -121,6 +199,10 @@ impl Client {
     }
 
     pub(super) fn finish(&self, success: bool) {
-        let _ = sex_pdx::pdx_reply(self.owner.0, if success { 0 } else { r::LOST });
+        let _ = self.reply(if success && first_epoch().is_ok() {
+            0
+        } else {
+            r::LOST
+        });
     }
 }

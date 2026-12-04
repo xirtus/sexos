@@ -18,9 +18,19 @@ uint64_t sexos_nvk_alloc_vram(uint64_t slot, uint64_t bytes, uint64_t align)
     return request(slot, 1, bytes, align);
 }
 
-uint64_t sexos_nvk_free_vram(uint64_t slot, uint64_t handle)
+uint64_t sexos_nvk_alloc_sysmem(uint64_t slot, uint64_t bytes, uint64_t align)
+{
+    return request(slot, 7, bytes, align);
+}
+
+uint64_t sexos_nvk_free_memory(uint64_t slot, uint64_t handle)
 {
     return request(slot, 2, handle, 0);
+}
+
+uint64_t sexos_nvk_free_vram(uint64_t slot, uint64_t handle)
+{
+    return sexos_nvk_free_memory(slot, handle);
 }
 
 uint64_t sexos_nvk_reserve_va(uint64_t slot, uint64_t bytes, uint64_t align)
