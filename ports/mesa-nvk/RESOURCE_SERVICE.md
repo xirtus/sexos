@@ -60,3 +60,28 @@ must wrap it as an NVKMD memory object with the owning device's address space.
 Earlier upload-queue creation needs a copy context and timeline. Subsequent
 descriptor allocations need additional memory objects. The zero-page call
 does not satisfy those device-creation dependencies.
+
+## Memory object ownership
+
+Call `sexos_nvk_memory_publish` on the device's stable dispatcher after a
+normal or zero-page allocation reaches BOUND. Publication creates the first
+reference exactly once. Use `sexos_nvk_object_private_binding` to inspect
+its page-aligned size and address in the **private resource VAS**. Check the
+return value before reading the result. Route reference changes to the owner
+task. The final `sexos_nvk_object_unref` starts unbinding; continue sending
+ROUTE_MEMORY and draining replies until RETIRED or QUARANTINED. After
+publication the object owns retirement, so every lifetime holder must use
+these reference operations. Keep the dispatcher alive throughout teardown.
+After device loss existing references can drain locally and the service keeps
+its quarantined backing.
+
+In Mesa 25.0.3 `nvkmd_mem_init` in `nvkmd/nvkmd.c` sets the device, ops,
+size, bind alignment and an initial reference. Mesa's `nvkmd_mem_ref` and
+`nvkmd_mem_unref` manage atomic references; the final unref unmaps, untracks
+and calls `mem->ops->free`. A future Mesa backend can hold one transport
+reference per Mesa object and drop it from that free callback on the owner
+task. The transport's owner-task references do not replace Mesa's atomic
+references. NVK's null-descriptor call site in `nvk_device.c` reads
+`dev->zero_page->va->addr`. Wiring a Mesa VA there requires binding the
+object in the same VAS as its consuming channel. The current private address
+can be inspected and retired but cannot serve that call site.
