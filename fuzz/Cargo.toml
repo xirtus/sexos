@@ -696,6 +696,18 @@ path = "fuzz_targets/fuzz_copilot_devtools_collar_perms.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_kaleidoscope_silk_glass_ui"
+path = "fuzz_targets/fuzz_kaleidoscope_silk_glass_ui.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_studio_office_tether_ui"
+path = "fuzz_targets/fuzz_studio_office_tether_ui.rs"
+test = false
+doc = false
+
 
 
 
