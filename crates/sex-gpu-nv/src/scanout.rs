@@ -60,6 +60,8 @@ pub struct ScanoutPlan {
     pub(crate) window: u8,
     head: u8,
     mode: HdmiMode,
+    #[cfg(feature = "diag-r535-identity-luts")]
+    pub(crate) lut_offsets: Option<[u32; 2]>,
     pub owner_update: [Method; 4],
     pub core_setup: [Method; 14],
     pub window_setup: [Method; 17],
@@ -166,15 +168,25 @@ impl ScanoutPlan {
     /// image address replacing only SET_OFFSET_ORIGIN (method 0x260).
     pub fn encode_same_mode_second_window_at(&self, out: &mut [u8], prior_put: u32,
         sync_handle: u32, second_offset: Option<u64>) -> Result<u32, Error> {
+        if prior_put != 37 {
+            return Err(Error::Gsp("R535 same-mode window needs first 1080p head0 packet"));
+        }
+        self.encode_same_mode_flip(out, prior_put, sync_handle, second_offset)
+    }
+
+    /// v261 A→B appends at 37 using record 0x70. Its bounded B→A return
+    /// appends at 62 using 0x60, the same notifier alternation as LG v4.
+    pub(crate) fn encode_same_mode_flip(&self, out: &mut [u8], prior_put: u32,
+        sync_handle: u32, second_offset: Option<u64>) -> Result<u32, Error> {
         if self.mode != HdmiMode::P1080p60 || self.head != 0 || self.window != 0
-            || prior_put != 37 {
+            || !(prior_put == 37 || (prior_put == 62 && second_offset.is_none())) {
             return Err(Error::Gsp("R535 same-mode window needs first 1080p head0 packet"));
         }
         if second_offset.is_some_and(|offset| offset % 256 != 0 || offset >> 8 > u32::MAX as u64) {
             return Err(Error::Gsp("invalid second HDMI image offset"));
         }
         let [arm_context, arm_offset] =
-            crate::display_notifier::window_arm(sync_handle, self.window, true)?;
+            crate::display_notifier::window_arm(sync_handle, self.window, prior_put == 37)?;
         let mut update = self.window_update;
         // Nouveau's same-mode ONN modeset has no window/core interlock here.
         update[0].1 = 0;
@@ -274,6 +286,10 @@ impl ScanoutPlan {
             }
             let global_handle = sync.and_then(|handle| handle.checked_add(1))
                 .ok_or(Error::Gsp("missing R535 global display context"))?;
+            #[cfg(feature = "diag-r535-identity-luts")]
+            let [ilut, olut] = self.lut_offsets.ok_or(Error::Gsp("missing staged display LUTs"))?;
+            #[cfg(not(feature = "diag-r535-identity-luts"))]
+            let [ilut, olut] = [0x0002_08e0, 0x0002_09a0];
             let mut setup = self.window_setup;
             // The first-owner ONN run uses XRGB8888 and this blend function.
             setup[3].1 = 0xcf;
@@ -283,7 +299,7 @@ impl ScanoutPlan {
             second_window[12..15].copy_from_slice(&[
                 Method(0x0440, 0x0004_0508),
                 Method(0x0444, global_handle),
-                Method(0x0448, 0x0002_08e0),
+                Method(0x0448, ilut),
             ]);
             second_window[15..22].copy_from_slice(&setup[10..]);
             second_window[22..].copy_from_slice(&self.window_update);
@@ -291,7 +307,7 @@ impl ScanoutPlan {
                 Method(0x0280, 0x0004_0509),
                 Method(0x0284, u32::MAX),
                 Method(0x0288, global_handle),
-                Method(0x028c, 0x0002_09a0),
+                Method(0x028c, olut),
             ]);
             second_core[4..].copy_from_slice(update_core);
         }
@@ -405,6 +421,8 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
         window,
         head,
         mode,
+        #[cfg(feature = "diag-r535-identity-luts")]
+        lut_offsets: None,
         owner_update: [
             // Nouveau completes the ownership update with no window interlock.
             Method(0x1000 + window_offset, u32::from(head)),
@@ -465,6 +483,8 @@ mod tests {
         let plan = plan_mode(mode, 0, 0, 0xf, 0xff, LinearImage {
             context: 0xfb00_0000, offset: 0, allocation_bytes: 1920 * 1080 * 4, pitch_bytes: 1920 * 4,
         }).unwrap();
+        #[cfg(feature = "diag-r535-identity-luts")]
+        let plan = ScanoutPlan { lut_offsets: Some([0x208e0, 0x209a0]), ..plan };
         let mut core = [0xff; 512];
         let mut window = [0xff; 256];
         let second_stage = cfg!(feature = "diag-r535-second-stage-parity");
@@ -521,12 +541,23 @@ mod tests {
         }).unwrap();
         let mut core = [0; 512];
         let mut window = [0; 256];
+        #[cfg(feature = "diag-r535-identity-luts")]
+        let plan = {
+            assert_eq!(plan.encode_notified_hdmi(&mut core, &mut window, &route, sync_handle),
+                Err(Error::Gsp("missing staged display LUTs")));
+            ScanoutPlan { lut_offsets: Some([0x31510, 0x31540]), ..plan }
+        };
         let puts = plan.encode_notified_hdmi(&mut core, &mut window, &route, sync_handle).unwrap();
         let rd = |bytes: &[u8], dword: usize| u32::from_le_bytes(bytes[dword * 4..dword * 4 + 4].try_into().unwrap());
         assert_eq!(puts.window_update, 37);
         assert_eq!(rd(&window, 1), sync_handle);
         assert_eq!(rd(&window, 11), image_handle);
         assert_eq!(rd(&window, 13), (image_offset >> 8) as u32);
+        #[cfg(feature = "diag-r535-identity-luts")]
+        {
+            assert_eq!(rd(&window, 23), 0x31510);
+            assert_eq!(rd(&core, puts.owner_update as usize + 4), 0x31540);
+        }
         assert_eq!(rd(&window, 22), sync_handle + 1);
         assert_eq!(rd(&core, puts.owner_update as usize + 3), sync_handle + 1);
     }
@@ -568,5 +599,19 @@ mod tests {
         let mut expected = *oracle;
         expected[13 * 4..14 * 4].copy_from_slice(&0x42000u32.to_le_bytes());
         assert_eq!(&lg[prior..62 * 4], &expected);
+
+        // LG v4 flip2/hdmi.bin [208,308): primary notifier and no core
+        // interlock. Normalize only the surface offset to this plan's A.
+        let before = lg;
+        assert!(plan.encode_same_mode_flip(&mut lg[..87 * 4 - 1], 62, 0xf000_0000, None).is_err());
+        assert!(plan.encode_same_mode_flip(&mut lg, 62, 0xf000_0000, Some(0x420_0000)).is_err());
+        assert!(plan.encode_same_mode_flip(&mut lg, 87, 0xf000_0000, None).is_err());
+        assert_eq!(lg, before);
+        assert_eq!(plan.encode_same_mode_flip(&mut lg, 62, 0xf000_0000, None), Ok(87));
+        let mut back = *include_bytes!("../tests/fixtures/r535_lg_window_flip.bin");
+        back[13 * 4..14 * 4].copy_from_slice(&0x20900u32.to_le_bytes());
+        assert_eq!(&lg[62 * 4..87 * 4], &back);
+        assert_eq!(&lg[..62 * 4], &before[..62 * 4]);
+        assert_eq!(&lg[87 * 4..], &before[87 * 4..]);
     }
 }

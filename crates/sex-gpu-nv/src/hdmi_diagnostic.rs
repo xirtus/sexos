@@ -198,6 +198,8 @@ pub struct PreparedHdmi {
     pub channels: DisplayChannels,
     /// Final readable status from the native BAR0 flush comparator, when requested.
     pub native_bar_flush_status: Option<u32>,
+    #[cfg(feature = "diag-r535-identity-luts")]
+    pub identity_lut_addresses: [u64; 2],
     display_id: u32,
     path: DigitalPath,
     link: TmdsLink,
@@ -705,6 +707,8 @@ impl HdmiDiagnostic<'_> {
             unsafe { owner.stage_second_scanout_test_pattern(m, scratch) }?;
             owner.require_complete_second_scanout()?;
         }
+        #[cfg(feature = "diag-r535-identity-luts")]
+        let lut_offsets = unsafe { owner.stage_identity_luts(info, limit, live, m, scratch) }?;
         #[cfg(not(feature = "diag-r535-live-crc"))]
         let image = unsafe {
             owner.bind_r535_scanout_and_sync(
@@ -731,6 +735,12 @@ impl HdmiDiagnostic<'_> {
             self.present_windows,
             image,
         )?;
+        #[cfg(feature = "diag-r535-identity-luts")]
+        let plan = {
+            let mut plan = plan;
+            plan.lut_offsets = Some(lut_offsets);
+            plan
+        };
         let native_bar_flush_status = if self.native_bar_flush {
             Some(flush_native_bar(m, c)?)
         } else {
@@ -748,6 +758,8 @@ impl HdmiDiagnostic<'_> {
             plan,
             channels,
             native_bar_flush_status,
+            #[cfg(feature = "diag-r535-identity-luts")]
+            identity_lut_addresses: lut_offsets.map(|offset| u64::from(offset) << 8),
             display_id: self.display_id,
             path: self.path,
             link,

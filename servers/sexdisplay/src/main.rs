@@ -5143,7 +5143,12 @@ pub extern "C" fn _start() -> ! {
         Err(e) => {sex_pdx::serial_record!("[uiir.display.attached] peer={} ok=0 error={:#x}",sex_pdx::uiir::SHELL_PD,e);None},
     };
     #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
-    let mut nvidia_snapshot = nvidia_snapshot::SnapshotPublisher::open();
+    let mut nvidia_snapshot = {
+        // This main loop is the sole user of the PD1-private BOOT frame.
+        let publisher = unsafe { nvidia_snapshot::SnapshotPublisher::open() };
+        sex_pdx::serial_record!("[display.nvidia.snapshot] cpu_handoff={}", publisher.is_some() as u8);
+        publisher
+    };
 
     // 2. Listen for runtime FB handoff and SilkBar updates
     loop {
@@ -6950,7 +6955,9 @@ pub extern "C" fn _start() -> ! {
         if let (Some(mirror), Some(store)) = (nvidia_snapshot.as_mut(), unsafe { FRAME_OUTPUT.as_ref() }) {
             if let Some(front) = store.front_pixels() {
                 let layout = store.layout();
-                mirror.step(store.generation(), layout.width(), layout.height(), front);
+                if let Some((generation, hash)) = mirror.step(store.generation(), layout.width(), layout.height(), front) {
+                    sex_pdx::serial_record!("[display.nvidia.snapshot] generation={} rows=1080 argb_fnv64={:016x}", generation, hash);
+                }
             }
         }
 

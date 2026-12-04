@@ -342,6 +342,7 @@ pub struct DisplayVram {
     second_scanout: Option<LinearScanout>,
     sync: Option<crate::display_notifier::SyncPage>,
     crc: Option<crate::display_crc::CrcPage>,
+    identity_luts: Option<Range>,
 }
 
 impl DisplayVram {
@@ -349,14 +350,14 @@ impl DisplayVram {
 
     pub(crate) fn instance_mut(&mut self) -> Option<&mut DisplayInstance> { self.instance.as_mut() }
 
-    fn reservations(&self) -> [Option<Range>; 6 + GR_CONTEXT_SLOTS] {
-        let mut all = [None; 6 + GR_CONTEXT_SLOTS];
-        all[..6].copy_from_slice(&[self.instance().map(DisplayInstance::extent), self.copy_batch,
+    fn reservations(&self) -> [Option<Range>; 7 + GR_CONTEXT_SLOTS] {
+        let mut all = [None; 7 + GR_CONTEXT_SLOTS];
+        all[..7].copy_from_slice(&[self.instance().map(DisplayInstance::extent), self.copy_batch,
             self.scanout.as_ref().map(LinearScanout::extent),
             self.second_scanout.as_ref().map(LinearScanout::extent),
             self.sync.as_ref().map(|p| p.extent()),
-            self.crc.as_ref().map(|p| p.extent())]);
-        all[6..].copy_from_slice(&self.gr_context);
+            self.crc.as_ref().map(|p| p.extent()), self.identity_luts]);
+        all[7..].copy_from_slice(&self.gr_context);
         all
     }
 
@@ -716,6 +717,34 @@ impl DisplayVram {
     pub fn sync_page(&self) -> Option<&crate::display_notifier::SyncPage> { self.sync.as_ref() }
 
     pub fn crc_page(&self) -> Option<&crate::display_crc::CrcPage> { self.crc.as_ref() }
+
+    /// Allocate both read-only color tables under the exclusive display owner.
+    /// Keep the range pinned on a partial PRAMIN write. Publish offsets only
+    /// after all six pages pass readback, before RAMHT/channel publication.
+    #[cfg(feature = "diag-r535-identity-luts")]
+    pub(crate) unsafe fn stage_identity_luts(&mut self, info: &StaticInfo, limit: u64,
+        live: Option<&[Range]>, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES]) -> Result<[u32; 2], Error> {
+        use crate::{copy_vm::PAGE_BYTES, display_lut, pramin};
+        if self.identity_luts.is_some() || !self.instance.as_ref()
+            .is_some_and(|i| !i.ramht_attempted && !i.channels_reserved) {
+            return Err(Error::Gsp("display LUT staging unavailable"));
+        }
+        let extent = find_extent(info, limit.min(info.fb_length).min(1 << 37), live,
+            self.reservations().into_iter().flatten(), 2 * display_lut::RESERVE_BYTES as u64,
+            PAGE_BYTES as u64)?;
+        self.identity_luts = Some(extent);
+        let bases = [extent.addr, extent.addr + display_lut::RESERVE_BYTES as u64];
+        for (table, base) in [display_lut::Kind::WindowInput, display_lut::Kind::HeadOutput]
+            .into_iter().zip(bases) {
+            for page in 0..display_lut::RESERVE_BYTES / PAGE_BYTES {
+                display_lut::fill_page(table, page, scratch)?;
+                unsafe { pramin::stage_page(m, extent.addr..extent.end(),
+                    base + (page * PAGE_BYTES) as u64, scratch) }?;
+            }
+        }
+        Ok([display_lut::offset_word(bases[0])?, display_lut::offset_word(bases[1])?])
+    }
 
     /// Keep a separate 64 KiB writable CRC notifier pinned through teardown.
     pub fn reserve_crc_page(&mut self, info: &StaticInfo, firmware_start: u64,
@@ -1125,6 +1154,61 @@ mod gr_context_tests {
         raw[848 + 29] = 1; // ISO
         raw[1752..1760].copy_from_slice(&0x0040_0000u64.to_le_bytes());
         StaticInfo::parse(&raw).unwrap()
+    }
+
+    #[cfg(feature = "diag-r535-identity-luts")]
+    #[test]
+    fn identity_lut_readback_gates_offsets_and_pins_both_tables() {
+        use crate::{copy_vm::PAGE_BYTES, Mmio};
+        struct Aperture {
+            selector: u32,
+            words: [u32; PAGE_BYTES / 4],
+            fail: bool,
+            writes: usize,
+            hashes: [u64; 2],
+        }
+        impl Mmio for Aperture {
+            fn write(&mut self, reg: u32, word: u32) {
+                if reg == 0x1700 { self.selector = word; return; }
+                let addr = (self.selector << 16) + reg - 0x700000;
+                assert_eq!(addr as usize, 0x122000 + self.writes * 4);
+                self.words[(addr as usize & 0xfff) / 4] = word;
+                let table = self.writes * 4 / crate::display_lut::RESERVE_BYTES;
+                for byte in word.to_le_bytes() {
+                    self.hashes[table] = (self.hashes[table] ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                }
+                self.writes += 1;
+            }
+            fn read(&mut self, reg: u32) -> u32 {
+                if reg == 0x1700 { return self.selector; }
+                let addr = (self.selector << 16) + reg - 0x700000;
+                let word = self.words[(addr as usize & 0xfff) / 4];
+                word ^ u32::from(self.fail && addr == 0x126000)
+            }
+        }
+        let info = host_region();
+        let inherited = [Range { addr: 0x110000, size: 0x12000 }];
+        let live = Some(inherited.as_slice());
+        for fail in [true, false] {
+            let mut owner = DisplayVram::default();
+            owner.reserve_instance(&info, info.fb_length, live).unwrap();
+            let mut m = Aperture { selector: 0x12, words: [0; PAGE_BYTES / 4], fail, writes: 0,
+                hashes: [0xcbf29ce484222325; 2] };
+            let mut page = [0; PAGE_BYTES];
+            let result = unsafe { owner.stage_identity_luts(&info, info.fb_length, live, &mut m, &mut page) };
+            if fail {
+                assert_eq!(result, Err(Error::Gsp("PRAMIN page readback mismatch")));
+            } else {
+                assert_eq!(result, Ok([0x1220, 0x1250]));
+                assert_eq!(m.writes, 6 * PAGE_BYTES / 4);
+                // Independent FNV-1a over Python struct.pack("<eeeH", i/1024,
+                // i/1024, i/1024, 0) or "<HHHH" with i*64, including zero padding.
+                assert_eq!(m.hashes, [0x9f648b2dfeda0d38u64, 0x9a434d8217784f58u64]);
+            }
+            assert_eq!(m.selector, 0x12);
+            assert!(unsafe { owner.stage_identity_luts(&info, info.fb_length, live, &mut m, &mut page) }.is_err());
+            assert_eq!(owner.reserve_copy_batch(&info, info.fb_length, live).unwrap().addr, 0x128000);
+        }
     }
 
     #[test]

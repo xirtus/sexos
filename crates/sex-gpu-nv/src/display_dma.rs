@@ -118,6 +118,7 @@ pub struct DisplayChannels {
     window: u8,
     notified: Option<(crate::scanout::ScanoutPuts, u8, u32, crate::scanout::HdmiMode)>,
     completed_core_put: Option<u32>,
+    completed_window_put: Option<u32>,
     crc_probe_trace: Option<CrcProbeTrace>,
     owner_kick: Option<[u32; 4]>,
     isolated_arm: Option<CoreArmReadback>,
@@ -222,6 +223,7 @@ impl DisplayChannels {
             window,
             notified: None,
             completed_core_put: None,
+            completed_window_put: None,
             crc_probe_trace: None,
             owner_kick: None,
             isolated_arm: None,
@@ -600,6 +602,7 @@ impl DisplayChannels {
         advance(m, CORE_USER, puts.owner_update, puts.core_update)?;
         unsafe { wait_commit(m, c, sync, Some(window)) }?;
         self.completed_core_put = Some(puts.core_update);
+        self.completed_window_put = Some(puts.window_update);
         self.stage = ChannelStage::Completed;
         Ok(crate::display::CompletedHdmi { head, display, mode })
     }
@@ -632,30 +635,60 @@ impl DisplayChannels {
         plan: &crate::scanout::ScanoutPlan,
         sync_handle: u32, second_offset: Option<u64>,
     ) -> Result<u32, Error> {
+        unsafe { self.commit_same_mode_flip(m, c, sync, plan, sync_handle, 37, second_offset) }
+    }
+
+    /// Return from the verified second image to the first, reusing its
+    /// original plan and notification slot. No ring wrap or address override.
+    /// # Safety
+    /// Retain the original plan, channels and all backing in this epoch.
+    /// Confirm the second image scanned out and the connected sink is current.
+    pub unsafe fn return_to_first_window(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage, plan: &crate::scanout::ScanoutPlan,
+        sync_handle: u32,
+    ) -> Result<u32, Error> {
+        unsafe { self.commit_same_mode_flip(m, c, sync, plan, sync_handle, 62, None) }
+    }
+
+    unsafe fn commit_same_mode_flip(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage, plan: &crate::scanout::ScanoutPlan,
+        sync_handle: u32, prior_put: u32, second_offset: Option<u64>,
+    ) -> Result<u32, Error> {
         use crate::display_notifier::{Record, Status};
         if self.stage != ChannelStage::Completed || self.window != plan.window {
             return Err(Error::Gsp("same-mode window requires completed first commit"));
         }
-        let prior_put = user_cursor(m.read(self.window_user()));
-        if prior_put != 37 {
-            return Err(Error::Gsp("same-mode window has unexpected first PUT"));
+        if self.completed_window_put != Some(prior_put) || user_cursor(m.read(self.window_user())) != prior_put {
+            return Err(Error::Gsp("same-mode window has unexpected previous PUT"));
         }
         wait_get(m, c, self.window_user(), prior_put)?;
-        let record = Record::Window { id: self.window, alternate: true };
-        unsafe { sync.reset(m, record) }?;
+        if prior_put == 62 { self.check_window_exception(m)?; }
+        let next_put = plan.encode_same_mode_flip(self.pages[1].cpu, prior_put, sync_handle, second_offset)?;
+        let record = Record::Window { id: self.window, alternate: prior_put == 37 };
         self.stage = ChannelStage::CommitUnconfirmed;
-        let next_put = plan.encode_same_mode_second_window_at(
-            self.pages[1].cpu, prior_put, sync_handle, second_offset)?;
+        unsafe { sync.reset(m, record) }?;
         advance(m, self.window_user(), prior_put, next_put)?;
         for _ in 0..20_000 {
             if unsafe { sync.status(m, record) }? != Status::NotBegun {
                 wait_get(m, c, self.window_user(), next_put)?;
+                if prior_put == 62 { self.check_window_exception(m)?; }
+                self.completed_window_put = Some(next_put);
                 self.stage = ChannelStage::Completed;
                 return Ok(next_put);
             }
             c.delay_us(100);
         }
-        Err(Error::Gsp("same-mode window alternate notifier timeout"))
+        Err(Error::Gsp("same-mode window notifier timeout"))
+    }
+
+    fn check_window_exception(&self, m: &mut impl crate::Mmio) -> Result<(), Error> {
+        let base = 0x611020 + (1 + u32::from(self.window)) * 12;
+        if !crc_fe_clear([m.read(base), m.read(base + 4), m.read(base + 8)]) {
+            return Err(Error::Gsp("return flip window FE exception"));
+        }
+        Ok(())
     }
 
     /// Submit a bounded, opt-in C67D CRC setup after the same-epoch display
@@ -802,4 +835,90 @@ unsafe fn wait_commit(
         c.delay_us(100);
     }
     Err(Error::Gsp("display notifier timeout"))
+}
+
+#[cfg(test)]
+mod return_flip_tests {
+    use super::*;
+    use crate::{display_notifier::SyncPage, layout::Range, scanout, Clock, Dma, Mmio};
+    extern crate alloc;
+    use self::alloc::boxed::Box;
+
+    struct FlipMmio {
+        put: u32,
+        writes: u32,
+        selector: u32,
+        notifier: u32,
+        next_status: u32,
+    }
+
+    impl Mmio for FlipMmio {
+        fn read(&mut self, addr: u32) -> u32 {
+            match addr {
+                0x690000 | 0x690004 => self.put << 2,
+                0x1700 => self.selector,
+                0x700060 => self.notifier,
+                _ => 0,
+            }
+        }
+        fn write(&mut self, addr: u32, value: u32) {
+            match addr {
+                WINDOW_USER => {
+                    self.put = user_cursor(value);
+                    self.writes += 1;
+                    self.notifier = self.next_status;
+                }
+                0x1700 => self.selector = value,
+                0x700060 => self.notifier = value,
+                _ => (),
+            }
+        }
+    }
+
+    struct TestClock;
+    impl Clock for TestClock { fn delay_us(&mut self, _: u32) {} }
+
+    #[test]
+    fn return_requires_completed_second_cursor_and_cannot_replay() {
+        let mut edid = sex_kms::edid::Edid { digital: true, ..Default::default() };
+        edid.modes.push(scanout::HdmiMode::P1080p60.timing());
+        let plan = scanout::plan_1080p60(&edid, 0, 0, 1, 1, scanout::LinearImage {
+            context: 0xfb00_0000, offset: 0x220_0000,
+            allocation_bytes: 0x7f_0000, pitch_bytes: 7680,
+        }).unwrap();
+        let sync = SyncPage::new(Range { addr: 0x200_0000, size: 4096 });
+        for notify in [1 << 30, 0] {
+            let pages = [0x8000, 0x9000].map(|bus| Dma::new(Box::leak(Box::new([0; 4096])), bus));
+            let setups = [(Channel::Core, 0x8000), (Channel::Window(0), 0x9000)].map(|(ch, bus)|
+                fresh_coherent_channel(ch, 1, rm::CLIENT, DISPLAY_ROOT_CLASS << 16, bus).unwrap());
+            let mut channels = DisplayChannels {
+                pages, setups, stage: ChannelStage::Completed, window: 0, notified: None,
+                completed_core_put: Some(124), completed_window_put: Some(37),
+                crc_probe_trace: None, owner_kick: None, isolated_arm: None, isolated_init: None,
+                isolated_init_idle: None, isolated_fe_trace: None, owner_fe_trace: None,
+            };
+            let mut mmio = FlipMmio { put: 62, writes: 0, selector: 0,
+                notifier: 1 << 30, next_status: notify };
+            let publish = |ch: &mut DisplayChannels, m: &mut FlipMmio| unsafe {
+                ch.return_to_first_window(m, &mut TestClock, &sync, &plan, 0xf000_0000)
+            };
+            // External MMIO progress alone does not establish our last flip.
+            assert!(publish(&mut channels, &mut mmio).is_err());
+            assert_eq!((mmio.writes, mmio.notifier), (0, 1 << 30));
+            channels.completed_window_put = Some(62);
+            let result = publish(&mut channels, &mut mmio);
+            if notify == 0 {
+                assert!(result.is_err());
+                assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
+                assert_eq!(channels.completed_window_put, Some(62));
+            } else {
+                assert_eq!(result, Ok(87));
+                assert_eq!(channels.stage(), ChannelStage::Completed);
+                assert_eq!(channels.completed_window_put, Some(87));
+            }
+            assert!(publish(&mut channels, &mut mmio).is_err());
+            assert_eq!(mmio.writes, 1);
+            assert_eq!(mmio.put, 87);
+        }
+    }
 }

@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! Bounded CPU handoff for a future NVIDIA desktop mirror.
-//!
-//! Display remains the only writer of its private frame. It may copy at most
-//! 32 rows into this BOOT bank. PD53 reads the bank, then copies into its own
-//! VT-d DMA pool before submitting a GPU copy. Neither grant has DMA_ADDRESS.
-//! The acknowledgment is a separate, reverse-direction page: PD53 has no
-//! write capability for the pixel bank. No service currently opens this bank.
+//! One-shot desktop snapshot over two CPU-only BOOT grants. PD53 requests
+//! a frame in the reverse-direction ack page. PD1 publishes up to 32 rows
+//! at a time; PD53 acknowledges only after copying them into private memory.
 
 use core::{
     ptr,
@@ -27,6 +23,23 @@ pub const MAX_WIDTH: usize = 1920;
 pub const MAX_HEIGHT: usize = 1080;
 pub const MAX_ROWS: usize = 32;
 pub const MAX_PIXELS: usize = MAX_WIDTH * MAX_ROWS;
+pub const FRAME_PIXELS: usize = MAX_WIDTH * MAX_HEIGHT;
+pub const DISPLAY_FRAME_SLOT: u64 = 1018;
+pub const DISPLAY_FRAME_REGION_ID: u32 = 0x440c;
+pub const FRAME_BYTES: u64 = (FRAME_PIXELS * core::mem::size_of::<u32>()) as u64;
+const _: () = assert!(FRAME_BYTES % 4096 == 0);
+pub const HASH_SEED: u64 = 0xcbf29ce484222325;
+
+/// FNV-1a of the little-endian A8R8G8B8 bytes staged for scanout.
+pub fn hash_opaque_pixels(mut hash: u64, pixels: &[u32]) -> u64 {
+    for pixel in pixels {
+        for byte in (pixel | 0xff00_0000).to_le_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
 const MAGIC: u32 = 0x4453_5452; // DSTR
 const _: () = assert!(DATA_OFFSET + MAX_PIXELS * 4 <= DATA_BYTES as usize);
 const _: () = assert!(core::mem::size_of::<Header>() <= DATA_OFFSET);
@@ -116,6 +129,11 @@ impl Producer {
         })
     }
 
+    pub fn snapshot_requested(&self) -> bool {
+        // The second aligned word of the ack page is PD53's one-shot request.
+        unsafe { &*self.ack.add(1) }.load(Ordering::Acquire) == 1
+    }
+
     pub fn publish(
         &self,
         generation: u64,
@@ -195,8 +213,12 @@ impl Consumer {
         })
     }
 
-    /// Copy into caller-owned CPU memory; acknowledgment releases the producer.
-    /// The caller must copy this memory into PD53's own DMA pool before CE2 use.
+    /// Request a committed front from PD1 using word one of the ack page.
+    pub fn request_snapshot(&self) {
+        unsafe { &*self.ack.add(1) }.store(1, Ordering::Release);
+    }
+
+    /// Copy the strip into caller-owned CPU memory before acknowledging it.
     pub fn take(&self, output: &mut [u32]) -> Option<Strip> {
         let head = self.data as *const Header;
         let sequence = unsafe { &*ptr::addr_of!((*head).sequence) }.load(Ordering::Acquire);

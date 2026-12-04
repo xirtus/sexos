@@ -15,8 +15,7 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 #[cfg(feature = "diagnostic-hdmi-scanout")]
 use sex_gpu_nv::hdmi::SinkCaps;
 use sex_gpu_nv::pramin;
-#[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
-use alloc::vec::Vec;
+
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
 
@@ -183,7 +182,9 @@ fn run_once(
         // LG's visible 1080p frame used 0x4200000 after a 4K startup. This
         // comparator keeps the ONN 1080p window-only second packet; it does
         // not reproduce the LG 4K-to-1080 C67D/C67E paired modeset.
-        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-lg-second-address") {
+        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-desktop-snapshot") {
+            None
+        } else if cfg!(feature = "diagnostic-hdmi-lg-second-address") {
             Some(0x420_0000)
         } else if cfg!(feature = "diagnostic-hdmi-onn-two-image") {
             Some(0x2a0_0000)
@@ -199,10 +200,13 @@ fn run_once(
     // `owner` stays live through the diverging probe/park path on all results.
     #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
     let mut prepared = unsafe { request.prepare_with_image(owner, session, bar0, &mut clock,
-        info, &mut scratch, core_page, window_page, stage_desktop_or_bars) }?;
+        info, &mut scratch, core_page, window_page, stage_desktop_snapshot) }?;
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
     let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
+    #[cfg(feature = "diagnostic-hdmi-identity-luts")]
+    log!("{} identity_luts readback=verified ilut={:#x} olut={:#x}", LABEL,
+        prepared.identity_lut_addresses[0], prepared.identity_lut_addresses[1]);
     if let Some(status) = prepared.native_bar_flush_status {
         log!("{} comparator=native_bar0_flush result=complete status={:#010x}", LABEL, status);
     }
@@ -467,12 +471,20 @@ fn run_once(
                 [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)],
                 prepared.channels.crc_probe_trace());
             check_events(session, bar0, &mut clock)?;
+            log_window_fetch_sweep(bar0, &mut clock, "first_image", window)?;
             let progress = crc_snapshot(owner, bar0, &mut clock,
                 "first_image", CrcProgress::default(), window, false)?;
             check_events(session, bar0, &mut clock)?;
             progress
         };
-        #[cfg(feature = "diagnostic-hdmi-same-mode-second-pass")]
+        #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+        {
+            let (image, _, _, generation) = owner.staged_desktop_layout()
+                .ok_or(Error::Gsp("committed desktop backing missing"))?;
+            log!("{} phase=desktop_committed generation={} image={:#x} crc_records={} crc={:08x?}",
+                LABEL, generation, image.addr, crc_progress.next, crc_progress.latest);
+        }
+        #[cfg(all(feature = "diagnostic-hdmi-same-mode-second-pass", not(feature = "diagnostic-hdmi-desktop-snapshot")))]
         {
             session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
                 monitor.edid_bytes, monitor.edid_fingerprint)?;
@@ -498,6 +510,7 @@ fn run_once(
             #[cfg(feature = "diagnostic-hdmi-live-crc")]
             {
                 check_events(session, bar0, &mut clock)?;
+                log_window_fetch_sweep(bar0, &mut clock, "second_image", window)?;
                 let post = crc_snapshot(owner, bar0, &mut clock,
                     "second_image", crc_progress, window, true)?;
                 log!("{} phase=crc_compare baseline={:08x?} latest={:08x?} changed={} fresh_after_flip={} alt_begun={} frontier={} conclusion={}",
@@ -509,6 +522,42 @@ fn run_once(
                         else { "crc_unchanged_after_accepted_flip" }
                     } else { "inconclusive" });
                 check_events(session, bar0, &mut clock)?;
+                #[cfg(feature = "diagnostic-hdmi-return-flip")]
+                {
+                    // The two unmodified v261 bar images produced these three
+                    // CRCs on both successful LG boots. Only this diagnostic
+                    // treats those exact values as evidence for image identity.
+                    const A: [u32; 3] = [0x20dd7f75, 0x48857edd, 0xdb3509a3];
+                    const B: [u32; 3] = [0xf1bd8287, 0x0e656630, 0x1f7fe23e];
+                    if crc_progress.latest != Some(A) || post.latest != Some(B)
+                        || post.next <= crc_progress.next || !post.alt_begun {
+                        return Err(Error::Gsp("return flip requires fresh v261 A and B CRCs"));
+                    }
+                    let crc = owner.crc_page().ok_or(Error::Gsp("return flip lost CRC page"))?;
+                    if unsafe { crc.status_word(bar0) }? & 0x7f != 0 {
+                        return Err(Error::Gsp("return flip CRC context ended or overflowed"));
+                    }
+                    if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                        return Err(Error::Gsp("return flip lost HDMI HPD"));
+                    }
+                    session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                        monitor.edid_bytes, monitor.edid_fingerprint)?;
+                    check_events(session, bar0, &mut clock)?;
+                    let put = unsafe { prepared.channels.return_to_first_window(
+                        bar0, &mut clock, sync, &prepared.plan, request.sync_handle) }?;
+                    let from = CrcProgress { next: post.next, ..CrcProgress::default() };
+                    let back = crc_snapshot(owner, bar0, &mut clock, "first_image_return",
+                        from, window, false)?;
+                    session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                        monitor.edid_bytes, monitor.edid_fingerprint)?;
+                    check_events(session, bar0, &mut clock)?;
+                    if back.next <= post.next || back.latest != Some(A)
+                        || unsafe { crc.status_word(bar0) }? & 0x7f != 0 {
+                        return Err(Error::Gsp("return flip missing fresh original image CRC"));
+                    }
+                    log!("{} phase=return_flip put={} notifier=0x60 fresh={} crc={:08x?}",
+                        LABEL, put, back.next - post.next, A);
+                }
             }
             #[cfg(feature = "diagnostic-hdmi-onn-two-image")]
             for (name, layout) in [("first", owner.staged_scanout_layout()),
@@ -548,6 +597,47 @@ struct CrcProgress {
     baseline: Option<[u32; 3]>,
     changed_from_baseline: bool,
     alt_begun: bool,
+}
+
+/// One bounded 20 ms observation across a 60 Hz frame. GA102 documents
+/// IHUB_WINDOW_REQ.LINE as a read-only field, but does not promise that it
+/// counts every memory fetch; static values must not be called a fetch fault.
+/// SWITCH_CTLB.STATUS_IN_WINDOW and THREAD_GROUP.ENABLE are documented bits
+/// of 0x628034 and 0x628074 respectively (window stride 0x200).
+/// Source: NVIDIA open-gpu-doc, `manuals/ampere/ga102/dev_display_withoffset.ref.txt`,
+/// `NV_PDISP_IHUB_WINDOW_REQ`, `NV_PDISP_IHUB_WINDOW_SWITCH_CTLB`, and
+/// `NV_PDISP_IHUB_WINDOW_THREAD_GROUP`.
+#[cfg(feature = "diagnostic-hdmi-live-crc")]
+fn log_window_fetch_sweep(bar0: &mut Bar0, clock: &mut GuardClock,
+    image: &str, window: u8) -> Result<(), Error> {
+    if window >= 32 { return Err(Error::Gsp("invalid window fetch probe index")); }
+    let base = 0x628000 + u32::from(window) * 512;
+    let mut first = 0u16;
+    let mut last = 0u16;
+    let mut min = u16::MAX;
+    let mut max = 0u16;
+    let mut transitions = 0u8;
+    let mut in_window = 0u8;
+    let mut group_enabled = 0u8;
+    let mut switch_last = 0u32;
+    let mut group_last = 0u32;
+    for sample in 0..80 {
+        let line = (bar0.read(base + 0x78) & 0xffff) as u16;
+        switch_last = bar0.read(base + 0x34);
+        group_last = bar0.read(base + 0x74);
+        if sample == 0 { first = line; }
+        else if line != last { transitions += 1; }
+        last = line;
+        min = min.min(line);
+        max = max.max(line);
+        in_window += (switch_last >> 31) as u8;
+        group_enabled += (group_last & 1) as u8;
+        clock.delay_us(250);
+    }
+    log!("{} phase=crc_window_sweep image={} win={} line={:04x}>{:04x} range={:04x}..{:04x} changes={} in_window={} group_enable={} switch={:08x} group={:08x}",
+        LABEL, image, window, first, last, min, max, transitions,
+        in_window, group_enabled, switch_last, group_last);
+    Ok(())
 }
 
 #[cfg(feature = "diagnostic-hdmi-live-crc")]
@@ -599,13 +689,14 @@ fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
         let request_after = bar0.read(request_register);
         let exception_register = 0x611020 + (1 + u32::from(window)) * 12;
         let window_exception = bar0.read(exception_register);
-        log!("{} phase=crc_snapshot image={} sample={} header={:08x} new_range={}..{} first_crc={:08x?} latest={:08x?} first_changed={:?} alt_notifier={:?} core_put={} core_get={} fe_window={:08x} ihub_request_line={:04x}->{:04x} window_exception={:08x}",
+        log!("{} phase=crc_snapshot image={} sample={} header={:08x} new_range={}..{} first_crc={:08x?} latest={:08x?} first_changed={:?} alt_notifier={:?} core_put={} core_get={}",
             LABEL, image, sample, status, first_new, progress.next,
             first_crc, progress.latest, first_changed, alt,
             sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680000)),
-            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)),
-            window_fe, request_before & 0xffff, request_after & 0xffff,
-            window_exception);
+            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
+        log!("{} phase=crc_window_hw image={} sample={} fe={:08x} req={:04x}>{:04x} ex={:08x}",
+            LABEL, image, sample, window_fe, request_before & 0xffff,
+            request_after & 0xffff, window_exception);
     }
     if !second_window { progress.baseline = progress.latest; }
     Ok(progress)
@@ -620,7 +711,8 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
         log!("{} phase=crc_ramht_readback skipped=missing_instance", LABEL);
         return;
     };
-    let Some((image, _, _)) = owner.staged_scanout_layout() else {
+    let Some(image) = owner.staged_scanout_layout().map(|layout| layout.0)
+        .or_else(|| owner.staged_desktop_layout().map(|layout| layout.0)) else {
         log!("{} phase=crc_ramht_readback skipped=missing_image", LABEL);
         return;
     };
@@ -665,61 +757,59 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
         expected.entry, entry);
 }
 
-/// Collect one generation through the CPU-only PD1→PD53 strip bank before
-/// image/RAMHT/channel binding. A missing or slow producer leaves the proven
-/// opaque-bar path. Once a PRAMIN write fails, return the fault and retain the
-/// partial GPU owner; never try to publish or reuse that allocation.
+/// Collect a single PD1 generation before publishing an image context.
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
-fn stage_desktop_or_bars(
+fn stage_desktop_snapshot(
     owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
     scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode,
 ) -> Result<(), Error> {
-    use sex_pdx::nvidia_desktop_strip::{Consumer, MAX_PIXELS};
+    use sex_pdx::nvidia_desktop_strip::{hash_opaque_pixels, Consumer, HASH_SEED,
+        MAX_HEIGHT, MAX_PIXELS, MAX_ROWS, MAX_WIDTH};
     if mode != sex_gpu_nv::scanout::HdmiMode::P1080p60 {
-        log!("{} phase=desktop_snapshot fallback=bars reason=mode", LABEL);
-        return unsafe { owner.stage_scanout_test_pattern(bar0, scratch) };
+        return Err(Error::Gsp("desktop snapshot requires 1080p60"));
     }
-    let Some(bank) = Consumer::open() else {
-        log!("{} phase=desktop_snapshot fallback=bars reason=no_cpu_handoff", LABEL);
-        return unsafe { owner.stage_scanout_test_pattern(bar0, scratch) };
-    };
-    let mut pixels = Vec::new();
-    pixels.try_reserve_exact(MAX_PIXELS)
-        .map_err(|_| Error::Gsp("desktop strip CPU buffer unavailable"))?;
-    pixels.resize(MAX_PIXELS, 0u32);
-    let begin = sex_pdx::get_ticks();
-    let mut generation = 0u64;
+    let bank = Consumer::open().ok_or(Error::Gsp("desktop snapshot CPU grants unavailable"))?;
+    // One-shot path on the exclusive service thread. A strip exceeds PD53's
+    // 64 KiB heap. The ELF loader backs this .bss independently of that heap.
+    static mut PIXELS: [u32; MAX_PIXELS] = [0; MAX_PIXELS];
+    let pixels = unsafe { &mut *core::ptr::addr_of_mut!(PIXELS) };
+    let mut hash = HASH_SEED;
+    let mut generation = None;
     let mut next_row = 0usize;
-    while sex_pdx::get_ticks().wrapping_sub(begin) < 5000 {
-        let Some(strip) = bank.take(&mut pixels) else {
-            clock.delay_us(1000);
+    bank.request_snapshot();
+    let mut progress_at = sex_pdx::get_ticks();
+    while next_row < MAX_HEIGHT {
+        let Some(strip) = bank.take(pixels) else {
+            if sex_pdx::get_ticks().wrapping_sub(progress_at) >= 5000 {
+                log!("{} phase=desktop_snapshot timeout rows={}", LABEL, next_row);
+                return Err(Error::Gsp("desktop snapshot producer timed out"));
+            }
+            clock.pause()?;
             continue;
         };
-        if strip.width != 1920 || strip.height != 1080 { continue; }
-        if strip.first_row == 0 && strip.generation != generation {
-            if next_row != 0 { owner.discard_partial_desktop()?; }
-            generation = strip.generation;
-            next_row = 0;
+        if strip.width != MAX_WIDTH || strip.height != MAX_HEIGHT || strip.first_row != next_row
+            || strip.rows != (MAX_HEIGHT - next_row).min(MAX_ROWS)
+            || *generation.get_or_insert(strip.generation) != strip.generation {
+            return Err(Error::Gsp("desktop snapshot strip discontinuity"));
         }
-        if strip.generation != generation || strip.first_row != next_row { continue; }
-        let count = strip.width * strip.rows;
+        let copied = &pixels[..strip.width * strip.rows];
         let complete = unsafe { owner.stage_scanout_desktop_strip(
-            bar0, scratch, generation, strip.first_row as u16, strip.rows as u16,
-            &pixels[..count],
+            bar0, scratch, strip.generation, strip.first_row as u16, strip.rows as u16, copied,
         ) }?;
+        hash = hash_opaque_pixels(hash, copied);
         next_row += strip.rows;
+        clock.check()?;
+        progress_at = sex_pdx::get_ticks();
         if complete {
-            if owner.staged_desktop_layout().map(|(_, _, _, value)| value) != Some(generation) {
-                return Err(Error::Gsp("desktop scanout completion mismatch"));
+            if next_row != MAX_HEIGHT || owner.staged_desktop_layout().map(|(_, _, _, g)| g) != generation {
+                return Err(Error::Gsp("desktop snapshot completion mismatch"));
             }
-            log!("{} phase=desktop_snapshot complete generation={} rows={} source=cpu_handoff vram=owned", LABEL,
-                generation, next_row);
+            log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified",
+                LABEL, strip.generation, next_row, hash);
             return Ok(());
         }
     }
-    if next_row != 0 { owner.discard_partial_desktop()?; }
-    log!("{} phase=desktop_snapshot fallback=bars reason=timeout rows={}", LABEL, next_row);
-    unsafe { owner.stage_scanout_test_pattern(bar0, scratch) }
+    Err(Error::Gsp("desktop scanout incomplete"))
 }
 
 /// Optional observation after source qualification. Failures are logged rather
@@ -817,6 +907,9 @@ fn post_commit_health(
         });
         log!("{} phase=post_health_pixels base={:#x} pitch={} width={} rgb_bar_centers={:?}",
             LABEL, extent.addr, pitch, width, pixels);
+    } else if let Some((image, pitch, width, generation)) = owner.staged_desktop_layout() {
+        log!("{} phase=post_health_pixels source=desktop base={:#x} pitch={} width={} generation={}",
+            LABEL, image.addr, pitch, width, generation);
     } else {
         log!("{} phase=post_health_pixels skipped=no_complete_owned_scanout", LABEL);
     }

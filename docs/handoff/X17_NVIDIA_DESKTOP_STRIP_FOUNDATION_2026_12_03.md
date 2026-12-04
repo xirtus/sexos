@@ -46,3 +46,21 @@ must be built with these opt-in features in one signed image; neither feature
 is present in v240. The first hardware gate is an intact desktop snapshot on
 the ONN monitor while Intel stays responsive, followed by a headless CE2
 regression and ordinary-profile boot check.
+
+## One-shot desktop diagnostic after v261
+
+v261 displayed the two bar patterns on the LG twice. Its native trace shows a committed 1920×1080 PD1 front with 7680-byte pitch. The signed image still contains the older 2,722,088-byte kernel, SHA-256 `1858c9e94457b80b8e0cb1f1b742429e96ddaeb76b7d79b4d5dd23ffceb7e9cd`. Its ELF lacks the desktop-strip BOOT initializer markers. The native trace records screen-share grants followed by other services’ grants and contains zero records for `0x440a` or `0x440b`. A service-only overlay cannot open these two grants. [v261 display receipt](X17_GA104_V208_HDMI_SCANOUT_2026_12_03.md#v261-owned-identity-luts-colored-hdmi-bars-repeated)
+
+The desktop trial uses three components:
+
+| Component | Configuration and behavior |
+| --- | --- |
+| Kernel | Build the kernel with `diagnostic-nvidia-desktop-snapshot` and the x17 GPU profile. When PD1 and PD53 exist, BOOT grants PD1 write/PD53 read on region `0x440a` and the reverse rights on ack region `0x440b`. Both grants are CPU-only. BOOT also grants only PD1 a private frame in slot 1018, region `0x440c`. |
+| `sexdisplay` | Enable `diagnostic-nvidia-desktop-snapshot`. When PD53 requests a snapshot, PD1 copies one successfully published packed front into its private BOOT frame (8,294,400 bytes). It sends 34 acknowledged strips from that copy as the ordinary compositor continues repainting. |
+| `sexgpu-nv` | Enable `diagnostic-hdmi-desktop-snapshot`. It includes the v261 identity LUT path. A private 245,760-byte BSS strip fits independently of the 64 KiB service heap. Every page passes PRAMIN readback before the single surface is bound. A missing grant, timeout, invalid stream or failed VRAM readback stops the trial. After commit, the driver holds that desktop image, its LUTs and channel allocations. |
+
+The primary display records `[display.nvidia.snapshot] generation=… rows=1080 argb_fnv64=…`. PD53 independently hashes the opaque ARGB pixels it staged, logs the generation and hash, and emits `phase=desktop_committed` with the image address and sampled pipeline CRC. Matching generation/hash, live CRC records and the LG displaying that real desktop are the hardware acceptance evidence. A copied candidate frame is static. Subsequent Intel activity remains local to the primary display.
+
+Host checks transferred the entire desktop while the original front was overwritten between strips. They also exercised grant permissions, backpressure, generation order, opaque pixel conversion and PRAMIN readback. Both opt-in services built as x86-64 static PIE and the kernel built with `diagnostic-gpu-elf-swap,diagnostic-nvidia-desktop-snapshot`. PD1 already used 2,040 of its 2,048 supervised writable ELF pages in the v243 reference. Keeping the extra frame outside the ELF preserves the restart limit. Desktop hardware results are pending.
+
+An x86-64 QEMU boot exercised the rebuilt kernel and both services. The scratch configuration selected the NVIDIA entry and omitted its external `NVGSP.PAK` because the VM had no NVIDIA hardware. BOOT logged all four strip/ack grants and the extra PD1-only frame (`slot=1018 region=17420 bytes=8294400 rights=7 peer=0`). PD1 registered 2,040 writable restart pages, PD53 registered 385, and the producer opened its CPU handoff. The primary display emitted heartbeats at ticks 6,002 and 12,008. Frame transfer and VRAM staging were exercised in host tests. The VM provided no physical HDMI or NVIDIA pixel evidence.
