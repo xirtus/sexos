@@ -492,6 +492,14 @@ impl DisplayVram {
 
     pub fn sync_page(&self) -> Option<&crate::display_notifier::SyncPage> { self.sync.as_ref() }
 
+    /// The retained, fully staged test image. Used only for bounded readback;
+    /// an incomplete or absent image is never exposed as scanout evidence.
+    pub fn staged_scanout_layout(&self) -> Option<(Range, u32, u16)> {
+        let surface = self.scanout.as_ref()?;
+        (surface.test_pattern == TestPattern::Complete)
+            .then_some((surface.extent, surface.pitch_bytes, surface.width))
+    }
+
     /// Keep the GPU-writable completion records in one dedicated VRAM page.
     pub fn reserve_sync_page(
         &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
@@ -655,6 +663,18 @@ fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, exclusions
 #[cfg(test)]
 mod gr_context_tests {
     use super::*;
+
+    #[test]
+    fn post_commit_layout_requires_complete_owned_image() {
+        let mut owner = DisplayVram::default();
+        assert_eq!(owner.staged_scanout_layout(), None);
+        let extent = Range { addr: 0x200000, size: 0x800000 };
+        owner.scanout = Some(LinearScanout { extent, pitch_bytes: 7680,
+            width: 1920, height: 1080, test_pattern: TestPattern::Incomplete });
+        assert_eq!(owner.staged_scanout_layout(), None);
+        owner.scanout.as_mut().unwrap().test_pattern = TestPattern::Complete;
+        assert_eq!(owner.staged_scanout_layout(), Some((extent, 7680, 1920)));
+    }
 
     fn host_region() -> StaticInfo {
         let mut raw = [0u8; crate::rm::STATIC_INFO_SIZE];

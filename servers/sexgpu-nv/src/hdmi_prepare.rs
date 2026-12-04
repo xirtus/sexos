@@ -416,8 +416,79 @@ fn run_once(
         check_events(session, bar0, &mut clock)?;
         log!("{} phase=source complete display={:#x} head={} sor={} mode={:?} scanlines={:?}",
             LABEL, source.display_id, source.head, source.sor, source.mode, source.scanlines);
+        #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
+        post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
+            &topology, &post_heads, &monitor, path, window, &mut scratch);
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }
     #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
     Ok(ProbeState { prepared, acquired: None })
+}
+
+/// Optional observation after source qualification. Failures are logged rather
+/// than changing ownership or the already committed display state.
+#[cfg(feature = "diagnostic-hdmi-post-commit-health")]
+fn post_commit_health(
+    owner: &DisplayVram, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut GuardClock, prepared: &PreparedHdmi, acquired: &AcquiredHdmi,
+    topology: &sex_gpu_nv::dcb::DigitalTopology,
+    heads: &sex_gpu_nv::head_state::HeadModes,
+    monitor: &sex_gpu_nv::hdmi_diagnostic::HdmiMonitor,
+    path: sex_gpu_nv::dcb::DigitalPath, window: u8, scratch: &mut [u8; 4096],
+) {
+    let hpd = path.hpd_gpio.map(|gpio| gpio.sample_ga104(bar0));
+    let sink = session.verify_tmds_snapshot(bar0, clock, monitor.display_id,
+        monitor.edid_bytes, monitor.edid_fingerprint);
+    let route = prepared.qualify_source(acquired, topology, heads, session, bar0, clock);
+    log!("{} phase=post_health_sink hpd={:?} connection_edid={:?} route_scanlines={:?} gsp_fault={}",
+        LABEL, hpd, sink, route, session.first_fault().is_some());
+
+    // The current qualified GA104 trial uses SOR0/SF0. Do not assume a
+    // different SOR maps to the same SF index without board-specific evidence.
+    // These raw bits show commanded power/AVI delivery, not electrical lock.
+    let sor = acquired.sor();
+    if sor == 0 {
+        let sor_power = bar0.read(0x61c004);
+        let avi_status = bar0.read(0x6f0004);
+        log!("{} phase=post_health_hdmi sor=0 sor_power={:#010x} avi_status={:#010x} avi_sent_done={}",
+            LABEL, sor_power, avi_status, avi_status & 1 != 0);
+    } else {
+        log!("{} phase=post_health_hdmi sor={} skipped=unknown_sor_to_sf_mapping", LABEL, sor);
+    }
+    let window_fe = bar0.read(0x610664 + u32::from(window) * 4);
+    let window_base = 0x690000 + u32::from(window) * 0x1000;
+    log!("{} phase=post_health_hw fe_core={:#010x} fe_window={:#010x} core_cursor={:08x?} window_cursor={:08x?}",
+        LABEL,
+        bar0.read(0x610630), window_fe,
+        [bar0.read(0x680000), bar0.read(0x680004)],
+        [bar0.read(window_base), bar0.read(window_base + 4)]);
+
+    if let Some(sync) = owner.sync_page() {
+        let core = unsafe { sync.core_words(bar0) };
+        let window_record = sex_gpu_nv::display_notifier::Record::Window {
+            id: window, alternate: false,
+        };
+        let win = unsafe { sync.record_words(bar0, window_record) };
+        log!("{} phase=post_health_notifier core={:?} window={} record={:?}", LABEL, core, window, win);
+    } else {
+        log!("{} phase=post_health_notifier skipped=no_owned_sync_page", LABEL);
+    }
+
+    // Sample one first-row pixel near the center of every RGB bar. Each page
+    // read is constrained to the retained surface and restores PRAMIN's selector.
+    if let Some((extent, pitch, width)) = owner.staged_scanout_layout() {
+        let end = extent.addr + extent.size;
+        let pixels = core::array::from_fn::<_, 8, _>(|bar| {
+            let x = ((2 * bar + 1) * usize::from(width) / 16) as u64;
+            let address = extent.addr + x * 4;
+            let page = address & !4095;
+            let at = (address - page) as usize;
+            unsafe { pramin::read_page(bar0, extent.addr..end, page, scratch) }
+                .map(|()| u32::from_le_bytes(scratch[at..at + 4].try_into().unwrap()))
+        });
+        log!("{} phase=post_health_pixels base={:#x} pitch={} width={} rgb_bar_centers={:?}",
+            LABEL, extent.addr, pitch, width, pixels);
+    } else {
+        log!("{} phase=post_health_pixels skipped=no_complete_owned_scanout", LABEL);
+    }
 }
