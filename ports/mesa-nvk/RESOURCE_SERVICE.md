@@ -7,3 +7,32 @@ The endpoint accepts one allocation in the original GPU and service epoch. Choos
 Reserve the same size and alignment as the allocation. The owner receives the fixed GPU VA 0x02000000 and can map the whole object read/write once. Mapping stages the requested number of 4 KiB leaves in a private coherent hierarchy, attaches the root to a fresh R535 external VAS, and waits for TLB invalidation. Unmapping detaches and destroys the VAS. Release the reservation before freeing an object that had one. Free acknowledges retirement of the logical object and, for VRAM, the R535 registration. The service retains all table and memory backing until reset, including on abandoned requests or uncertain hardware replies.
 
 The transport supports allocation and GPU VA lifetime operations. CPU mappings, additional objects and VA ranges, remapping, execution, and synchronization require further backend work. Hardware validation remains pending. This service leaves NVK capability advertisement unchanged.
+
+## NVKMD bound memory client
+
+Mesa 25.0.3's `create_mem_or_close_bo` in
+`src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_mem.c` allocates a VA for
+the BO, binds the whole BO at offset zero and returns the bound memory.
+`bound_memory.h` implements that sequence over the resource endpoint for
+linear GPU-only objects. Pass the requested bytes, a placement, and either
+zero for default alignment or a power of two through 4096. The client rounds
+the allocation and VA size up to a page. Larger alignments and requests over
+32 KiB fail before any PDX call.
+
+Zero-initialize the object and call `sexos_nvk_memory_begin`. From the owner
+task, call `sexos_nvk_memory_enqueue` to advance each operation and route
+incoming messages through `sexos_nvk_memory_receive`. The domain dispatcher
+must serialize this sequence with other PD53 calls. An enqueue failure can
+be retried. A timeout after a successful enqueue requires draining the pending
+reply. Only BOUND publishes a usable VA. After all uses have finished,
+`sexos_nvk_memory_destroy` starts unbind, release and free through the same
+dispatcher. FAILED means creation failed and all known resources were
+retired. QUARANTINED requires recovery at the service/epoch level. Inspect
+`failure` for creation errors and `cleanup_failure` for teardown errors.
+
+This archive can supply the transport half of a SexOS NVKMD memory backend.
+Connecting Mesa's device ops requires an owner-task dispatcher, memory flag
+translation, and support for the larger and concurrent allocations requested
+during device creation. CPU mapping and executable channel VA sharing still
+require additional service contracts. The fixture submission uses a separate
+context and backing.
