@@ -307,5 +307,6 @@ PINS = (
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a6f08912b3a9032e9e43e19b19758254cf3fd8656514d69114ab0725728d20c6'),  # combined image: backlog PRs + Codex v316 (no wait change), 2026-12-04
     ('timed', 'kernel/src/init.rs', 'fn-v1:17fb2a31d0ff957c25dc90c2b53f193ffec0add85eb104e7f398d072ffee7d95'),  # fixed service routes moved to the sex_pdx::boot_routes table; the Shell's SLOT_NET grant is a table row, sexnet_id feeds the ids array (no wait change), 2026-12-04
     ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:b7f592c9b2afb7124ead9f7f0b856d79bd17f0ce95ccbf88c93e59f4739a15d4'),  # dead memory-lend wrappers 50/51 removed (wait wrappers unchanged), 2026-12-04
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:e3305e01ef309bd8957176f4264cc01f3bcb15be25b582546c35436b2e381630'),  # x17 test image v323: 50/51 wrappers removed on the test/x17-322 tree (wait wrappers unchanged), 2026-12-04
 
 )
