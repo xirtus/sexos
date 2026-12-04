@@ -81,13 +81,17 @@ that same build, because installed copies override the program store.
   modifier values intact. The next observed full build stop is the Nouveau
   winsys (`nouveau_bo.c` and `nouveau_context.c`) reaching DRM's
   `sys/ioccom.h`; its GEM/VM_BIND and NVIF/channel calls need a native
-  SexOS backend. Mesa's `vk_instance` already has a custom physical-device
-  enumeration hook. A SexOS-specific NVK callback can return success with
-  zero devices while the current GPU service reports zero usable caps,
-  avoiding a fake DRM render node. Publishing a device still needs typed
-  chipset/class/GPC/TPC and memory data, same-VAS execution, timeline sync,
-  and honest queue flags; `nvk_CreateInstance` also needs a >=20-byte ELF
-  build ID. See
+  SexOS backend. The port now uses Mesa's custom physical-device enumeration
+  hook and the real SexOS dispatcher instead of a fake DRM render node.
+  A clean offline Ninja completed all 566 probe actions, including native
+  NAK, and linked a direct NVK instance probe with a mapped 20-byte GNU
+  build ID, RELATIVE-only relocations, and no imported Linux symbols. Host
+  dispatcher tests return Vulkan success with zero devices for authenticated
+  zero capabilities, and reject incomplete or lost positive-capability
+  enumeration until native NVKMD can construct a physical device. No x17
+  probe has run. Publishing a device still needs typed chipset/class/GPC/TPC
+  and memory data, same-VAS execution, timeline sync, and honest queue flags.
+  See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
   resources and a versioned resource-bound launch/poll wire. Its fake service
