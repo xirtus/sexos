@@ -110,3 +110,36 @@ state; it cannot replace the config readback. The pure host module
 checks the readback without touching hardware. A focused Void capture of
 `drm_scdc_readb`, `drm_scdc_writeb`, and the encoder's DDC adapter/port on
 the same powered LG sink would supply the missing bus map and actual bytes.
+
+### x17 bus evidence without another Void boot
+
+The preserved x17 Tether log at `sexwork/tether/logs/serve-2101.out`, lines
+723403–723409, reports DCB version `0x41` and output path `index=3 output=0x2
+connector=2 type=0x61 edid=5 heads=0xf assignment=0x2 links=0x1 hdmi=1`.
+SexOS parses `edid=5` from DCB output word bits 7:4 in
+`crates/sex-gpu-nv/src/dcb.rs`. This is a concrete board-described DDC index
+for the physical HDMI route; it is **not** a demonstrated
+`NV2080_CTRL_I2C_*` port argument. `GET_EDID_V2` works by display ID
+`0x1000` and does not expose the bus transaction or RM port chosen inside
+GSP-RM.
+
+The [working LG v4 display map](data/x17_r535_ventoy_hdmi/HDMI_DISPLAY_MAP_V4_2026_12_04.md)
+identifies its eight first-modeset R535 control IDs as `0x731144`,
+`0x730288`, `0x730275`, `0x730273`, `0x730293`, `0x730288`, `0x730275`,
+and `0x731144`; none is an I2C control. The recorder observes the display
+RPCs and C67D/C67E pushes, not Linux's separate DDC adapter traffic. Thus
+the LG's successful output proves a working sink configuration existed but
+cannot identify its SCDC `0x20` bytes or timing from this trace.
+
+SexOS's generic `RmSession::control` accepts up to 512 parameter bytes and
+can frame a public R535 subdevice command; that only establishes transport
+capacity. The official R535
+[`NV2080_CTRL_I2C_RW_REG_PARAMS`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080i2c.h#L1232-L1330)
+has `port`, `addr`, `reg`, `bufsize`, and a fixed 255-byte buffer, which fits.
+No preserved x17 receipt shows `0x20800603` or `0x20800604` accepted by GSP,
+which port value maps to DCB EDID index 5, or whether `addr` expects 7-bit
+`0x54` versus wire-format `0xa8`. Those are the exact remaining proofs before
+a sink-side write can be considered source-backed. A later read-only x17
+candidate must correlate an SCDC read with the same sink's EDID and reject a
+nonmatching or ambiguous bus; only then can a bounded write/readback path be
+enabled.
