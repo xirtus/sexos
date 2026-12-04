@@ -66,6 +66,18 @@ wild: error: unrecognized option(s): --shuffle-sections=.rodata*=1, --shuffle-se
 ### Upstream-ready patch
 [`patches/wild/0002-shuffle-sections.patch`](../../patches/wild/0002-shuffle-sections.patch) parses `--shuffle-sections=<glob>=<seed>` (last matching glob wins, matching `ld.lld`), marks matching regular sections as `SectionSlot::Sorted`, and orders them deterministically per `PartId` via SplitMix64 over `(seed, file_id, section_index, section_name)`. Both `apps/files` and `apps/web` pass `key_bytes.py` at `SEX_LAYOUT_SEED=1`.
 
+### Native link policy
+The native `wild` built by `scripts/selfbuild/build_wild_sexos.sh` now checks each
+output ELF's executable `PT_LOAD` segments with the same three-byte rule as
+`sex_pdx::program_code::refused`. It streams those segments in 64 KiB chunks,
+including triples spanning chunks. If the default layout contains a refused
+triple, it re-runs `libwild` in-process with deterministic `.rodata*` and
+`.text*` section shuffle seeds 1 through 256. A link error, malformed ELF, or
+exhausted search fails the link and removes the output; Cargo cannot consume
+the last refused candidate. Relocatable objects (`ET_REL`) are left for their
+final executable link. The scanner and entry point live in
+`scripts/selfbuild/wild_safe_elf.rs` and `wild_native_main.rs`.
+
 ---
 
 ## Gap 2: Unrecognized `--no-dependent-libraries`
