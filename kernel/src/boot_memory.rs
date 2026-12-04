@@ -926,6 +926,14 @@ pub fn class_dma(pd_id:u32,kind:crate::device_lease::Kind){
     }
 }
 
+/// A second, non-aliasing HDA pool for the x17 GA104 function 01:00.1.
+pub fn display_hda_dma(pd_id: u32) {
+    require_boot();
+    dma_at(pd_id, sex_pdx::pci_command::SLOT_DISPLAY_HDA_DMA,
+        sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID,
+        sex_pdx::pci_command::DISPLAY_HDA_DMA_BYTES);
+}
+
 /// The firmware pack (a boot module) as a read-only region of a driver: the Wi-Fi
 /// service that holds the chip, and Cufflinks for the Bluetooth half. The kernel never
 /// looks inside; the driver checks each file.

@@ -101,9 +101,11 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
                     }
                 }
                 if staged {
-                    // BAR0 and command grant only: `first` is false on x17, so the
-                    // laptop controller retains Bell's sole HDA DMA pool.
-                    class_lease(&dev, crate::device_lease::Kind::Hda, pd, slot, false)
+                    // The display codec gets a physically distinct pool; the laptop
+                    // controller retains the ordinary HDA pool at SLOT_DMA_REGION.
+                    let ok = class_lease(&dev, crate::device_lease::Kind::Hda, pd, slot, false);
+                    if ok { crate::boot_memory::display_hda_dma(pd.id); }
+                    ok
                 } else { false }
             }
             Lease::Hda => class_lease(&dev, crate::device_lease::Kind::Hda, pd, slot, first),
