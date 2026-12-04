@@ -26,6 +26,32 @@ pub const SWEEP_SLOT: u64 = 265;
 pub const SWEEP_OP: u64 = 0x4e56_5301;
 /// Version-one observed PCI/BOOT0 identity query. Arguments are (1, 0, 0).
 pub const NVK_IDENTITY_OP: u64 = 0x4e56_4901;
+/// Native NVK service inventory v1. arg0 = 1, arg1 = selector, arg2 = 0.
+/// Each selector returns one tagged word; callers must serialize requests on
+/// the PD53 inbox, which has no request ID. Zero means not yet supported.
+pub const NVK_CAPABILITY_OP: u64 = 0x4e56_4301;
+pub const NVK_CAPABILITY_VERSION: u64 = 1;
+pub const NVK_CAP_SERVICE_EPOCH: u64 = 0;
+pub const NVK_CAP_ENGINES: u64 = 1;
+pub const NVK_CAP_VRAM_BYTES: u64 = 2;
+pub const NVK_CAP_GART_BYTES: u64 = 3;
+pub const NVK_CAP_VA_BYTES: u64 = 4;
+pub const NVK_CAP_SYNC: u64 = 5;
+const NVK_CAP_TAG: u64 = 0x4b10_0000_0000_0000;
+const NVK_CAP_VALUE_MASK: u64 = 0x0000_ffff_ffff_ffff;
+
+/// Only the service epoch is currently exposed. Diagnostic allocations,
+/// channels and fences are not client-owned nvkmd resources.
+pub fn nvk_capability_reply(arg0: u64, arg1: u64, arg2: u64, service_epoch: Option<u64>) -> u64 {
+    if arg0 != NVK_CAPABILITY_VERSION || arg2 != 0 || arg1 > NVK_CAP_SYNC {
+        return u64::MAX;
+    }
+    let Some(epoch) = service_epoch.filter(|epoch| *epoch != 0 && *epoch <= NVK_CAP_VALUE_MASK) else {
+        return 0;
+    };
+    let value = if arg1 == NVK_CAP_SERVICE_EPOCH { epoch } else { 0 };
+    NVK_CAP_TAG | (arg1 << 48) | value
+}
 
 /// Tag distinguishes identity from legacy refusal and unobserved (zero).
 pub fn nvk_identity_word(vendor: u16, product: u16, bus: u8, devfn: u8, chipset: u16) -> u64 {
@@ -456,6 +482,26 @@ fn query(slot: u64, kind: u64) -> Result<[u64; 4], u64> {
         out("rcx") _, out("r11") _, options(nostack)); }
     if status != 0 { return Err(status); }
     Ok([a,b,c,d])
+}
+
+#[cfg(test)]
+mod nvk_capability_tests {
+    use super::*;
+
+    #[test]
+    fn versioned_inventory_is_conservative() {
+        let epoch = 7;
+        assert_eq!(nvk_capability_reply(1, NVK_CAP_SERVICE_EPOCH, 0, Some(epoch)), 0x4b10_0000_0000_0007);
+        for selector in NVK_CAP_ENGINES..=NVK_CAP_SYNC {
+            assert_eq!(nvk_capability_reply(1, selector, 0, Some(epoch)), 0x4b10_0000_0000_0000 | selector << 48);
+        }
+        assert_eq!(nvk_capability_reply(2, 0, 0, Some(epoch)), u64::MAX);
+        assert_eq!(nvk_capability_reply(1, 6, 0, Some(epoch)), u64::MAX);
+        assert_eq!(nvk_capability_reply(1, 0, 1, Some(epoch)), u64::MAX);
+        assert_eq!(nvk_capability_reply(1, 0, 0, None), 0);
+        assert_eq!(nvk_capability_reply(1, 0, 0, Some(0)), 0);
+        assert_eq!(nvk_capability_reply(1, 0, 0, Some(1 << 48)), 0);
+    }
 }
 
 #[cfg(test)]

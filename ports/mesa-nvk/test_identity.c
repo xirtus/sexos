@@ -17,4 +17,35 @@ int main(void)
     fixture |= UINT64_C(0xab) << 32;
     assert(sexos_nvk_read_identity(1, 53, fixture, &id) == SEXOS_NVK_OBSERVED);
     assert(id.slot == 21 && id.function == 3);
+
+    uint64_t cap = UINT64_MAX;
+    assert(sexos_nvk_read_capability(1, 52, 0, UINT64_C(0x4b10000000000007), &cap) == SEXOS_NVK_UNRELATED);
+    assert(sexos_nvk_read_capability(1, 53, 0, 0, &cap) == SEXOS_NVK_UNAVAILABLE);
+    assert(sexos_nvk_read_capability(1, 53, 0, UINT64_MAX, &cap) == SEXOS_NVK_PROTOCOL_ERROR);
+    assert(sexos_nvk_read_capability(1, 53, 0, UINT64_C(0x4b20000000000007), &cap) == SEXOS_NVK_PROTOCOL_ERROR);
+    assert(sexos_nvk_read_capability(1, 53, 1, UINT64_C(0x4b10000000000007), &cap) == SEXOS_NVK_PROTOCOL_ERROR);
+    assert(sexos_nvk_read_capability(1, 53, 0, UINT64_C(0x4b10000000000007), &cap) == SEXOS_NVK_OBSERVED);
+    assert(cap == 7);
+    assert(sexos_nvk_read_capability(1, 53, 1, UINT64_C(0x4b11000000000000), &cap) == SEXOS_NVK_OBSERVED);
+    assert(cap == 0);
+
+    struct sexos_nvk_discovery discovery = {0};
+    discovery.identity = id;
+    discovery.version = 1;
+    discovery.epoch = 7;
+    discovery.engines = SEXOS_NVK_ENGINE_GRAPHICS | SEXOS_NVK_ENGINE_COMPUTE |
+                        SEXOS_NVK_ENGINE_COPY;
+    discovery.vram_bytes = UINT64_C(1) << 30;
+    discovery.gart_bytes = UINT64_C(1) << 28;
+    discovery.va_bytes = UINT64_C(1) << 40;
+    discovery.sync = SEXOS_NVK_SYNC_TIMELINE;
+    assert(sexos_nvk_discovery_ready(&discovery));
+    discovery.sync = 0;
+    assert(!sexos_nvk_discovery_ready(&discovery));
+    discovery.sync = SEXOS_NVK_SYNC_TIMELINE;
+    discovery.gart_bytes = 0;
+    assert(!sexos_nvk_discovery_ready(&discovery));
+    discovery.gart_bytes = UINT64_C(1) << 28;
+    discovery.epoch = 0;
+    assert(!sexos_nvk_discovery_ready(&discovery));
 }

@@ -194,6 +194,16 @@ fn observe_sor_bank(bar: &mut Bar0, phase: &str) {
 static NVK_IDENTITY: AtomicU64 = AtomicU64::new(0);
 
 fn reply_or_reject(message: sex_pdx::PdxMessage) {
+    if message.type_id == n::NVK_CAPABILITY_OP {
+        let epoch = if NVK_IDENTITY.load(Ordering::Relaxed) != 0 {
+            sex_pdx::crash_log::self_epoch().ok()
+        } else {
+            None
+        };
+        let reply = n::nvk_capability_reply(message.arg0, message.arg1, message.arg2, epoch);
+        let _ = sex_pdx::pdx_reply(message.caller_pd, reply);
+        return;
+    }
     if message.type_id == n::NVK_IDENTITY_OP {
         let reply = if (message.arg0, message.arg1, message.arg2) == (1, 0, 0) {
             NVK_IDENTITY.load(Ordering::Relaxed)
