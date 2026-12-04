@@ -22,6 +22,7 @@ VIDEO_ID = re.compile(r"[a-zA-Z0-9_-]{11}")
 MEDIA_RANGE = re.compile(r"bytes=(\d{0,12})-(\d{0,12})", re.ASCII)
 PLAYLIST_ID = re.compile(r"[a-zA-Z0-9_-]{12,80}")
 CAPTION_LANG = re.compile(r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,10}){0,3}")
+MAX_SOURCE_MIB = 96
 MAX_VIDEO = 128 * 1024 * 1024
 MAX_CACHE = 768 * 1024 * 1024
 MAX_SUBTITLES = 2 * 1024 * 1024
@@ -55,15 +56,22 @@ class Media:
 
     @property
     def formats(self):
-        aac = "ba[ext=m4a][acodec^=mp4a][protocol=https]"
+        # Skip known oversized formats before selecting the best resolution.
+        # Keep formats without a size estimate eligible for the download guard.
+        size = f"[filesize<=?{MAX_SOURCE_MIB}MiB][filesize_approx<=?{MAX_SOURCE_MIB}MiB]"
+        aac = f"ba[ext=m4a][acodec^=mp4a][protocol=https]{size}"
         if self.audio:
-            return f"{aac}/ba[protocol=https]/ba[protocol^=m3u8]"
-        avc = f"[height<={self.quality}][vcodec^=avc1]"
+            return f"{aac}/ba[protocol=https]{size}/ba[protocol^=m3u8]{size}"
+        avc = f"[height<={self.quality}][vcodec^=avc1]{size}"
         combined = f"b{avc}[ext=mp4][acodec^=mp4a]"
         return (f"bv{avc}[ext=mp4][protocol=https]+{aac}/"
                 f"{combined}[protocol=https]/{combined}[protocol^=m3u8]/"
                 f"b{avc}[ext=mp4][protocol^=m3u8]/"
-                f"bv{avc}[ext=mp4][protocol^=m3u8]+ba[protocol^=m3u8]")
+                f"bv{avc}[ext=mp4][protocol^=m3u8]+ba[protocol^=m3u8]{size}")
+
+
+class MediaTooLarge(ValueError):
+    pass
 
 
 @dataclass
@@ -314,15 +322,29 @@ class Bridge(ThreadingHTTPServer):
                 job, _ = self.jobs[media]
                 if not job.done():
                     return 202, b"Preparing media on the Mac..."
-                if job.exception() is not None:
-                    return 502, b"Media unavailable or too large for this player."
+                if error := job.exception():
+                    if isinstance(error, MediaTooLarge):
+                        return 413, b"Prepared media exceeds 128 MiB. Try lower quality or audio only."
+                    if isinstance(error, OSError):
+                        return 502, b"The Mac bridge could not access its media cache or tools."
+                    if isinstance(error, subprocess.TimeoutExpired):
+                        return 504, b"The Mac bridge timed out preparing this media."
+                    return 502, b"The Mac bridge could not prepare this media. Try lower quality or another video."
                 del self.jobs[media]
             if sum(not job.done() for job, _ in self.jobs.values()) >= 4:
                 return 503, b"The video bridge is busy. Try again."
-            self.jobs[media] = self.pool.submit(self.download, media, dest), now
+            self.jobs[media] = self.pool.submit(self.prepare_file, media, dest), now
             return 202, b"Preparing media on the Mac..."
 
+    def prepare_file(self, media, dest):
+        try:
+            self.download(media, dest)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"media preparation failed for {media.filename}: {type(error).__name__}", flush=True)
+            raise
+
     def download(self, media, dest):
+        self.cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.cache) as temp:
             output_pattern = str(Path(temp) / "source.%(ext)s")
             # Keep AAC for Qupid; other extracted audio is converted by FFmpeg.
@@ -330,7 +352,8 @@ class Bridge(ThreadingHTTPServer):
             if not media.audio:
                 kind.extend(("--merge-output-format", "mp4"))
             sponsor = ["--sponsorblock-remove", SPONSOR_CATEGORIES] if media.skip else []
-            result = run_ytdlp("--no-playlist", "--no-progress", "--max-filesize", "96M",
+            result = run_ytdlp("--no-playlist", "--no-progress", "--max-filesize",
+                               f"{MAX_SOURCE_MIB}M",
                                "-f", media.formats, *kind, *sponsor,
                                "--print", "after_move:filepath", "--no-simulate",
                                "-o", output_pattern, "--", media.watch_url, timeout=95)
@@ -348,8 +371,11 @@ class Bridge(ThreadingHTTPServer):
                  *codec, "-movflags", "+faststart", str(ready)],
                 check=True, capture_output=True, timeout=20,
             )
-            if not 0 < ready.stat().st_size <= MAX_VIDEO:
-                raise ValueError("Video exceeds cache limit")
+            size = ready.stat().st_size
+            if size > MAX_VIDEO:
+                raise MediaTooLarge("Prepared media exceeds cache object limit")
+            if not size:
+                raise ValueError("Media preparation returned an empty file")
             with self.lock:
                 videos = sorted((path for path in self.cache.iterdir()
                                  if path.suffix in (".mp4", ".m4a") and path.is_file()),
@@ -364,6 +390,7 @@ class Bridge(ThreadingHTTPServer):
                 print(f"ready {media.filename} {dest.stat().st_size} bytes", flush=True)
 
     def prepare_live(self, media):
+        self.cache.mkdir(parents=True, exist_ok=True)
         with self.lock:
             now = monotonic()
             for key, relay in list(self.live.items()):
