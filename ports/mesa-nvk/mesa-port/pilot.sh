@@ -170,6 +170,9 @@ c_link_args = {args(['--sysroot=' + str(sdk)])}
 cpp_link_args = {args(['--sysroot=' + str(sdk), '-L' + str(sdk/'libcxx/lib')])}
 """
 (out/'sexos.ini').write_text(cross)
+# rustup resolves a bare rustc against Ninja's working directory. Host proc
+# macros must carry the exact same compiler metadata as target crates.
+(out/'native.ini').write_text('[binaries]\nrust = ' + q(rustc) + '\n')
 PY
 unset PKG_CONFIG_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH SDKROOT
 # Meson forwards rustc's JSON target path to libclang as a target triple.
@@ -181,7 +184,7 @@ print(shlex.join(['--target=x86_64-unknown-none-elf', '--sysroot=' + sys.argv[1]
 PYFLAGS
 )
 export BINDGEN_EXTRA_CLANG_ARGS
-meson setup "$out/mesa-build" "$src" --cross-file "$out/sexos.ini" \
+meson setup "$out/mesa-build" "$src" --cross-file "$out/sexos.ini" --native-file "$out/native.ini" \
     --wrap-mode=nodownload -Dplatforms=[] -Dgallium-drivers=[] \
     -Dvulkan-drivers=nouveau -Dglx=disabled -Degl=disabled -Dgbm=disabled \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled \
@@ -200,4 +203,5 @@ python3 "$here/cc.py" "$(command -v clang)" \
     "$out/rust-build/x86_64-sex-std/release/libsexos_mesa_crt.a" "$sdk" \
     -isystem "$sdk/include-c" -mno-red-zone -fPIC "$here/memory-info-smoke.c" \
     "$out/mesa-build/$misc_object" -o "$out/memory-info-smoke"
+ninja -C "$out/mesa-build" -j4 src/nouveau/compiler/libnak_rs.a 2>&1 | tee "$out/nak.log"
 meson compile -C "$out/mesa-build" -j 4 vulkan_nouveau 2>&1 | tee "$out/build.log"
