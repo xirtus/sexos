@@ -21,10 +21,21 @@ if digest != '5ff426ed6ce0588fd96d18975bdff451ae2ab2fe98b5d1528842ee71ec66711b':
 PY
 tar -xf "$archive" -C "$out"
 src="$out/mesa-25.0.3"
+patch -d "$src" -p1 < "$here/sexos-no-libdl.patch"
+
+# Mesa verifies source_hash in each wrap. An optional pre-fetched cache
+# lets nodownload builds resolve the NAK host proc-macro dependencies.
+if [[ -n ${MESA_WRAP_CACHE:-} ]]; then
+    mkdir "$src/subprojects/packagecache"
+    for name in paste proc-macro2 quote syn unicode-ident; do
+        archive_name=$(sed -n 's/^source_filename = //p' "$src/subprojects/$name.wrap")
+        cp "$MESA_WRAP_CACHE/$archive_name" "$src/subprojects/packagecache/"
+    done
+fi
 
 # Build an actual Mesa compiler dependency with the same customized std target
 # used for SexOS programs. The standalone manifest leaves the release tree intact.
-mkdir "$out/bitview"
+mkdir "$out/bitview" "$out/crt"
 python3 - "$out/bitview/Cargo.toml" "$src" "$repo" <<'PY'
 import json, pathlib, sys
 pathlib.Path(sys.argv[1]).write_text('[package]\nname="bitview"\nversion="0.0.0"\nedition="2021"\n'
@@ -40,27 +51,47 @@ fn main() {
     assert_eq!(word.get_bit_range_u64(4..16), 0x174);
 }
 RS
+python3 - "$out" "$here" "$repo" <<'PYCRT'
+import json, pathlib, sys
+out, here, repo = map(pathlib.Path, sys.argv[1:])
+def path(p):
+    return json.dumps(str(p))
+(out/'crt/Cargo.toml').write_text(
+    '[package]\nname="sexos_mesa_crt"\nversion="0.0.0"\nedition="2021"\n'
+    '[lib]\ncrate-type=["staticlib"]\npath=' + path(here/'crt.rs') +
+    '\n[dependencies]\nsex-std={path=' + path(repo/'crates/sex-std') + '}\n'
+    'sex-libc={path=' + path(repo/'crates/sex-libc') + '}\n')
+(out/'Cargo.toml').write_text('[workspace]\nresolver="2"\nmembers=["bitview", "crt"]\n')
+PYCRT
 # Use the integration branch's locked versions when resolving the runtime.
-cp "$repo/Cargo.lock" "$out/bitview/Cargo.lock"
+cp "$repo/Cargo.lock" "$out/Cargo.lock"
 std_source=$(python3 "$repo/scripts/sex_std_source.py" "$out/std-src")
 (cd "$repo" && __CARGO_TESTS_ONLY_SRC_ROOT="$std_source" cargo build --offline -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec \
     --release --target "$repo/x86_64-sex-std.json" \
-    --manifest-path "$out/bitview/Cargo.toml" --target-dir "$out/rust-build") \
+    --workspace --manifest-path "$out/Cargo.toml" --target-dir "$out/rust-build") \
     2>&1 | tee "$out/bitview.log"
 
+# Link ordinary C main against real _start, libc and __udivti3. This path
+# must succeed before allowing Meson to interpret any feature-link tests.
+python3 "$here/cc.py" "$(command -v clang)" \
+    "$out/rust-build/x86_64-sex-std/release/libsexos_mesa_crt.a" "$sdk" \
+    -isystem "$sdk/include-c" -mno-red-zone -fPIC -O0 "$here/crt-smoke.c" -o "$out/crt-smoke"
+
 # Check the linked NAK helper is a SexOS-format static PIE.
-python3 - "$out/rust-build/x86_64-sex-std/release/bitview-smoke" <<'PYELF'
+python3 - "$out/rust-build/x86_64-sex-std/release/bitview-smoke" "$out/crt-smoke" <<'PYELF'
 import pathlib, struct, sys
-data = pathlib.Path(sys.argv[1]).read_bytes()
-if data[:6] != b'\x7fELF\x02\x01':
-    raise SystemExit('expected little-endian ELF64')
-kind, machine = struct.unpack_from('<HH', data, 16)
-entry, phoff = struct.unpack_from('<QQ', data, 24)
-entsize, count = struct.unpack_from('<HH', data, 54)
-types = [struct.unpack_from('<I', data, phoff + i * entsize)[0] for i in range(count)]
-if (kind, machine) != (3, 62) or not entry or 3 in types:
-    raise SystemExit('expected x86-64 PIE, nonzero entry, and no PT_INTERP')
-print(f'bitview-smoke: x86-64 standalone PIE, entry {entry:#x}')
+for arg in sys.argv[1:]:
+    path = pathlib.Path(arg)
+    data = path.read_bytes()
+    if data[:6] != b'\x7fELF\x02\x01':
+        raise SystemExit('expected little-endian ELF64')
+    kind, machine = struct.unpack_from('<HH', data, 16)
+    entry, phoff = struct.unpack_from('<QQ', data, 24)
+    entsize, count = struct.unpack_from('<HH', data, 54)
+    types = [struct.unpack_from('<I', data, phoff + i * entsize)[0] for i in range(count)]
+    if (kind, machine) != (3, 62) or not entry or 3 in types:
+        raise SystemExit('expected x86-64 PIE, nonzero entry, and no PT_INTERP')
+    print(f'{path.name}: x86-64 standalone PIE, entry {entry:#x}')
 PYELF
 
 # Use the compiled target std as an explicit -L for Meson's direct rustc
@@ -83,23 +114,26 @@ def args(values):
     return '[' + ', '.join(q(s) for s in values) + ']'
 cc = program('clang')
 triple = '--target=x86_64-unknown-none-elf'
-common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC']
+common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC', '-D_POSIX_C_SOURCE=200809L']
 cxx = ['-nostdinc++', '-isystem', sdk/'libcxx/include/c++/v1']
 target_deps = out/'rust-build/x86_64-sex-std/release/deps'
 host_deps = out/'rust-build/release/deps'
 runtime, = target_deps.glob('libsex_std-*.rlib')
 rust_args = [rustc, '-Zunstable-options', '--target', repo/'x86_64-sex-std.json',
              '--extern', 'force:sex_std=' + str(runtime),
-             '-C', 'link-arg=-nostdlib', '-C', 'link-arg=-Wl,-pie',
+             '-C', 'link-arg=-fuse-ld=lld', '-C', 'link-arg=-nostdlib', '-C', 'link-arg=-Wl,-pie',
              '-L', 'dependency=' + str(host_deps), '-L', 'dependency=' + str(target_deps),
              '-L', target_deps]
+profile = [program('python3'), repo/'ports/mesa-nvk/mesa-port/cc.py']
+archive = out/'rust-build/x86_64-sex-std/release/libsexos_mesa_crt.a'
 cross = f"""[binaries]
-c = {args([cc, triple])}
-cpp = {args([program('clang++'), triple])}
+c = {args(profile + [cc, archive, sdk])}
+cpp = {args(profile + [program('clang++'), archive, sdk])}
 c_ld = 'lld'
 cpp_ld = 'lld'
 ar = {q(program('llvm-ar'))}
 pkg-config = {q(program('pkg-config'))}
+rust_ld = {args([cc, triple])}
 rust = {args(rust_args)}
 
 [host_machine]
@@ -122,10 +156,19 @@ cpp_link_args = {args(['--sysroot=' + str(sdk), '-L' + str(sdk/'libcxx/lib')])}
 (out/'sexos.ini').write_text(cross)
 PY
 unset PKG_CONFIG_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH SDKROOT
+# Meson forwards rustc's JSON target path to libclang as a target triple.
+# Supply Clang's real C ABI and SDK after those generated arguments.
+BINDGEN_EXTRA_CLANG_ARGS=$(python3 - "$sdk" <<'PYFLAGS'
+import shlex, sys
+print(shlex.join(['--target=x86_64-unknown-none-elf', '--sysroot=' + sys.argv[1],
+                  '-isystem', sys.argv[1] + '/include-c', '-D_POSIX_C_SOURCE=200809L']))
+PYFLAGS
+)
+export BINDGEN_EXTRA_CLANG_ARGS
 meson setup "$out/mesa-build" "$src" --cross-file "$out/sexos.ini" \
     --wrap-mode=nodownload -Dplatforms=[] -Dgallium-drivers=[] \
     -Dvulkan-drivers=nouveau -Dglx=disabled -Degl=disabled -Dgbm=disabled \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled \
     -Dshader-cache=disabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled \
     -Dxmlconfig=disabled -Dbuild-tests=false 2>&1 | tee "$out/configure.log"
-meson compile -C "$out/mesa-build" vulkan_nouveau 2>&1 | tee "$out/build.log"
+meson compile -C "$out/mesa-build" -j 4 vulkan_nouveau 2>&1 | tee "$out/build.log"
