@@ -68,8 +68,8 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
             let same_sink = session.verify_tmds_snapshot(bar0, &mut clock,
                 monitor.display_id, monitor.edid_bytes, monitor.edid_fingerprint);
             let closed = session.close_display_common(bar0, &mut clock);
-            same_sink?;
             closed?;
+            same_sink?;
             if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
                 return Err(Error::Gsp("HDMI HPD lost before SCDC write"));
             }

@@ -352,7 +352,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    pub(crate) fn close_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
+    pub fn close_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         self.free(m, c, CLIENT, DISPLAY_COMMON)
     }
 
