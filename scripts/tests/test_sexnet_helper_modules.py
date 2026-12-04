@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / 'servers' / 'sexnet' / 'src'
-MODULES = ('dns_cache', 'doh_doq', 'loopback', 'portal', 'qos_shaper', 'tcp_autotune', 'vpn_policy', 'x9_mux',)
+MODULES = ('dns_cache', 'doh_doq', 'loopback', 'portal', 'qos_shaper', 'tcp_autotune', 'vpn_policy',)
 
 
 class SexnetHelperModules(unittest.TestCase):

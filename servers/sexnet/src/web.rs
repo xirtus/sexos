@@ -31,9 +31,6 @@ pub mod portal;
 #[path = "vpn_policy.rs"]
 pub mod vpn_policy;
 #[allow(dead_code)]
-#[path = "x9_mux.rs"]
-pub mod x9_mux;
-#[allow(dead_code)]
 #[path = "doh_doq.rs"]
 pub mod doh_doq;
 #[allow(dead_code)]

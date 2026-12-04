@@ -4,7 +4,7 @@
 `236e25a3`), servers phase. Needs an x17 proof before merge (servers rule),
 although nothing in the live service calls these modules yet.
 
-What came over (new files, byte-for-byte except where noted):
+What came over (new files, unchanged except for the review fixes below):
 - `dns_cache.rs` (wave 2, `4245449bb`): fixed 64-entry TTL DNS cache.
 - `loopback.rs` (wave 3, `14986b6d6`): in-memory 127.0.0.0/8 and ::1 stream
   table and an HTTP/1.1 keep-alive pool.
@@ -14,9 +14,17 @@ What came over (new files, byte-for-byte except where noted):
   arbiter.
 - `vpn_policy.rs` (wave 6, `56b55f5d7`): split-tunnel / kill-switch / DNS leak
   policy decisions.
-- `x9_mux.rs` (wave 7, `04dce6e42`): SXP9 stream multiplexer.
 - `doh_doq.rs`, `qos_shaper.rs` (wave 13, `ec68321f9`): RFC 8484/9250 DNS
   framing with upstream failover; DRR + token bucket + CoDel egress shaper.
+
+Review fixes (Codex on #1055):
+- `dns_cache.rs`: merging an A-only answer into an entry that still holds an
+  AAAA (or the reverse) kept the older family but gave it the new TTL, so
+  repeated A refreshes could keep a stale AAAA alive. A carried-over family
+  now keeps the earlier expiry (new test `merged_family_keeps_its_own_expiry`).
+- `doh_doq.rs`: a chunk size line near `usize::MAX` overflowed `chunk_len + 2`
+  before the size limit was checked; the limit is now checked first (test
+  added).
 
 They are declared in `web.rs` with `#[path]`, as on the megawave branch,
 and `#[allow(dead_code)]` because no live path uses them yet. `main.rs` is
@@ -44,6 +52,11 @@ Left out:
 - `lan_drop.rs` (wave 5): "verified" LAN file drop whose integrity check is
   FNV-1a and whose pairing is a bare 6-digit PIN compare with no key
   agreement; the security claims are not backed. Dropped.
+- `x9_mux.rs` (wave 7, `04dce6e42`): the TX scheduler splits an operation
+  across frames without re-framing it, while the receiver needs a whole
+  operation per frame, so any split message is rejected as malformed (Codex
+  finding on #1055). Fixing it means designing SXP9 fragmentation; nothing
+  uses the mux, so it is dropped rather than patched.
 - `kaleidoscope_transport.rs` (wave 36): described as a live bridge but never
   wired; it carries a second DNS cache and a second DRR/CoDel scheduler that
   duplicate `dns_cache.rs` and `qos_shaper.rs`. Dropped.

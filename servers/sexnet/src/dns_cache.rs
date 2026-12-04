@@ -324,6 +324,14 @@ impl DnsCache {
         } else {
             queried_v6
         };
+        // A family carried over from the older answer keeps that answer's
+        // expiry: a fresh A answer must not extend a stale AAAA (or a cached
+        // "no AAAA") past its own TTL.
+        let carried = replacing_existing
+            && !answers.is_negative()
+            && ((answers.v4.is_none() && slot.answers.v4.is_some())
+                || (answers.v6.is_none() && (slot.answers.v6.is_some() || slot.queried_v6)));
+        let expires_tick = if carried { expires_tick.min(slot.expires_tick) } else { expires_tick };
 
         slot.valid = true;
         slot.hash = hash;
@@ -420,6 +428,22 @@ mod tests {
             cache.lookup(b"long.test", false, 10_000 + u64::from(MAX_TTL_SECS) * TICKS_PER_SECOND),
             None
         );
+    }
+
+    #[test]
+    fn merged_family_keeps_its_own_expiry() {
+        let mut cache = DnsCache::new();
+        let v6 = CachedAnswers { v4: None, v6: Some([0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]) };
+        assert!(cache.insert(b"dual.test", true, v6, 1, 0));
+        let v4 = CachedAnswers { v4: Some([192, 0, 2, 1]), v6: None };
+        assert!(cache.insert(b"dual.test", false, v4, 3600, 500));
+        // Both answers are served while the AAAA is still fresh...
+        assert_eq!(
+            cache.lookup(b"dual.test", true, 900),
+            Some(CachedAnswers { v4: v4.v4, v6: v6.v6 })
+        );
+        // ...but the long A TTL must not keep the 1-second AAAA alive.
+        assert_eq!(cache.lookup(b"dual.test", true, 1500), None);
     }
 
     #[test]

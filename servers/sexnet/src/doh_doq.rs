@@ -287,6 +287,11 @@ fn decode_chunked_body(mut body: &[u8]) -> Result<Vec<u8>, DnsTransportError> {
         let chunk_len =
             parse_hex_usize(size_token).ok_or(DnsTransportError::InvalidChunkedEncoding)?;
         body = &body[line_end + 2..];
+        // Bound the size before any framing arithmetic so a huge size line
+        // is a decode error, not an overflow.
+        if out.len().saturating_add(chunk_len) > MAX_DNS_MESSAGE_LEN {
+            return Err(DnsTransportError::MessageTooLarge);
+        }
         if chunk_len == 0 {
             if body.len() < 2 || &body[..2] != b"\r\n" {
                 return Err(DnsTransportError::InvalidChunkedEncoding);
@@ -297,9 +302,6 @@ fn decode_chunked_body(mut body: &[u8]) -> Result<Vec<u8>, DnsTransportError> {
             return Err(DnsTransportError::Incomplete {
                 needed: (chunk_len + 2) - body.len(),
             });
-        }
-        if out.len().saturating_add(chunk_len) > MAX_DNS_MESSAGE_LEN {
-            return Err(DnsTransportError::MessageTooLarge);
         }
         out.extend_from_slice(&body[..chunk_len]);
         if &body[chunk_len..chunk_len + 2] != b"\r\n" {
@@ -863,6 +865,10 @@ mod tests {
         // Wrong Content-Type rejected
         let bad_ct = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n\r\n0123456789ab";
         assert_eq!(decode_doh_response(bad_ct), Err(DnsTransportError::InvalidContentType));
+
+        // A size line near usize::MAX is a clean error, not an overflow.
+        let huge = b"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab";
+        assert_eq!(decode_doh_response(huge), Err(DnsTransportError::MessageTooLarge));
     }
 
     #[test]
