@@ -1,7 +1,46 @@
 /* Query the loader-selected x17 NVK ICD without creating a device or queue. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <vulkan/vulkan.h>
+
+/* Sexport S3 inputs. Presentation itself needs a real SDL surface. */
+static void report_launcher_features(VkPhysicalDevice device)
+{
+    VkPhysicalDeviceVulkan12Features features12 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    };
+    VkPhysicalDeviceFeatures2 features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &features12,
+    };
+    vkGetPhysicalDeviceFeatures2(device, &features);
+    printf("descriptorIndexing=%u runtimeDescriptorArray=%u\n",
+           features12.descriptorIndexing, features12.runtimeDescriptorArray);
+
+    uint32_t count = 0;
+    VkResult result = vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL);
+    if (result != VK_SUCCESS || !count) {
+        printf("swapchain=%s\n", result == VK_SUCCESS ? "0" : "unknown");
+        return;
+    }
+    VkExtensionProperties *extensions = calloc(count, sizeof(*extensions));
+    if (!extensions) {
+        puts("swapchain=unknown");
+        return;
+    }
+    result = vkEnumerateDeviceExtensionProperties(device, NULL, &count, extensions);
+    if (result == VK_SUCCESS) {
+        int swapchain = 0;
+        for (uint32_t i = 0; i < count; i++)
+            if (!strcmp(extensions[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+                swapchain = 1;
+        printf("swapchain=%d\n", swapchain);
+    } else {
+        puts("swapchain=unknown");
+    }
+    free(extensions);
+}
 
 int main(void)
 {
@@ -50,8 +89,10 @@ int main(void)
         printf("%04x:%04x driverID=%d driver=%s device=%s\n",
                props.vendorID, props.deviceID, driver.driverID,
                driver.driverName, props.deviceName);
-        if (driver.driverID == VK_DRIVER_ID_MESA_NVK)
+        if (driver.driverID == VK_DRIVER_ID_MESA_NVK) {
+            report_launcher_features(devices[i]);
             status = 0;
+        }
     }
 
 done:
