@@ -119,6 +119,7 @@ pub struct DisplayChannels {
     notified: Option<(crate::scanout::ScanoutPuts, u8, u32, crate::scanout::HdmiMode)>,
     completed_core_put: Option<u32>,
     completed_window_put: Option<u32>,
+    window_alternate: bool,
     crc_probe_trace: Option<CrcProbeTrace>,
     owner_kick: Option<[u32; 4]>,
     isolated_arm: Option<CoreArmReadback>,
@@ -224,7 +225,7 @@ impl DisplayChannels {
             notified: None,
             completed_core_put: None,
             completed_window_put: None,
-            crc_probe_trace: None,
+            window_alternate: false, crc_probe_trace: None,
             owner_kick: None,
             isolated_arm: None,
             isolated_init: None,
@@ -656,7 +657,6 @@ impl DisplayChannels {
         sync: &crate::display_notifier::SyncPage, plan: &crate::scanout::ScanoutPlan,
         sync_handle: u32, prior_put: u32, second_offset: Option<u64>,
     ) -> Result<u32, Error> {
-        use crate::display_notifier::{Record, Status};
         if self.stage != ChannelStage::Completed || self.window != plan.window {
             return Err(Error::Gsp("same-mode window requires completed first commit"));
         }
@@ -665,15 +665,57 @@ impl DisplayChannels {
         }
         wait_get(m, c, self.window_user(), prior_put)?;
         if prior_put == 62 { self.check_window_exception(m)?; }
-        let next_put = plan.encode_same_mode_flip(self.pages[1].cpu, prior_put, sync_handle, second_offset)?;
-        let record = Record::Window { id: self.window, alternate: prior_put == 37 };
+        if prior_put == 62 && second_offset.is_some() { return Err(Error::Gsp("invalid return image")); }
+        unsafe { self.submit_ring_flip(m, c, sync, plan, sync_handle, prior_put,
+            prior_put == 37, second_offset) }
+    }
+
+    /// Submit one update after the initial A to B transition. The selected
+    /// notifier is independent of the ring cursor, including across a wrap.
+    /// # Safety
+    /// The image must be fully staged, pinned, and owned by this display epoch.
+    pub unsafe fn flip_desktop(&mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage, plan: &crate::scanout::ScanoutPlan,
+        sync_handle: u32, address: u64) -> Result<u32, Error> {
+        if self.stage != ChannelStage::Completed || self.window != plan.window {
+            return Err(Error::Gsp("desktop window unavailable"));
+        }
+        let prior = self.completed_window_put.ok_or(Error::Gsp("missing window cursor"))?;
+        if user_cursor(m.read(self.window_user())) != prior {
+            return Err(Error::Gsp("desktop window PUT diverged"));
+        }
+        wait_get(m, c, self.window_user(), prior)?;
+        unsafe { self.submit_ring_flip(m, c, sync, plan, sync_handle, prior,
+            !self.window_alternate, Some(address)) }
+    }
+
+    unsafe fn submit_ring_flip(&mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage, plan: &crate::scanout::ScanoutPlan,
+        sync_handle: u32, mut prior_put: u32, alternate: bool, second_offset: Option<u64>) -> Result<u32, Error> {
+        use crate::display_notifier::{Record, Status};
+        self.check_window_exception(m)?;
+        // v6.13 nv50_dmac_wind: PUT zero consumes a terminal JUMP zero.
+        // We submit only into an entirely drained 4 KiB coherent sysmem ring.
+        // Also drain the jump before writing anything at the front.
+        if prior_put + 25 >= CURSOR_DWORDS - 1 {
+            self.stage = ChannelStage::CommitUnconfirmed;
+            let offset = prior_put as usize * 4;
+            self.pages[1].cpu[offset..offset+4].copy_from_slice(&(1u32 << 29).to_le_bytes());
+            publish_put(m, self.window_user(), prior_put, 0)?;
+            wait_get(m, c, self.window_user(), 0)?;
+            self.check_window_exception(m)?;
+            prior_put = 0;
+        }
+        let next_put = plan.encode_ring_flip(self.pages[1].cpu, prior_put, sync_handle, alternate, second_offset)?;
+        let record = Record::Window { id: self.window, alternate };
         self.stage = ChannelStage::CommitUnconfirmed;
         unsafe { sync.reset(m, record) }?;
         advance(m, self.window_user(), prior_put, next_put)?;
         for _ in 0..20_000 {
-            if unsafe { sync.status(m, record) }? != Status::NotBegun {
+            if unsafe { sync.status(m, record) }? == Status::Begun {
                 wait_get(m, c, self.window_user(), next_put)?;
-                if prior_put == 62 { self.check_window_exception(m)?; }
+                self.check_window_exception(m)?;
+                self.window_alternate = alternate;
                 self.completed_window_put = Some(next_put);
                 self.stage = ChannelStage::Completed;
                 return Ok(next_put);
@@ -807,7 +849,13 @@ fn wait_get(m: &mut impl crate::Mmio, c: &mut impl crate::Clock, base: u32, targ
 }
 
 fn advance(m: &mut impl crate::Mmio, base: u32, from: u32, to: u32) -> Result<(), Error> {
-    if to <= from || to >= CURSOR_DWORDS || user_cursor(m.read(base)) != from {
+    if to <= from { return Err(Error::Gsp("display DMA cursor did not advance")); }
+    publish_put(m, base, from, to)
+}
+
+fn publish_put(m: &mut impl crate::Mmio, base: u32, from: u32, to: u32) -> Result<(), Error> {
+    let current = m.read(base);
+    if to >= CURSOR_DWORDS || current == u32::MAX || user_cursor(current) != from {
         return Err(Error::Gsp("unexpected display DMA PUT before submission"));
     }
     // The registered pushbuffer is coherent sysmem. Finish its CPU writes
@@ -829,7 +877,7 @@ unsafe fn wait_commit(
     for _ in 0..20_000 {
         let core_finished = unsafe { sync.status(m, Record::Core) }? == Status::Finished;
         let window_started = match window {
-            Some(record) => unsafe { sync.status(m, record) }? != Status::NotBegun,
+            Some(record) => unsafe { sync.status(m, record) }? == Status::Begun,
             None => true,
         };
         if core_finished && window_started { return Ok(()); }
@@ -849,6 +897,7 @@ mod return_flip_tests {
         put: u32,
         writes: u32,
         selector: u32,
+        record: u32,
         notifier: u32,
         next_status: u32,
     }
@@ -858,7 +907,7 @@ mod return_flip_tests {
             match addr {
                 0x690000 | 0x690004 => self.put << 2,
                 0x1700 => self.selector,
-                0x700060 => self.notifier,
+                address if address == self.record => self.notifier,
                 _ => 0,
             }
         }
@@ -870,7 +919,7 @@ mod return_flip_tests {
                     self.notifier = self.next_status;
                 }
                 0x1700 => self.selector = value,
-                0x700060 => self.notifier = value,
+                address @ (0x700060 | 0x700070) => { self.record = address; self.notifier = value; }
                 _ => (),
             }
         }
@@ -888,18 +937,18 @@ mod return_flip_tests {
             allocation_bytes: 0x7f_0000, pitch_bytes: 7680,
         }).unwrap();
         let sync = SyncPage::new(Range { addr: 0x200_0000, size: 4096 });
-        for notify in [1 << 30, 0] {
+        for notify in [1 << 30, 2 << 30, 0] {
             let pages = [0x8000, 0x9000].map(|bus| Dma::new(Box::leak(Box::new([0; 4096])), bus));
             let setups = [(Channel::Core, 0x8000), (Channel::Window(0), 0x9000)].map(|(ch, bus)|
                 fresh_coherent_channel(ch, 1, rm::CLIENT, DISPLAY_ROOT_CLASS << 16, bus).unwrap());
             let mut channels = DisplayChannels {
                 pages, setups, stage: ChannelStage::Completed, window: 0, notified: None,
                 completed_core_put: Some(124), completed_window_put: Some(37),
-                crc_probe_trace: None, owner_kick: None, isolated_arm: None, isolated_init: None,
+                window_alternate: false, crc_probe_trace: None, owner_kick: None, isolated_arm: None, isolated_init: None,
                 isolated_init_idle: None, isolated_fe_trace: None, owner_fe_trace: None,
             };
             let mut mmio = FlipMmio { put: 62, writes: 0, selector: 0,
-                notifier: 1 << 30, next_status: notify };
+                record: 0x700060, notifier: 1 << 30, next_status: notify };
             let publish = |ch: &mut DisplayChannels, m: &mut FlipMmio| unsafe {
                 ch.return_to_first_window(m, &mut TestClock, &sync, &plan, 0xf000_0000)
             };
@@ -908,7 +957,7 @@ mod return_flip_tests {
             assert_eq!((mmio.writes, mmio.notifier), (0, 1 << 30));
             channels.completed_window_put = Some(62);
             let result = publish(&mut channels, &mut mmio);
-            if notify == 0 {
+            if notify != 1 << 30 {
                 assert!(result.is_err());
                 assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
                 assert_eq!(channels.completed_window_put, Some(62));
@@ -920,6 +969,25 @@ mod return_flip_tests {
             assert!(publish(&mut channels, &mut mmio).is_err());
             assert_eq!(mmio.writes, 1);
             assert_eq!(mmio.put, 87);
+            if notify == 1 << 30 {
+                let mut wraps = 0;
+                for index in 0..85 {
+                    let prior = mmio.put;
+                    let address = if index % 2 == 0 { 0x4200000 } else { 0x2200000 };
+                    let put = unsafe { channels.flip_desktop(&mut mmio, &mut TestClock,
+                        &sync, &plan, 0xf0000000, address) }.unwrap();
+                    assert_eq!(mmio.record, if index % 2 == 0 { 0x700070 } else { 0x700060 });
+                    if put < prior {
+                        assert_eq!(put, 25);
+                        let offset = prior as usize * 4;
+                        assert_eq!(channels.pages[1].cpu[offset..offset+4], (1u32 << 29).to_le_bytes());
+                        wraps += 1;
+                    } else {
+                        assert_eq!(put, prior + 25);
+                    }
+                }
+                assert_eq!(wraps, 2);
+            }
         }
     }
 }

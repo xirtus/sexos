@@ -667,6 +667,26 @@ impl DisplayVram {
         unsafe { Self::stage_desktop_rows(surface, m, scratch, generation, first_row, rows, pixels) }
     }
 
+    /// Promote the completed second frame and make the retired frame available
+    /// for a full overwrite. Both physical ranges stay allocated in this epoch.
+    /// # Safety
+    /// The caller observed the *new* frame's reset-and-armed C67E BEGUN
+    /// notifier, drained GET and checked exceptions. No other engine may use
+    /// the retired range, including through a different display channel.
+    pub unsafe fn retire_desktop_front(&mut self, new_front: u64) -> Result<(), Error> {
+        let (Some(front), Some(back)) = (&mut self.scanout, &mut self.second_scanout) else {
+            return Err(Error::Gsp("desktop pair missing"));
+        };
+        if !matches!(front.content, ScanoutContent::DesktopComplete { .. })
+            || !matches!(back.content, ScanoutContent::DesktopComplete { .. })
+            || back.extent.addr != new_front || front.extent.addr == new_front {
+            return Err(Error::Gsp("desktop retirement address mismatch"));
+        }
+        core::mem::swap(front, back);
+        back.content = ScanoutContent::Unstaged;
+        Ok(())
+    }
+
     unsafe fn stage_desktop_rows(surface: &mut LinearScanout, m: &mut impl crate::Mmio,
         scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], generation: u64,
         first_row: u16, rows: u16, pixels: &[u32]) -> Result<bool, Error> {

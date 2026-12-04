@@ -34,6 +34,7 @@ diagnostic-hdmi-live-crc = ["diagnostic-hdmi-onn-two-image", "sex-gpu-nv/diag-r5
 diagnostic-hdmi-oracle-image-placement = ["diagnostic-hdmi-r535-full-fb-image", "diagnostic-hdmi-instance-oracle", "diagnostic-hdmi-same-mode-second-pass"]
 diagnostic-hdmi-onn-two-image = ["diagnostic-hdmi-oracle-image-placement"]
 diagnostic-hdmi-lg-second-address = ["diagnostic-hdmi-onn-two-image"]
+diagnostic-hdmi-desktop-continuous = ["diagnostic-hdmi-desktop-refresh"]
 diagnostic-hdmi-desktop-refresh = ["diagnostic-hdmi-desktop-snapshot"]
 diagnostic-hdmi-gcp-unmute = ["diagnostic-hdmi-desktop-refresh", "sex-gpu-nv/diag-hdmi-gcp-unmute"]
 diagnostic-hdmi-desktop-snapshot = ["diagnostic-hdmi-identity-luts"]

@@ -205,7 +205,7 @@ fn run_once(
     #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
     let mut prepared = unsafe { request.prepare_with_image(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page, |owner, bar0, clock, scratch, mode| {
-            first_snapshot = Some(stage_desktop_snapshot(owner, bar0, clock, scratch, mode, false)?);
+            first_snapshot = Some(stage_desktop_snapshot(owner, bar0, clock, scratch, mode, 0, |_, _| Ok(()))?);
             Ok(())
         }) }?;
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
@@ -454,7 +454,14 @@ fn run_once(
         // outlast the bounded CRC reader, so arm its capture after staging B.
         #[cfg(feature = "diagnostic-hdmi-desktop-refresh")]
         let second_snapshot = {
-            let fresh = stage_desktop_snapshot(owner, bar0, &mut clock, &mut scratch, source.mode, true)?;
+            let fresh = stage_desktop_snapshot(owner, bar0, &mut clock, &mut scratch, source.mode, 1,
+                |bar0, clock| {
+                    if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                        return Err(Error::Gsp("desktop refresh lost HPD"));
+                    }
+                    prepared.channels.check_window_exception(bar0)?;
+                    check_events(session, bar0, clock)
+                })?;
             if first_snapshot.is_none_or(|(_, hash)| hash == fresh.1) {
                 return Err(Error::Gsp("desktop refresh pixels unchanged"));
             }
@@ -533,6 +540,35 @@ fn run_once(
             }
             log!("{} phase=desktop_refresh generation={} argb_fnv64={:016x} image={:#x} put={} crc_first={:08x?} crc_second={:08x?}",
                 LABEL, second_snapshot.0, second_snapshot.1, address, put, baseline, post.latest);
+            #[cfg(feature = "diagnostic-hdmi-desktop-continuous")]
+            {
+                let mut front = address;
+                let mut completed = 2u64;
+                loop {
+                    unsafe { owner.retire_desktop_front(front) }?;
+                    let mut health = |bar0: &mut Bar0, clock: &mut GuardClock| {
+                        if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                            return Err(Error::Gsp("continuous desktop lost HPD"));
+                        }
+                        prepared.channels.check_window_exception(bar0)?;
+                        check_events(session, bar0, clock)
+                    };
+                    let (generation, hash) = stage_desktop_snapshot(owner, bar0, &mut clock,
+                        &mut scratch, source.mode, completed, &mut health)?;
+                    health(bar0, &mut clock)?;
+                    session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                        monitor.edid_bytes, monitor.edid_fingerprint)?;
+                    let next = owner.require_complete_second_scanout()?.addr;
+                    let sync = owner.sync_page().ok_or(Error::Gsp("desktop lost sync page"))?;
+                    let put = unsafe { prepared.channels.flip_desktop(bar0, &mut clock,
+                        sync, &prepared.plan, request.sync_handle, next) }?;
+                    check_events(session, bar0, &mut clock)?;
+                    completed = completed.checked_add(1).ok_or(Error::Gsp("desktop request exhausted"))?;
+                    log!("{} phase=desktop_flip request={} generation={} argb_fnv64={:016x} image={:#x} retired={:#x} put={} begun=true",
+                        LABEL, completed, generation, hash, next, front, put);
+                    front = next;
+                }
+            }
         }
         #[cfg(all(feature = "diagnostic-hdmi-same-mode-second-pass", not(feature = "diagnostic-hdmi-desktop-snapshot")))]
         {
@@ -629,6 +665,7 @@ fn run_once(
                 }
             }
         }
+        #[cfg(not(feature = "diagnostic-hdmi-desktop-continuous"))]
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }
     #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
@@ -811,7 +848,8 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
 fn stage_desktop_snapshot(
     owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
-    scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode, refresh: bool,
+    scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode, completed: u64,
+    mut health: impl FnMut(&mut Bar0, &mut GuardClock) -> Result<(), Error>,
 ) -> Result<(u64, u64), Error> {
     use sex_pdx::nvidia_desktop_strip::{hash_opaque_pixels, Consumer, HASH_SEED,
         MAX_HEIGHT, MAX_PIXELS, MAX_ROWS, MAX_WIDTH};
@@ -826,15 +864,24 @@ fn stage_desktop_snapshot(
     let mut hash = HASH_SEED;
     let mut generation = None;
     let mut next_row = 0usize;
+    let refresh = completed != 0;
     if refresh {
-        if !bank.request_refresh() { return Err(Error::Gsp("desktop refresh already requested")); }
+        if !bank.request_after(completed) { return Err(Error::Gsp("desktop refresh already requested")); }
     } else if !bank.request_snapshot() {
         return Err(Error::Gsp("desktop snapshot already requested"));
     }
     let mut progress_at = sex_pdx::get_ticks();
+    let mut last_health = progress_at;
     while next_row < MAX_HEIGHT {
+        let now = sex_pdx::get_ticks();
+        if now.wrapping_sub(last_health) >= 250 {
+            health(bar0, clock)?;
+            last_health = now;
+        }
         let Some(strip) = bank.take(pixels) else {
-            if sex_pdx::get_ticks().wrapping_sub(progress_at) >= 5000 {
+            let idle_desktop = cfg!(feature = "diagnostic-hdmi-desktop-continuous")
+                && refresh && next_row == 0;
+            if !idle_desktop && now.wrapping_sub(progress_at) >= 5000 {
                 log!("{} phase=desktop_snapshot timeout rows={}", LABEL, next_row);
                 return Err(Error::Gsp("desktop snapshot producer timed out"));
             }

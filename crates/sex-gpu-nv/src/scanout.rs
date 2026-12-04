@@ -182,11 +182,19 @@ impl ScanoutPlan {
             || !(prior_put == 37 || (prior_put == 62 && second_offset.is_none())) {
             return Err(Error::Gsp("R535 same-mode window needs first 1080p head0 packet"));
         }
+        self.encode_ring_flip(out, prior_put, sync_handle, prior_put == 37, second_offset)
+    }
+
+    pub(crate) fn encode_ring_flip(&self, out: &mut [u8], prior_put: u32,
+        sync_handle: u32, alternate: bool, second_offset: Option<u64>) -> Result<u32, Error> {
+        if self.mode != HdmiMode::P1080p60 || self.head != 0 || self.window != 0 {
+            return Err(Error::Gsp("unsupported repeated HDMI mode"));
+        }
         if second_offset.is_some_and(|offset| offset % 256 != 0 || offset >> 8 > u32::MAX as u64) {
             return Err(Error::Gsp("invalid second HDMI image offset"));
         }
         let [arm_context, arm_offset] =
-            crate::display_notifier::window_arm(sync_handle, self.window, prior_put == 37)?;
+            crate::display_notifier::window_arm(sync_handle, self.window, alternate)?;
         let mut update = self.window_update;
         // Nouveau's same-mode ONN modeset has no window/core interlock here.
         update[0].1 = 0;
