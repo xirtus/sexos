@@ -135,6 +135,10 @@ pub mod program_code;
 #[cfg(kani)]
 #[path = "../../../kernel/src/ipc_v2/inbox.rs"]
 pub mod inbox;
+/// The same inbox with room for a few callers and events (build.rs), for proofs over
+/// every caller id.
+#[cfg(kani)]
+pub mod inbox_small { include!(concat!(env!("OUT_DIR"), "/kani_inbox.rs")); }
 #[cfg(kani)]
 #[path = "../../../kernel/src/scheduler_queue.rs"]
 pub mod scheduler_queue;

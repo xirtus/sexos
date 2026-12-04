@@ -8,7 +8,8 @@ fails here with the lifecycle lines of the rows concerned.
 Without `--program` the rows run the image's own `hello` (the launcher's Run Program).
 With `--program 'NAME ARGS'` each is `run NAME ARGS` typed into Spindle: a program read
 from the disk by Files, with its own console window, as a person starts one, and three more
-starts are asked for and refused while every row is in use."""
+starts are asked for and refused while every row is in use. That run ends with ten
+background programs (`spawn hum 10`) started and ended, on however many cores it has."""
 import argparse,os,re,shutil,sys,time
 from pathlib import Path
 from quil_autosave_gate import boot
@@ -39,12 +40,13 @@ def main():
  want=rows(ROOT);assert len(want)>=8,f'catalog names {len(want)} program rows'
  surface={int(x):int(y) for x,y in re.findall(r'app: App::Program, ordinal: \d+, target: (\d+), surface: (\d+)',(ROOT/'crates/sex-pdx/src/app_catalog.rs').read_text())}
  if a.program:
-  name=a.program.split()[0];elf=(ROOT/'iso_root/programs'/name).read_bytes();assert elf[:4]==b'\x7fELF';install(disk,[(name,elf)])
+  name=a.program.split()[0];elf=(ROOT/'iso_root/programs'/name).read_bytes();assert elf[:4]==b'\x7fELF';install(disk,[(name,elf),('hum',(ROOT/'iso_root/programs/hum').read_bytes())])
  g=boot(a.iso,disk,a.out,'rows',a.resolution);t=g['text'];q=g['q'];commands=palette_commands(ROOT)
- def typed():
+ def line(text):
   g['focus'](153);time.sleep(.5)
-  for k in 'run '+a.program:q.key({' ':'spc','.':'dot'}.get(k,k));time.sleep(.05)
+  for k in text:q.key({' ':'spc','.':'dot'}.get(k,k));time.sleep(.05)
   q.key('ret')
+ def typed():line('run '+a.program)
  def start():
   """One more program: (row, task, its window's surface)."""
   s=len(t())
@@ -84,6 +86,13 @@ def main():
    # One more start after the last release: the machine still opens programs.
    stuck=[];last=start()
    assert last[:2] not in seen
+   if a.program:
+    # Background programs start on another core than Shell's while Shell's start still
+    # holds their lock and copies the program file: the cores must not wait on each other.
+    s=len(t());line('spawn hum 10');g['wait'](r'\[shell\.records\.spawned\] live=10\b',s,120)
+    line('stopall force');time.sleep(5)
+    s=len(t());line('records');m=g['wait'](r'\[records\.census\] live=(\d+) started=\d+ ended=\d+ capacity=\d+ pool_free=(\d+) pool_total=(\d+)',s,120)
+    assert m[1]=='0' and m[2]==m[3],f'background programs left behind: {m[0]}'
   except BaseException:
    explain(t(),stuck);raise
   text=t()

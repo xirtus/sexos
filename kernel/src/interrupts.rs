@@ -745,8 +745,11 @@ pub extern "C" fn page_fault_handler(stack_frame: &mut InterruptStackFrame, erro
     if unsafe { crate::gate::unwind(stack_frame, 14, error_code, fault_addr) } { return; }
     let recoverable = crate::scheduler::fault_transaction::eligible_user_fault(
         fault_addr, error_code, fault_cs);
-    serial_println!("[paging.fault.trap] pd={} addr={:#x} rip={:#x} error={:#x} eligible={}",
-        cur_pd, fault_addr, fault_rip, error_code, recoverable as u8);
+    // A page Denim holds faults once on its way back: those are logged sparsely.
+    if !crate::denim::holds(cur_pd as u32, fault_addr) || crate::denim::logged(0) {
+        serial_println!("[paging.fault.trap] pd={} addr={:#x} rip={:#x} error={:#x} eligible={}",
+            cur_pd, fault_addr, fault_rip, error_code, recoverable as u8);
+    }
 
     let core_id = crate::core_local::CoreLocal::get().core_id;
     let sched = &crate::scheduler::SCHEDULERS[core_id as usize];

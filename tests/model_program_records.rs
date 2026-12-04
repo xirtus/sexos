@@ -78,3 +78,15 @@ proptest! {
         }
     }
 }
+
+/// `start` holds the records lock while it copies the program file, and the copy asks
+/// every core to drop translations and waits for them. The core that runs records waits
+/// for the same lock with interrupts off, so it must answer while it waits (nightly soak,
+/// 2 cores: `spawn hum 10` stopped both cores from 2026-11-22).
+#[test]
+fn a_core_waiting_for_the_records_lock_answers_shootdowns() {
+    let source = include_str!("../kernel/src/program_records.rs");
+    let lock = source.split("fn lock()->Held{").nth(1).expect("lock entry");
+    let lock = &lock[..lock.find("}Held}").expect("lock end")];
+    assert!(lock.contains("crate::smp::tlb::service();"), "a waiter must answer shootdowns: {lock}");
+}

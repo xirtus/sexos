@@ -30,6 +30,15 @@ fn model<F: Fn() + Sync + Send + 'static>(f: F) {
     b.check(f);
 }
 
+/// `model` with at most `most` preemptions, for a model too large to explore without a
+/// bound; LOOM_MAX_PREEMPTIONS still lowers it (pull requests: 3).
+fn model_bounded<F: Fn() + Sync + Send + 'static>(most: usize, f: F) {
+    let mut b = loom::model::Builder::new();
+    b.max_branches = 100_000;
+    b.preemption_bound = Some(b.preemption_bound.map_or(most, |n| n.min(most)));
+    b.check(f);
+}
+
 /// A task and its run-queue: `queued` is the token count, `pushes` every token ever
 /// published.
 struct Task { t: TaskOwnership, queued: AtomicU32, pushes: AtomicU32 }
@@ -173,9 +182,11 @@ fn a_timer_claims_a_deadline_once_and_never_a_later_arm() {
     });
 }
 
+/// Three threads: at most 5 preemptions (5 minutes). Without a bound it did not end in
+/// the nightly job's 90 minutes, and every night's run was cancelled there.
 #[test]
 fn a_timed_wait_raced_by_its_timer_and_an_ipc_wake_ends_runnable() {
-    model(|| {
+    model_bounded(5, || {
         let task = Arc::new(attached());
         let deadline = Arc::new(Deadline::new());
         let owner = { let (task, d) = (task.clone(), deadline.clone()); thread::spawn(move || {

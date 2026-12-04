@@ -55,13 +55,16 @@ def main():
   assert rounds,'Denim never took a page out'
   last=rounds[-1];peak=max(int(r[2]) for r in rounds)
   assert int(last[0])>0 and int(last[5])>0,last
+  # Page-ins are not logged one by one: three lines a fault once held them to a few hundred a second.
+  logged=len(re.findall(rf'\[paging\.fault\.completed\] target={target} ',t()[s:]))
+  assert logged<100,f'{logged} [paging.fault.completed] lines for {last[5]} faults'
   # Close: the run retires with its pages out, and Denim gives its store back.
   g['focus'](sid);time.sleep(.3);s2=len(t());q.key('f11')
   g['wait'](rf'\[app.private.retired\] target={target} task={task} ',s2,600)
   for bad in ('KERNEL PANIC','panicked at','[denim.damaged]','[denim.panic]','[shell.oom.end]'):assert bad not in t(),bad
   store=max(int(r[4]) for r in rounds)
   print({'ok':True,'ram_mib':ram,'heap_mib':int(d[1]),'times_ram':round(int(d[1])/ram,2),'fill_s':int(d[3])/1000,'verify_s':int(d[4])/1000,'waited_s':int(d[5])/1000,
-   'outs':int(last[0]),'ins':int(last[1]),'faults':int(last[5]),'peak_pages_out':peak,'peak_store_pages':store,'ratio':round(peak/max(store,1),2),'returned':int(last[7])})
+   'outs':int(last[0]),'ins':int(last[1]),'faults':int(last[5]),'fault_lines':logged,'peak_pages_out':peak,'peak_store_pages':store,'ratio':round(peak/max(store,1),2),'returned':int(last[7])})
  except Exception:
   # The serial file may not be kept: say what Denim, the heap and the Shell did.
   keep=re.compile(r'\[(heaptest|denim\.(round|ready|full|lost|damaged)|memory\.pressure|shell\.oom|service\.memory|app\.private)')
