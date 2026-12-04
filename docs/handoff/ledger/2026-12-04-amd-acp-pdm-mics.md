@@ -18,5 +18,12 @@ Stage S5 groundwork for AMD laptops, written before the ASUS TUF A14 arrives.
   paging for 32-bit SDCA control addresses), ping, and numbering peripherals that
   attach as device 0 after reading their 48-bit id. Model test: the A14's RT721
   (`_ADR 0x000130025D072101`) found on link 1 and numbered 1.
+- Streams (`sex_acp::stream`, ACP 7.x): one manager data port to one peripheral
+  data port, placed in the frame (sample interval, block offset, columns) in the
+  inactive bank, broadcast bank switch, port prepare, channels on. RT721 ports:
+  1 headphones, 2 headset mic, 3 speakers, 6 built-in mics.
+- SoundWire DMA (`sex_acp::dma`, ACP 7.x): a ring per manager port through ATU
+  group 2 (page tables in ACP SRAM after the PDM one), FIFO and DMA sizes,
+  watermark interrupt, start/stop through the port enable and its status.
 - Not yet: the lease (Bell holds the ACP), Bell's mic source, SoundWire. The ASUS
   TUF A14 has no PDM microphones: its mics are on the RT721 over SoundWire.

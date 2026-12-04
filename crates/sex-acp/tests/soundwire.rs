@@ -20,6 +20,8 @@ struct Bus {
     deaf: bool,
 }
 
+fn stream_en_status(rel: u32) -> bool { sex_acp::stream::MANAGER_PORTS.iter().any(|p| p.en + 4 == rel) }
+
 const RT721_ADR: u64 = 0x0001_3002_5D07_2101;
 
 fn rt721_id() -> [u8; 6] { [0x30, 0x02, 0x5d, 0x07, 0x21, 0x01] }
@@ -68,6 +70,8 @@ impl Mmio for Bus {
         let rel = o.wrapping_sub(self.base);
         match rel {
             sdw::EN_STATUS => self.get(self.base + sdw::EN),
+            // A port's DMA status follows its enable.
+            r if stream_en_status(r) => self.get(o - 4),
             sdw::BUS_RESET_CTRL if self.get(o) == sdw::BUS_RESET_REQ => sdw::BUS_RESET_DONE,
             sdw::IMM_CMD_STS => if self.pending && !self.deaf { sdw::IMM_RES_VALID } else { 0 },
             sdw::IMM_RESP_UPPER_WORD => (self.resp >> 32) as u32,
@@ -214,10 +218,36 @@ fn a_speaker_stream_is_placed_prepared_and_enabled() {
     assert_eq!(r.get(&stream::SCP_FRAMECTRL_B0), Some(&0x0c));
     assert_eq!(m.bank, 0);
     assert_eq!(bus.get(b + p.channel_enable), 3 << 3);
-    assert_eq!(bus.get(b + p.en), 1);
     st.disable(&mut m, &mut bus, &link).unwrap();
-    assert_eq!((bus.get(b + p.en), bus.parts[0].regs.get(&dpn(3, stream::DPN_CHANNELEN + stream::BANK1))), (0, Some(&0)));
+    assert_eq!((bus.get(b + p.channel_enable), bus.parts[0].regs.get(&dpn(3, stream::DPN_CHANNELEN + stream::BANK1))), (0, Some(&0)));
     // Ports out of range and rates the bus cannot carry are refused.
     assert!(Stream::new(Config { manager_port: 6, ..cfg }, &link).is_err());
     assert!(Stream::new(Config { rate: 44_100, ..cfg }, &link).is_err());
+}
+
+#[test]
+fn the_speaker_ring_is_mapped_and_runs() {
+    use sex_acp::{dma, stream::MANAGER_PORTS, Acp};
+    let mut acp = Acp::new(Bus::new(1), 0x70).unwrap();
+    let pages = [0x1_0000_0000u64, 0x2000, 0x3000, 0x4000];
+    let mut ring = dma::Ring::new(&mut acp, 1, 0, &pages, 4096).unwrap();
+    let bus = &acp.mmio;
+    let b = dma::block(1, 0);
+    assert_eq!(b.ring_addr, 0x3a24); // ACP_P1_AUDIO0_TX_RINGBUFADDR
+    assert_eq!(dma::block(0, 4).pos_low, 0x2064); // ACP_AUDIO1_RX_LINEARPOSITIONCNTR_LOW
+    assert_eq!((bus.get(b.ring_size), bus.get(b.ring_addr), bus.get(b.fifo_addr)), (16384, 0x048c_0000, 0x600));
+    assert_eq!((bus.get(b.dma_size), bus.get(b.fifo_size), bus.get(b.watermark)), (0x40, 0x100, 4096));
+    assert_eq!(bus.get(dma::ATU_BASE_ADDR_GRP_2), 0x0380_0400 | 1 << 31);
+    // Manager 1's table starts at 0xa00 in ACP SRAM.
+    assert_eq!((bus.get(regs::SCRATCH_REG_0 + 0xa00), bus.get(regs::SCRATCH_REG_0 + 0xa04)), (0, 1 | 1 << 31));
+    // Manager 1, stream 0 (send audio 0): bit 8 of EXTERNAL_INTR_CNTL1.
+    assert_eq!(bus.get(regs::EXTERNAL_INTR_CNTL1), 1 << 8);
+    assert_eq!(dma::irq(0, 3), (regs::EXTERNAL_INTR_CNTL, 1 << 0x1b));
+    ring.start(&mut acp).unwrap();
+    assert_eq!(acp.mmio.get(sdw::manager_base(1) + MANAGER_PORTS[0].en), 1);
+    ring.stop(&mut acp).unwrap();
+    ring.close(&mut acp);
+    assert_eq!(acp.mmio.get(regs::EXTERNAL_INTR_CNTL1), 0);
+    assert!(dma::Ring::new(&mut acp, 1, 0, &[0x2001], 4096).is_err());
+    assert!(dma::Ring::new(&mut acp, 1, 6, &pages, 4096).is_err());
 }

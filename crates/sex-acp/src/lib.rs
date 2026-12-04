@@ -22,6 +22,8 @@
 //!   registers (paged for SDCA), ping, and number the peripherals.
 //! - [`stream`]: a stream on a link: manager and peripheral data ports placed in
 //!   the frame, bank switches, prepare and enable.
+//! - [`dma`]: the SoundWire audio DMA: a ring per manager port, its page table,
+//!   start, stop, position and period interrupt.
 //! - [`pdm`]: capture from the digital microphones: the address translation table,
 //!   the ring, start and stop, the position counter and the period interrupt.
 //!
@@ -31,6 +33,7 @@
 //! (BSD-3-Clause); Linux's `sound/soc/amd/ps/` was read for the order of steps only.
 #![no_std]
 
+pub mod dma;
 pub mod pdm;
 pub mod sdw;
 pub mod stream;

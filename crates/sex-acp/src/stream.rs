@@ -170,8 +170,9 @@ impl Stream {
         Ok(false)
     }
 
-    /// Turns the channels on in the inactive bank (with the shape mirrored there),
-    /// switches banks, and starts the manager's port.
+    /// Turns the channels on in the inactive bank (with the shape mirrored there)
+    /// and switches banks. The port's samples flow once its DMA starts
+    /// (`dma::Ring::start`).
     pub fn enable(&self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link) -> Result<(), Error> {
         let next = mgr.bank ^ 1;
         self.program_peripheral(mgr, m, next)?;
@@ -180,15 +181,12 @@ impl Stream {
         let p = self.manager_port();
         let ce = mgr.read_reg(m, p.channel_enable) & !(0xff << 3);
         mgr.write_reg(m, p.channel_enable, ce | (mask as u32) << 3);
-        Self::bank_switch(mgr, m, link)?;
-        mgr.write_reg(m, p.en, 1);
-        Ok(())
+        Self::bank_switch(mgr, m, link)
     }
 
-    /// Stops the manager's port and turns the channels off at the next bank switch.
+    /// Turns the channels off at the next bank switch (stop the port's DMA first).
     pub fn disable(&self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link) -> Result<(), Error> {
         let p = self.manager_port();
-        mgr.write_reg(m, p.en, 0);
         mgr.write_reg(m, p.channel_enable, 0);
         let next = mgr.bank ^ 1;
         let (d, n) = (self.config.device, self.config.port);
