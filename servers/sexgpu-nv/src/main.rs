@@ -72,6 +72,8 @@ extern crate alloc;
 mod hdmi_probe;
 #[cfg(feature = "diagnostic-hdmi-scdc-readback")]
 mod scdc_readback;
+#[cfg(feature = "diagnostic-hdmi-i2c-402c-ports")]
+mod i2c_402c;
 #[cfg(feature = "diagnostic-hdmi-prepare")]
 mod hdmi_prepare;
 #[cfg(feature = "diagnostic-hdmi-raw-push")]
@@ -103,7 +105,7 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback"))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback", feature = "diagnostic-hdmi-i2c-402c-ports"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
@@ -695,6 +697,14 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    #[cfg(feature = "diagnostic-hdmi-i2c-402c-ports")]
+    {
+        if let Some((mut session, _)) = session {
+            i2c_402c::probe(&mut session, &mut bar0, chip);
+        }
+        log!("[nvidia.i2c.402c] unavailable reason=rm_bringup_failed transactions=0 writes=0");
+        park()
+    }
     #[cfg(feature = "diagnostic-hdmi-scdc-readback")]
     {
         if let Some((mut session, _)) = session {

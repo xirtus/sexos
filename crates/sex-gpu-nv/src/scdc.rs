@@ -8,6 +8,29 @@ use sex_kms::{edid::Edid, mode::cta_vic};
 // 273 bytes of fields followed by three bytes of C ABI tail padding.
 pub const RM_I2C_RW_REG_BYTES: usize = 276;
 pub const RM_I2C_READ_REG: u32 = 0x2080_0603;
+/// R535.113.01 cl402c.h / ctrl402c.h: the Linux driver allocates this
+/// object under NV20_SUBDEVICE_0 before exposing physical I2C adapters.
+pub const NV40_I2C_CLASS: u32 = 0x402c;
+pub const NV402C_GET_PORT_INFO: u32 = 0x402c_0101;
+pub const NV402C_PORTS: usize = 16;
+pub const NV402C_PORT_INFO_SENTINEL: [u8; NV402C_PORTS] = [0xa5; NV402C_PORTS];
+pub const NV402C_PORT_IMPLEMENTED: u8 = 1;
+pub const NV402C_PORT_DCB_DECLARED: u8 = 2;
+pub const NV402C_PORT_DDC_CHANNEL: u8 = 4;
+pub const NV402C_PORT_VALID: u8 = 16;
+
+/// Reject a successful RM control that merely echoes its output buffer.
+pub fn nv402c_port_info(reply: &[u8]) -> Result<[u8; NV402C_PORTS], Error> {
+    let info: [u8; NV402C_PORTS] = reply.try_into()
+        .map_err(|_| Error::Gsp("invalid NV402C port-info reply size"))?;
+    if info == NV402C_PORT_INFO_SENTINEL {
+        return Err(Error::Gsp("NV402C port-info output untouched"));
+    }
+    if info.iter().any(|flags| flags & !0x1f != 0) {
+        return Err(Error::Gsp("invalid NV402C port flags"));
+    }
+    Ok(info)
+}
 /// `NV2080_CTRL_I2C_MAX_REG_LEN` in R535.113.01 ctrl2080i2c.h.
 pub const RM_I2C_MAX_REG_LEN: u8 = 8;
 const RM_I2C_READ_SENTINEL: [u8; RM_I2C_MAX_REG_LEN as usize] =
@@ -250,6 +273,23 @@ mod tests {
         telemetry.reply_prefix[17] = 8;
         assert_eq!(telemetry.structural_change_mask(), (1 << 0) | (1 << 13));
         assert_eq!(core::mem::size_of::<RmI2cReadTelemetry>(), 90);
+    }
+
+    #[test]
+    fn nv402c_inventory_rejects_untouched_and_invalid_replies() {
+        assert!(nv402c_port_info(&NV402C_PORT_INFO_SENTINEL).is_err());
+        assert!(nv402c_port_info(&[0; NV402C_PORTS - 1]).is_err());
+        let mut info = [0u8; NV402C_PORTS];
+        info[3] = 0x80;
+        assert!(nv402c_port_info(&info).is_err());
+    }
+
+    #[test]
+    fn nv402c_inventory_preserves_ddc_flags_by_zero_based_port() {
+        let mut info = [0u8; NV402C_PORTS];
+        info[4] = NV402C_PORT_IMPLEMENTED | NV402C_PORT_DCB_DECLARED
+            | NV402C_PORT_DDC_CHANNEL | NV402C_PORT_VALID;
+        assert_eq!(nv402c_port_info(&info).unwrap(), info);
     }
 
     fn sink() -> Edid {

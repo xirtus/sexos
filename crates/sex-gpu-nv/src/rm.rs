@@ -577,6 +577,26 @@ impl<'m, 'a> Session<'m, 'a> {
         self.control_frame(m, c, client, object, cmd, &mut req[..n])
     }
 
+    /// Inventory the dedicated R535 NV40_I2C object's physical ports. This
+    /// stage performs no transaction and writes no DDC or SCDC register.
+    pub fn nv402c_port_info(&mut self, m: &mut impl Mmio, c: &mut impl Clock)
+        -> Result<[u8; crate::scdc::NV402C_PORTS], Error>
+    {
+        const OBJECT: u32 = 0x1c2c_0000;
+        self.alloc(m, c, CLIENT, SUBDEVICE, OBJECT, crate::scdc::NV40_I2C_CLASS, &[])?;
+        // The public GET_PORT_INFO command has a 16-byte output-only array.
+        // Poisoning it distinguishes a real returned inventory from an RM
+        // success that simply copies the request unchanged.
+        let reply = self.control(m, c, CLIENT, OBJECT,
+            crate::scdc::NV402C_GET_PORT_INFO,
+            &crate::scdc::NV402C_PORT_INFO_SENTINEL)?;
+        let info = crate::scdc::nv402c_port_info(reply)?;
+        match self.free_receipt(m, c, CLIENT, OBJECT)? {
+            FreeReply::Object { client, object } if (client, object) == (CLIENT, OBJECT) => Ok(info),
+            _ => Err(Error::Gsp("uncorrelated NV40_I2C free reply")),
+        }
+    }
+
     /// Read one bounded register range through the public R535 subdevice I2C
     /// control. This exposes no write command and makes no port assumption.
     pub fn i2c_read_register(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
