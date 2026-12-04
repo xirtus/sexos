@@ -64,7 +64,7 @@ SUITE=[
  ('encyclopedia',f'{BASE}/sites/wikipedia.html','https://en.wikipedia.org/wiki/Microkernel','inter-process communication',1),
  ('news',f'{BASE}/sites/news.html','https://text.npr.org/','comeback',1),
  ('links',f'{BASE}/sites/hackernews.html','https://news.ycombinator.com/','comments',4),
- ('github',f'{BASE}/sites/github.html','https://github.com/xirtus/sexos','microkernel',1),
+ ('github',f'{BASE}/sites/github.html','https://github.com/Xaebia/sexos','microkernel',1),
 ]
 LIVE_TEXT={'news':'npr','links':'comments','encyclopedia':'microkernel','github':'sexos'}
 def main():
