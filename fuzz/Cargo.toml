@@ -732,6 +732,18 @@ path = "fuzz_targets/fuzz_spindle_crash_dump_sxcd.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_aarch64_hal_mmu_dtb_virtio"
+path = "fuzz_targets/fuzz_aarch64_hal_mmu_dtb_virtio.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_store_jot_spindle_pkg_mirror"
+path = "fuzz_targets/fuzz_store_jot_spindle_pkg_mirror.rs"
+test = false
+doc = false
+
 
 
 
