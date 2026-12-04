@@ -14,7 +14,7 @@ $(OUT):
 $(OUT)/%.o: %.c identity.h | $(OUT)
 	$(TARGET_CC) $(WARN) $(TARGET_FLAGS) -c $< -o $@
 
-$(OUT)/libsexos_nvk_discovery.a: $(OUT)/identity.o $(OUT)/request.o $(OUT)/query.o $(OUT)/bound_memory.o $(OUT)/dispatcher.o $(OUT)/resource.o $(OUT)/resource_reply.o $(OUT)/submit.o $(OUT)/submit_reply.o
+$(OUT)/libsexos_nvk_discovery.a: $(OUT)/identity.o $(OUT)/request.o $(OUT)/query.o $(OUT)/bound_memory.o $(OUT)/dispatcher.o $(OUT)/runtime.o $(OUT)/listen.o $(OUT)/resource.o $(OUT)/resource_reply.o $(OUT)/submit.o $(OUT)/submit_reply.o
 	$(TARGET_AR) rcs $@ $^
 
 $(OUT)/presentation.o: presentation.c presentation.h | $(OUT)
@@ -23,6 +23,7 @@ $(OUT)/presentation.o: presentation.c presentation.h | $(OUT)
 $(OUT)/libsexos_nvk_presentation.a: $(OUT)/presentation.o
 	$(TARGET_AR) rcs $@ $^
 
+$(OUT)/runtime.o $(OUT)/listen.o: runtime.h listen.h dispatcher.h bound_memory.h resource.h submit.h
 $(OUT)/dispatcher.o: dispatcher.h bound_memory.h resource.h submit.h
 $(OUT)/bound_memory.o: bound_memory.h resource.h
 $(OUT)/resource.o $(OUT)/resource_reply.o: resource.h
@@ -47,8 +48,8 @@ $(OUT)/test_bound_memory: test_bound_memory.c bound_memory.c resource_reply.c bo
 	$(HOST_CC) $(WARN) test_bound_memory.c bound_memory.c resource_reply.c -o $@
 
 DISPATCH_SOURCES = dispatcher.c query.c identity.c bound_memory.c resource_reply.c submit_reply.c
-$(OUT)/test_dispatcher: test_dispatcher.c $(DISPATCH_SOURCES) dispatcher.h identity.h bound_memory.h resource.h submit.h | $(OUT)
-	$(HOST_CC) $(WARN) test_dispatcher.c $(DISPATCH_SOURCES) -o $@
+$(OUT)/test_dispatcher: test_dispatcher.c runtime.c runtime.h listen.h $(DISPATCH_SOURCES) dispatcher.h identity.h bound_memory.h resource.h submit.h | $(OUT)
+	$(HOST_CC) $(WARN) test_dispatcher.c runtime.c $(DISPATCH_SOURCES) -o $@
 
 check: all $(OUT)/test_dispatcher $(OUT)/test_bound_memory $(OUT)/test_submit $(OUT)/test_identity $(OUT)/test_query $(OUT)/test_presentation $(OUT)/test_resource
 	$(OUT)/test_dispatcher
