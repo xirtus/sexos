@@ -249,6 +249,11 @@ pub struct PttController {
     speech_ms: u32,
     silence_ms: u32,
     total_ms: u32,
+    // Durations are counted in samples and converted once, so per-frame truncation to
+    // whole milliseconds can't add up (a 128-sample frame at 48 kHz is 2.67 ms, not 2).
+    speech_samples: u64,
+    silence_samples: u64,
+    total_samples: u64,
     utterance_id: u64,
     captured_samples: Vec<i16>,
     last_metrics: VadFrameMetrics,
@@ -263,6 +268,9 @@ impl PttController {
             speech_ms: 0,
             silence_ms: 0,
             total_ms: 0,
+            speech_samples: 0,
+            silence_samples: 0,
+            total_samples: 0,
             utterance_id: 0,
             captured_samples: Vec::new(),
             last_metrics: VadFrameMetrics {
@@ -318,6 +326,9 @@ impl PttController {
         self.speech_ms = 0;
         self.silence_ms = 0;
         self.total_ms = 0;
+        self.speech_samples = 0;
+        self.silence_samples = 0;
+        self.total_samples = 0;
         self.captured_samples.clear();
     }
 
@@ -328,6 +339,9 @@ impl PttController {
         self.speech_ms = 0;
         self.silence_ms = 0;
         self.total_ms = 0;
+        self.speech_samples = 0;
+        self.silence_samples = 0;
+        self.total_samples = 0;
         self.captured_samples.clear();
         PttAction::Started {
             utterance_id: self.utterance_id,
@@ -418,15 +432,22 @@ impl PttController {
 
         let (metrics, is_speech) = self.vad.classify(samples);
         self.last_metrics = metrics;
-        self.total_ms = self.total_ms.saturating_add(metrics.duration_ms);
-
         let cfg = self.vad.config();
+        let rate = cfg.sample_rate_hz.max(1) as u64;
+        let to_ms = |n: u64| (n.saturating_mul(1000) / rate).min(u32::MAX as u64) as u32;
+        let n = samples.len() as u64;
+        self.total_samples = self.total_samples.saturating_add(n);
+        self.total_ms = to_ms(self.total_samples);
+
         if is_speech {
-            self.speech_ms = self.speech_ms.saturating_add(metrics.duration_ms);
+            self.speech_samples = self.speech_samples.saturating_add(n);
+            self.speech_ms = to_ms(self.speech_samples);
+            self.silence_samples = 0;
             self.silence_ms = 0;
             self.state = PttState::Listening;
         } else if self.speech_ms >= cfg.min_speech_ms {
-            self.silence_ms = self.silence_ms.saturating_add(metrics.duration_ms);
+            self.silence_samples = self.silence_samples.saturating_add(n);
+            self.silence_ms = to_ms(self.silence_samples);
             self.state = PttState::TrailingSilence;
             if self.silence_ms >= cfg.trailing_silence_ms {
                 return self.commit_current();
@@ -863,6 +884,25 @@ mod tests {
     fn synth_silence_frame(sample_rate_hz: u32, duration_ms: u32) -> Vec<i16> {
         let count = (sample_rate_hz * duration_ms / 1000) as usize;
         vec![0i16; count]
+    }
+
+    #[test]
+    fn timeout_counts_samples_not_truncated_frame_milliseconds() {
+        // 128-sample frames at 48 kHz are 2.67 ms each; the 30 s timeout must fire after
+        // 30 s of audio (11_250 frames), not after 15_000 frames counted as 2 ms.
+        let cfg = VadConfig { sample_rate_hz: 48_000, ..VadConfig::default() };
+        let mut ptt = PttController::new(cfg);
+        let _ = ptt.on_key(PttKeyEvent::HoldVDown);
+        let frame = vec![0i16; 128];
+        let limit_frames = (cfg.max_utterance_ms as u64 * 48_000 / 1000).div_ceil(128) as usize;
+        let mut fired_at = None;
+        for f in 1..=limit_frames + 10 {
+            if ptt.push_audio(&frame) != PttAction::None {
+                fired_at = Some(f);
+                break;
+            }
+        }
+        assert_eq!(fired_at, Some(limit_frames), "timeout after {fired_at:?} frames");
     }
 
     #[test]

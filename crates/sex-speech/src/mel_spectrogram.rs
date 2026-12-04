@@ -3,10 +3,10 @@
 //!
 //! Pipeline:
 //! 1. 400-sample (25 ms) periodic Hann window with 160-sample (10 ms) hop at 16 kHz.
-//! 2. Zero-padded 512-point iterative Radix-2 Cooley-Tukey FFT power spectrum (257 bins).
+//! 2. 400-point DFT power spectrum (201 bins), as Whisper's `N_FFT = 400` (a radix-2 FFT is
+//!    used instead when a custom filterbank asks for a power-of-two size).
 //! 3. 80 triangular Slaney-scale Mel filterbanks spanning `0..=8000 Hz`.
-//! 4. `log10` compression, dynamic-range clamping to `max - 8.0` (80 dB), and linear
-//!    normalization to `[-1.0, 1.0]`.
+//! 4. Whisper's scaling: `log10`, clip to `max - 8.0`, then `(x + 4.0) / 4.0`.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -18,8 +18,8 @@ pub const WHISPER_SAMPLE_RATE: u32 = 16_000;
 pub const WHISPER_WIN_LENGTH: usize = 400;
 /// Hop length in samples (10 ms at 16 kHz).
 pub const WHISPER_HOP_LENGTH: usize = 160;
-/// Radix-2 FFT size (zero-padded from 400 samples).
-pub const WHISPER_N_FFT: usize = 512;
+/// Transform size (Whisper's `N_FFT`, equal to the window length).
+pub const WHISPER_N_FFT: usize = 400;
 /// Number of non-negative FFT frequency bins (`N_FFT / 2 + 1`).
 pub const WHISPER_N_FREQS: usize = WHISPER_N_FFT / 2 + 1;
 /// Number of Whisper Mel frequency bins.
@@ -240,11 +240,14 @@ pub struct MelFilterbank {
     weights: Vec<f32>,
     /// Center frequencies in Hz for each Mel band (`len == n_mels`).
     center_freqs_hz: Vec<f32>,
+    /// `(cos, sin)` of `2*pi*j/n_fft` for `j in 0..n_fft`, for the direct DFT used when
+    /// `n_fft` isn't a power of two (empty otherwise).
+    twiddles: Vec<(f32, f32)>,
 }
 
 impl MelFilterbank {
     /// Creates the standard Whisper 16 kHz front-end filterbank:
-    /// 400-sample Hann window, 160-sample hop, 512-point FFT, 80 Slaney Mel bins (`0..=8000 Hz`).
+    /// 400-sample Hann window, 160-sample hop, 400-point transform, 80 Slaney Mel bins (`0..=8000 Hz`).
     pub fn whisper_default() -> Self {
         Self::new(
             WHISPER_SAMPLE_RATE,
@@ -260,7 +263,7 @@ impl MelFilterbank {
     /// Creates a custom Slaney-scale triangular Mel filterbank.
     ///
     /// # Panics
-    /// Panics if `n_fft` is not a power of two, `win_length == 0`, `win_length > n_fft`,
+    /// Panics if `n_fft < 2`, `win_length == 0`, `win_length > n_fft`,
     /// `hop_length == 0`, `n_mels == 0`, or `f_max <= f_min`.
     pub fn new(
         sample_rate: u32,
@@ -271,7 +274,7 @@ impl MelFilterbank {
         f_min: f32,
         f_max: f32,
     ) -> Self {
-        assert!(n_fft >= 2 && n_fft.is_power_of_two(), "n_fft must be a power of two >= 2");
+        assert!(n_fft >= 2, "n_fft must be >= 2");
         assert!(win_length > 0 && win_length <= n_fft, "win_length must be in 1..=n_fft");
         assert!(hop_length > 0, "hop_length must be > 0");
         assert!(n_mels > 0, "n_mels must be > 0");
@@ -323,6 +326,17 @@ impl MelFilterbank {
             }
         }
 
+        let twiddles = if n_fft.is_power_of_two() {
+            Vec::new()
+        } else {
+            (0..n_fft)
+                .map(|j| {
+                    let (sn, c) = sin_cos_f64(2.0 * PI * j as f64 / n_fft as f64);
+                    (c as f32, sn as f32)
+                })
+                .collect()
+        };
+
         Self {
             sample_rate,
             n_fft,
@@ -335,6 +349,7 @@ impl MelFilterbank {
             window,
             weights,
             center_freqs_hz,
+            twiddles,
         }
     }
 
@@ -456,6 +471,27 @@ pub fn fft_radix2_in_place(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// Power spectrum `|X[k]|^2` for `k in 0..power.len()` of the real signal `x`, by direct
+/// DFT with a precomputed `(cos, sin)` table of `2*pi*j/x.len()` (any length).
+fn real_dft_power(x: &[f32], twiddles: &[(f32, f32)], power: &mut [f32]) {
+    let n = x.len();
+    for (k, out) in power.iter_mut().enumerate() {
+        let mut re = 0.0_f64;
+        let mut im = 0.0_f64;
+        let mut j = 0usize;
+        for &v in x {
+            let (c, s) = twiddles[j];
+            re += (v * c) as f64;
+            im -= (v * s) as f64;
+            j += k;
+            if j >= n {
+                j -= n;
+            }
+        }
+        *out = (re * re + im * im) as f32;
+    }
+}
+
 /// Computes a Whisper-compatible log-Mel spectrogram from mono `f32` PCM samples
 /// (nominally in `[-1.0, 1.0]` at `filterbank.sample_rate()`, default 16 kHz).
 ///
@@ -486,7 +522,6 @@ pub fn compute_log_mel(pcm: &[f32], filterbank: &MelFilterbank) -> LogMelSpectro
     let mut power = vec![0.0_f32; n_freqs];
     let mut mel_frame = vec![0.0_f32; n_mels];
 
-    let floor_log10 = log10_f32(LOG_MEL_FLOOR);
     let mut peak_log10 = f32::NEG_INFINITY;
 
     for frame in 0..n_frames {
@@ -508,10 +543,13 @@ pub fn compute_log_mel(pcm: &[f32], filterbank: &MelFilterbank) -> LogMelSpectro
             im[i] = 0.0;
         }
 
-        fft_radix2_in_place(&mut re, &mut im);
-
-        for k in 0..n_freqs {
-            power[k] = re[k] * re[k] + im[k] * im[k];
+        if filterbank.twiddles.is_empty() {
+            fft_radix2_in_place(&mut re, &mut im);
+            for k in 0..n_freqs {
+                power[k] = re[k] * re[k] + im[k] * im[k];
+            }
+        } else {
+            real_dft_power(&re, &filterbank.twiddles, &mut power);
         }
 
         filterbank.apply_power_spectrum(&power, &mut mel_frame);
@@ -526,20 +564,12 @@ pub fn compute_log_mel(pcm: &[f32], filterbank: &MelFilterbank) -> LogMelSpectro
         }
     }
 
-    // Dynamic-range clamping to [peak_log10 - 8.0, peak_log10] and linear mapping to [-1.0, 1.0].
-    let is_silent = peak_log10 <= floor_log10 + 1.0e-5;
-    if is_silent {
-        for v in &mut data {
-            *v = -1.0;
-        }
-    } else {
-        let min_log10 = peak_log10 - LOG_MEL_DYNAMIC_RANGE;
-        let half_range = 0.5 * LOG_MEL_DYNAMIC_RANGE; // 4.0
-        for v in &mut data {
-            let clamped = v.max(min_log10);
-            // Maps [peak - 8.0, peak] -> [-1.0, 1.0].
-            *v = (((clamped - peak_log10) + half_range) / half_range).clamp(-1.0, 1.0);
-        }
+    // Whisper's scaling (`log_mel_spectrogram` in whisper/audio.py): the peak only sets the
+    // clipping floor `max - 8.0`; every value then maps as `(x + 4.0) / 4.0`. Silence
+    // (all at the 1e-10 floor) therefore maps to -1.5, as in Whisper.
+    let min_log10 = peak_log10 - LOG_MEL_DYNAMIC_RANGE;
+    for v in &mut data {
+        *v = (v.max(min_log10) + 4.0) / 4.0;
     }
 
     LogMelSpectrogram {
@@ -578,7 +608,8 @@ mod tests {
     fn mel_1khz_sine_peak_localization() {
         let fb = MelFilterbank::whisper_default();
         assert_eq!(fb.n_mels(), 80);
-        assert_eq!(fb.n_fft(), 512);
+        assert_eq!(fb.n_fft(), 400);
+        assert_eq!(fb.n_freqs(), 201);
         assert_eq!(fb.win_length(), 400);
         assert_eq!(fb.hop_length(), 160);
 
@@ -617,10 +648,11 @@ mod tests {
             fb.center_freqs_hz()[best_mel],
             fb.center_freqs_hz()[expected_mel],
         );
-        // Peak bin should be near +1.0 while distant bins are strongly suppressed.
-        assert!(best_val > 0.9, "expected peak > 0.9, got {best_val}");
-        assert!(spec.get(75, mid_frame) < -0.5, "distant high bin should be quiet");
-        assert!(spec.get(0, mid_frame) < -0.5, "distant DC bin should be quiet");
+        // The tone's band holds the spectrogram peak; distant bands sit far below it.
+        let global_max = spec.data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        assert!((best_val - global_max).abs() < 1.0e-6);
+        assert!(spec.get(75, mid_frame) < best_val - 1.0, "distant high bin should be quiet");
+        assert!(spec.get(0, mid_frame) < best_val - 1.0, "distant DC bin should be quiet");
     }
 
     #[test]
@@ -640,23 +672,43 @@ mod tests {
         let mut max_v = f32::NEG_INFINITY;
         for &v in &spec.data {
             assert!(v.is_finite(), "log-mel value must be finite");
-            assert!(v >= -1.0 && v <= 1.0, "value {v} outside [-1, 1]");
             if v < min_v { min_v = v; }
             if v > max_v { max_v = v; }
         }
-        assert!((max_v - 1.0).abs() < 1.0e-5, "peak should normalize to 1.0, got {max_v}");
-        assert!((min_v - (-1.0)).abs() < 1.0e-5, "clamped floor should normalize to -1.0, got {min_v}");
+        // Whisper scaling: (log10 + 4) / 4 with the floor clipped at peak - 8 decades.
+        let expected_max = (spec.peak_log10 + 4.0) / 4.0;
+        assert!((max_v - expected_max).abs() < 1.0e-5, "max {max_v}, expected {expected_max}");
+        assert!((min_v - (expected_max - 2.0)).abs() < 1.0e-5, "clipped floor {min_v}");
 
-        // Pure silence maps cleanly to -1.0 everywhere without NaNs.
+        // Pure silence: every value is at the 1e-10 floor, so (-10 + 4) / 4 = -1.5.
         let silent = vec![0.0_f32; 1_600];
         let silent_spec = compute_log_mel(&silent, &fb);
         assert_eq!(silent_spec.n_frames, 10);
-        assert!(silent_spec.data.iter().all(|&v| (v - (-1.0)).abs() < 1.0e-6));
+        assert!(silent_spec.data.iter().all(|&v| (v - (-1.5)).abs() < 1.0e-6));
 
         // Empty audio produces 0 frames.
         let empty_spec = compute_log_mel(&[], &fb);
         assert_eq!(empty_spec.n_frames, 0);
         assert!(empty_spec.data.is_empty());
+    }
+
+    #[test]
+    fn whisper_uses_a_400_point_transform_with_matching_filters() {
+        let fb = MelFilterbank::whisper_default();
+        // 1 kHz is exactly bin 25 of a 400-point transform at 16 kHz (40 Hz bins).
+        let x = sine_wave(1_000.0, WHISPER_SAMPLE_RATE, 400, 1.0);
+        let mut power = vec![0.0_f32; 201];
+        real_dft_power(&x, &fb.twiddles, &mut power);
+        let expect = 200.0_f32 * 200.0; // (N/2)^2 for a unit sine
+        assert!((power[25] - expect).abs() / expect < 1.0e-3, "bin 25 = {}", power[25]);
+        for (k, &p) in power.iter().enumerate() {
+            if k != 25 {
+                assert!(p < 1.0e-3 * expect, "leakage at bin {k}: {p}");
+            }
+        }
+        // Filters are built on the same 201 bins; the top band reaches the 8 kHz bin.
+        assert_eq!(fb.band_weights(0).len(), 201);
+        assert!(fb.band_weights(79)[199] > 0.0);
     }
 
     #[test]

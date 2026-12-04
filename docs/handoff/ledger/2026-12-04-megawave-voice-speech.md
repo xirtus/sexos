@@ -28,6 +28,14 @@ Ported from `backup/megawave/integrated` (fork point `236e25a3`) as a diff onto 
 - Fuzz target `fuzz_speech_tts_ai_guard`: it also needs the AI guard crate and Splicy's
   `local_ai_captions` (other slices).
 
+## Review fixes
+
+- `mel_spectrogram`: Whisper's 400-point transform (direct DFT with a twiddle table; 201 bins)
+  and filters built on those bins, instead of a zero-padded 512-point FFT; Whisper's scaling
+  (clip to `max - 8`, then `(x + 4) / 4`, silence -> -1.5) instead of peak-relative `[-1, 1]`.
+- `ptt_router`: speech, silence and timeout durations are counted in samples, so the 30 s
+  timeout no longer stretches when frames aren't whole milliseconds.
+
 ## Reworded
 
 - `apps/voice/src/lib.rs` and `ptt_router.rs`: "OS-wide Push-to-Talk" -> "Push-to-Talk", and the
