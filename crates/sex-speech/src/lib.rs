@@ -23,6 +23,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+pub mod mel_spectrogram;
+pub mod whisper_decoder;
+
 /// Samples a second of the PCM [`speak`] produces (eSpeak NG's own rate).
 pub const SAMPLE_RATE: u32 = 22_050;
 /// Slowest and fastest speaking rates, in words a minute (eSpeak NG's range).

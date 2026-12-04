@@ -19,6 +19,7 @@ extern crate alloc;
 
 mod actions;
 mod archive;
+mod batch_rename;
 mod compare;
 mod diskimg;
 mod dupes;
@@ -28,10 +29,14 @@ mod loom;
 mod look;
 mod meta;
 mod places;
+mod quicklook;
 mod rename;
 mod search;
+mod spotlight_recall;
+mod tag_index;
 mod thumbs;
 mod usage;
+mod vector_index;
 
 use alloc::format;
 use alloc::string::String;
@@ -137,6 +142,12 @@ struct App {
     opening: Option<(u32, Vec<u8>)>,
     /// The window: sidebar, toolbar, views, menus (`gui`, drawn by `look`).
     gui: gui::Gui,
+    /// Unfiltered directory entries for `/` live fuzzy filtering.
+    all_entries: Vec<Entry>,
+    /// `/` instant live-filter state.
+    filter: search::LiveFilter,
+    /// Space-toggled Preview side-pane state.
+    quicklook: quicklook::QuickLookState,
 }
 
 /// The path as Files knows a granted one: `@/absolute/path`.
@@ -196,9 +207,51 @@ impl App {
                 self.origins.push(files::read(window, &at(&note), &mut buf).ok().map(|n| buf[..n].to_vec()));
             }
         }
+        self.all_entries = self.entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        self.filter.clear();
+        self.quicklook.invalidate();
         self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
         sex_pdx::serial_record!("[files.app.list] dir={} count={}", shown(&self.cwd), self.entries.len());
         self.thumbs.folder(&self.cwd, &self.entries);
+    }
+    fn apply_live_filter(&mut self) {
+        if !self.filter.has_query() {
+            self.entries = self.all_entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        } else {
+            let names: Vec<&[u8]> = self.all_entries.iter().map(|e| e.name.as_slice()).collect();
+            let ranked = self.filter.rank(&names);
+            self.entries = ranked
+                .into_iter()
+                .map(|(i, _)| {
+                    let e = &self.all_entries[i];
+                    Entry { name: e.name.clone(), dir: e.dir, size: e.size }
+                })
+                .collect();
+        }
+        self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
+        self.top = 0;
+        self.quicklook.invalidate();
+    }
+    // The text window's Preview pane; the Loom window (`gui`) does not show it yet.
+    #[allow(dead_code)]
+    fn refresh_quicklook(&mut self, window: &mut Window) {
+        if !self.quicklook.open { return; }
+        let Some(e) = self.entries.get(self.cursor) else {
+            self.quicklook.invalidate();
+            return;
+        };
+        let path = join(&self.cwd, &e.name);
+        if self.quicklook.matches_path(&path) { return; }
+        let preview = if e.dir {
+            quicklook::synthesize(&e.name, 0, &[], true)
+        } else {
+            let cap = (e.size as usize).min(quicklook::MAX_PREVIEW_BYTES);
+            let mut buf = vec![0u8; cap];
+            let n = if cap > 0 { files::read(window, &at(&path), &mut buf).unwrap_or(0) } else { 0 };
+            buf.truncate(n);
+            quicklook::synthesize(&e.name, e.size, &buf, false)
+        };
+        self.quicklook.set(path, preview);
     }
     fn go(&mut self, window: &mut Window, dir: Vec<u8>) {
         self.cwd = dir; self.cursor = 0; self.top = 0; self.load(window);
@@ -382,6 +435,10 @@ impl App {
         self.origins.clear();
         self.cursor = 0; self.top = 0;
         self.found = Some(sr.query.clone());
+        // The `/` filter narrows these results, not the listing they replaced.
+        self.all_entries = self.entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        self.filter.clear();
+        self.quicklook.invalidate();
         self.status = if finished { format!("{} found in {} files ({} ms).", sr.results.len(), sr.looked, sr.elapsed_ms()) } else { "Stopped searching: what was found so far is below.".into() };
     }
     fn stop_job(&mut self, window: &mut Window) {
@@ -773,6 +830,38 @@ impl App {
             }
             return;
         }
+        if self.filter.is_active() {
+            match (key.code, sex_app::nav(key)) {
+                (ESC, _) => { self.filter.clear(); self.apply_live_filter(); }
+                (ENTER, _) => {
+                    // Take the chosen entry, then bring the whole listing back with the cursor on it.
+                    let chosen = self.entries.get(self.cursor).map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size });
+                    self.filter.clear();
+                    self.apply_live_filter();
+                    if let Some(e) = chosen {
+                        if let Some(i) = self.entries.iter().position(|x| x.name == e.name) {
+                            self.cursor = i;
+                        }
+                        let path = join(&self.cwd, &e.name);
+                        if e.dir { self.go(window, path); }
+                        else if matches!(self.question.as_ref().map(|q| q.mode), Some(Pick::Open)) { self.answer(window, Some(path)); }
+                        else { let name = e.name.clone(); self.open_file(&name, &path); }
+                    }
+                }
+                (BACKSPACE, _) => { self.filter.pop(); self.apply_live_filter(); }
+                (_, Some(Nav::Up)) => self.cursor = self.cursor.saturating_sub(1),
+                (_, Some(Nav::Down)) => self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1)),
+                _ => {
+                    if let Some(c) = sex_app::text(key) {
+                        if c.is_ascii() {
+                            self.filter.push(c as u8);
+                            self.apply_live_filter();
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if self.loom_key(window, key) { return; }
         // Shift+Del and Ctrl+E ask twice; anything else between keeps things.
         let confirming = self.confirm.is_some();
@@ -902,7 +991,7 @@ pub extern "C" fn _start() -> ! {
     };
     let portal = root == b"/";
     let mut app = App { cwd: root.clone(), root, entries: Vec::new(), cursor: 0, top: 0, clip: None, undo: Vec::new(), input: None, status: String::new(), question: None, disk_ask: None, portal,
-                        job: None, job_undo: None, job_select: None, last_drawn: 0, last_pct: 0, confirm: None, origins: Vec::new(), watching: None, last_look: 0, index: Index::new(), search: None, crawl: None, found: None, thumbs: Thumbs::new(), showing_pixels: false, loom: loom::Loom::new(), opening: None, gui: gui::Gui::new() };
+                        job: None, job_undo: None, job_select: None, last_drawn: 0, last_pct: 0, confirm: None, origins: Vec::new(), watching: None, last_look: 0, index: Index::new(), search: None, crawl: None, found: None, thumbs: Thumbs::new(), showing_pixels: false, loom: loom::Loom::new(), opening: None, gui: gui::Gui::new(), all_entries: Vec::new(), filter: search::LiveFilter::new(), quicklook: quicklook::QuickLookState::new() };
     // Dolphin's keys: F2, F5, F9, F10 and Tab come here rather than to the desktop.
     let _ = window.want_keys(sex_pdx::app_key::FUNCTION_KEYS);
     app.gui.load_look(&mut window);

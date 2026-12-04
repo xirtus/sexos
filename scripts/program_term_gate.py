@@ -94,7 +94,7 @@ def main():
   assert 'left-pane' in screen and 'Hello, Pane' not in screen,screen
   # Search and hints over the scrollback (P6), in the zoomed pane: at half width the
   # two-line Noir prompt wraps the typed URL across rows.
-  s=len(t());chord('ctrl','shift','ret');g['wait'](rf'\[term\.panes\] tabs=1 active=0 focus={left} zoomed=1 ',s,30)
+  s=len(t());chord('ctrl','shift','z');g['wait'](rf'\[term\.panes\] tabs=1 active=0 focus={left} zoomed=1 ',s,30)
   term_line('clear');term_line('echo "see https://example.com/x and 1234567"')
   s=len(t());chord('ctrl','shift','f');g['wait'](r'\[term\.mode\] search',s,30);keys('example')
   m=g['wait'](r'\[term\.search\] query=example matches=(\d+)',s,30);assert int(m[1])>=1,m[0]
@@ -102,15 +102,15 @@ def main():
   s=len(t());chord('ctrl','shift','spc');m=g['wait'](r'\[term\.hints\] found=(\d+)',s,30);assert int(m[1])>=1,m[0]
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'spindle-hints.ppm')});keys('a')
   m=g['wait'](r'\[term\.hint\] kind=(\w+) text=(\S+)',s,30);assert m.group(1,2)==('Url','https://example.com/x'),m[0]
-  s=len(t());chord('ctrl','shift','ret');g['wait'](rf'\[term\.panes\] tabs=1 active=0 focus={left} zoomed=0 ',s,30)
+  s=len(t());chord('ctrl','shift','z');g['wait'](rf'\[term\.panes\] tabs=1 active=0 focus={left} zoomed=0 ',s,30)
   # The guest in the right pane still runs and ends there.
   s=len(t());chord('ctrl','shift','right');g['wait'](rf'\[term\.panes\] tabs=1 active=0 focus={right} ',s,30)
   q.key('ret');m=g['wait'](r'\[term\.job\.exit\] name=greet code=(-?\d+)',s,120);assert m[1]=='5',m[0]
   # The pane is narrow: long lines wrap over rows, so the rows are joined for the check.
   rows=snapshot();screen='\n'.join(rows.values());joined=''.join(rows.values())
   assert '~/notes >' in screen and 'Hello, Pane, from Rust on Wasm.' in joined and 'left-pane' not in joined,screen
-  s=len(t());chord('ctrl','shift','ret');g['wait'](rf'\[term\.panes\] tabs=1 active=0 focus={right} zoomed=1 {right}:',s,30)
-  time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'spindle-zoomed.ppm')});chord('ctrl','shift','ret')
+  s=len(t());chord('ctrl','shift','z');g['wait'](rf'\[term\.panes\] tabs=1 active=0 focus={right} zoomed=1 {right}:',s,30)
+  time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'spindle-zoomed.ppm')});chord('ctrl','shift','z')
   s=len(t());chord('ctrl','shift','t');m=g['wait'](r'\[term\.tab\.open\] tabs=2 pane=(\d+)',s,30);third=int(m[1])
   g['wait'](rf'\[term\.panes\] tabs=2 active=1 focus={third} ',s,30);term_line('echo third-tab');time.sleep(1)
   q.cmd('screendump',{'filename':str(a.out/'spindle-tabs.ppm')})

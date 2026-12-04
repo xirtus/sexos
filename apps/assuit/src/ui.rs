@@ -67,6 +67,9 @@ enum Then { Close, Open }
 
 /// A one-line prompt in the status line.
 enum Ask {
+    /// Ctrl+O's old status-line prompt (Open is Loom's dialog now; kept for programs driving it).
+    #[allow(dead_code)]
+    Open(String),
     /// Ctrl+Shift+E: a name in its own folder (export); its extension picks the format.
     SaveAs(String),
     /// Ctrl+G: a page number.
@@ -242,6 +245,7 @@ impl Ui {
         let status = if let Some(ask) = &self.ask {
             let said = |hint: &str| if self.message.is_empty() { hint.to_string() } else { self.message.clone() };
             match ask {
+                Ask::Open(name) => format!("Open: {name}_   {}", said("docx, doc, odt, rtf, html, md or txt; Enter opens, Esc closes")),
                 Ask::SaveAs(name) => format!("Save as: {name}_   {}", said("docx, odt, rtf, html, md, txt or pdf; Enter saves, Esc closes")),
                 Ask::GoTo(page) => format!("Go to page: {page}_   {}", said(&format!("1 to {pages}; Enter goes, Esc closes"))),
             }
@@ -329,10 +333,10 @@ impl Ui {
         }
     }
 
-    /// A key while the Save As or Go To prompt is open.
+    /// A key while the Open, Save As or Go To prompt is open.
     fn ask_key(&mut self, key: Key) {
         let Some(ask) = &mut self.ask else { return };
-        let text = match ask { Ask::SaveAs(t) | Ask::GoTo(t) => t };
+        let text = match ask { Ask::Open(t) | Ask::SaveAs(t) | Ask::GoTo(t) => t };
         match key.code {
             code::ESC => { self.ask = None; self.message.clear(); return; }
             code::BACKSPACE => { text.pop(); self.message.clear(); return; }
@@ -344,6 +348,36 @@ impl Ui {
         }
         let typed = text.trim().to_string();
         if typed.is_empty() { return; }
+        if matches!(ask, Ask::Open(_)) {
+            self.keep();
+            // Changes kept for this document (by `keep()` or a crash) come back first, as at start.
+            let recovered = Book::open_recovered(&typed);
+            let was_recovered = recovered.is_some();
+            let opened = match recovered {
+                Some(book) => Ok(book),
+                None if std::fs::metadata(&typed).is_ok() => Book::open(&typed),
+                None => Ok(Book::blank(&typed)),
+            };
+            match opened {
+                Ok(book) => {
+                    self.ask = None;
+                    self.book = book;
+                    self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
+                    self.scroll = 0;
+                    self.recovered = was_recovered;
+                    self.unkept = None;
+                    self.invalidate();
+                    sex_std::record(&format!("[assuit.open] name={typed} pages={} recovered={}", self.book.pages(), was_recovered as u8));
+                    self.message = if was_recovered {
+                        "Brought back the changes not saved last time: Ctrl+S keeps them, Esc throws them away".into()
+                    } else {
+                        format!("Opened {}", self.name)
+                    };
+                }
+                Err(e) => self.message = e,
+            }
+            return;
+        }
         if matches!(ask, Ask::GoTo(_)) {
             let Ok(n) = typed.parse::<usize>() else { self.message = format!("{typed} is not a page number"); return };
             self.ask = None;

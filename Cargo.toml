@@ -128,6 +128,7 @@ members = [
     "crates/sex-srtp",
     "crates/sex-rtp",
     "crates/sex-wifi",
+    "crates/sex-wifi-rtw",
     "crates/sex-sof",
     "crates/sex-thunderbolt",
     "crates/sex-bt",
@@ -258,6 +259,9 @@ members = [
     "crates/tether-proto",
     "tools/tether-bridge",
     "apps/tether",
+    "crates/sex-hotswap",
+    "crates/sex-arch-aarch64",
+    "servers/patchwork",
 ]
 [workspace.package]
 license = "GPL-3.0-only"

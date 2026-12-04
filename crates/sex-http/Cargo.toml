@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 sex-net-config = { path = "../sex-net-config" }
+# Mozilla Public Suffix List (MIT/Apache-2.0, no_std), as in sex-fetch: site and cookie
+# scoping must not treat `github.io` or `co.uk` as a registrable domain.
+psl = "2.1.249"

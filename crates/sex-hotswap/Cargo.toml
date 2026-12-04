@@ -1,0 +1,9 @@
+[package]
+name = "sex-hotswap"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Live server swap model: SXSX state capsules, quiesce gate and dependency-ordered swap coordinator (host-tested, not wired in)"
+
+[lib]
+path = "src/lib.rs"

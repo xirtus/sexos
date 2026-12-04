@@ -29,9 +29,12 @@ vellum-edit = { path = "../crates/vellum-edit" }
 sex-image = { path = "../crates/sex-image" }
 gaze-codecs = { path = "../crates/gaze-codecs" }
 sex-html = { path = "../crates/sex-html" }
+spindle-shell = { path = "../crates/spindle-shell" }
+sex-vt = { path = "../crates/sex-vt", default-features = false }
 sex-http = { path = "../crates/sex-http" }
 sex-volumes = { path = "../crates/sex-volumes" }
-sex-font = { path = "../crates/sex-font" }
+sex-font = { path = "../crates/sex-font", features = ["alloc"] }
+weft = { path = "../crates/weft" }
 sex-mail = { path = "../crates/sex-mail" }
 sex-ebook = { path = "../crates/sex-ebook" }
 sex-feed = { path = "../crates/sex-feed" }
@@ -47,6 +50,17 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+splicy = { path = "../apps/splicy", default-features = false }
+sex-ssh = { path = "../crates/sex-ssh" }
+sex-pkg = { path = "../crates/sex-pkg" }
+sex-wifi = { path = "../crates/sex-wifi" }
+sex-thunderbolt = { path = "../crates/sex-thunderbolt", features = ["alloc"] }
+sex-kms = { path = "../crates/sex-kms" }
+moan = { path = "../apps/moan", default-features = false }
+sex-collar = { path = "../crates/sex-collar" }
+sex-js = { path = "../crates/sex-js" }
+sex-arch-aarch64 = { path = "../crates/sex-arch-aarch64" }
+patchwork = { path = "../servers/patchwork" }
 sex-canvas = { path = "../crates/sex-canvas" }
 sex-gl = { path = "../crates/sex-gl" }
 sex-webaudio = { path = "../crates/sex-webaudio" }
@@ -90,6 +104,18 @@ test = false
 doc = false
 
 [[bin]]
+name = "fuzz_spindle_shell"
+path = "fuzz_targets/fuzz_spindle_shell.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_vt_escape"
+path = "fuzz_targets/fuzz_vt_escape.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "fuzz_http_hpack"
 path = "fuzz_targets/fuzz_http_hpack.rs"
 test = false
@@ -104,6 +130,24 @@ doc = false
 [[bin]]
 name = "fuzz_font"
 path = "fuzz_targets/fuzz_font.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_sexfont_atlas_shaper"
+path = "fuzz_targets/fuzz_sexfont_atlas_shaper.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_weft_widgets"
+path = "fuzz_targets/fuzz_weft_widgets.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_weft_editor_chart"
+path = "fuzz_targets/fuzz_weft_editor_chart.rs"
 test = false
 doc = false
 
@@ -212,6 +256,102 @@ doc = false
 [[bin]]
 name = "fuzz_swingers_rpc"
 path = "fuzz_targets/fuzz_swingers_rpc.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_proxy"
+path = "fuzz_targets/fuzz_splicy_proxy.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_scarlet"
+path = "fuzz_targets/fuzz_splicy_scarlet.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_track_dub"
+path = "fuzz_targets/fuzz_splicy_track_dub.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ssh"
+path = "fuzz_targets/fuzz_ssh.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_pkg_ssh_archive"
+path = "fuzz_targets/fuzz_pkg_ssh_archive.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wifi_protocol"
+path = "fuzz_targets/fuzz_wifi_protocol.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wifi_tbt_kms_edid"
+path = "fuzz_targets/fuzz_wifi_tbt_kms_edid.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_brootlite_qupid_cinema"
+path = "fuzz_targets/fuzz_brootlite_qupid_cinema.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_moan_spectral_reverb"
+path = "fuzz_targets/fuzz_moan_spectral_reverb.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_collar_rules"
+path = "fuzz_targets/fuzz_collar_rules.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_es2024_stdlib_crypto"
+path = "fuzz_targets/fuzz_es2024_stdlib_crypto.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_js_regexp_promise"
+path = "fuzz_targets/fuzz_js_regexp_promise.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_aarch64_hal_mmu_dtb_virtio"
+path = "fuzz_targets/fuzz_aarch64_hal_mmu_dtb_virtio.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_patchwork_ota_rollback"
+path = "fuzz_targets/fuzz_patchwork_ota_rollback.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_h2_h3_mux"
+path = "fuzz_targets/fuzz_h2_h3_mux.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_http_cache_cors_csp_tls"
+path = "fuzz_targets/fuzz_http_cache_cors_csp_tls.rs"
 test = false
 doc = false
 

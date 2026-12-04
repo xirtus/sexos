@@ -36,9 +36,6 @@ pub struct Config {
     pub ssh: Vec<SshDomain>,
     /// The lips-and-system-facts greeting when Spindle opens (`splash = off` hides it).
     pub splash: bool,
-    /// fish abbreviations (`abbr.NAME = expansion`): NAME typed as a command becomes the
-    /// expansion when Space or Enter follows.
-    pub abbrs: Vec<(String, String)>,
     /// Lines that were not understood, as messages.
     pub problems: Vec<String>,
 }
@@ -62,7 +59,7 @@ fn ssh_target(v: &str) -> Option<(String, String, u16)> {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { theme: String::from("noir"), font: String::from("geist-mono"), font_size: 18, padding: 4, scrollback: 10_000, opacity: 100, colors: Vec::new(), ssh: Vec::new(), splash: true, abbrs: Vec::new(), problems: Vec::new() }
+        Config { theme: String::from("noir"), font: String::from("geist-mono"), font_size: 18, padding: 4, scrollback: 10_000, opacity: 100, colors: Vec::new(), ssh: Vec::new(), splash: true, problems: Vec::new() }
     }
 }
 
@@ -154,15 +151,6 @@ impl Config {
                         self.ssh.push(SshDomain { name: String::from(name), user, host, port });
                     }
                     None => self.problems.push(bad("must be user@host or user@host:port")),
-                }
-            }
-            k if k.starts_with("abbr.") => {
-                let name = &k[5..];
-                if name.is_empty() || name.contains(char::is_whitespace) || v.is_empty() {
-                    self.problems.push(bad("must be abbr.NAME = expansion"));
-                } else {
-                    self.abbrs.retain(|(n, _)| n != name);
-                    self.abbrs.push((String::from(name), String::from(v)));
                 }
             }
             _ => self.problems.push(format!("line {}: unknown setting {}", line, key)),

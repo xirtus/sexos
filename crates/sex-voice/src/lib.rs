@@ -3,6 +3,11 @@
 //! A transport must authenticate the caller and enforce access to referenced assets.
 #![no_std]
 
+extern crate alloc;
+
+pub mod phoneme_g2p;
+pub mod tts_synthesizer;
+
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 4096;
 pub const MAX_TEXT: usize = 3072;
