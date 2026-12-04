@@ -10,6 +10,17 @@ pub const INSTANCE_SIZE: u64 = 65536;
 pub const COPY_BATCH_BYTES: u64 = 8 * 4096;
 pub const GR_CONTEXT_SLOTS: usize = 32;
 
+// The ONN R535 second-stage stream binds C67E A8R8G8B8 (format 0xcf).
+// Every visible pixel must carry opaque alpha, including the black bar.
+const SCANOUT_BARS_ARGB: [u32; 8] = [
+    0xffff_ffff, 0xffff_ff00, 0xff00_ffff, 0xff00_ff00,
+    0xffff_00ff, 0xffff_0000, 0xff00_00ff, 0xff00_0000,
+];
+
+fn scanout_bar_pixel(x: u64, width: u64) -> u32 {
+    SCANOUT_BARS_ARGB[(x * SCANOUT_BARS_ARGB.len() as u64 / width) as usize]
+}
+
 #[derive(Debug)]
 pub struct DisplayInstance {
     address: u64,
@@ -437,7 +448,7 @@ impl DisplayVram {
         Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, test_pattern: TestPattern::Unstaged }))
     }
 
-    /// Write and verify an eight-bar RGB test image, zeroing row and allocation
+    /// Write and verify an opaque eight-bar ARGB test image, zeroing row and allocation
     /// padding. Call before binding the image or reserving display channels.
     ///
     /// # Safety
@@ -448,10 +459,6 @@ impl DisplayVram {
         &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
     ) -> Result<(), Error> {
         use crate::{copy_vm::PAGE_BYTES, pramin};
-        const BARS: [u32; 8] = [
-            0x00ff_ffff, 0x00ff_ff00, 0x0000_ffff, 0x0000_ff00,
-            0x00ff_00ff, 0x00ff_0000, 0x0000_00ff, 0,
-        ];
         if self.instance.as_ref().is_some_and(|i| i.ramht_attempted || i.channels_reserved) {
             return Err(Error::Gsp("display scanout may already be bound"));
         }
@@ -480,8 +487,7 @@ impl DisplayVram {
                 if byte >= visible { break; }
                 let x = (byte % pitch) / 4;
                 if x < width {
-                    let bar = (x * BARS.len() as u64 / width) as usize;
-                    word.copy_from_slice(&BARS[bar].to_le_bytes());
+                    word.copy_from_slice(&scanout_bar_pixel(x, width).to_le_bytes());
                 }
             }
             unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
@@ -663,6 +669,21 @@ fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, exclusions
 #[cfg(test)]
 mod gr_context_tests {
     use super::*;
+
+    #[test]
+    fn argb_scanout_bars_are_distinct_and_opaque() {
+        let expected = [
+            0xffff_ffff, 0xffff_ff00, 0xff00_ffff, 0xff00_ff00,
+            0xffff_00ff, 0xffff_0000, 0xff00_00ff, 0xff00_0000,
+        ];
+        for (bar, color) in expected.into_iter().enumerate() {
+            let center = (2 * bar + 1) as u64 * 1920 / 16;
+            let actual = scanout_bar_pixel(center, 1920);
+            assert_eq!(actual, color, "bar {bar}");
+            assert_eq!(actual >> 24, 0xff, "bar {bar} lost alpha");
+        }
+        assert_eq!(scanout_bar_pixel(1919, 1920), 0xff00_0000);
+    }
 
     #[test]
     fn post_commit_layout_requires_complete_owned_image() {
