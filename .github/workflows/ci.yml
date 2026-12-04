@@ -115,6 +115,8 @@ jobs:
       run: bash scripts/display_decor_host_gate.sh
     - name: Deadline scheduling class (earliest first, share of each window) on the host
       run: bash scripts/scheduler_deadline_host_gate.sh
+    - name: SilkBar idle-wake planner (stretched quiet sleeps, clock cadence credit) on the host
+      run: rustc --edition=2021 --test servers/silkbar/src/idle_wake.rs -o "$RUNNER_TEMP/silkbar_idle_wake" && "$RUNNER_TEMP/silkbar_idle_wake"
     - name: Velvet game rules and Weft input integration
       run: cargo test --locked -p velvet --no-default-features
     - name: Moan Weft app and project editing

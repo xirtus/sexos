@@ -10,6 +10,7 @@ use silkbar_model::{
 };
 use sex_pdx::{OP_BELL_LIST, OP_BELL_SUBSCRIBE, SLOT_BELL};
 mod civil_clock;
+mod idle_wake;
 
 const BELL_DELIVERY_PROOF_ENABLED: bool = option_env!("SEXOS_BELL_DELIVERY_PROOF").is_some();
 const CLOCK_FORCE_STALL_PROOF_ENABLED: bool =
@@ -234,7 +235,9 @@ pub extern "C" fn _start() -> ! {
                 sex_pdx::serial_println!("[silkbar.stall.before_recv] iter={}", loop_iter);
             }
         }
+        let mut received_msg = false;
         if let Some(msg) = startup_inbox.pop().or_else(|| sex_pdx::pdx_try_listen_raw(0)) {
+            received_msg = true;
             if msg.type_id == sex_pdx::OP_SILKBAR_WORKSPACE_ACTIVE {
                 let ws_raw = msg.arg0 as u8;
                 if ws_raw > SILKBAR_WORKSPACE_IDX_MAX {
@@ -481,9 +484,15 @@ pub extern "C" fn _start() -> ! {
         } else if raw_ticks > last_clock_ticks {
             // Real tick advanced: resume from any stale fallback.
             let was_stale = stale_tick_loops >= STALE_REAL_TICK_FALLBACK_LOOPS;
+            let prev_ticks = last_clock_ticks;
             stale_tick_loops = 0;
             last_clock_ticks = raw_ticks;
-            cadence_yields = cadence_yields.wrapping_add(1);
+            let credit = if prev_ticks == 0 {
+                1
+            } else {
+                idle_wake::cadence_credit_from_ticks(raw_ticks - prev_ticks, cadence_threshold)
+            };
+            cadence_yields = cadence_yields.saturating_add(credit);
             if !clock_source_logged {
                 sex_pdx::serial_println!("[silkbar.clock.source] kind=real raw_ticks={}", raw_ticks);
                 clock_source_logged = true;
@@ -567,8 +576,22 @@ pub extern "C" fn _start() -> ! {
                 }
             }
         }
-        // The clock changes once a second: sleep until a message or the next check.
-        let _=sex_pdx::sys_wait_self_ticks(8);
+        // The clock changes once a second: stretch quiet sleeps up to kernel MAX_TICKS (64)
+        // aligned to the next clock boundary; any incoming PDX message still wakes immediately.
+        let wait_ticks = idle_wake::plan_wait_ticks(
+            idle_wake::Activity {
+                received_msg,
+                has_deferred_init: !degraded && init_deferred_next < init_deferred_count,
+                bell_pending_list,
+                civil_pending: civil.pending().is_some(),
+                force_stall_proof: CLOCK_FORCE_STALL_PROOF_ENABLED,
+                real_ticks_healthy: raw_ticks > 0 && stale_tick_loops < STALE_REAL_TICK_FALLBACK_LOOPS,
+                boot_settled: boot_clock_sends >= BOOT_CLOCK_SENDS_TARGET,
+            },
+            cadence_yields,
+            cadence_threshold,
+        );
+        let _ = sex_pdx::sys_wait_self_ticks(wait_ticks);
         if cadence_yields < cadence_threshold {
             continue;
         }
