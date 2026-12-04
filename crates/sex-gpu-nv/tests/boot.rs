@@ -3265,6 +3265,123 @@ fn close_device_and_unload_rejects_header_only_free() {
 }
 
 #[test]
+fn hdmi_native_bar_flush_follows_verified_ramht_staging() {
+    use sex_gpu_nv::{
+        dcb::DigitalPath,
+        display::{CommonStage, Connector},
+        display_dma::{ChannelStage, DisplayChannels},
+        display_vram::DisplayVram,
+        hdmi_diagnostic::HdmiDiagnostic,
+    };
+
+    const FLUSH: u32 = 0x070000;
+    const SELECTOR: u32 = 0x1700;
+    struct FlushMmio<'a> {
+        sim: &'a mut Sim,
+        samples: &'a [u32],
+        verified_pages: Vec<u32>,
+        writes: usize,
+        reads: usize,
+    }
+
+    impl Mmio for FlushMmio<'_> {
+        fn read(&mut self, offset: u32) -> u32 {
+            if offset == FLUSH {
+                assert_eq!(self.writes, 1, "poll must follow the single BAR0 trigger");
+                let status = self.samples[self.reads.min(self.samples.len() - 1)];
+                self.reads += 1;
+                return status;
+            }
+            if (0x700000..0x800000).contains(&offset) {
+                assert_eq!(self.writes, 0, "PRAMIN readback must finish before the flush");
+                if offset & 0xfff == 0xffc {
+                    self.verified_pages.push((self.sim.reg(SELECTOR) << 16) + offset - 0x700000 - 0xffc);
+                }
+            }
+            self.sim.read(offset)
+        }
+
+        fn write(&mut self, offset: u32, value: u32) {
+            if offset == FLUSH {
+                self.writes += 1;
+                assert_eq!(value, 1);
+                let base = self.sim.display_instance.unwrap() as u32;
+                assert_eq!(
+                    self.verified_pages[self.verified_pages.len() - 3..],
+                    [base + 0x2000, base, base + 0x1000],
+                    "descriptor and both RAMHT pages must be verified"
+                );
+                assert_eq!(self.sim.reg(SELECTOR), 0x60, "PRAMIN selector must be restored");
+                return;
+            }
+            if offset == SELECTOR || (0x700000..0x800000).contains(&offset) {
+                assert_eq!(self.writes, 0, "PRAMIN writes must finish before the flush");
+            }
+            self.sim.write(offset, value);
+        }
+    }
+
+    for (enabled, samples, expected_reads, expected) in [
+        (false, &[][..], 0, Ok(None)),
+        (true, &[0x4][..], 1, Ok(Some(0x4))),
+        (true, &[0x2, 0x3, 0x1][..], 3, Ok(Some(0x1))),
+        (true, &[0x2][..], 2001, Err(Error::Timeout { reg: FLUSH, last: 0x2 })),
+        (true, &[u32::MAX][..], 2001, Err(Error::Timeout { reg: FLUSH, last: u32::MAX })),
+    ] {
+        let (booted, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            let mut info = session.static_info(sim, time).unwrap();
+            info.bar1_pde_base = 0;
+            session.open_device(sim, time).unwrap();
+            sim.hdmi_720p = true;
+            sim.copy_dma = Some(0);
+            sim.regs.insert(SELECTOR, 0x60);
+            let request = HdmiDiagnostic {
+                path: DigitalPath {
+                    dcb_index: 5, output_type: 2, connector_index: 3, connector_type: 0x61,
+                    edid_port: 0, hpd_gpio: None, possible_heads: 0xf, assignment_mask: 2,
+                    link_mask: 2, hdmi_enabled: true,
+                },
+                connector: Connector { index: 3, kind: 0x61, location: 4 },
+                display_id: 8, head: 1, window: 2, present_heads: 0xf,
+                present_windows: 4, boot_report: report, live_vram: &[],
+                image_handle: 0xbeef, sync_handle: 0x123, instance_override: None,
+                native_bar_flush: enabled,
+            };
+            let mut owner = DisplayVram::default();
+            let mut m = FlushMmio { sim, samples, verified_pages: Vec::new(), writes: 0, reads: 0 };
+            let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
+            let result = unsafe {
+                request.prepare(&mut owner, &mut session, &mut m, time, &info,
+                    &mut [0; 4096], page(0x8000), page(0x9000))
+            };
+            assert_eq!((m.writes, m.reads), (usize::from(enabled), expected_reads));
+            assert_eq!(owner.instance().unwrap().common_stage(), CommonStage::Open);
+            assert!(owner.sync_page().is_some());
+            assert!(m.sim.lifecycle.is_empty(), "no SOR or HDMI configuration");
+            assert_eq!((m.sim.reg(0x680000), m.sim.reg(0x692000)), (0, 0));
+            match expected {
+                Ok(status) => {
+                    let prepared = result.unwrap();
+                    assert_eq!(prepared.native_bar_flush_status, status);
+                    assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
+                }
+                Err(error) => {
+                    assert!(matches!(result, Err(actual) if actual == error));
+                    // The failed comparator retains the owner without consuming
+                    // its one-shot channel reservation.
+                    let channels = DisplayChannels::reserve(
+                        &mut owner, 2, 4, page(0xa000), page(0xb000)
+                    ).unwrap();
+                    assert_eq!(channels.stage(), ChannelStage::Reserved);
+                }
+            }
+        });
+        booted.unwrap();
+    }
+}
+
+#[test]
 fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
     use sex_gpu_nv::{
         dcb::{DigitalPath, DigitalTopology}, display::{CommonStage, Connector}, display_dma::ChannelStage,
@@ -3294,6 +3411,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 present_windows: 4, boot_report: report,
                 live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
                 instance_override: None,
+                native_bar_flush: false,
             };
             let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
             let mut scratch = [0; 4096];
@@ -3334,6 +3452,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 let mut prepared = prepared.unwrap();
                 assert_eq!(owner.sync_page().unwrap().extent().addr, 0x1000, "sync excludes the BAR1 root");
                 assert_eq!(prepared.plan.mode(), HdmiMode::P720p60);
+                assert_eq!(prepared.native_bar_flush_status, None);
                 assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
                 assert_eq!(sim.reg(scanout_start), 0x00ffffff);
                 assert_eq!(sim.reg(scanout_start + 160 * 4), 0x00ffff00);
