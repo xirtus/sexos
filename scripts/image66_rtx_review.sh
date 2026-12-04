@@ -23,7 +23,7 @@ if hashlib.sha256(helper).digest() not in files:
     sys.exit('moanplug digest does not match the original Files binary')
 PY
 cp "$source_root/programs/moanplug" iso_root/programs/moanplug
-export CARGO_TARGET_DIR="$out/target"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$out/target}"
 build=(cargo build --locked --release --target x86_64-unknown-none)
 RUSTFLAGS='-C relocation-model=static -C code-model=kernel -C link-arg=-Tkernel/linker.ld' \
   "${build[@]}" -p sex-kernel --bin sex-kernel --features diagnostic-nvidia-desktop-snapshot
