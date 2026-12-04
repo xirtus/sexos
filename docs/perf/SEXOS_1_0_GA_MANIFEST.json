@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.0.0",
+  "release_version": "1.0.0",
+  "release_channel": "GA",
+  "deterministic": true,
+  "reproducible_policy": {
+    "timestamps": "omitted-for-bit-reproducibility",
+    "checksum_algorithm": "SHA-256",
+    "manifest_hash_algorithm": "SHA-256(canonical-json-sorted-keys)"
+  },
+  "canonical_ui_lifecycle": {
+    "install_verb": "graft",
+    "remove_verb": "prune",
+    "upgrade_verb": "hotswap",
+    "power_cycle_verb": "Reboot",
+    "summary": "SexOS 1.0 GA release artifacts support Collar-scoped graft installation, deterministic prune removal, atomic A/B hotswap upgrades, and clean Reboot transitions."
+  },
+  "live_counts": {
+    "budgeted_binaries": 31,
+    "formal_proof_suites": 11,
+    "ci_fuzz_bins": 83,
+    "fuzz_cargo_bins": 109,
+    "seeded_fuzz_targets": 109,
+    "wave_count": 39,
+    "latest_wave_id": "wave-38"
+  },
+  "artifact_count": 10,
+  "artifacts": [
+    {
+      "path": "x86_64-sex.json",
+      "role": "target-spec-x86_64-kernel",
+      "category": "target-spec",
+      "size_bytes": 587,
+      "sha256": "58c36dbfb388082ffd1ea37ac37dec9f4786ad4e99630fbb13d38565a0edb86b"
+    },
+    {
+      "path": "x86_64-sex-app.json",
+      "role": "target-spec-x86_64-userspace",
+      "category": "target-spec",
+      "size_bytes": 587,
+      "sha256": "f25ff399b2557d49ee406adc44e1aa8a7c2e17c78558830cd9de38e54af90f4a"
+    },
+    {
+      "path": "aarch64-sex.json",
+      "role": "target-spec-aarch64-kernel",
+      "category": "target-spec",
+      "size_bytes": 650,
+      "sha256": "fb302622ac24830b4de4e1a286d3c8760b564cb43f156d5ccc22254e4f1b7fb0"
+    },
+    {
+      "path": "docs/perf/binary_budgets.json",
+      "role": "elf-binary-budgets",
+      "category": "performance-manifest",
+      "size_bytes": 8822,
+      "sha256": "85f446d8ec3302c9c3948b021bbc8453cbfe17063978e576380475bfad46356f"
+    },
+    {
+      "path": "docs/perf/LIVE_ISO_MANIFEST.json",
+      "role": "live-iso-uefi-manifest",
+      "category": "release-manifest",
+      "size_bytes": 10600,
+      "sha256": "6cd97afd38226193acf0c1f48f319b4f40b2d394405386fd080ba0e3fd170d31"
+    },
+    {
+      "path": "docs/DESIGN_GUARDRAILS.md",
+      "role": "design-guardrails",
+      "category": "documentation",
+      "size_bytes": 17868,
+      "sha256": "68fd44fa0716d372bdbfd2fceca84bd26fe35edb5c6c33855b1aa8aa798f3d37"
+    },
+    {
+      "path": "docs/SEXOS_1_0_ARCHITECTURE.md",
+      "role": "architecture-specification",
+      "category": "documentation",
+      "size_bytes": 17441,
+      "sha256": "dae9c1807d8cd5327feb45925d901470f0a50cb0b834b1f8974f8263501354d0"
+    },
+    {
+      "path": "docs/KALEIDOSCOPE_WEB_CONQUEST.md",
+      "role": "kaleidoscope-web-conquest",
+      "category": "documentation",
+      "size_bytes": 29836,
+      "sha256": "5f8aba487bb6c4e2603212d0f990ea6ed5d9420cd324a217d3df53d44210d697"
+    },
+    {
+      "path": "docs/AARCH64_BRINGUP.md",
+      "role": "aarch64-bringup-guide",
+      "category": "documentation",
+      "size_bytes": 13584,
+      "sha256": "ab6aa45366b910ae929b1da76414d006df64ebdb165cdd570a5b39be1f6f5633"
+    },
+    {
+      "path": "docs/MIGRATION_GUIDE.md",
+      "role": "migration-guide",
+      "category": "documentation",
+      "size_bytes": 9764,
+      "sha256": "799eb3ce7578c02c5c8e70e355a186a23947f5fe5e6d2ba0db1d7c35d3e27f2a"
+    }
+  ],
+  "manifest_sha256": "425477bc8a0c22d36faf2ff7adabfae9ead797379ea0e7636761ee49ce1bd758"
+}
