@@ -171,7 +171,7 @@ impl ClapPlugin {
             entry, plugin: 0, params_ext: 0, phase: Phase::Loaded, max_frames: 0, steady_time: 0, strings_next: STRINGS, attached,
         };
         // clap_host_t: version, host_data, name, vendor, url, version, then the callbacks.
-        let strs = ["SexOS Crossdress", "SexOS", "https://github.com/xirtus/sexos", "0.1.0"].map(|s| p.string(s));
+        let strs = ["SexOS Crossdress", "SexOS", "https://github.com/Xaebia/sexos", "0.1.0"].map(|s| p.string(s));
         let mut host = [0u8; 88];
         for (i, v) in CLAP_VERSION.iter().enumerate() { host[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes()); }
         let mut q = |at: usize, v: u64| host[at..at + 8].copy_from_slice(&v.to_le_bytes());

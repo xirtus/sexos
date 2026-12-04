@@ -11,7 +11,7 @@
 # back to macOS. Below the floor it waits instead of taking work.
 set -uo pipefail
 
-REPO="${REPO:-xirtus/sexos}"
+REPO="${REPO:-Xaebia/sexos}"
 PROFILE="${PROFILE:-sexos-ci}"
 SLOTS="${SLOTS:-2}"
 IMAGE="${IMAGE:-sexos-ci-runner:latest}"
