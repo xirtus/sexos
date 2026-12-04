@@ -221,6 +221,9 @@ struct App {
     transfer: Option<Transfer>,
     engine: Option<player::Playback>,
     playing_video: Option<Video>,
+    active_video: Option<Video>,
+    native_refreshes: u8,
+    native_resume_ms: Option<u64>,
     stream: Option<ActiveStream>,
     first_frame_seen: bool,
     inline_playback: Option<PlaybackState>,
@@ -308,6 +311,9 @@ impl App {
             transfer: None,
             engine: None,
             playing_video: None,
+            active_video: None,
+            native_refreshes: 0,
+            native_resume_ms: None,
             stream: None,
             first_frame_seen: false,
             inline_playback: None,
@@ -511,6 +517,8 @@ impl App {
         quality: u16,
         stream: Option<StreamPosition>,
     ) {
+        self.native_refreshes = 0;
+        self.native_resume_ms = None;
         if download && (video.live || self.transfer.is_some()) {
             self.status = if video.live {
                 "Live broadcasts cannot be downloaded."
@@ -672,7 +680,7 @@ impl App {
         network: bool,
         audio: Option<&str>,
     ) {
-        self.stop_engine(window);
+        self.stop_engine_inner(window, false);
         self.editing = false;
         self.detail_tab = DetailTab::Video;
         let result = if network {
@@ -691,9 +699,10 @@ impl App {
                     duration_ms: 0,
                     paused: false,
                     muted: false,
-                    fullscreen: false,
+                    fullscreen: window.fullscreen(),
                     seekable: !video.live,
                 });
+                self.active_video = Some(video.copy_metadata());
                 self.playing_video = Some(video);
                 self.engine = Some(engine);
                 self.playback_ended = false;
@@ -703,10 +712,18 @@ impl App {
     }
 
     fn stop_engine(&mut self, window: &mut Window) {
+        self.stop_engine_inner(window, true);
+    }
+
+    fn stop_engine_inner(&mut self, window: &mut Window, exit_fullscreen: bool) {
+        if exit_fullscreen && window.fullscreen() {
+            let _ = window.request_fullscreen(false);
+        }
         if let Some(mut engine) = self.engine.take() {
             engine.cancel(window);
         }
         self.playing_video = None;
+        self.active_video = None;
         self.stream = None;
         self.inline_playback = None;
         self.first_frame_seen = false;
@@ -768,6 +785,15 @@ impl App {
                                 true,
                                 media.audio.as_deref(),
                             );
+                            if let (Some(at), Some(engine)) =
+                                (self.native_resume_ms.take(), self.engine.as_mut())
+                            {
+                                engine.seek(at);
+                                if let Some(state) = self.inline_playback.as_mut() {
+                                    state.position_ms = at;
+                                }
+                                sex_pdx::serial_record!("[streamtube.native.resume] at_ms={}", at);
+                            }
                         }
                         Err(e) => self.status = e.into(),
                     }
@@ -910,9 +936,21 @@ impl App {
         self.engine.as_ref()?.picture()
     }
 
-    fn fullscreen(&mut self) {
+    fn fullscreen(&mut self, window: &Window) {
+        if self.engine.is_some() {
+            let enabled = !window.fullscreen();
+            let delivered = window.request_fullscreen(enabled);
+            sex_pdx::serial_record!(
+                "[streamtube.fullscreen.request] enabled={} delivered={}",
+                enabled as u8,
+                delivered as u8
+            );
+        }
+    }
+
+    fn fullscreen_state(&mut self, active: bool) {
         if let Some(state) = &mut self.inline_playback {
-            state.fullscreen = !state.fullscreen;
+            state.fullscreen = active;
         }
     }
 
@@ -1400,6 +1438,32 @@ impl App {
                 }
             }
             player::Update::Failed(error) => {
+                if self.bridge.is_empty()
+                    && error == "Media server returned HTTP 403."
+                    && self.native_refreshes == 0
+                    && let Some(video) = self.active_video.as_ref().map(Video::copy_metadata)
+                {
+                    let resume_ms = state.position_ms;
+                    self.native_refreshes = 1;
+                    self.stop_engine_inner(window, false);
+                    self.native_resume_ms = Some(resume_ms);
+                    self.status = "Refreshing the video connection...".into();
+                    sex_pdx::serial_record!(
+                        "[streamtube.native.refresh] id={} at_ms={} attempt=1",
+                        video.id,
+                        resume_ms
+                    );
+                    self.start_native(window, native::PLAYER_URL, Some(video));
+                    return true;
+                }
+                if self.bridge.is_empty() && error == "Media server returned HTTP 403." {
+                    sex_pdx::serial_record!(
+                        "[streamtube.native.fail] id={} status=403 at_ms={} refreshes={}",
+                        self.active_video.as_ref().map_or("unknown", |video| video.id.as_str()),
+                        state.position_ms,
+                        self.native_refreshes
+                    );
+                }
                 self.status = error;
                 self.stop_engine(window);
                 return true;
@@ -1588,7 +1652,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|state| state.fullscreen)
                 {
-                    self.fullscreen();
+                    self.fullscreen(window);
                 } else if let Some(transfer) = self.transfer.take() {
                     let _ = files::remove(window, transfer.path.as_bytes());
                     self.status = "Download cancelled.".into();
@@ -1614,7 +1678,7 @@ impl App {
             }
             0x39 if self.engine.is_some() && !self.editing => self.toggle_pause(window),
             0x32 if self.engine.is_some() && !self.editing => self.mute(),
-            0x21 if self.engine.is_some() && !self.editing => self.fullscreen(),
+            0x21 if self.engine.is_some() && !self.editing => self.fullscreen(window),
             0x2e if self.engine.is_some() && !self.editing => self.toggle_captions(window),
             0x1a if self.engine.is_some() && !self.editing => self.speed(-25),
             0x1b if self.engine.is_some() && !self.editing => self.speed(25),
@@ -1745,7 +1809,7 @@ impl App {
             Action::SeekTo(ms) => self.seek(window, ms),
             Action::ToggleMute => self.mute(),
             Action::ToggleCaptions => self.toggle_captions(window),
-            Action::ToggleFullscreen => self.fullscreen(),
+            Action::ToggleFullscreen => self.fullscreen(window),
             Action::StopPlayback => {
                 self.stop(window);
                 self.status.clear();
@@ -1967,7 +2031,10 @@ extern "C" fn run() -> ! {
                 true
             }
             Some(Event::Pointer(pointer)) => app.pointer(&mut window, &mut ui, pointer),
-            Some(Event::Resize { .. }) => true,
+            Some(Event::Resize { .. }) => {
+                app.fullscreen_state(window.fullscreen());
+                true
+            }
             Some(_) => false,
             None => {
                 app.prefetch_segment(&mut window);

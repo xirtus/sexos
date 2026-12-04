@@ -174,6 +174,7 @@ struct Request {
 
 struct Remote {
     url: String,
+    kind: &'static str,
     request: Option<Request>,
     retry_at: u64,
     retries: u8,
@@ -277,6 +278,13 @@ impl Remote {
             );
         }
         if response.head.status != 206 {
+            sex_pdx::serial_record!(
+                "[streamtube.media.http] track={} status={} offset={} retries={}",
+                self.kind,
+                response.head.status,
+                request.at,
+                self.retries
+            );
             return Err(format!(
                 "Media server returned HTTP {}.",
                 response.head.status
@@ -325,9 +333,10 @@ impl Track {
             decoder: None,
         }
     }
-    fn remote(window: &mut Window, url: &str, live: bool) -> Result<Self, String> {
+    fn remote(window: &mut Window, url: &str, live: bool, kind: &'static str) -> Result<Self, String> {
         let mut remote = Remote {
             url: url.into(),
+            kind,
             request: None,
             retry_at: 0,
             retries: 0,
@@ -445,9 +454,9 @@ impl Playback {
         audio_url: Option<&str>,
         live: bool,
     ) -> Result<Self, String> {
-        let mut primary = Track::remote(window, url, live)?;
+        let mut primary = Track::remote(window, url, live, "video")?;
         let audio = match audio_url
-            .map(|url| Track::remote(window, url, false))
+            .map(|url| Track::remote(window, url, false, "audio"))
             .transpose()
         {
             Ok(audio) => audio,
