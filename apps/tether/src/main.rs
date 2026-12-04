@@ -28,6 +28,8 @@ pub mod fabric_session;
 pub mod continuity_dnd;
 #[allow(dead_code)]
 pub mod continuity_ui;
+#[allow(dead_code)]
+pub mod x9_wireguard_tunnel;
 
 use alloc::format;
 use alloc::string::String;
