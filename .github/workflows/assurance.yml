@@ -84,6 +84,7 @@ name: Kernel models and nightly fuzzing
       - 'servers/silk-shell/src/x9_continuity.rs'
       - 'apps/brootlite/**'
       - 'apps/files/**'
+      - 'apps/kaleidoscope/**'
       - 'apps/pdf/**'
       - 'apps/play/**'
       - 'apps/spreadeagle/**'
@@ -170,6 +171,7 @@ name: Kernel models and nightly fuzzing
       - 'servers/silk-shell/src/x9_continuity.rs'
       - 'apps/brootlite/**'
       - 'apps/files/**'
+      - 'apps/kaleidoscope/**'
       - 'apps/pdf/**'
       - 'apps/play/**'
       - 'apps/spreadeagle/**'
@@ -414,7 +416,8 @@ jobs:
           --bin fuzz_es2024_stdlib_crypto --bin fuzz_wasm_jit_workers_loop \
           --bin fuzz_html5_flex_stacking_css4 --bin fuzz_editing_observers_woff2_a11y \
           --bin fuzz_http_cache_cors_csp_tls --bin fuzz_oopif_spa_shields_oauth \
-          --bin fuzz_wgsl_webgl2_threejs_svg2 --bin fuzz_4k60_eme_webrtc_h264_vp9
+          --bin fuzz_wgsl_webgl2_threejs_svg2 --bin fuzz_4k60_eme_webrtc_h264_vp9 \
+          --bin fuzz_conquest_engine_teleport --bin fuzz_copilot_devtools_collar_perms
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -460,7 +463,8 @@ jobs:
           fuzz_es2024_stdlib_crypto fuzz_wasm_jit_workers_loop \
           fuzz_html5_flex_stacking_css4 fuzz_editing_observers_woff2_a11y \
           fuzz_http_cache_cors_csp_tls fuzz_oopif_spa_shields_oauth \
-          fuzz_wgsl_webgl2_threejs_svg2 fuzz_4k60_eme_webrtc_h264_vp9; do
+          fuzz_wgsl_webgl2_threejs_svg2 fuzz_4k60_eme_webrtc_h264_vp9 \
+          fuzz_conquest_engine_teleport fuzz_copilot_devtools_collar_perms; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
