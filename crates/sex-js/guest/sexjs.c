@@ -32,7 +32,8 @@ static int selected;
 // Worlds with mutation observers, which hear of changes made in other worlds.
 static int watching[MAX_WORLDS];
 static JSValue rejections[MAX_WORLDS];
-static int64_t deadline_ns;
+static int64_t deadline_ns, graphics_extra_ns, graphics_started_ns, graphics_original_deadline;
+static int graphics_startup_used;
 /* Per-Wasm-instance source policy, inherited by compiled function metadata. */
 int sexos_compile_origin = -1;
 int sexos_opaque_source_seen;
@@ -61,6 +62,25 @@ static JSValue js_host(JSContext *c, JSValueConst this_val, int argc, JSValueCon
     (void)this_val;
     int op = 0;
     if (argc < 1 || JS_ToInt32(c, &op, argv[0])) return JS_EXCEPTION;
+    // Only the first animation callback issuing WebGL commands can borrow from
+    // the load budget. Other callbacks in the dispatch keep their normal budget.
+    if (op == 96) {
+        if (!graphics_extra_ns || graphics_startup_used) return JS_FALSE;
+        graphics_started_ns = now_ns();
+        if (graphics_started_ns >= deadline_ns) return JS_FALSE;
+        graphics_original_deadline = deadline_ns;
+        deadline_ns += graphics_extra_ns;
+        graphics_startup_used = 1;
+        return JS_TRUE;
+    }
+    if (op == 97) {
+        if (graphics_original_deadline) {
+            int64_t spent = now_ns() - graphics_started_ns;
+            deadline_ns = graphics_original_deadline + (spent < graphics_extra_ns ? spent : graphics_extra_ns);
+            graphics_original_deadline = 0;
+        }
+        return JS_UNDEFINED;
+    }
     int n = argc - 1 > MAX_ARGS ? MAX_ARGS : argc - 1;
     const char *s[MAX_ARGS];
     size_t l[MAX_ARGS];
@@ -617,11 +637,13 @@ static int heard_by_all(const char *arg, int len) {
 // Calls the prelude's dispatcher with one string argument; returns its integer result.
 // After `tick` the result is when the next timer of any world is due (-1 for none);
 // for input, 1 when any world's listeners cancelled it.
-EXPORT("sx_dispatch") int sx_dispatch(const char *arg, int len, int budget_ms) {
+EXPORT("sx_dispatch") int sx_dispatch(const char *arg, int len, int budget_ms, int graphics_budget_ms) {
     sexos_baseline_jit_enabled = host_jit_available() == 3;
     deadline_ns = budget_ms > 0 ? now_ns() + (int64_t)budget_ms * 1000000 : 0;
     int all = selected == 0 && heard_by_all(arg, len);
     int tick = len == 4 && !memcmp(arg, "tick", 4);
+    graphics_extra_ns = tick && budget_ms > 0 && graphics_budget_ms > budget_ms ?
+        (int64_t)(graphics_budget_ms - budget_ms) * 1000000 : 0;
     int out = 0, next = -1, threw = 0;
     for (int w = 0; w < MAX_WORLDS; w++) {
         if (!worlds[w] || (all ? 0 : w != selected)) continue;
@@ -635,7 +657,7 @@ EXPORT("sx_dispatch") int sx_dispatch(const char *arg, int len, int budget_ms) {
             else if (n >= 0 && (next < 0 || n < next)) next = n;
         }
     }
-    deadline_ns = 0;
+    deadline_ns = graphics_extra_ns = graphics_original_deadline = 0;
     if (tick) return threw && next < 0 ? -1 : next;
     return threw && !out ? -1 : out;
 }

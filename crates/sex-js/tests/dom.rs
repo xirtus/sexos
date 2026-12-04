@@ -173,6 +173,39 @@ fn runaway_script_is_stopped() {
 }
 
 #[test]
+fn webgl_startup_budget_ends_with_first_graphics_callback() {
+    fn advancing_clock() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NS: AtomicU64 = AtomicU64::new(0);
+        NS.fetch_add(1_000_000, Ordering::Relaxed)
+    }
+    let limits = Limits { budget_ms: 100, load_budget_ms: 1000, ..Limits::default() };
+    let doc = Document::new(sex_html::parse::parse(""), "", (8, 8), advancing_clock);
+    let mut s = Script::new(doc, limits).unwrap();
+    s.eval(r#"
+        const gl = document.createElement('canvas').getContext('webgl');
+        function work() {
+            const end = performance.now() + 220;
+            while (performance.now() < end) {
+                for (let i = 0; i < 12000; i++) Math.imul(i, i);
+            }
+        }
+        requestAnimationFrame(() => { gl.clearColor(0, 0, 0, 1); work(); console.log('first'); });
+        requestAnimationFrame(() => { work(); console.log('sibling'); });
+    "#, "setup.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let first = logs(&mut s);
+    assert!(first.iter().any(|l| l == "0:first"), "{first:?}");
+    assert!(first.iter().any(|l| l.contains("interrupted")), "{first:?}");
+    assert!(!first.iter().any(|l| l == "0:sibling"));
+    s.eval("requestAnimationFrame(() => { gl.clearColor(0, 0, 0, 1); work(); console.log('again'); });", "later.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let later = logs(&mut s);
+    assert!(later.iter().any(|l| l.contains("interrupted")), "{later:?}");
+    assert!(!later.iter().any(|l| l == "0:again"));
+}
+
+#[test]
 fn the_language_works() {
     let mut s = page("");
     s.eval(r#"

@@ -396,7 +396,7 @@ struct Wasmi<P: Page + 'static> {
     eval: TypedFunc<(i32, i32, i32, i32, i32, i32), i32>,
     module: TypedFunc<(i32, i32, i32, i32, i32, i32), i32>,
     ready: TypedFunc<i32, i32>,
-    dispatch: TypedFunc<(i32, i32, i32), i32>,
+    dispatch: TypedFunc<(i32, i32, i32, i32), i32>,
     world: TypedFunc<i32, i32>,
     #[cfg(feature = "baseline-jit")]
     own_cache_stats: Option<TypedFunc<(), i32>>,
@@ -419,7 +419,7 @@ impl<P: Page + 'static> Vm<P> {
     fn eval(&mut self, a: (i32, i32, i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.eval.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.eval(a) } }
     fn module(&mut self, a: (i32, i32, i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.module.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.module(a) } }
     fn ready(&mut self, a: i32) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.ready.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.ready(a) } }
-    fn dispatch(&mut self, a: (i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.dispatch.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.dispatch(a) } }
+    fn dispatch(&mut self, a: (i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.dispatch.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.dispatch(a) } }
     fn world(&mut self, a: i32) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.world.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.world(a) } }
     fn memory_bytes(&self) -> usize { match self { Vm::Wasmi(w) => w.memory.data(&w.store).len(), #[cfg(sexjs_native)] Vm::Native(v) => v.memory_bytes() } }
 }
@@ -635,7 +635,10 @@ impl<P: Page + 'static> Script<P> {
         // A fetch's arrival may run a script the page inserted (a player's multi-megabyte
         // bundle): that gets the load budget, as the page's own scripts do.
         let budget = if message.starts_with("fetched\t") { self.load_budget_ms.max(self.budget_ms) } else { self.budget_ms };
-        let r = self.timed(|vm| vm.dispatch((m, message.len() as i32, budget)));
+        // A first WebGL frame can compile many material variants. Keep its total
+        // callback budget within the caller's load limit and 80 seconds.
+        let graphics_budget = self.load_budget_ms.min(80_000);
+        let r = self.timed(|vm| vm.dispatch((m, message.len() as i32, budget, graphics_budget)));
         self.vm.free(m);
         r
     }

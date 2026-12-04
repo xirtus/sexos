@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95, GL_FRAME_START: 96, GL_FRAME_END: 97 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -3436,7 +3436,15 @@
     get drawingBufferHeight() { return this.canvas.height; }
     get drawingBufferColorSpace() { return 'srgb'; }
     set drawingBufferColorSpace(v) {}
-    _c(...a) { this._q.push(a.join(FS)); dirtyContexts.add(this); if (this._q.length >= 4096) this._flush(); }
+    _c(...a) {
+      if (inAnimationFrame && !graphicsStartupRequested) {
+        graphicsStartupRequested = true;
+        graphicsStartupActive = H(OP.GL_FRAME_START);
+      }
+      this._q.push(a.join(FS));
+      dirtyContexts.add(this);
+      if (this._q.length >= 4096) this._flush();
+    }
     _data(v) {
       const b = bytesOf(v);
       if (!b) return [0, 0];
@@ -3937,6 +3945,7 @@
   let timerSeq = 0;
   const timers = new Map();
   let frames = [];
+  let inAnimationFrame = false, graphicsStartupRequested = false, graphicsStartupActive = false;
   function addTimer(fn, ms, args, repeat) {
     const id = ++timerSeq;
     ms = Math.max(0, +ms || 0);
@@ -3958,7 +3967,13 @@
     }
     if (frames.length) {
       const run = frames; frames = [];
-      for (const f of run) if (f.fn) { try { f.fn(now); } catch (e) { report(e); } }
+      for (const f of run) if (f.fn) {
+        inAnimationFrame = true;
+        try { f.fn(now); } catch (e) { report(e); } finally {
+          inAnimationFrame = false;
+          if (graphicsStartupActive) { H(OP.GL_FRAME_END); graphicsStartupActive = false; }
+        }
+      }
     }
     runRejectionTasks();
     return nextTimer();

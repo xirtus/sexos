@@ -19,7 +19,7 @@ extern "C" {
     fn sxn_eval(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, out: *mut u32) -> i32;
     fn sxn_module(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, out: *mut u32) -> i32;
     fn sxn_ready(i: *mut c_void, a: u32, out: *mut u32) -> i32;
-    fn sxn_dispatch(i: *mut c_void, a: u32, b: u32, c: u32, out: *mut u32) -> i32;
+    fn sxn_dispatch(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, out: *mut u32) -> i32;
     fn sxn_world(i: *mut c_void, a: u32, out: *mut u32) -> i32;
 }
 
@@ -216,8 +216,8 @@ impl<P: Page + 'static> Native<P> {
         self.run(|i, o| unsafe { sxn_module(i, a.0 as u32, a.1 as u32, a.2 as u32, a.3 as u32, a.4 as u32, a.5 as u32, o) })
     }
     pub fn ready(&mut self, a: i32) -> Result<i32, Error> { self.run(|i, o| unsafe { sxn_ready(i, a as u32, o) }) }
-    pub fn dispatch(&mut self, a: (i32, i32, i32)) -> Result<i32, Error> {
-        self.run(|i, o| unsafe { sxn_dispatch(i, a.0 as u32, a.1 as u32, a.2 as u32, o) })
+    pub fn dispatch(&mut self, a: (i32, i32, i32, i32)) -> Result<i32, Error> {
+        self.run(|i, o| unsafe { sxn_dispatch(i, a.0 as u32, a.1 as u32, a.2 as u32, a.3 as u32, o) })
     }
     pub fn world(&mut self, a: i32) -> Result<i32, Error> { self.run(|i, o| unsafe { sxn_world(i, a as u32, o) }) }
     pub fn write(&mut self, at: usize, bytes: &[u8]) -> Result<(), Error> {
