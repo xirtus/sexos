@@ -14,7 +14,6 @@ use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as l
 use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 #[cfg(feature = "diagnostic-hdmi-scanout")]
 use sex_gpu_nv::hdmi::SinkCaps;
-#[cfg(feature = "diagnostic-hdmi-notifier-isolation")]
 use sex_gpu_nv::pramin;
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
@@ -316,13 +315,35 @@ fn run_once(
             log!("{} phase=publish_core_channel channel={:#010x} fe_state={:#010x} instance_cfg={:#010x} instance_base={:#010x}",
                 LABEL, bar0.read(0x6104e0), bar0.read(0x610630),
                 bar0.read(0x610010), bar0.read(0x610014));
-            log!("{} phase=publish_core_push pb_base_lo={:#010x} pb_base_hi={:#010x} pb_ctrl={:#010x}",
-                LABEL, bar0.read(0x610b24), bar0.read(0x610b20), bar0.read(0x610b28));
+            log!("{} phase=publish_core_push pb_base_lo={:#010x} pb_base_hi={:#010x} pb_ctrl={:#010x} client={:#010x}",
+                LABEL, bar0.read(0x610b24), bar0.read(0x610b20), bar0.read(0x610b28),
+                bar0.read(0x610b2c));
             log!("{} phase=publish_core_methods update={:#010x} context={:#010x} notify={:#010x} interlock={:#010x}",
                 LABEL, bar0.read(0x680200), bar0.read(0x680208),
                 bar0.read(0x68020c), bar0.read(0x68021c));
             log!("{} phase=publish_core_owner owner={:#010x} head={:#010x}",
                 LABEL, bar0.read(0x681000), bar0.read(0x613878));
+            let core_put = bar0.read(0x680000);
+            let core_get = bar0.read(0x680004);
+            let fe = bar0.read(0x610630);
+            if core_put == core_get && fe & 0xf == 0 && (fe >> 16) & 0x1f == 0xb {
+                if let Some(instance) = owner.instance() {
+                    let base = instance.address();
+                    let owned = base..base + sex_gpu_nv::display_vram::INSTANCE_SIZE;
+                    let binding = (|| {
+                        // Handle f0000000 hashes to slot 0x303 in the first
+                        // RAMHT. Inspect the GPU-visible entry and descriptor.
+                        unsafe { pramin::read_page(bar0, owned.clone(), base + 0x1000, &mut scratch) }?;
+                        let entry = [0x818usize, 0x81c].map(|at| u32::from_le_bytes(
+                            scratch[at..at + 4].try_into().unwrap()));
+                        unsafe { pramin::read_page(bar0, owned, base + 0x2000, &mut scratch) }?;
+                        let descriptor = [0usize, 4, 8, 12, 16].map(|at| u32::from_le_bytes(
+                            scratch[at..at + 4].try_into().unwrap()));
+                        Ok::<_, Error>((entry, descriptor))
+                    })();
+                    log!("{} phase=publish_core_binding readback={:08x?}", LABEL, binding);
+                }
+            }
             let window_base = 0x690000 + u32::from(window) * 0x1000;
             for sample in 0..3 {
                 log!("{} phase=publish_readback sample={} core_put={:#010x} core_get={:#010x} window_put={:#010x} window_get={:#010x} expected_owner_put={} expected_window_put={} expected_core_put={}",
