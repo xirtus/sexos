@@ -211,7 +211,10 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Quil => {
-            let _ = crate::open_quil_in_active_scene();
+            // The Quil program (Kate-style window); the built-in editor only if it is missing.
+            if !launch_named_program("quil", false) {
+                let _ = crate::open_quil_in_active_scene();
+            }
         }
         LaunchTarget::PdGraph => {
             // The Mesh program (system monitor); the Shell's text view only if it cannot start.

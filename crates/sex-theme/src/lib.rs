@@ -368,6 +368,10 @@ pub mod candy_lavender {
 
 pub mod candy_ui;
 pub mod noir_ui;
+#[cfg(feature = "chrome")]
+extern crate alloc;
+#[cfg(feature = "chrome")]
+pub mod noir_chrome;
 
 #[cfg(test)]
 mod tests {

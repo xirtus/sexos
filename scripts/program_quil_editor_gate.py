@@ -58,7 +58,7 @@ def main():
   g['wait'](rf'\[app.private.retired\] target={m[1]} task={m[2]} ',s,60);time.sleep(1)
   for name in ('demo.rs','other.rs'):
    m=expect(f'fetch http://10.0.2.2:{PORT}/{name} /data/quil/{name}',r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',240);assert m[1].startswith('Saved'),(name,m[1])
-  s=len(t());line('run quil');m=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60)
+  s=len(t());line('run quil vscode');m=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60)
   target,task,sid=m[1],m[2],int(m[3])
   g['wait'](r'\[quil.code.ready\] .*keymap=vscode',s,60);g['wait'](rf'\[display.app.title\] target={target} surface={sid}',s,60);time.sleep(2)
   g['focus'](sid);time.sleep(.5)
