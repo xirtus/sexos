@@ -472,6 +472,27 @@ impl DisplayChannels {
         Ok(puts)
     }
 
+    /// Borrow only the bytes staged for the first notified HDMI commit. The
+    /// caller must finish recording them before publishing either DMA PUT.
+    /// This is a CPU read of the retained coherent pages, not a GPU readback.
+    pub fn staged_notified_push_bytes(
+        &self, puts: crate::scanout::ScanoutPuts,
+    ) -> Result<(&[u8], &[u8]), Error> {
+        if self.stage != ChannelStage::Staged
+            || self.notified.map(|(staged, _, _, _)| staged) != Some(puts)
+            || puts.core_init != 52 || puts.owner_update != 108
+            || puts.core_update != 120 || puts.window_update != 44
+        {
+            return Err(Error::Gsp("HDMI raw push requires the staged first commit"));
+        }
+        let core_len = puts.core_update as usize * 4;
+        let window_len = puts.window_update as usize * 4;
+        if core_len > self.pages[0].cpu.len() || window_len > self.pages[1].cpu.len() {
+            return Err(Error::Gsp("HDMI raw push exceeds retained DMA page"));
+        }
+        Ok((&self.pages[0].cpu[..core_len], &self.pages[1].cpu[..window_len]))
+    }
+
     fn stage_plan(&mut self, m: &mut impl crate::Mmio, window: u8,
                   encode: impl FnOnce(&mut [u8], &mut [u8]) -> Result<crate::scanout::ScanoutPuts, Error>)
         -> Result<crate::scanout::ScanoutPuts, Error> {

@@ -3046,6 +3046,13 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     assert_eq!((r32(&window, 136), r32(&window, 140)), (0x4021c, 0x123));
                     assert_eq!((r32(&window, 144), r32(&window, 148)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
+                    {
+                        let (staged_core, staged_window) = channels.staged_notified_push_bytes(notified).unwrap();
+                        assert_eq!(staged_core, &core[..notified.core_update as usize * 4]);
+                        assert_eq!(staged_window, &window[..notified.window_update as usize * 4]);
+                        assert_eq!(staged_core.len(), 480);
+                        assert_eq!(staged_window.len(), 176);
+                    }
                     let sync = owner.sync_page().unwrap();
                     let mut commit = DisplayCommit { sim, sync_addr, withhold_owner: fail == 44, withhold_window: false, writes: Vec::new() };
                     let result = unsafe { channels.commit_notified_hdmi_with_trace(

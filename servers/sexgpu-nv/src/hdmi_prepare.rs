@@ -253,6 +253,12 @@ fn run_once(
         log!("{} phase=stage_channels complete puts={:?} channels={:?}", LABEL,
             (puts.core_init, puts.owner_update, puts.window_update, puts.core_update), prepared.channels.stage());
 
+        #[cfg(feature = "diagnostic-hdmi-raw-push")]
+        {
+            let (core, window) = prepared.channels.staged_notified_push_bytes(puts)?;
+            super::hdmi_raw_push::staged(puts, core, window, |args| log!("{}", args))?;
+        }
+
         session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
             monitor.edid_bytes, monitor.edid_fingerprint)?;
         check_events(session, bar0, &mut clock)?;

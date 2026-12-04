@@ -72,6 +72,8 @@ extern crate alloc;
 mod hdmi_probe;
 #[cfg(feature = "diagnostic-hdmi-prepare")]
 mod hdmi_prepare;
+#[cfg(feature = "diagnostic-hdmi-raw-push")]
+mod hdmi_raw_push;
 #[cfg(feature = "diagnostic-compute-admission")]
 mod compute_smoke;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
