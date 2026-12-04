@@ -262,10 +262,11 @@ pub fn find(aml: &Aml, devices: &[AmlName]) -> Vec<Found> {
     for dev in devices {
         match describe(aml, dev) {
             Ok(f) => {
-                serial_println!("[sexacpi.touchpad] path={} pci={:02x}:{:02x}.{} platform={:#x} address={:#x} ten_bit={} khz={} hid_register={:#x} gpio={} amd_pin={} counts={} irq={}",
-                    dev, f.bus, f.device, f.function, f.platform.unwrap_or(0), f.address, f.ten_bit as u8, f.khz, f.hid_register,
-                    f.gpio_pin.map_or(-1, |p| p as i32), f.amd_pin.is_some() as u8, f.counts.map_or(alloc::string::String::from("none"), |(h, l, s)| alloc::format!("{h}/{l}/{s}")),
-                    f.irq.map_or(alloc::string::String::from("none"), |i| alloc::format!("{}/{}/{}", i.gsi, if i.edge { "edge" } else { "level" }, if i.active_low { "low" } else { "high" })));
+                serial_println!("[sexacpi.touchpad] path={} pci={:02x}:{:02x}.{} address={:#x} ten_bit={} khz={} hid_register={:#x} gpio={} counts={} irq={} platform={:#x} amd_pin={}",
+                    dev, f.bus, f.device, f.function, f.address, f.ten_bit as u8, f.khz, f.hid_register,
+                    f.gpio_pin.map_or(-1, |p| p as i32), f.counts.map_or(alloc::string::String::from("none"), |(h, l, s)| alloc::format!("{h}/{l}/{s}")),
+                    f.irq.map_or(alloc::string::String::from("none"), |i| alloc::format!("{}/{}/{}", i.gsi, if i.edge { "edge" } else { "level" }, if i.active_low { "low" } else { "high" })),
+                    f.platform.unwrap_or(0), f.amd_pin.is_some() as u8);
                 out.push(f);
             }
             Err(why) => serial_println!("[sexacpi.touchpad.skip] path={} reason={}", dev, why),
