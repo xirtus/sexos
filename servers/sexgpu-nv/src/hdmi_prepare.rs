@@ -8,7 +8,7 @@ use sex_gpu_nv::{
     display_vram::{observe_headless_copy_pool, DisplayVram, HostVramEpoch},
     hdmi_diagnostic::{AcquiredHdmi, HdmiDiagnostic, HdmiInventory, PreparedHdmi},
     rm::{Session, StaticInfo},
-    vbios::Vbios, Dma, Error, Mmio,
+    vbios::Vbios, Clock, Dma, Error, Mmio,
 };
 use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as log};
 use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
@@ -122,11 +122,27 @@ fn run_once(
         LABEL, heads.sleep);
 
     let mut inventory = HdmiInventory::default();
-    let monitor = inventory.probe(session, bar0, &mut clock, path, |connection| {
-        log!("{} inventory connection={:?}", LABEL, connection);
-    })?;
-    log!("{} inventory hpd_after={:?}", LABEL,
-        path.hpd_gpio.map(|gpio| gpio.sample_ga104(bar0)));
+    let mut monitor = None;
+    // Some sinks assert HPD before RM reports CONNECTED. Keep this read-only
+    // retry bounded; each probe closes its temporary display-common object.
+    for attempt in 0..6 {
+        let candidate = inventory.probe(session, bar0, &mut clock, path, |connection| {
+            log!("{} inventory attempt={} connection={:?}", LABEL, attempt, connection);
+        })?;
+        let hpd_after = path.hpd_gpio.map(|gpio| gpio.sample_ga104(bar0));
+        log!("{} inventory attempt={} hpd_after={:?}", LABEL, attempt, hpd_after);
+        if candidate.is_some() {
+            monitor = candidate;
+            break;
+        }
+        if hpd_after.and_then(|sample| sample.asserted) != Some(true) {
+            break;
+        }
+        if attempt < 5 {
+            clock.delay_us(100_000);
+            check_events(session, bar0, &mut clock)?;
+        }
+    }
     let monitor = monitor
         .ok_or(Error::Gsp("HDMI monitor disconnected during inventory"))?;
     if !monitor.dfp.hdmi_capable() || !monitor.dfp.hdmi_allowed()
