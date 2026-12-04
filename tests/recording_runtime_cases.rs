@@ -29,17 +29,6 @@ fn reset() {
     });
     recording_runtime::initialize();
 }
-#[test]
-fn recorder_keep_precedes_ordinary_grants_in_both_builds() {
-    reset();
-    let world = WORLD.lock().unwrap();
-    let w = world.as_ref().unwrap();
-    assert_eq!(w.keeps, 1);
-    if !desktop_recording::ENABLED {
-        assert!(w.bindings.is_empty());
-        assert!(recording_runtime::journal_for_test().is_err());
-    }
-}
 fn image_request(files_epoch: u32) -> w::ImageRequest {
     w::ImageRequest::new(
         w::ImageKind::Read,

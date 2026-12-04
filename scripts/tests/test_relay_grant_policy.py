@@ -53,41 +53,16 @@ def harness(root):
     if len(binding) != 1:
         raise ValueError('production Binding layout changed')
     return ('#![allow(dead_code)]\nmod sex_pdx {\n'
-            + f'#[path="{root / "crates/sex-pdx/src/app_catalog.rs"}"] pub mod app_catalog;\n'
-            + LIFECYCLE
             + 'pub mod fs { ' + constant(wire, 'PATH_BYTES') + constant(wire, 'ARGS_MAX') + module(wire, 'saving') + '}\n'
             + 'pub mod console_relay { ' + constant(relay, 'GRANT_TOKEN') + '}\n'
             + 'pub mod package { ' + constant(package, 'GRANT_TOKEN') + '}\n'
-            + 'pub mod program_store { ' + constant(store, 'BIN') + constant(store, 'DATA') + constant(store, 'NAME_BYTES')
+            + 'pub mod program_store { ' + constant(store, 'BIN') + constant(store, 'NAME_BYTES')
             + function(store, 'pack_name') + '}\n'
             + 'pub mod launch { ' + function(launch, 'bin_path') + function(launch, 'args_allowed') + '}\n}\n'
             + 'pub use sex_pdx::{package, program_store};\nuse sex_pdx::fs as w;\n'
             + constant(files, 'ROOT_MAX') + constant(files, 'PICKED_MAX') + binding[0] + '\n'
             + '\n'.join(function(files, name) for name in ('holds_launch', 'holds_packages', 'confine', 'program_prepare'))
-            + f'\n#[path="{root / "servers/sexfiles/src/binding_journal.rs"}"] mod binding_journal;\n'
-            + function(files, 'remove_grants') + function(files, 'restored_binding')
-            + function(files, 'recover_binding') + function(files, 'program_status')
             + CASES)
-
-
-LIFECYCLE = r'''pub mod app_lifecycle {
-    use std::cell::Cell;
-    pub const RETRY: u64 = 2;
-    pub const LIVE: u64 = 5;
-    pub struct Catalog { pub task_id: u32 }
-    impl Catalog {
-        pub fn is_subject(&self, target: u32, surface: u64, coordinator: u32) -> bool {
-            target == 42 && surface == 359 && coordinator == 3
-        }
-    }
-    thread_local! {
-        pub static TASK: Cell<Result<u32, u64>> = const { Cell::new(Ok(801)) };
-        pub static LIFE: Cell<Result<(), u64>> = const { Cell::new(Err(LIVE)) };
-    }
-    pub fn info(_: usize) -> Result<(), u64> { LIFE.get() }
-    pub fn catalog(_: usize) -> Result<Catalog, u64> { TASK.get().map(|task_id| Catalog { task_id }) }
-}
-'''
 
 
 CASES = r'''
@@ -100,61 +75,6 @@ fn binding(args: &[u8], picked: &[u8]) -> Binding {
 fn prepare(parent: &[u8], picked: &[u8], program: &[u8], args: &[u8]) -> Option<Vec<u8>> {
     let mut out = [0; w::PATH_BYTES];
     program_prepare(&binding(parent, picked), program, args, &mut out).map(|n| out[..n].to_vec())
-}
-#[test] fn restart_restores_only_the_live_subject_and_held_paths() {
-    use binding_journal::{Page, Record};
-    let mut page = Page::new();
-    let live = |row, task| Ok(row == 42 && task == 801);
-    assert!(recover_binding(&mut page, 42, live).unwrap().is_none());
-    page.write(Record { target: 42, task: 801, system: false, root: b"/data/demo",
-        args: b"+launch @/documents @/home/private", picked: b"@/media/stick @/chosen @/media-other" });
-    assert!(page.read(43).is_none());
-    let restored = recover_binding(&mut page, 42, live).unwrap().unwrap();
-    assert_eq!(restored.task, 801);
-    assert!(!restored.system);
-    assert!(holds_launch(&restored));
-    assert!(!holds_packages(&restored));
-    let mut out = [0; w::PATH_BYTES];
-    for path in [b"@/documents/file".as_slice(), b"@/chosen", b"@/media-other", b"notes.txt"] {
-        assert!(confine(&restored, path, &mut out).is_some());
-    }
-    for path in [b"@/home/private".as_slice(), b"@/media/stick", b"@/other"] {
-        assert!(confine(&restored, path, &mut out).is_none());
-    }
-    page.clear();
-    assert!(recover_binding(&mut page, 42, live).unwrap().is_none());
-}
-#[test] fn replacement_preserves_system_origin_and_drops_old_grants() {
-    use binding_journal::{Page, Record};
-    let mut page = Page::new();
-    for (task, system, args) in [(1, true, b"@/".as_slice()), (2, false, b"")] {
-        page.write(Record { target: 42, task, system, root: b"/data/tether", args, picked: b"" });
-        let b = recover_binding(&mut page, 42, |_, t| Ok(t == task)).unwrap().unwrap();
-        assert_eq!(b.system, system);
-        assert_eq!(confine(&b, b"@/bin/demo", &mut [0; w::PATH_BYTES]).is_some(), system);
-    }
-    page.wipe();
-    assert!(page.read(42).is_none());
-}
-#[test] fn temporary_lifecycle_failure_retains_the_record_until_the_subject_is_known() {
-    use binding_journal::{Page, Record};
-    use sex_pdx::app_lifecycle::{RETRY, LIVE, TASK, LIFE};
-    for (task, running, expected) in [(801, true, true), (802, true, false), (801, false, false)] {
-        let mut page = Page::new();
-        page.write(Record { target: 42, task: 801, system: false, root: b"/data/demo",
-            args: b"@/chosen", picked: b"" });
-        // Busy liveness snapshot, then busy identity snapshot: neither publishes or clears.
-        for (info, catalog) in [(Err(RETRY), Ok(801)), (Err(LIVE), Err(RETRY))] {
-            LIFE.set(info);
-            TASK.set(catalog);
-            assert!(matches!(recover_binding(&mut page, 42, program_status), Err(RETRY)));
-        }
-        LIFE.set(if running { Err(LIVE) } else { Ok(()) });
-        TASK.set(Ok(task));
-        let restored = recover_binding(&mut page, 42, program_status).unwrap();
-        assert_eq!(restored.is_some(), expected);
-        assert_eq!(page.read(42).is_some(), expected);
-    }
 }
 #[test] fn ordinary_ungranted_launch_remains_allowed() {
     assert_eq!(prepare(b"", b"", b"/bin/term", b"hello world"), Some(b"/bin/term".to_vec()));

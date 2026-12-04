@@ -62,9 +62,6 @@ impl Drop for Turn {
 /// Entry runs only after BOOT or kernel restart rearm (old owner Dead). Keep the
 /// dedicated page before any lease admission; reset all nonpersistent authority.
 pub fn initialize() {
-    // KEEP pages are carried by registration order across image replacement.
-    // Reserve the recorder's slot even when this image has recording disabled.
-    let kept = crash_log::keep(JOURNAL.address(), 1);
     if !wire::ENABLED {
         return;
     }
@@ -75,7 +72,7 @@ pub fn initialize() {
     let mut turn = Turn::enter();
     let r = turn.get();
     fs::install_recording_binding(None);
-    if !kept {
+    if !crash_log::keep(JOURNAL.address(), 1) {
         r.image.quarantine(0);
         sex_pdx::serial_record!("[record.image.unavailable] reason=keep");
         return;

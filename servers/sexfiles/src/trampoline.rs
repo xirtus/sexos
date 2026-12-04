@@ -20,7 +20,6 @@ pub extern "C" fn trampoline_main() {
     serial_println!("[sexfiles.trampoline.enter] ok=1");
     crate::restricted_runtime::initialize();
     crate::recording_runtime::initialize();
-    crate::fs_service::recover_bindings();
     assert!(crate::proof::run_memory_authority_negative_proof(),
         "SEXFILES_MEMORY_AUTHORITY_NEGATIVE_FAILED");
     // SLOT_STORAGE is statically assigned; no dynamic registration call is used here.
@@ -249,7 +248,6 @@ pub extern "C" fn trampoline_main() {
     let mut next:Option<sex_pdx::PdxMessage>=None;
     loop {
         crate::restricted_runtime::poll();
-        let bindings_pending = crate::fs_service::poll_binding_recovery();
         crate::restricted_io::poll();
         history.poll(pdx_reply);probes.poll(pdx_reply);documents.poll(pdx_reply);crate::fs_service::poll_replies();
         static mut SEXFILES_TRAMP_LISTEN_BUDGET: u32 = 8;
@@ -268,7 +266,7 @@ pub extern "C" fn trampoline_main() {
                 d
             } else {
                 // Listen on slot 0 (self message ring — all servers use this pattern).
-                let m = if bindings_pending||crate::restricted_runtime::pending()||crate::restricted_io::pending()||crate::fs_service::replies_pending()||crate::fs_service::writes_pending()||crate::fs_service::heal_pending()||crate::fs_service::layout_pending()||crate::organize::pending()||history.pending()||probes.pending()||documents.pending(){match sex_pdx::pdx_try_listen_raw(0){Some(m)=>m,None=>{documents.progress(&mut vfs::DocumentBackend);crate::fs_service::commit_when_idle();crate::fs_service::heal_idle();crate::fs_service::layout_idle();crate::fs_service::organize_idle();sex_pdx::sys_yield();continue}}}else{pdx_listen_raw(0)};
+                let m = if crate::restricted_runtime::pending()||crate::restricted_io::pending()||crate::fs_service::replies_pending()||crate::fs_service::writes_pending()||crate::fs_service::heal_pending()||crate::fs_service::layout_pending()||crate::organize::pending()||history.pending()||probes.pending()||documents.pending(){match sex_pdx::pdx_try_listen_raw(0){Some(m)=>m,None=>{documents.progress(&mut vfs::DocumentBackend);crate::fs_service::commit_when_idle();crate::fs_service::heal_idle();crate::fs_service::layout_idle();crate::fs_service::organize_idle();sex_pdx::sys_yield();continue}}}else{pdx_listen_raw(0)};
                 crate::defer_queue::Stamped { message: (m.type_id, m.caller_pd, m.arg0, m.arg1, m.arg2), caller_task: m.caller_task }
             };
         let (msg_type, msg_caller, msg_a0, msg_a1, msg_a2) = stamped.message;
@@ -341,8 +339,7 @@ pub extern "C" fn trampoline_main() {
         // fall back to `reply_later` (for queued-reply protocols) or `pdx_reply`.
         macro_rules! reply_fast_queued {
             ($caller:expr, $word:expr) => {{
-                let idle = !bindings_pending
-                    && !crate::restricted_runtime::pending()
+                let idle = !crate::restricted_runtime::pending()
                     && !crate::restricted_io::pending()
                     && !crate::fs_service::replies_pending()
                     && !crate::fs_service::writes_pending()
@@ -359,8 +356,7 @@ pub extern "C" fn trampoline_main() {
         }
         macro_rules! reply_fast_direct {
             ($caller:expr, $word:expr) => {{
-                let idle = !bindings_pending
-                    && !crate::restricted_runtime::pending()
+                let idle = !crate::restricted_runtime::pending()
                     && !crate::restricted_io::pending()
                     && !crate::fs_service::replies_pending()
                     && !crate::fs_service::writes_pending()
