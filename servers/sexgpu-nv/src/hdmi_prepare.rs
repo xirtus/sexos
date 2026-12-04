@@ -175,13 +175,20 @@ fn run_once(
         instance_override: if cfg!(feature = "diagnostic-hdmi-instance-oracle") {
             Some(0x1_f262_0000)
         } else { None },
+        native_bar_flush: cfg!(feature = "diagnostic-hdmi-bar-flush"),
     };
+    if request.native_bar_flush {
+        log!("{} comparator=native_bar0_flush stage=after_ramht_before_reserve", LABEL);
+    }
     let mut scratch = [0u8; 4096];
     // SAFETY: fresh exclusive GPU/host VRAM epoch qualified above, and both
     // coherent pages are within the BOOT-pinned, IOMMU-mapped runtime pool.
     // `owner` stays live through the diverging probe/park path on all results.
     let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
+    if let Some(status) = prepared.native_bar_flush_status {
+        log!("{} comparator=native_bar0_flush result=complete status={:#010x}", LABEL, status);
+    }
     if prepared.channels.stage() != ChannelStage::Reserved {
         return Err(Error::Gsp("HDMI channels not retained after preparation"));
     }

@@ -183,6 +183,8 @@ pub struct HdmiDiagnostic<'a> {
     pub sync_handle: u32,
     /// One exact Linux-oracle instance placement for an opt-in diagnostic.
     pub instance_override: Option<u64>,
+    /// Compare a native GA104 BAR0 flush after staging the R535 RAMHT.
+    pub native_bar_flush: bool,
 }
 
 /// Verified image and RAMHT bindings, with reserved C67D/C67E DMA pages.
@@ -190,6 +192,8 @@ pub struct HdmiDiagnostic<'a> {
 pub struct PreparedHdmi {
     pub plan: ScanoutPlan,
     pub channels: DisplayChannels,
+    /// Final readable status from the native BAR0 flush comparator, when requested.
+    pub native_bar_flush_status: Option<u32>,
     display_id: u32,
     path: DigitalPath,
     link: TmdsLink,
@@ -649,6 +653,11 @@ impl HdmiDiagnostic<'_> {
             self.present_windows,
             image,
         )?;
+        let native_bar_flush_status = if self.native_bar_flush {
+            Some(flush_native_bar(m, c)?)
+        } else {
+            None
+        };
         let channels = DisplayChannels::reserve(
             owner,
             self.window,
@@ -660,6 +669,7 @@ impl HdmiDiagnostic<'_> {
         Ok(PreparedHdmi {
             plan,
             channels,
+            native_bar_flush_status,
             display_id: self.display_id,
             path: self.path,
             link,
@@ -670,4 +680,19 @@ impl HdmiDiagnostic<'_> {
             sync_extent,
         })
     }
+}
+
+// Nouveau v6.12 selects tu102_bar_new for GA104 (nv174_chipset). Its native
+// g84_bar_flush writes 1 to BAR0 + 0x070000 and waits for mask 0x2 to clear.
+// r535_bar_new_ replaces this with a read through the BAR2 flush mapping.
+// Use the native register as an explicit comparator for our BAR0 PRAMIN path.
+fn flush_native_bar(m: &mut impl Mmio, c: &mut impl Clock) -> Result<u32, Error> {
+    const REG: u32 = 0x070000;
+    const PENDING: u32 = 0x2;
+    // One immediate sample and up to two seconds of 1 ms polling delays.
+    c.checkpoint()?;
+    m.write(REG, 1);
+    let status = crate::wait_for(m, c, REG, PENDING, 0, 2001, 1000)?;
+    c.checkpoint()?;
+    Ok(status)
 }
