@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Programs kept on disk, and the protocol that loads one into the image region.
-//! A name selects data; it grants nothing. The program runs with exactly what its
-//! BOOT catalog row holds, whatever the file says.
+//! The program runs with the capabilities of its BOOT catalog row. Shell can
+//! bind the network service to an authorized run after loading it.
 
 pub const OP: u64 = 0x4E;
 /// First sector of the store: a directory, then program bytes.
@@ -76,7 +76,12 @@ pub const BIN: &[u8] = b"/bin/";
 /// A name word no packed name can have: the second word is a ticket from fs::PREPARE.
 pub const TICKET: u64 = 0;
 
+/// A user-launched Stream Tube gets its network policy from Files, which knows
+/// whether the local executable belongs to a grafted package.
+pub const STREAM_TUBE: &[u8] = b"streamtube";
+
 pub const REPLY_TAG: u64 = 0x50;
+const REPLY_NETWORK: u64 = 1 << 49;
 pub const NOT_FOUND: u32 = 1;
 pub const TOO_LARGE: u32 = 2;
 pub const IO: u32 = 3;
@@ -103,6 +108,10 @@ pub fn refusal(code: u64) -> &'static [u8] {
     }
 }
 pub const fn loaded(len: u32) -> u64 { REPLY_TAG << 56 | 1 << 48 | len as u64 }
+pub const fn loaded_with_network(len: u32) -> u64 { loaded(len) | REPLY_NETWORK }
+pub const fn reply_network(value: u64) -> bool {
+    value >> 56 == REPLY_TAG && value & (1 << 48 | REPLY_NETWORK) == (1 << 48 | REPLY_NETWORK)
+}
 pub const fn failed(error: u32) -> u64 { REPLY_TAG << 56 | error as u64 }
 pub fn decode_reply(value: u64) -> Option<Result<u32, u32>> {
     if value >> 56 != REPLY_TAG { return None; }

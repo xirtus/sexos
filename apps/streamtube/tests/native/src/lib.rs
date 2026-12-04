@@ -128,3 +128,6 @@ fn public_search_capture() {
     assert!(!rows.is_empty());
     println!("{} results; first video {}", rows.len(), rows[0].0);
 }
+
+#[path = "../../../src/redirect.rs"]
+mod redirect;

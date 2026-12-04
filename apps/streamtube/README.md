@@ -10,7 +10,9 @@ run streamtube https://www.youtube.com/watch?v=aqz-KE-bpKQ
 run streamtube rust programming
 ```
 
-Accept the network prompt on first launch, or use `pkg allow streamtube network` after installation. SexOS remembers that authorization for later launches. If you copied the executable directly to `/bin/streamtube`, use `run +net streamtube` until you install the signed package.
+With the updated SexFiles and Silk Shell, the exact Stream Tube 0.1.8 executable deployed with x17 v320 has network access from Spotlight or `run streamtube` when copied directly to `/bin/streamtube`. If you installed that executable as a signed package, accept the network prompt in Spindle or run `pkg allow streamtube network` before opening it from Spotlight. SexOS remembers your answer.
+
+To enable the same Spotlight behavior for a different trusted Stream Tube build, set `SEXOS_STREAM_TUBE_SHA256` to the SHA-256 of that executable when building SexFiles. For a one-time test with another executable, use `run +net streamtube`.
 
 Stream Tube uses native standalone playback by default, even when an older launch saved a bridge address. To opt into companion features, pass the bridge address explicitly, for example `run streamtube http://MAC-IP:8797`, or reuse the saved address with `run streamtube --bridge`. Stream Tube saves an explicitly supplied address to its own data folder.
 

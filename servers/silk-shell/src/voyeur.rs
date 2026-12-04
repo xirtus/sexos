@@ -15,6 +15,7 @@
 //! Tab picks the next action the result offers (open, open with, reveal in
 //! Loom, copy). Copy is the Shell's: it copies the subtitle as the program's
 //! own copy. Any other action focuses the program and asks it to act.
+use crate::spotlight_glue::launch_named_program as launch_program;
 use crate::{launcher, COMMAND_LIST};
 use sex_pdx::search as wire;
 use voyeur::{abacus, rank, tables, Action, Kind};
@@ -407,18 +408,6 @@ pub unsafe fn cycle() -> bool {
 }
 
 pub enum Enter { NotShowing, Command(u8), Done }
-
-/// Starts a SexOS program from Voyeur with optional network grant.
-unsafe fn launch_program(name: &str, network: bool) -> bool {
-    let Some(packed) = sex_pdx::program_store::pack_name(name.as_bytes()) else {
-        return false;
-    };
-    let ok = crate::program_start_own(packed);
-    if ok && network {
-        crate::PROGRAM_NETWORK = true;
-    }
-    ok
-}
 
 /// Enter on the selected row. A command row goes back to the launcher's own
 /// checked activation path; the rest are carried out here.

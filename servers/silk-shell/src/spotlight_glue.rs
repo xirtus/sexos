@@ -164,12 +164,12 @@ pub unsafe fn start_program(name: &str) -> bool {
     launch_named_program(name, program_needs_network(name))
 }
 
-unsafe fn launch_named_program(name: &str, network: bool) -> bool {
+pub(crate) unsafe fn launch_named_program(name: &str, network: bool) -> bool {
     let Some(packed) = sex_pdx::program_store::pack_name(name.as_bytes()) else {
         return false;
     };
     let ok = crate::program_start_own(packed);
-    if ok && network {
+    if ok && network && name.as_bytes() != sex_pdx::program_store::STREAM_TUBE {
         crate::PROGRAM_NETWORK = true;
     }
     ok

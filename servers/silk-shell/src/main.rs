@@ -18525,6 +18525,10 @@ unsafe fn shell_program_message(msg:&sex_pdx::PdxMessage)->bool{
         return true;
     }
     let len=match result{Ok(len)=>len,Err(error)=>{sex_pdx::serial_record!("[shell.program.denied] reason=store error={}",error);program_refused(error);return true}};
+    if store::reply_network(msg.arg0) {
+        PROGRAM_NETWORK = true;
+        sex_pdx::serial_record!("[shell.program.network] source=files");
+    }
     let Some((row,slot,state))=program_free_row()else{sex_pdx::serial_record!("[shell.program.denied] reason=no_free_row");program_refused(store::NO_FREE_ROW);return true};
     launcher_focus_discard();
     let loaded=a::load_program(slot,len);

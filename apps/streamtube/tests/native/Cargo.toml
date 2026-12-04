@@ -7,4 +7,5 @@ publish = false
 [workspace]
 
 [dependencies]
+sex-fetch = { path = "../../../../crates/sex-fetch" }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }

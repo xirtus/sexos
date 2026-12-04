@@ -9,6 +9,7 @@ mod fullscreen_ui;
 mod launch;
 mod native;
 mod player;
+mod redirect;
 mod ui;
 
 use alloc::format;
@@ -183,6 +184,14 @@ struct AuxiliaryRequest {
     exchange: net::Exchange,
 }
 
+struct NativeRequest {
+    exchange: net::Exchange,
+    video: Option<Video>,
+    url: String,
+    post: bool,
+    redirects: u8,
+}
+
 struct App {
     page: Page,
     query: String,
@@ -218,7 +227,7 @@ struct App {
     comments_new: bool,
     bridge: String,
     response: Vec<u8>,
-    native_request: Option<(net::Exchange, Option<Video>)>,
+    native_request: Option<NativeRequest>,
     pending: Option<PendingMedia>,
     transfer: Option<Transfer>,
     engine: Option<player::Playback>,
@@ -729,10 +738,25 @@ impl App {
     }
 
     fn start_native(&mut self, window: &mut Window, url: &str, video: Option<Video>) {
-        if let Some((mut exchange, _)) = self.native_request.take() {
-            exchange.cancel(window);
+        if let Some(mut request) = self.native_request.take() {
+            request.exchange.cancel(window);
         }
-        let body = video.as_ref().map(|v| native::player_body(&v.id));
+        let post = video.is_some();
+        self.request_native(window, url, video, post, 0);
+    }
+
+    fn request_native(
+        &mut self,
+        window: &mut Window,
+        url: &str,
+        video: Option<Video>,
+        post: bool,
+        redirects: u8,
+    ) {
+        let body = video
+            .as_ref()
+            .filter(|_| post)
+            .map(|v| native::player_body(&v.id));
         let player_headers = [
             ("Content-Type", "application/json"),
             ("User-Agent", native::CLIENT_USER_AGENT),
@@ -752,27 +776,52 @@ impl App {
             referrer: None,
         };
         match net::Exchange::start(window, &request, None, native::MAX_WATCH_DATA) {
-            Ok(exchange) => self.native_request = Some((exchange, video)),
+            Ok(exchange) => self.native_request = Some(NativeRequest {
+                exchange,
+                video,
+                url: url.into(),
+                post,
+                redirects,
+            }),
             Err(e) => self.status = String::from_utf8_lossy(net::message(e)).into_owned(),
         }
     }
 
     fn poll_native(&mut self, window: &mut Window) -> bool {
-        let Some((mut exchange, video)) = self.native_request.take() else {
+        let Some(mut request) = self.native_request.take() else {
             return false;
         };
-        let reply = match exchange.poll(window) {
+        let reply = match request.exchange.poll(window) {
             Ok(false) => {
-                self.native_request = Some((exchange, video));
+                self.native_request = Some(request);
                 return false;
             }
-            Ok(true) => exchange.finish(),
+            Ok(true) => request.exchange.finish(),
             Err(e) => Err(e),
         };
+        if let Ok(reply) = &reply {
+            match redirect::target(&request.url, &reply.head, request.redirects) {
+                Ok(Some(url)) => {
+                    sex_pdx::serial_record!(
+                        "[streamtube.native.redirect] status={} hop={}",
+                        reply.head.status,
+                        request.redirects + 1
+                    );
+                    let post = request.post && redirect::keeps_post(reply.head.status);
+                    self.request_native(window, &url, request.video, post, request.redirects + 1);
+                    return false;
+                }
+                Err(error) => {
+                    self.status = error.into();
+                    return true;
+                }
+                Ok(None) => {}
+            }
+        }
         match reply {
             Ok(reply) if reply.head.status == 200 => {
                 let html = String::from_utf8_lossy(&reply.body);
-                if let Some(mut video) = video {
+                if let Some(mut video) = request.video {
                     match native::source(&html, &video.id, self.quality, self.audio_only) {
                         Ok(media) => {
                             video.title = media.title;
@@ -824,8 +873,8 @@ impl App {
     }
 
     fn stop(&mut self, window: &mut Window) {
-        if let Some((mut exchange, _)) = self.native_request.take() {
-            exchange.cancel(window);
+        if let Some(mut request) = self.native_request.take() {
+            request.exchange.cancel(window);
         }
         if let Some(mut request) = self.auxiliary.take() {
             request.exchange.cancel(window);
