@@ -34,7 +34,6 @@ mod uvc_stream;
 mod uvc;
 #[path = "sleep.rs"]
 mod sleep;
-#[allow(dead_code)]
 #[path = "eject_guard.rs"]
 mod eject_guard;
 #[allow(dead_code)]
@@ -214,6 +213,8 @@ pub struct Usb {
     media: [(u8, u8, crate::hid::MediaLayout); 8],
     /// Root ports suspended while the machine sleeps (bit per port, per controller).
     suspended: [u64; MAX_CTL],
+    /// Writes since the last cache flush, per mounted disk (keyed by disk slot).
+    eject_guard: eject_guard::SafeEjectGuard,
 }
 
 const BOUNCE: u64 = sex_pdx::usb_disk::BUFFER_BYTES + 8192;
@@ -235,7 +236,7 @@ impl Usb {
             generation: 0, changed: false, freed: 0, ether: None, net_region: 0, ether_buffers: ((0, 0), (0, 0)),
             bt: None, bt_region: 0, bt_buffers: ((0, 0), (0, 0), (0, 0)), bt_sco_mem: ((0, 0), (0, 0), (0, 0)), bt_keys: [(0, 0, 0); 8], bt_buttons: [(0, 0); 8],
             audio: None, audio_region: 0, audio_buffers: (0, 0), audio_ring: (0, 0), mic: None, mic_buffers: (0, 0),
-            uvc: None, uvc_region: 0, uvc_ring: (0, 0), uvc_buffers: (0, 0), media: [(0, 0, crate::hid::MediaLayout { fields: [crate::hid::MediaField { report_id: 0, bit: 0, size: 0, key: 0, array: false, umin: 0, umax: 0, lmin: 0 }; crate::hid::MEDIA_FIELDS], n: 0, ids: false }); 8], suspended: [0; MAX_CTL] }
+            uvc: None, uvc_region: 0, uvc_ring: (0, 0), uvc_buffers: (0, 0), media: [(0, 0, crate::hid::MediaLayout { fields: [crate::hid::MediaField { report_id: 0, bit: 0, size: 0, key: 0, array: false, umin: 0, umax: 0, lmin: 0 }; crate::hid::MEDIA_FIELDS], n: 0, ids: false }); 8], suspended: [0; MAX_CTL], eject_guard: eject_guard::SafeEjectGuard::new() }
     }
 
     /// Adds another controller; Ok(its index).
@@ -813,6 +814,11 @@ impl Usb {
         self.uvc_gone(i);
         if self.dev[i].storage.active {
             let disk = self.dev[i].storage.disk as usize;
+            // Writes acknowledged since the last successful SYNCHRONIZE CACHE may still
+            // have been in the device's cache when it was pulled.
+            if let eject_guard::UnplugOutcome::SurpriseRemoval { was_dirty: true, lost_writes } = self.eject_guard.on_physical_unplug(disk as u32) {
+                log!("[sexusb.storage.unplug.unsynced] disk={} port={} writes={}", disk, self.dev[i].root_port, lost_writes);
+            }
             if self.disks[disk] == i as u8 + 1 { self.disks[disk] = 0; self.freed |= 1 << disk; }
             self.dev[i].storage.active = false;
             self.generation += 1;
@@ -1139,6 +1145,7 @@ impl Usb {
         let freed = self.freed;
         let Some(disk) = self.disks.iter().enumerate().position(|(k, d)| *d == 0 && freed & (1 << k) == 0) else { log!("[sexusb.storage.skip] slot={} reason=disks_full", slot); return Ok(()); };
         self.disks[disk] = i as u8 + 1;
+        self.eject_guard.mount(disk as u32, disk as u8);
         let s = &mut self.dev[i].storage;
         s.block = block; s.blocks = last + 1; s.disk = disk as u8; s.read_only = read_only; s.name = name; s.name_len = n;
         self.generation += 1;
@@ -1255,7 +1262,10 @@ impl Usb {
             })
         };
         match result {
-            Ok(()) => ud::OK,
+            Ok(()) => {
+                if write { self.eject_guard.record_write(disk as u32); }
+                ud::OK
+            }
             Err(e) => { log!("[sexusb.storage.io.fail] disk={} write={} lba={} sectors={} reason={:?}", disk, write as u8, lba, sectors, e); ud::IO }
         }
     }
@@ -1284,7 +1294,7 @@ impl Usb {
             ud::OP_SYNC => {
                 let Some(i) = self.disks.get(a0 as usize).and_then(|d| (*d as usize).checked_sub(1)) else { return ud::GONE };
                 // SYNCHRONIZE CACHE(10); devices without a cache refuse it, which is fine.
-                match self.scsi(i, &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], false, 0) {
+                let status = match self.scsi(i, &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], false, 0) {
                     Ok(_) => ud::OK,
                     // Only "no such command" is fine; any other refusal is a flush that failed.
                     Err(Scsi::Check) => match self.scsi(i, &[0x03, 0, 0, 0, 18, 0], true, 18) {
@@ -1299,7 +1309,9 @@ impl Usb {
                         _ => ud::IO,
                     },
                     Err(_) => ud::IO,
-                }
+                };
+                let _ = self.eject_guard.on_flush_receipt(a0 as u32, status == ud::OK);
+                status
             }
             _ => ud::INVALID,
         }
