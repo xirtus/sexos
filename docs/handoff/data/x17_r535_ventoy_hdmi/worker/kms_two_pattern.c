@@ -135,16 +135,26 @@ int main(int argc,char **argv)
     if (master) { fflush(log); return 22; }
     drmModeRes *r=drmModeGetResources(fd);
     if (!r) { fprintf(log,"error=get_resources errno=%d\n",errno); return 5; }
+    fprintf(log,"resources_connectors=%d resources_crtcs=%d resources_encoders=%d\n",
+            r->count_connectors,r->count_crtcs,r->count_encoders);
     drmModeConnector *c=NULL;
     for (int i=0;i<r->count_connectors;i++) {
         drmModeConnector *q=drmModeGetConnector(fd,r->connectors[i]);
-        if (!q) continue;
+        if (!q) { fprintf(log,"connector[%d]_get_errno=%d\n",i,errno); continue; }
+        fprintf(log,"connector[%d]_id=%u type=%u type_id=%u connection=%u modes=%d encoder=%u\n",
+                i,q->connector_id,q->connector_type,q->connector_type_id,
+                q->connection,q->count_modes,q->encoder_id);
         if ((q->connector_type==DRM_MODE_CONNECTOR_HDMIA ||
              q->connector_type==DRM_MODE_CONNECTOR_HDMIB) &&
             q->connection==DRM_MODE_CONNECTED && q->count_modes) { c=q; break; }
         drmModeFreeConnector(q);
     }
-    if (!c) { fprintf(log,"status=SKIP_NO_SINK\n"); fflush(log); marker(dir,"no-sink","SKIP_NO_SINK\n"); return 10; }
+    if (!c) {
+        const char *why=r->count_connectors ? "SKIP_NO_SINK" : "SKIP_NO_CONNECTORS";
+        fprintf(log,"status=%s\n",why); fflush(log);
+        marker(dir,r->count_connectors ? "no-sink" : "no-connectors",why);
+        return 10;
+    }
     fprintf(log,"connector_id=%u type=%u type_id=%u status=connected encoder_id=%u modes=%d\n",
             c->connector_id,c->connector_type,c->connector_type_id,c->encoder_id,c->count_modes);
     if (save_edid(fd,c,dir,log)) { fprintf(log,"error=edid_missing\n"); return 11; }

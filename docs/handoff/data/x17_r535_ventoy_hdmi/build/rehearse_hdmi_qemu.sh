@@ -5,7 +5,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 job=$(cd -- "$here/.." && pwd)
 work=$(cd -- "$job/.." && pwd)
-iso="$job/x17-nouveau-r535-hdmi-AUTO-6.13.8.iso"
+iso="$job/x17-nouveau-r535-hdmi-kms-AUTO-6.13.8.iso"
 img="$job/disposable-ventoy-hdmi.img"
 vars="$job/OVMF_VARS-hdmi.fd"
 serial="$job/qemu-serial-hdmi.log"

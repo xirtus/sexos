@@ -49,6 +49,7 @@ wait_file() {
   local path=$1 bad=$2 i
   for ((i=0;i<400;i++)); do
     [[ -n $bad && -e $bad ]] && return 2
+    [[ -e /run/x17/hdmi-probe/no-connectors ]] && return 2
     [[ -e /run/x17/hdmi-probe/unsupported ]] && return 2
     [[ -e $path ]] && return 0
     [[ -n $probe_pid ]] && kill -0 "$probe_pid" 2>/dev/null || return 3
@@ -146,6 +147,7 @@ for entry in /sys/bus/pci/devices/0000:01:00.0/drm/card*; do
 done
 [[ -n $card ]] || fail gpu_card_missing
 echo "card=$card" >> "$out/receipt.txt"
+[[ " $(cat /proc/cmdline) " == *" nouveau.modeset=1 "* ]] || fail kms_boot_profile_disabled
 
 phase_snapshot() {
   local phase=$1 dir="$out/$1" rc=0
@@ -207,6 +209,7 @@ timeout 300 /opt/x17/hdmi/kms_two_pattern "$card" "$fifo" "$probe_out" > "$out/p
 probe_pid=$!
 if ! wait_file "$probe_out/ready" "$probe_out/no-sink"; then
   if [[ -e $probe_out/no-sink ]]; then status=SKIP; reason=SKIP_NO_SINK
+  elif [[ -e $probe_out/no-connectors ]]; then status=SKIP; reason=SKIP_NO_CONNECTORS
   elif [[ -e $probe_out/unsupported ]]; then status=SKIP; reason=SKIP_NO_1080P60
   else status=FAIL; reason=probe_not_ready; fi
   cp "$probe_out/probe.txt" "$out/probe.txt" 2>/dev/null || true

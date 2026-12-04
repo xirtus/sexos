@@ -1,5 +1,7 @@
 # x17 powered HDMI R535/Nouveau oracle profile
 
+**Correction after the first hardware run:** the original `x17-nouveau-r535-hdmi-AUTO-6.13.8.iso` inherited `nouveau.modeset=2` and therefore disabled Nouveau display creation. Its `SKIP_NO_SINK` result is a boot-profile error, not a disconnected-monitor observation. See [first hardware run](HARDWARE_RUN_2026_12_04.md). The corrected boot artifact is `x17-nouveau-r535-hdmi-kms-AUTO-6.13.8.iso` with `nouveau.modeset=1` and an explicit runtime check. Use only that ISO for the next powered-HDMI experiment.
+
 This is a separate, opt-in Artix 6.13.8/Nouveau R535 Ventoy image based on the accepted v8 tree. It does not modify v5–v8 ISOs or captures. The GPU is the x17 GA104 RTX 3070 Laptop (`10de:24dd`) and the pinned GA102 GSP firmware is 535.113.01. The physical result remains pending.
 
 ## Evidence sought
@@ -14,7 +16,7 @@ The producer hooks are observations around existing operations. They add no disp
 
 Build the signed module from a Btrfs reflink copy of v8 pinned source with `nouveau-hdmi.patch`; require the accepted vermagic/signature, then run `build/build_hdmi_iso.sh` from the established `work/hdmi-agent` layout. It replaces both livefs and early-initramfs module copies, adds the worker to the livefs, checks the firmware identity and replays the v8 hybrid BIOS/UEFI boot metadata under a distinct ISO name. Run `build/rehearse_hdmi_qemu.sh` on a disposable Ventoy-shaped image first. QEMU has no GA104 and must export `SKIP_NO_GPU`, verify its manifest and reboot; it cannot prove a display result.
 
-The Ventoy ISO is `x17-nouveau-r535-hdmi-AUTO-6.13.8.iso`. Select the ISO, then its default GRUB entry **`x17 HDMI AUTO: powered sink, first modeset, two patterns, export, reboot`** (index 4). Boot only with the same powered LG sink, cable and selected HDMI input used in the SexOS trial. The raw EDID stays in the private Ventoy/local capture bundle; public reports include only hash, byte count and mode summary. The worker exports under `x17-nouveau-535/captures/hdmi-<boot-id>/` and reboots automatically. Do not interpret a QEMU skip or an absent monitor as a negative hardware result.
+The corrected Ventoy ISO is `x17-nouveau-r535-hdmi-kms-AUTO-6.13.8.iso`. Select the ISO, then its default GRUB entry **`x17 HDMI AUTO: powered sink, first modeset, two patterns, export, reboot`** (index 4). Boot only with the same powered LG sink, cable and selected HDMI input used in the SexOS trial. The raw EDID stays in the private Ventoy/local capture bundle; public reports include only hash, byte count and mode summary. The worker exports under `x17-nouveau-535/captures/hdmi-<boot-id>/` and reboots automatically. Do not interpret a QEMU skip or an absent monitor as a negative hardware result.
 
 ## Preflight and limits
 
