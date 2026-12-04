@@ -845,6 +845,34 @@ pub fn intel_scanout(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice){
         pd.id,INTEL_SCANOUT_SLOT,INTEL_SCANOUT_REGION_ID,layout.total,fb.width,fb.height,layout.stride,INTEL_GGTT_WINDOW,ggtt_bytes,pages);
 }
 
+/// Scanout buffers for an AMD APU's display lease (slice A3): two frames and a
+/// cursor image in the carve-out firmware gave the GPU, past GOP's framebuffer
+/// and below the firmware-held top. DCN reaches the carve-out through its own
+/// VM aperture, so BOOT maps Display only these pages of it; RAM the memory map
+/// calls usable is refused.
+pub fn amd_scanout(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice){
+    use sex_gpu_amd::{regs,readout::FbAperture,scanout::Placement};
+    use sex_pdx::display_frames::{AMD_SCANOUT_SLOT,AMD_SCANOUT_REGION_ID,AMD_REGISTER_BAR};
+    require_boot();
+    let skip=|why:&str|{crate::serial_println!("[boot.display.amd_scanout] pd={} granted=0 reason={}",pd.id,why);};
+    let Some(asic)=sex_gpu_amd::identify(dev.vendor_id,dev.device_id).filter(|a|a.apu) else{return skip("not_known_apu")};
+    let Some(fb)=crate::FB_REQUEST.response().and_then(|r|r.framebuffers().iter().next()) else{return skip("no_framebuffer")};
+    let Some((bar,_))=dev.probe_boot_bar_any(AMD_REGISTER_BAR) else{return skip("bar5")};
+    let base=regs::fb_location_base(asic.layout) as u64;
+    let page=kernel_mmio(bar+(base&!4095),4096)+(base&4095);
+    let rd=|i:u64|((unsafe{core::ptr::read_volatile((page+i*4) as *const u32)}&regs::FB_FIELD) as u64)<<regs::FB_UNIT_SHIFT;
+    let ap=FbAperture{base:rd(0),top:rd(1),offset:rd(2)};
+    let Some(p)=Placement::new(&ap,0,fb.width,fb.height,fb.pitch) else{return skip("carve_out")};
+    let usable=crate::MEMMAP_REQUEST.response().map_or(true,|m|m.entries().iter().any(|e|
+        matches!(e.type_ as u64,0|5|6)&&p.physical<e.base+e.length&&p.physical+p.total>e.base));
+    if usable{return skip("usable_ram")}
+    let virtual_base=alias(pd,p.physical,p.total,true,false);
+    grant(pd,AMD_SCANOUT_SLOT,RegionGrant{region_id:AMD_SCANOUT_REGION_ID,virtual_base,length:p.total,
+        rights:QUERY_VIEW|READ|WRITE|DMA_ADDRESS,dma_base:Some(p.physical),peer_pd:None});
+    crate::serial_println!("[boot.display.amd_scanout] pd={} granted=1 slot={} region={:#x} bytes={} width={} height={} stride={} carve_base={:#x} carve_top={:#x} carve_physical={:#x} frames_at={:#x} runtime_mint=0",
+        pd.id,AMD_SCANOUT_SLOT,AMD_SCANOUT_REGION_ID,p.total,fb.width,fb.height,p.stride,ap.base,ap.top,ap.offset,p.carve_offset);
+}
+
 /// The register BAR of a controller leased by class (HD Audio, AHCI), if its
 /// whole register prefix fits.
 pub fn class_bar(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,kind:crate::device_lease::Kind)->Option<(RegionGrant,(u32,u32))>{

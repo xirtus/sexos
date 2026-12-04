@@ -225,6 +225,7 @@ fn display_registers_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDoma
     }));
     serial_println!("[kernel.cap.display.grant] pd={} slot={} vendor={:04x} device={:04x} bar={} bytes={}", pd.id, slot, dev.vendor_id, dev.device_id, bar, view.length);
     if dev.vendor_id == 0x8086 { crate::boot_memory::intel_scanout(pd, dev); }
+    if dev.vendor_id == 0x1002 { crate::boot_memory::amd_scanout(pd, dev); }
     true
 }
 

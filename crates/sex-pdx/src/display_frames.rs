@@ -33,6 +33,12 @@ pub const INTEL_SCANOUT_REGION_ID:u32=0x4211;
 /// stolen memory, inside the smallest GGTT firmware can configure (1 GiB).
 pub const INTEL_GGTT_WINDOW:u64=0x1000_0000;
 pub const INTEL_CURSOR_BYTES:u64=256*256*4;
+/// AMD APU scanout buffers BOOT adds beside the AMD lease (slice A3): two
+/// frames and one 256x256 ARGB cursor image inside the carve-out firmware gave
+/// the GPU (`sex_gpu_amd::scanout::Placement`). The region's DMA address is its
+/// physical start, from which Display finds the display addresses itself.
+pub const AMD_SCANOUT_SLOT:u64=31;
+pub const AMD_SCANOUT_REGION_ID:u32=0x4212;
 
 /// Geometry of the Intel scanout region: rows padded to the plane's 64-byte
 /// stride unit, each frame page-aligned, the cursor last.

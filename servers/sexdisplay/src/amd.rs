@@ -77,3 +77,156 @@ pub fn report() -> bool {
         id.product, lit, view.length, if asic.apu { "aux_only" } else { "none" });
     true
 }
+
+use sex_gpu_amd::scanout::{self, Placement};
+use sex_gpu_amd::takeover::{Chain, Cursor};
+use sex_gpu_amd::Asic;
+
+/// Native takeover (own flipped buffers and cursor plane in the carve-out) on a
+/// Ryzen APU. Off until the ASUS TUF A14's first `[display.amd.*]` receipt and
+/// `[boot.display.amd_scanout]` line are checked; `report()` always runs.
+pub const TAKEOVER: bool = false;
+
+/// Register reads a single wait may spend before sleeping a tick.
+const LATCH_READS: u32 = 64;
+/// Ticks (1 ms) a flip may take to latch before Display falls back to firmware.
+const LATCH_TICKS: u32 = 200;
+/// The takeover's own wait spins (once, at boot).
+const TAKE_READS: u32 = 400_000;
+
+pub struct Amd {
+    bar: Bar,
+    asic: Asic,
+    chain: Chain,
+    cursor: Option<Cursor>,
+    cursor_scale: usize,
+    va: u64,
+    place: Placement,
+    height: usize,
+    width: usize,
+    /// Rows the back buffer lacks: what the last flip changed on the front.
+    behind: (usize, usize),
+}
+
+/// Write back cache lines: DCN reads the carve-out without snooping CPU caches.
+fn flush(start: u64, bytes: u64) {
+    let mut line = start & !63;
+    while line < start + bytes {
+        #[cfg(target_arch = "x86_64")]
+        unsafe { core::arch::asm!("clflush [{}]", in(reg) line, options(nostack, preserves_flags)); }
+        line += 64;
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe { core::arch::asm!("mfence", options(nostack, preserves_flags)); }
+}
+
+/// Repoint firmware's head at Display's own two buffers in the carve-out. The
+/// boot picture is copied into both first, so the switch shows no change.
+pub fn take_over(width: u32, height: u32, boot_fb: u64, boot_pitch_px: u32) -> Result<Amd, &'static str> {
+    let id = sex_pdx::device_identity(df::AMD_SLOT).map_err(|_| "no_lease")?;
+    let asic = sex_gpu_amd::identify(id.vendor as u16, id.product as u16).ok_or("not_supported")?;
+    if !asic.apu { return Err("not_apu"); }
+    let regs = sex_pdx::memory_region_full_view(df::AMD_SLOT, m::QUERY_VIEW | m::READ | m::WRITE).map_err(|_| "no_registers")?;
+    let info = sex_pdx::memory_region_info(df::AMD_SCANOUT_SLOT).map_err(|_| "no_scanout")?;
+    if info.region_id != df::AMD_SCANOUT_REGION_ID { return Err("scanout_region"); }
+    let so = sex_pdx::memory_region_full_view(df::AMD_SCANOUT_SLOT, info.rights).map_err(|_| "no_scanout_view")?;
+    let physical = so.dma_address.ok_or("scanout_address")?;
+    let mut bar = Bar { va: regs.virtual_address, len: regs.length };
+    let ap = readout::read_aperture(&mut bar, &asic);
+    let pitch = boot_pitch_px as u64 * 4;
+    let place = Placement::from_region(&ap, physical, so.length, width as u64, height as u64, pitch).ok_or("placement")?;
+    let (w, h, stride) = (width as usize, height as usize, place.stride as usize);
+    for buffer in 0..2u64 {
+        let base = so.virtual_address + place.offset(buffer);
+        for y in 0..h {
+            unsafe {
+                core::ptr::copy_nonoverlapping((boot_fb + (y * boot_pitch_px as usize * 4) as u64) as *const u32,
+                    (base + (y * stride) as u64) as *mut u32, w);
+            }
+        }
+        flush(base, place.stride * height as u64);
+    }
+    unsafe { core::ptr::write_bytes((so.virtual_address + place.cursor) as *mut u8, 0, scanout::CURSOR_BYTES as usize); }
+    flush(so.virtual_address + place.cursor, scanout::CURSOR_BYTES);
+    let buffers = [place.display_at(0), place.display_at(1)];
+    let chain = Chain::take(&mut bar, &asic, width, height, buffers, place.stride as u32, TAKE_READS).map_err(|r| r.name())?;
+    let cursor = Cursor::new(&mut bar, &asic, &chain, 64, place.display_at(2));
+    sex_pdx::serial_record!("[display.amd.takeover] takeover=1 otg={} pipes={} width={} height={} stride={} buffers={:#x},{:#x} firmware_surface={:#x} cursor_plane={} source=boot_copy modeset=0",
+        chain.otg, chain.pipes.iter().flatten().count(), width, height, place.stride, buffers[0], buffers[1], chain.firmware, cursor.is_some() as u8);
+    Ok(Amd { bar, asic, chain, cursor, cursor_scale: 0, va: so.virtual_address, place, height: h, width: w, behind: (0, 0) })
+}
+
+impl Amd {
+    fn buffer(&self, index: usize) -> u64 { self.va + self.place.offset(index as u64) }
+    /// Pixels per row of the scanout buffers.
+    pub fn pitch(&self) -> usize { self.place.stride as usize / 4 }
+    pub fn front_address(&self) -> u64 { self.buffer(self.chain.front) }
+
+    /// The buffer the next publication writes, brought up to date with the
+    /// front where the last flip changed it. Waits (bounded) for that flip.
+    pub fn back(&mut self) -> Result<u64, &'static str> {
+        let mut back = Err("flip_never_latched");
+        for _ in 0..LATCH_TICKS {
+            if let Ok(b) = self.chain.back(&mut self.bar, &self.asic, LATCH_READS) { back = Ok(b); break; }
+            let _ = sex_pdx::sys_wait_self_ticks(1);
+        }
+        let back = back?;
+        let (first, end) = self.behind;
+        if end > first {
+            let row = self.place.stride;
+            let (from, to) = (self.buffer(1 - back) + first as u64 * row, self.buffer(back) + first as u64 * row);
+            unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, ((end - first) as u64 * row) as usize); }
+            flush(to, (end - first) as u64 * row);
+            self.behind = (0, 0);
+        }
+        Ok(self.buffer(back))
+    }
+
+    /// Rows `first..end` of the back buffer are drawn: flush and flip at vsync.
+    pub fn present(&mut self, first: usize, end: usize) -> Result<(), &'static str> {
+        let back = 1 - self.chain.front;
+        let end = end.min(self.height);
+        if end > first { flush(self.buffer(back) + first as u64 * self.place.stride, (end - first) as u64 * self.place.stride); }
+        self.chain.flip(&mut self.bar).map_err(|_| "flip")?;
+        self.behind = (first, end);
+        let n = self.chain.flips;
+        if n <= 4 || n % 256 == 0 {
+            sex_pdx::serial_record!("[display.amd.flip] sequence={} rows={}..{} buffer={} vblank_waits={} frame={}",
+                n, first, end, back, self.chain.waits, sex_gpu_amd::plane::frame_count(&mut self.bar, &self.asic, self.chain.otg));
+        }
+        Ok(())
+    }
+
+    /// Hardware cursor: the arrow is drawn into the image once per scale, then
+    /// every move is a few register writes.
+    pub fn cursor(&mut self, x: usize, y: usize, scale: usize, bitmap: &[u8; 16], color: u32) -> bool {
+        let Some(cur) = self.cursor.as_mut() else { return false };
+        if scale == 0 || scale * 16 > 64 { return false; }
+        if scale != self.cursor_scale {
+            let image = (self.va + self.place.cursor) as *mut u32;
+            for row in 0..64 {
+                for col in 0..64 {
+                    let on = row < 16 * scale && col < 8 * scale && bitmap[row / scale] & (0x80 >> (col / scale)) != 0;
+                    unsafe { image.add(row * 64 + col).write_volatile(if on { 0xff00_0000 | color } else { 0 }); }
+                }
+            }
+            flush(self.va + self.place.cursor, 64 * 64 * 4);
+            self.cursor_scale = scale;
+        }
+        let (x, y) = (x.min(self.width) as i32, y.min(self.height) as i32);
+        let first = !cur.shown;
+        cur.show(&mut self.bar, &self.asic, x, y);
+        if first { sex_pdx::serial_record!("[display.amd.cursor] pipe={} size=64 scale={} x={} y={}", cur.pipe, scale, x, y); }
+        true
+    }
+
+    pub fn hide_cursor(&mut self) {
+        if let Some(cur) = self.cursor.as_mut() { cur.hide(&mut self.bar, &self.asic); }
+    }
+
+    /// Give the panel back to firmware's surface.
+    pub fn release(&mut self, reason: &str) {
+        self.chain.release(&mut self.bar, &self.asic);
+        sex_pdx::serial_record!("[display.amd.fallback] reason={} flips={} firmware_surface={:#x}", reason, self.chain.flips, self.chain.firmware);
+    }
+}

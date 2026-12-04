@@ -24,6 +24,8 @@ pub mod discovery;
 pub mod plane;
 pub mod readout;
 pub mod regs;
+pub mod scanout;
+pub mod takeover;
 
 pub use asic::{from_discovery, identify, Asic, Layout};
 pub use discovery::{Discovery, DiscoveryError, Ip};

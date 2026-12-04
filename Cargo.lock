@@ -7800,6 +7800,7 @@ dependencies = [
  "raw-cpuid 11.6.0",
  "scopeguard",
  "sex-gate",
+ "sex-gpu-amd",
  "sex-hotplug",
  "sex-hwdb",
  "sex-idle",

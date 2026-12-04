@@ -187,6 +187,8 @@ mod amd;
 static mut GPU: Option<virtio_gpu::Gpu> = None;
 /// Intel display engine taken over from firmware: Display's own buffers, flipped at vblank.
 static mut INTEL: Option<intel::Intel> = None;
+/// Display's own buffers on an AMD APU (slice A3), when it took the panel over.
+static mut AMD: Option<amd::Amd> = None;
 mod screen_capture;
 mod recording_capture;
 mod recording_indicator;
@@ -2740,12 +2742,18 @@ fn write_access_view(fb:*mut u32,w:usize,h:usize,pitch:usize,pixels:&[u32],night
 
 /// Display scans out from its own virtio-gpu resource (slice L2) or its own
 /// Intel buffers (slice L3).
-fn gpu_scanout_active()->bool{unsafe{(*core::ptr::addr_of!(GPU)).is_some()||(*core::ptr::addr_of!(INTEL)).is_some()}}
+fn gpu_scanout_active()->bool{unsafe{(*core::ptr::addr_of!(GPU)).is_some()||(*core::ptr::addr_of!(INTEL)).is_some()||(*core::ptr::addr_of!(AMD)).is_some()}}
 
 /// Where this publication writes. Intel: the back buffer, once the last flip
 /// latched (so at most one frame per refresh, never into the shown buffer).
 /// If the engine stops answering, the panel goes back to the firmware plane.
 fn gpu_back_buffer(fb:*mut u32)->*mut u32{
+    if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(AMD)).as_mut()}{
+        return match gpu.back(){
+            Ok(address)=>{unsafe{FB_PTR=address;}address as *mut u32}
+            Err(reason)=>{amd_fallback(reason);(unsafe{FB_PTR}) as *mut u32}
+        };
+    }
     let Some(gpu)=(unsafe{(*core::ptr::addr_of_mut!(INTEL)).as_mut()})else{return fb};
     match gpu.back(){
         Ok(address)=>{unsafe{FB_PTR=address;}address as *mut u32}
@@ -2766,8 +2774,24 @@ fn intel_fallback(reason:&str){
     unsafe{FB_PTR=boot;FB_PITCH=BOOT_FB_PITCH;CURSOR_UNDER_VALID=false;}
 }
 
+/// AMD's fallback: the same as Intel's, from Display's AMD buffers.
+fn amd_fallback(reason:&str){
+    let Some(mut gpu)=(unsafe{(*core::ptr::addr_of_mut!(AMD)).take()})else{return};
+    let (boot,boot_pitch)=unsafe{(BOOT_FB_PTR,BOOT_FB_PITCH as usize)};
+    let (front,pitch)=(gpu.front_address(),gpu.pitch());
+    let (w,h)=unsafe{(FB_W as usize,FB_H as usize)};
+    for y in 0..h{unsafe{core::ptr::copy_nonoverlapping((front+(y*pitch*4) as u64) as *const u32,(boot+(y*boot_pitch*4) as u64) as *mut u32,w);}}
+    gpu.hide_cursor();
+    gpu.release(reason);
+    unsafe{FB_PTR=boot;FB_PITCH=BOOT_FB_PITCH;CURSOR_UNDER_VALID=false;}
+}
+
 /// Show rows `first..end` of the scanout buffer: one fenced flip. True without a GPU.
 fn gpu_present(first:usize,end:usize)->bool{
+    if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(AMD)).as_mut()}{
+        if let Err(reason)=gpu.present(first,end){amd_fallback(reason);return false;}
+        return true;
+    }
     if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(INTEL)).as_mut()}{
         if let Err(reason)=gpu.present(first,end){intel_fallback(reason);return false;}
         return true;
@@ -3757,6 +3781,15 @@ fn draw_cursor_z_top(fb: *mut u32, w: usize, h: usize, total_pixels: usize, save
 /// into the frame (no plane, magnifier zooming it, screen off shading it).
 fn hw_cursor(x: usize, y: usize, scale: usize) -> bool {
     unsafe { HW_CURSOR_SCALE = 0; }
+    if let Some(gpu) = unsafe { (*core::ptr::addr_of_mut!(AMD)).as_mut() } {
+        if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
+            gpu.hide_cursor();
+            return false;
+        }
+        let shown = gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR);
+        if shown { unsafe { HW_CURSOR_SCALE = scale; } }
+        return shown;
+    }
     let Some(gpu) = (unsafe { (*core::ptr::addr_of_mut!(INTEL)).as_mut() }) else { return false };
     if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
         gpu.hide_cursor();
@@ -4999,7 +5032,12 @@ pub extern "C" fn _start() -> ! {
         }
     }
     // AMD display engine: the same receipt for Ryzen APUs and Radeon (slice A2).
-    let _=amd::report();
+    if amd::report()&&amd::TAKEOVER&&unsafe{(*core::ptr::addr_of!(GPU)).is_none()&&(*core::ptr::addr_of!(INTEL)).is_none()}{
+        match amd::take_over(geometry.width,geometry.height,address,geometry.pitch/4){
+            Ok(gpu)=>unsafe{FB_PTR=gpu.front_address();FB_PITCH=gpu.pitch() as u32;AMD=Some(gpu);},
+            Err(reason)=>sex_pdx::serial_record!("[display.amd.takeover] takeover=0 reason={}",reason),
+        }
+    }
     glyphs::warm();
     // Private frames are packed; publication steps rows at the scanout pitch.
     let frame_layout=sex_pdx::display_frames::Layout::new(geometry.width as u64,geometry.height as u64,geometry.width as u64*4)

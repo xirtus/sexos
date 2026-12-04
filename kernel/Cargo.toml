@@ -58,4 +58,5 @@ sex-vmd = { path = "../crates/sex-vmd" }
 sex-pcipm = { path = "../crates/sex-pcipm" }
 sex-idle = { path = "../crates/sex-idle" }
 sex-hwdb = { path = "../crates/sex-hwdb" }
+sex-gpu-amd = { path = "../crates/sex-gpu-amd", default-features = false }
 sex-hotplug = { path = "../crates/sex-hotplug" }
