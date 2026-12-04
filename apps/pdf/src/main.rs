@@ -48,6 +48,8 @@ mod toc_search;
 pub mod pdf_forms;
 #[allow(dead_code)]
 pub mod pdf_redact;
+#[allow(dead_code)]
+pub mod vellum_forms_ui;
 #[cfg(target_os = "hermit")]
 mod viewer;
 
