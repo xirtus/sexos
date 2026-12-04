@@ -105,3 +105,55 @@ Source references: [v7r3 x17 result](data/x17_r535_ventoy_v7/HARDWARE_RESULT_A89
 [NVK Mesa 25.0.3 command dump](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_buffer.c),
 [NVK Mesa 25.0.3 queue](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_queue.c),
 [NVIDIA R535 C797 methods](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc797.h).
+
+## Mesa 25.0.3 host MME fixture after the v312 C797 fence
+
+The v312 native receipt established C797 command execution with
+`GP_GET=GP_PUT=1` and fence `0xc7970001`. That push bound the class and
+released the semaphore after a no-op. The next offscreen control requires a
+separate fence and target-page write in a fresh channel epoch.
+
+The [graphics MME fixture](data/x17_r535_ventoy_gr/nvk_producer/graphics_mme.json)
+was generated from the unmodified Mesa 25.0.3 release archive, SHA-256
+`5ff426ed6ce0588fd96d18975bdff451ae2ab2fe98b5d1528842ee71ec66711b`.
+The generator runs the upstream NVK CLEAR and DRAW builders and TU104
+encoder and simulator on the host with class C797. CLEAR produces 45
+instruction dwords and DRAW produces 153. The graphics capture verifier
+now requires the recorded upload and final instruction RAM to match
+those source-derived dwords. It rejects coordinated changes to both the
+upload and its metadata.
+
+| Phase | Macro invocation (hex dwords) | Relevant simulated method writes (hex offset/value) |
+| --- | --- | --- |
+| Clear in both phases | `a0020e04 0000003c 00000001` | `19d0/0000003c` |
+| Draw phase only | `a0050e14 00000000 00000003 00000001 00000000 00000000` | `1618/00000004`, `0d74/00000000`, `0d78/00000003`, `1614/00000000` |
+
+The simulation assumes zero view mask and zero relevant root CB0 shadow
+values, plus triangle topology for DRAW. The fixture includes the
+additional base-vertex and vertex-ID writes. The capture verifier checks
+the required topology and view mask at invocation. The simulator output
+and exact instruction words qualify this narrow macro comparison on the
+host. [NVK clear and draw builders](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-25.0.3/src/nouveau/vulkan)
+· [Mesa TU104 MME encoder and simulator](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-25.0.3/src/nouveau/mme).
+
+The remaining evidence for a native submission is the complete ordered
+C797 initialization in its fresh R535 context, including non-macro
+raster and render state, the MME load and start table, and the ordered
+render wait and visibility path. DRAW also needs the actual NAK SM86
+vertex and fragment header and code images, mapped upload offsets and
+program registers, root CB0 and shader linkage. Neither phase has a
+native association between those commands and the retained framebuffer,
+push, fence and GPFIFO pages in the admitted VAS. The existing capture
+verifier can check a matching Linux NVK producer/EXEC/ring trace when
+those files are available.
+
+For each native phase require one bounded publication, exact separate
+fence transition, `GP_GET=GP_PUT=1`, idle channel and zero new RM or VT-d
+faults. Join the target VA to its private page in that epoch. For the
+tiled target, compare all 64 packed RGBA bytes against sixteen
+`00 00 ff ff` pixels for clear and sixteen `ff 00 00 ff` pixels for draw.
+Check the 3584 bytes outside the owned GOB against the staged page and
+the full independent readback page guard if a CE copy is used. Keep all
+VRAM, DMA, PTEs and channel leases on timeout, fault or uncertain
+publication until verified retirement or reset. No native render push
+or deployment accompanies this fixture.

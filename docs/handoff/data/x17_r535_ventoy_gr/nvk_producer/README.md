@@ -245,3 +245,20 @@ the result to C7C0 or C797. The recorder does not collect application
 SPIR-V, arbitrary CBUF contents, physical PTEs, RM object allocation,
 or hardware fault/IRQ/engine evidence. Preserve those independently
 alongside the fixture receipt.
+
+## Reproduce the source-derived graphics MME fixture
+
+With a host C compiler, Python with Mako, and the unmodified Mesa 25.0.3
+release tree, run:
+
+```sh
+python3 generate_graphics_mme.py /path/to/mesa-25.0.3 --check
+```
+
+The generator compiles the pinned NVK CLEAR and DRAW macro builders and
+upstream TU104 MME simulator into a temporary host executable. Without
+`--check` it prints the instruction words, call arguments and effective
+method writes for the fixed 4×4 case. The paired graphics verifier uses
+the tracked instruction words to compare the macro uploads with the
+pinned compiler output. See the [offscreen graphics proof handoff](../../../X17_GA104_FIRST_OFFSCREEN_DRAW_ORACLE_2026_12_03.md)
+for the native evidence still required.

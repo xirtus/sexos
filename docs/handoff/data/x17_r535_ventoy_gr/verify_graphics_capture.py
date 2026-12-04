@@ -26,7 +26,9 @@ RGBA8 = 0xd5
 GOB_WIDTH_BYTES, GOB_HEIGHT = 64, 8
 TARGET_BYTES = GOB_WIDTH_BYTES * GOB_HEIGHT
 READBACK_WITNESS = struct.Struct("<8s3Q")
-WORKLOAD = Path(__file__).resolve().parent / "nvk_producer" / "workloads"
+PRODUCER = Path(__file__).resolve().parent / "nvk_producer"
+WORKLOAD = PRODUCER / "workloads"
+MME_REFERENCE = json.loads((PRODUCER / "graphics_mme.json").read_text())["macros"]
 
 
 def phase_output(directory, draw, copy):
@@ -179,6 +181,9 @@ def uploaded_macro(macro, uploads, packets, ram, metadata):
         raise ValueError("C797 MME upload packet length, words or producer order differ")
     if start + len(words) > 8192 or any(ram.get(start + i) != word for i, word in enumerate(words)):
         raise ValueError("C797 uploaded MME words differ from producer macro bytes")
+    reference = MME_REFERENCE[str(macro)]
+    if words != tuple(int(word, 16) for word in reference["words"]):
+        raise ValueError("C797 MME words differ from the pinned Mesa 25.0.3 builder")
     return {"id": macro, "instruction_ram_dword": start, "start_table_ref": location,
             "instruction_ref": instruction_ref, "record": row["seq"],
             "sha256": sha256(data).hexdigest()}
@@ -285,7 +290,8 @@ def verify_commands(records, joins, draw):
                         if macro in OTHER_DRAW_MACROS:
                             raise ValueError("unexpected draw macro in the bounded C797 phase")
                         if macro in (CLEAR, DRAW):
-                            require_args = [0x3c, 1] if macro == CLEAR else [0, 3, 1, 0, 0]
+                            reference = MME_REFERENCE[str(macro)]
+                            require_args = [int(word, 16) for word in reference["arguments"]]
                             if packet["mode"] != "ONE_INC" or args != require_args:
                                 raise ValueError("C797 clear or draw macro arguments differ")
                             target = verify_target(regs, targets, maps)

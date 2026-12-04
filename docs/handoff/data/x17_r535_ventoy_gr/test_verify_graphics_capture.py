@@ -7,7 +7,7 @@ import unittest
 
 from nvk_producer.decode import HEADER, KINDS, MAGIC
 from test_extract_exec import RING_HEADER, RING_RECORD, event, ring_snapshot, snapshot
-from verify_graphics_capture import READBACK_WITNESS, WORKLOAD, verify_pair
+from verify_graphics_capture import MME_REFERENCE, READBACK_WITNESS, WORKLOAD, verify_pair
 
 
 TARGET = 0x401000
@@ -15,8 +15,8 @@ HOST = 0x402000
 VERT = 0x403000
 FRAG = 0x404000
 PUSH = 0x405000
-CLEAR_WORDS = (0x31323334, 0x41424344, 0x51525354)
-DRAW_WORDS = (0x61626364, 0x71727374, 0x81828384)
+CLEAR_WORDS = tuple(int(word, 16) for word in MME_REFERENCE["2"]["words"])
+DRAW_WORDS = tuple(int(word, 16) for word in MME_REFERENCE["10"]["words"])
 
 
 def packet(method, args, *, mode=1, subc=0):
@@ -78,10 +78,13 @@ def phase(directory, draw, **fault):
     if fault.get("raw_unavailable"):
         record("target_raw_unavailable", TARGET, 0, 21, 0, 4096, 1)
     record("channel", 7, 24, 0xf, 0xc797, 0xc7c0)
-    macro_rows = [(2, 3, CLEAR_WORDS), (10, 15, DRAW_WORDS)]
+    clear_words = CLEAR_WORDS
+    if fault.get("coherent_macro_corruption"):
+        clear_words = (clear_words[0] ^ 1, *clear_words[1:])
+    macro_rows = [(2, 3, clear_words), (10, 64, DRAW_WORDS)]
 
     def record_macro(macro, start, words):
-        data = struct.pack("<3I", *words)
+        data = struct.pack(f"<{len(words)}I", *words)
         record("mme", macro, start, 0xc797,
                payload=data[:4] if fault.get("mme_prefix") else data)
 
@@ -259,6 +262,7 @@ class GraphicsCaptureTest(unittest.TestCase):
             ({"macro_word": 1}, "MME upload packet"), ({"rewrite": True}, "MME words differ"),
             ({"mme_prefix": True, "macro_word": 1}, "MME upload packet"),
             ({"late_mme": True}, "MME upload packet"),
+            ({"coherent_macro_corruption": True}, "pinned Mesa 25.0.3 builder"),
             ({"split_clear": True}, "split or ambiguous"), ({"layout": 1}, "optimal-tiled"),
             ({"sm": 80}, "lacks matching GA104"), ({"omit_wait": True}, "ordered wait"),
             ({"lines": 5}, "rectangle or pitch"), ({"source": TARGET + 4096}, "expected clear, draw count or copy"),
