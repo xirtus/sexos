@@ -10,12 +10,30 @@
 //! a hash-chained [`AuditEntry`], and maintains live [`SecurityPostureSummary`]
 //! telemetry for Silk-Shell and Monitor.
 
+extern crate alloc;
+
 use alloc::format;
 
-use crate::app_profiles::{
+#[path = "hotswap_state.rs"]
+pub mod hotswap_state;
+
+#[cfg(not(test))]
+use crate::{app_profiles, audit_ring};
+
+#[cfg(test)]
+#[path = "app_profiles.rs"]
+#[allow(dead_code)]
+pub mod app_profiles;
+
+#[cfg(test)]
+#[path = "audit_ring.rs"]
+#[allow(dead_code)]
+pub mod audit_ring;
+
+use app_profiles::{
     AccessDecision, AppProfile, DeviceKind, DeviceLease, FsOp, LeaseError, ProfileRegistry,
 };
-use crate::audit_ring::{AuditAction, AuditDecision, AuditEntry, AuditRing, AuditVerifyError};
+use audit_ring::{AuditAction, AuditDecision, AuditEntry, AuditRing, AuditVerifyError};
 
 /// Fixed capacity of the in-memory hash-chained audit ring.
 pub const AUDIT_RING_CAPACITY: usize = 256;
@@ -413,8 +431,8 @@ impl Default for CollarEnforcer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_profiles::{AccessDenyReason, FsAccess, NetRule, PathError};
-    use crate::audit_ring::GENESIS_HASH;
+    use super::app_profiles::{AccessDenyReason, FsAccess, NetRule, PathError};
+    use super::audit_ring::GENESIS_HASH;
 
     fn sample_video_app(app_id: u32) -> AppProfile {
         let mut p = AppProfile::new(app_id, "silk-meet");
