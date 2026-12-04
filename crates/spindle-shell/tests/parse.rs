@@ -125,7 +125,7 @@ fn parse_errors_point_at_the_token() {
     assert_eq!(err_at("echo \"abc"), "error: this string is not closed\n  echo \"abc\n       ^^^^\n");
     assert_eq!(err_at("echo \"a\\qb\""), "error: unknown escape `\\q`: use \\n \\t \\r \\0 \\e \\\\ \\\" \\' or \\u{..}\n  echo \"a\\qb\"\n         ^^\n");
     assert_eq!(err_at("ls && pwd"), "error: `&&` is not Spindle syntax: use `;` to run one command after another, or `and` in a condition\n  ls && pwd\n     ^^\n");
-    assert_eq!(err_at("sort-by -x"), "error: `sort-by` has no flag `-x`\n  sort-by -x\n           ^ unknown flag\n  help: its flags are --reverse (-r), --ignore-case (-i)\n");
+    assert_eq!(err_at("sort-by -x"), "error: `sort-by` has no flag `-x`\n  sort-by -x\n           ^ unknown flag\n  help: its flags are --reverse (-r), --desc (-d), --ignore-case (-i)\n");
     assert_eq!(err_at("ls | where size >"), "error: `>` needs a value on its right\n  ls | where size >\n                  ^ nothing after this\n");
     assert_eq!(err_at("ls | where size > 1mb name"), "error: unexpected `name` in the condition\n  ls | where size > 1mb name\n                        ^^^^ expected an operator such as `and`, or the end\n");
     assert_eq!(err_at("str"), "error: `str` needs a subcommand\n  str\n  ^^^ which one?\n  help: try str contains, str replace, str upcase, str downcase, str trim, str length\n");

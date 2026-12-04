@@ -29,6 +29,8 @@ vellum-edit = { path = "../crates/vellum-edit" }
 sex-image = { path = "../crates/sex-image" }
 gaze-codecs = { path = "../crates/gaze-codecs" }
 sex-html = { path = "../crates/sex-html" }
+spindle-shell = { path = "../crates/spindle-shell" }
+sex-vt = { path = "../crates/sex-vt", default-features = false }
 sex-http = { path = "../crates/sex-http" }
 sex-volumes = { path = "../crates/sex-volumes" }
 sex-font = { path = "../crates/sex-font" }
@@ -81,6 +83,18 @@ doc = false
 [[bin]]
 name = "fuzz_html_css"
 path = "fuzz_targets/fuzz_html_css.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_spindle_shell"
+path = "fuzz_targets/fuzz_spindle_shell.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_vt_escape"
+path = "fuzz_targets/fuzz_vt_escape.rs"
 test = false
 doc = false
 
