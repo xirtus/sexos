@@ -4,7 +4,7 @@
 
 use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     compute_owned::ShaderLaunch,
-    compute_channel::GrChannel, compute_probe::Windows,
+    compute_channel::GrChannel, compute_probe::{self, Windows},
     copy_vm::Mapping, display_vram::GrVramReservation, external_vas::ExternalVas,
     gr_child_dma::ChannelBacking, gr_compute_control::{ComputeControl, ControlKind, GrControl},
     graphics_offscreen::GraphicsObjectReceipt,
@@ -517,7 +517,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32,
     ) -> Result<ShaderLaunch<'_>, Error> {
         unsafe { self.publish_add_one(mmio, chip, vas, reservation, route, object, rm_token,
-            crate::compute_owned::R535_ORACLE_INPUT) }
+            crate::compute_owned::R535_ORACLE_INPUT, None) }
     }
 
     /// Submit the pinned scalar kernel staged by `ComputePages::stage_add_one`.
@@ -525,21 +525,25 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     ///
     /// # Safety
     /// All admission and retention requirements of `submit_fresh_compute_shader` apply.
-    pub unsafe fn submit_add_one(&mut self, mmio: &mut impl Mmio,
+    pub unsafe fn submit_add_one<'launch>(&'launch mut self, mmio: &mut impl Mmio,
         chip: crate::chip::Chip, vas: &R535Vas<'_>, reservation: &HostChannelReservation,
         route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32,
-        plan: &crate::compute_owned::PreparedPlan, scratch: &crate::compute_owned::ScratchPages<'_>,
-    ) -> Result<ShaderLaunch<'_>, Error> {
+        plan: &crate::compute_owned::PreparedPlan,
+        scratch: &'launch crate::compute_owned::ScratchPages<'_>,
+    ) -> Result<ShaderLaunch<'launch>, Error> {
         let command = self.command.as_ref().ok_or(Error::Gsp("missing native compute command lease"))?;
-        if !plan.matches_mesa_command(command) || !plan.retains_scratch(scratch) {
-            return Err(Error::Gsp("native compute plan belongs to different leases"));
+        if !plan.matches_mesa_command(command) || self.command_base != Some(plan.windows().program.start) {
+            return Err(Error::Gsp("native compute plan belongs to different command mapping"));
         }
-        unsafe { self.publish_add_one(mmio, chip, vas, reservation, route, object, rm_token, plan.input_word()) }
+        let draft = plan.mesa_draft(&[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS], scratch)?;
+        unsafe { self.publish_add_one(mmio, chip, vas, reservation, route, object, rm_token,
+            plan.input_word(), Some(&draft)) }
     }
 
     unsafe fn publish_add_one(&mut self, mmio: &mut impl Mmio,
         chip: crate::chip::Chip, vas: &R535Vas<'_>, reservation: &HostChannelReservation,
         route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32, input: u32,
+        draft: Option<&compute_probe::Draft>,
     ) -> Result<ShaderLaunch<'_>, Error> {
         let identity = self.require_fresh_control_owner(
             reservation, route, object.client(), object.channel())?;
@@ -556,7 +560,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         let backing = self.backing.as_mut().ok_or(Error::Gsp("missing compute shader USERD"))?;
         let userd = unsafe { CopyUserd::borrow_coherent(
             backing.userd_mut(), reservation.id, token)? };
-        unsafe { ShaderLaunch::publish(mmio, command, userd, base, input) }
+        unsafe { ShaderLaunch::publish(mmio, command, userd, base, input, draft) }
     }
 
     /// Publish one C797 no-op and fence on this retained fresh R535 VAS.
