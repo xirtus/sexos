@@ -75,3 +75,15 @@ fn crc_notifier_layout_matches_nouveau_c37d() {
     assert!(display_crc::decode_entry(&page, display_crc::MAX_ENTRIES).is_err());
     assert!(display_crc::decode_entry(&page[..4096], 0).is_err());
 }
+
+#[test]
+fn published_sor_crc_uses_nouveau_zero_sentinel() {
+    let mut words = [0u32; 8];
+    words[0] = 0x8000_0000;
+    words[3] = 0x0a27_c0e0;
+    words[4] = 0xa6d2_678a;
+    assert_eq!(display_crc::published_sor_triple(words), None);
+    words[5] = 0x8ad7_5d51;
+    assert_eq!(display_crc::published_sor_triple(words),
+        Some([0x0a27_c0e0, 0xa6d2_678a, 0x8ad7_5d51]));
+}

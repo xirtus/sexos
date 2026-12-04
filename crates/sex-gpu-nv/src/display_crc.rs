@@ -100,6 +100,14 @@ pub struct Entry {
     pub output_crc: [u32; 2],
 }
 
+/// Nouveau's `nv50_crc_get_entries` treats a zero selected output CRC as the
+/// first unpublished slot. Return the three pipeline values only after the
+/// selected SOR result is nonzero; this is an availability rule, not proof of
+/// pixel identity or correctness.
+pub fn published_sor_triple(words: [u32; 8]) -> Option<[u32; 3]> {
+    (words[5] != 0).then_some([words[3], words[4], words[5]])
+}
+
 pub fn decode_entry(page: &[u8], index: usize) -> Result<Entry, Error> {
     if page.len() != NOTIFIER_BYTES || index >= MAX_ENTRIES {
         return Err(Error::Gsp("invalid display CRC notifier extent or index"));

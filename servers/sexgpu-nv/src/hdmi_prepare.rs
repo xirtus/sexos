@@ -437,7 +437,7 @@ fn run_once(
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
             &topology, &post_heads, &monitor, path, source.head, window, &mut scratch);
         #[cfg(feature = "diagnostic-hdmi-live-crc")]
-        {
+        let crc_progress = {
             if source.sor != 0 || source.head != 0 {
                 return Err(Error::Gsp("live CRC probe only admits head0 SOR0"));
             }
@@ -467,9 +467,11 @@ fn run_once(
                 [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)],
                 prepared.channels.crc_probe_trace());
             check_events(session, bar0, &mut clock)?;
-            crc_snapshot(owner, bar0, &mut clock, "first_image")?;
+            let progress = crc_snapshot(owner, bar0, &mut clock,
+                "first_image", CrcProgress::default(), None)?;
             check_events(session, bar0, &mut clock)?;
-        }
+            progress
+        };
         #[cfg(feature = "diagnostic-hdmi-same-mode-second-pass")]
         {
             session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
@@ -496,7 +498,15 @@ fn run_once(
             #[cfg(feature = "diagnostic-hdmi-live-crc")]
             {
                 check_events(session, bar0, &mut clock)?;
-                crc_snapshot(owner, bar0, &mut clock, "second_image")?;
+                let post = crc_snapshot(owner, bar0, &mut clock,
+                    "second_image", crc_progress, Some(window))?;
+                log!("{} phase=crc_compare baseline={:08x?} latest={:08x?} changed={} fresh_after_flip={} alt_finished={} frontier={} conclusion={}",
+                    LABEL, crc_progress.latest, post.latest,
+                    post.changed_from_baseline, post.next.saturating_sub(crc_progress.next),
+                    post.alt_finished, post.next,
+                    if post.alt_finished && post.next > crc_progress.next {
+                        "post_flip_crc_observed"
+                    } else { "inconclusive" });
                 check_events(session, bar0, &mut clock)?;
             }
             #[cfg(feature = "diagnostic-hdmi-onn-two-image")]
@@ -525,31 +535,62 @@ fn run_once(
     Ok(ProbeState { prepared, acquired: None })
 }
 
-/// Capture bounded time-separated raw notifier views per image. CRC validity is
-/// judged after comparing complete image generations, never from one zero.
+/// Advance an indexed CRC frontier so old first-image entries are never
+/// mistaken for fresh post-flip evidence. `output_crc[0] != 0` follows
+/// Nouveau's entry-publication sentinel; two equal PRAMIN reads avoid a torn
+/// record while the GPU writes this page.
+#[cfg(feature = "diagnostic-hdmi-live-crc")]
+#[derive(Clone, Copy, Default)]
+struct CrcProgress {
+    next: usize,
+    latest: Option<[u32; 3]>,
+    baseline: Option<[u32; 3]>,
+    changed_from_baseline: bool,
+    alt_finished: bool,
+}
+
 #[cfg(feature = "diagnostic-hdmi-live-crc")]
 fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
-    clock: &mut GuardClock, image: &str) -> Result<(), Error> {
+    clock: &mut GuardClock, image: &str, mut progress: CrcProgress,
+    second_window: Option<u8>) -> Result<CrcProgress, Error> {
     let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
     for sample in 0..10 {
         // The selected EDID mode is 60 Hz; 50 ms spans at least two frames.
         clock.delay_us(50_000);
         let status = unsafe { crc.status_word(bar0) }?;
-        let mut populated = 0u32;
-        for index in 0..32 {
+        let first_new = progress.next;
+        let mut first_crc = None;
+        let mut first_changed = None;
+        while progress.next < 128 {
+            let index = progress.next;
             let words = unsafe { crc.entry_words(bar0, index) }?;
-            if words != [0; 8] {
-                populated += 1;
-                log!("{} phase=crc_entry image={} sample={} index={} raw={:08x?}",
-                    LABEL, image, sample, index, words);
+            let published = sex_gpu_nv::display_crc::published_sor_triple(words);
+            if published.is_none() || unsafe { crc.entry_words(bar0, index) }? != words {
+                break;
             }
+            let triple = published.unwrap();
+            first_crc.get_or_insert(triple);
+            progress.latest = Some(triple);
+            if progress.baseline.is_some_and(|before| before != triple) {
+                progress.changed_from_baseline = true;
+                first_changed.get_or_insert(index);
+            }
+            progress.next += 1;
         }
-        log!("{} phase=crc_snapshot image={} sample={} header={:08x} populated_first32={} core_put={} core_get={}",
-            LABEL, image, sample, status, populated,
+        let alt = second_window.and_then(|window| owner.sync_page().map(|sync| unsafe {
+            sync.status(bar0, sex_gpu_nv::display_notifier::Record::Window {
+                id: window, alternate: true,
+            })
+        }));
+        progress.alt_finished |= matches!(&alt, Some(Ok(sex_gpu_nv::display_notifier::Status::Finished)));
+        log!("{} phase=crc_snapshot image={} sample={} header={:08x} new_range={}..{} first_crc={:08x?} latest={:08x?} first_changed={:?} alt_notifier={:?} core_put={} core_get={}",
+            LABEL, image, sample, status, first_new, progress.next,
+            first_crc, progress.latest, first_changed, alt,
             sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680000)),
             sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
     }
-    Ok(())
+    if second_window.is_none() { progress.baseline = progress.latest; }
+    Ok(progress)
 }
 
 #[cfg(feature = "diagnostic-hdmi-live-crc")]

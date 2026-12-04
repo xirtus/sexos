@@ -74,6 +74,25 @@ probe now checks reason zero and `EXCEPTERR` code zero, and saves complete
 pre/post raw FE and USERD words even when a fault parks the epoch. On failure
 it also reads the pinned CRC RAMHT descriptor and hash entry through PRAMIN.
 
+The v256 x17 run proved the CRC notifier is active: entry 0 contained
+`status=0x80000000`, compositor `0x0a27c0e0`, RG `0xa6d2678a`, and SOR0
+output `0x8ad75d51`. The first-image sampling populated indices 0–28;
+the first post-flip sample populated through index 31 with the same triple.
+The old logger never inspected index 32 or later, so its remaining post-flip
+samples cannot establish that the output stayed unchanged. The second window
+notifier was only `BEGUN` (`0x40000000`) at the immediate receipt, so the
+image flip had no confirmed completion at that point.
+
+The next diagnostic carries the first-image **entry frontier** into the
+post-flip phase, scans at most 128 entries, double-reads each newly published
+entry, and logs one compact summary per 50 ms sample. Nouveau's
+`nv50_crc_get_entries` uses nonzero output CRC as its publication sentinel.
+The summary records fresh indices, first/latest compositor–RG–SOR triple,
+whether any triple changed, and the alternate window notifier status.
+Unchanged post-flip CRCs are evidence of unchanged output only if fresh
+entries exist after the flip and its notifier reaches `FINISHED`; otherwise
+the result remains inconclusive.
+
 This is **not yet hardware validated**. The readback is diagnostic: a zero
 entry can mean no frame written, a valid zero CRC, or a delayed first vblank.
 The notifier header's finished bit may stay clear until the 2,047-entry ring
