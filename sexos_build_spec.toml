@@ -1179,6 +1179,14 @@ id = "nvidia_firmware"
 action = "nvidia_firmware"
 artifacts = ["iso_root/firmware/NVGSP.PAK"]
 
+# Splicy Studio, the video editor's full window (apps/splicy-studio, its own repository as a
+# submodule), as /bin/splicy-studio: the launcher's Splicy tile opens it. A build without the
+# submodule checked out leaves it out, and the tile falls back to /bin/splicy.
+[[stage]]
+id = "splicy_studio"
+action = "splicy_studio"
+artifacts = ["iso_root/programs/splicy-studio"]
+
 [[stage]]
 id = "boot_image"
 action = "boot_image"

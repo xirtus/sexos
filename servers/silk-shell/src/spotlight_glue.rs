@@ -236,10 +236,10 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
         }
         LaunchTarget::Program(name) => {
             let resolved = resolve_program_alias(name);
-            if !launch_named_program(resolved, program_needs_network(resolved))
-                && resolved == "moan-studio"
-            {
-                let _ = launch_named_program("moan", program_needs_network("moan"));
+            if !launch_named_program(resolved, program_needs_network(resolved)) {
+                if let Some(smaller) = sex_pdx::spotlight::program_fallback(resolved) {
+                    let _ = launch_named_program(smaller, program_needs_network(smaller));
+                }
             }
         }
         LaunchTarget::Command(name) => {
@@ -247,11 +247,10 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
         }
         LaunchTarget::QueryProgram(query) => {
             let name = resolve_program_alias(query.as_str());
-            if !name.is_empty()
-                && !launch_named_program(name, true)
-                && name == "moan-studio"
-            {
-                let _ = launch_named_program("moan", true);
+            if !name.is_empty() && !launch_named_program(name, true) {
+                if let Some(smaller) = sex_pdx::spotlight::program_fallback(name) {
+                    let _ = launch_named_program(smaller, true);
+                }
             }
         }
     }

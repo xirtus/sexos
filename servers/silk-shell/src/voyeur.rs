@@ -458,7 +458,11 @@ pub unsafe fn enter() -> Enter {
                 LaunchTarget::Audio => launch_program("qupid", true),
                 LaunchTarget::Program(name) => {
                     let resolved = resolve_program_alias(name);
-                    launch_program(resolved, true) || (resolved == "moan-studio" && launch_program("moan", true))
+                    launch_program(resolved, true)
+                        || match sex_pdx::spotlight::program_fallback(resolved) {
+                            Some(smaller) => launch_program(smaller, true),
+                            None => false,
+                        }
                 }
                 LaunchTarget::Command(name) => crate::launcher_command(name),
                 LaunchTarget::QueryProgram(_) => false,

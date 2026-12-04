@@ -30,7 +30,7 @@ KEYS={' ':'spc','/':'slash','.':'dot','-':'minus'}
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()
  a.out.mkdir(parents=True,exist_ok=True);disk=a.out/'nvme.img';shutil.copyfile(a.source_disk,disk)
- with disk.open('r+b') as f:f.truncate(1024**3)
+ with disk.open('r+b') as f:f.truncate(2*1024**3)  # room for /bin seeded from the image (Splicy Studio alone is 30 MB) plus the fetched program
  g=boot(a.iso,disk,a.out,'splicy-probe',a.resolution);t=g['text'];q=g['q']
  def keys(text):
   for k in text:
