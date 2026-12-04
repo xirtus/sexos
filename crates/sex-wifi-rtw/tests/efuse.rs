@@ -476,3 +476,20 @@ fn corrupt_main_map_fails_the_read() {
     let (res, _, _) = read(&mut chip, &mut maps, 1);
     assert_eq!(res, Err(Error::Logical(Stage::Physical, LogicalError { phy_idx: 1212, log_idx: 6 })));
 }
+
+#[test]
+fn secure_boot_bytes_decode_like_linux() {
+    use sex_wifi_rtw::efuse::secure_boot;
+    assert_eq!(secure_boot(0xFF, 0xFF), None, "blank: no secure boot");
+    // v1: dev type 0xC -> 0, cust idx 0x1F - (0x3 | 1 << 4) = 12, key num 0xF - 0xD = 2.
+    let s = secure_boot(0x3C, 0x4D).unwrap();
+    assert_eq!((s.dev_type, s.cust_idx, s.key_num, s.dev_type_is_default), (0, 12, 2, false));
+    // Default key sets.
+    assert!(secure_boot(0xEF, 0xFF).unwrap().dev_type_is_default);
+    // v0 only: 0xFF-b1 = 0 (PN), customer 0xF-0xE = 1, serial 7-6 = 1 -> slot 1; type nibble 0xF? b1 = 0xFF gives type 0xF too,
+    // so use b1 = 0xFF, b2 = 0x6E: PN 0, customer 1, serial 1 -> mss_idx 1, and v1 default type.
+    let s = secure_boot(0xFF, 0x6E).unwrap();
+    assert_eq!(s.mss_idx, 1);
+    // Neither scheme: unknown type nibble and no OTP slot.
+    assert_eq!(secure_boot(0x01, 0x00), None);
+}

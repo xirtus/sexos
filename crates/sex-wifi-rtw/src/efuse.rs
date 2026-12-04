@@ -468,6 +468,44 @@ pub fn parse_phycap(map: &[u8; PHYCAP_SIZE]) -> Phycap {
 
 /// The efuse version from the byte at `EF_FV_OFFSET` (dump it with
 /// `Dump::new(Path::Ddv, EF_FV_OFFSET)`); `None` when unprogrammed.
+/// Physical efuse bytes that say how the chip checks firmware signatures
+/// (`EFUSE_EXTERNALPN_ADDR_AX`, two bytes): read with a [`Dump`] from here before the
+/// firmware is parsed, as Linux's `rtw89_efuse_read_fw_secure_ax` does at power-on.
+pub const SECURE_ADDR: u32 = 0x5EC;
+pub const SECURE_LEN: usize = 2;
+
+/// OTP key slots by (external PN, customer, serial number), the v0 scheme.
+const OTP_KEYS: [(u8, u8, u8); 2] = [(0, 0, 0), (0, 1, 1)];
+
+/// The firmware secure-boot selection from those two bytes, or `None` when the chip
+/// does not use secure boot (both bytes blank, or neither scheme recognises them).
+/// v0 (`rtw89_efuse_recognize_mss_index_v0`) picks the plain signature slot; v1
+/// (`..._mss_info_v1`) picks the key-pool entry: device type (low nibble of b1,
+/// mapped 0xC/0xA/0x9/0x6 -> 0..3, 0xF = default sets), customer index
+/// `0x1F - (b1[7:4] | b2[6] << 4)` and key number `0xF - b2[3:0]`. The 8852B-only
+/// special case does not apply to this chip.
+pub fn secure_boot(b1: u8, b2: u8) -> Option<crate::fw::SecureBoot> {
+    if b1 == 0xFF && b2 == 0xFF { return None; }
+    let pn = 0xFF - b1;
+    let customer = 0xF - (b2 & 0xF);
+    let serial = 0x7 - ((b2 >> 4) & 0x7);
+    let v0 = OTP_KEYS.iter().position(|k| *k == (pn, customer, serial));
+    let raw = b1 & 0xF;
+    let dev = match raw { 0xC => Some(0), 0xA => Some(1), 0x9 => Some(2), 0x6 => Some(3), 0xF => Some(0xF), _ => None };
+    if v0.is_none() && dev.is_none() { return None; }
+    let mut s = crate::fw::SecureBoot { mss_idx: v0.unwrap_or(0) as u32, ..Default::default() };
+    if let Some(d) = dev {
+        s.dev_type = d;
+        s.dev_type_is_default = d == 0xF;
+        s.cust_idx = 0x1F - ((b1 >> 4) as u32 | (((b2 >> 6) & 1) as u32) << 4);
+        s.key_num = 0xF - (b2 & 0xF) as u32;
+    } else {
+        // v0 only: Linux leaves the v1 fields invalid and never selects a key-pool entry.
+        s.dev_type = 0xFF;
+    }
+    Some(s)
+}
+
 pub fn efuse_version(byte: u8) -> Option<u8> {
     let v = byte >> 4;
     if v == 15 { None } else { Some(v) }
