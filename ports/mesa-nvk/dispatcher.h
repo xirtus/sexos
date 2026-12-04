@@ -3,6 +3,7 @@
 #define SEXOS_NVK_DISPATCHER_H
 #include "bound_memory.h"
 #include "identity.h"
+#include "memory_object.h"
 #include "submit.h"
 
 enum sexos_nvk_route {
@@ -22,6 +23,7 @@ struct sexos_nvk_dispatcher {
     struct sexos_nvk_query query;
     enum sexos_nvk_query_status query_status;
     struct sexos_nvk_bound_memory memory;
+    struct sexos_nvk_memory_object object;
     enum sexos_nvk_fixture_result fixture;
     int lost;
 };

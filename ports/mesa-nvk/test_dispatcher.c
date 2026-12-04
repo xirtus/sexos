@@ -60,10 +60,10 @@ uint64_t sexos_nvk_map_va(uint64_t slot, uint64_t va, uint64_t handle)
     assert(va == 0x02000000 && handle == expected_handle);
     return enqueue(slot);
 }
-/* The following operations must never be reached in these scenarios. */
-uint64_t sexos_nvk_unmap_va(uint64_t s, uint64_t v) { (void)s; (void)v; assert(0); }
-uint64_t sexos_nvk_free_memory(uint64_t s, uint64_t h) { (void)s; (void)h; assert(0); }
-uint64_t sexos_nvk_release_va(uint64_t s, uint64_t v) { (void)s; (void)v; assert(0); }
+/* Last-reference teardown must target the same private object and VA. */
+uint64_t sexos_nvk_unmap_va(uint64_t s, uint64_t v) { assert(v == 0x02000000); return enqueue(s); }
+uint64_t sexos_nvk_free_memory(uint64_t s, uint64_t h) { assert(h == expected_handle); return enqueue(s); }
+uint64_t sexos_nvk_release_va(uint64_t s, uint64_t v) { assert(v == 0x02000000); return enqueue(s); }
 uint64_t sexos_nvk_alloc_sysmem(uint64_t slot, uint64_t bytes, uint64_t align)
 {
     assert(bytes == 4096 && align == 4096 && d.memory.placement == SEXOS_NVK_COHERENT_SYSTEM);
@@ -130,6 +130,8 @@ int main(void)
     issue(SEXOS_NVK_ROUTE_MEMORY);
     receive(0);
     assert(d.memory.step == SEXOS_NVK_MEMORY_BOUND);
+    struct sexos_nvk_memory_object *vram_obj = sexos_nvk_memory_publish(&d, OWNER);
+    assert(vram_obj && sexos_nvk_object_ref(&d, OWNER, vram_obj));
     issue(SEXOS_NVK_ROUTE_POLL);
     receive(0);
     assert(d.fixture == SEXOS_NVK_FIXTURE_PENDING);
@@ -137,6 +139,13 @@ int main(void)
     sexos_nvk_dispatcher_observe_epoch(&d, OWNER, 2);
     receive(1);
     assert(d.lost && d.fixture == SEXOS_NVK_FIXTURE_LOST && !d.context);
+    assert(d.memory.step == SEXOS_NVK_MEMORY_QUARANTINED);
+    struct sexos_nvk_private_binding binding = {0};
+    assert(!sexos_nvk_object_private_binding(&d, OWNER, vram_obj, &binding));
+    assert(!sexos_nvk_object_ref(&d, OWNER, vram_obj));
+    assert(sexos_nvk_object_unref(&d, OWNER, vram_obj));
+    assert(sexos_nvk_object_unref(&d, OWNER, vram_obj));
+    assert(!sexos_nvk_object_unref(&d, OWNER, vram_obj));
     assert(d.memory.step == SEXOS_NVK_MEMORY_QUARANTINED);
     assert(sexos_nvk_dispatcher_send(&d, OWNER, SEXOS_NVK_ROUTE_QUERY) == SEXOS_NVK_DENIED);
 
@@ -181,5 +190,32 @@ int main(void)
     receive(0);
     assert(d.memory.step == SEXOS_NVK_MEMORY_BOUND && d.memory.va == 0x02000000);
     assert(sexos_nvk_zero_page_begin(&d, OWNER) == SEXOS_NVK_DENIED);
+    struct sexos_nvk_memory_object *obj = sexos_nvk_memory_publish(&d, OWNER);
+    assert(obj && obj->refs == 1 && obj->epoch == 1);
+    assert(!sexos_nvk_memory_publish(&d, OWNER));
+    assert(sexos_nvk_object_ref(&d, OWNER, obj));
+    assert(sexos_nvk_object_private_binding(&d, OWNER, obj, &binding));
+    assert(binding.va == 0x02000000 && binding.size == 4096 && binding.bind_alignment == 4096);
+    struct sexos_nvk_dispatcher other = {0};
+    assert(sexos_nvk_dispatcher_init(&other, OWNER, SLOT));
+    assert(!sexos_nvk_object_ref(&other, OWNER, obj));
+    assert(!sexos_nvk_object_unref(&other, OWNER, obj));
+    assert(!sexos_nvk_object_unref(&d, OWNER + 1, obj));
+    assert(sexos_nvk_object_unref(&d, OWNER, obj) && obj->refs == 1);
+    assert(d.memory.step == SEXOS_NVK_MEMORY_BOUND);
+    assert(sexos_nvk_object_unref(&d, OWNER, obj) && !obj->refs);
+    assert(!sexos_nvk_object_private_binding(&d, OWNER, obj, &binding));
+    assert(!sexos_nvk_object_ref(&d, OWNER, obj));
+    assert(!sexos_nvk_object_unref(&d, OWNER, obj));
+    assert(d.memory.step == SEXOS_NVK_MEMORY_UNBIND);
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(0);
+    assert(d.memory.step == SEXOS_NVK_MEMORY_RELEASE);
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(0);
+    assert(d.memory.step == SEXOS_NVK_MEMORY_FREE);
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(0);
+    assert(d.memory.step == SEXOS_NVK_MEMORY_RETIRED);
     return 0;
 }
