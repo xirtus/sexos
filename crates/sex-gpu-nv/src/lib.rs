@@ -34,6 +34,7 @@
 //! `sexgpu-nv` service and against a simulated GPU in the host tests. No heap.
 #![no_std]
 
+pub mod bar2;
 pub mod boot;
 pub mod wpr2_readback;
 pub mod flush_page;
