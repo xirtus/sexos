@@ -731,10 +731,20 @@ mod tests {
         assert!(!launch.completed(&mut io).unwrap());
         launch.command.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
             .copy_from_slice(&R535_ORACLE_OUTPUT.to_le_bytes());
+        assert!(!launch.completed(&mut io).unwrap());
         launch.userd.simulate_coherent_get(1);
         let sample = launch.sample(&mut io).unwrap();
         assert!(sample.completed);
         assert_eq!(sample.fence, 0);
+
+        launch.command.cpu[FENCE_OFFSET..FENCE_OFFSET + 4]
+            .copy_from_slice(&1u32.to_le_bytes());
+        assert!(matches!(launch.sample(&mut io),
+            Err(Error::Gsp("unexpected compute shader readback"))));
+        launch.command.cpu[FENCE_OFFSET..FENCE_OFFSET + 4].fill(0);
+        launch.command.cpu[MESA_INPUT_OFFSET..MESA_INPUT_OFFSET + 4].fill(0);
+        assert!(matches!(launch.sample(&mut io),
+            Err(Error::Gsp("unexpected compute shader readback"))));
     }
 
     #[test]

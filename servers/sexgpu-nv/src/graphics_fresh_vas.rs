@@ -1078,10 +1078,10 @@ fn probe_compute_child(
                             {
                                 const SHADER: &str = "[nvidia.compute.mesa_add_one]";
                                 check_events(session, bar0, &mut clock)
-                                    .unwrap_or_else(|error| stop_control(SHADER, "pre_dispatch_events", error, false));
+                                    .unwrap_or_else(|error| stop(SHADER, "pre_dispatch_events", error));
                                 let launch = unsafe { owner.submit_fresh_compute_shader(
                                     bar0, chip, &vas, &reservation, &route, object, token
-                                ) }.unwrap_or_else(|error| stop_control(SHADER, "publication", error, false));
+                                ) }.unwrap_or_else(|error| stop_mesa_shader(SHADER, "publication", error, "uncertain"));
                                 log!("{} phase=published slot=0 put=1 dispatches=1 input={:#010x} expected={:#010x} backing=retained",
                                     SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
                                     sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT);
@@ -1340,34 +1340,64 @@ fn wait_fresh_control(
 }
 
 #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+#[allow(clippy::too_many_arguments)]
 fn wait_mesa_shader(
-    label: &str, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    label: &str,
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
     clock: &mut super::vtd_guard::GuardClock,
-    launch: &sex_gpu_nv::compute_owned::ShaderLaunch<'_>, started: u64,
-    chip: Chip, route: &GrRoute,
+    launch: &sex_gpu_nv::compute_owned::ShaderLaunch<'_>,
+    started: u64,
+    chip: Chip,
+    route: &GrRoute,
 ) {
-    use super::{compute_child::CHID, vtd_guard::check_events};
-    loop {
-        check_events(session, bar0, clock)
-            .unwrap_or_else(|error| stop_control(label, "dispatch_events", error, true));
-        let sample = launch.sample(bar0)
-            .unwrap_or_else(|error| stop_control(label, "dispatch_readback", error, true));
-        let chram = route.ga104_channel_state(bar0, chip, CHID)
-            .unwrap_or_else(|error| stop_control(label, "dispatch_chram", error, true));
-        if sample.completed {
-            log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x}",
-                label, sample.gp_get, sample.gp_put, sample.input, sample.output,
-                sample.fence, chram);
-            return;
-        }
-        if sex_pdx::get_ticks().wrapping_sub(started) >= 1_000 {
-            log!("{} phase=timeout get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} backing=retained unmap=none",
-                label, sample.gp_get, sample.gp_put, sample.input, sample.output,
-                sample.fence, chram);
-            stop_control(label, "dispatch_timeout", Error::Gsp("Mesa add-one completion timeout"), true);
-        }
-        clock.pause().unwrap_or_else(|error| stop_control(label, "dispatch_wait", error, true));
+    use super::{compute_child::CHID, vtd_guard::{check_events, QUIET_MS}};
+    use sex_gpu_nv::fifo::gr_channel_fence_quiet;
+
+    macro_rules! stopped {
+        ($phase:expr, $error:expr) => {
+            stop_mesa_shader(label, $phase, $error, "shader_published")
+        };
     }
+    let mut quiet_since = None;
+    loop {
+        check_events(session, bar0, clock).unwrap_or_else(|error| stopped!("dispatch_events", error));
+        let sample = launch.sample(bar0).unwrap_or_else(|error| stopped!("dispatch_readback", error));
+        let chram = route.ga104_channel_state(bar0, chip, CHID)
+            .unwrap_or_else(|error| stopped!("dispatch_chram", error));
+        let idle = gr_channel_fence_quiet(chram).unwrap_or_else(|error| {
+            log!("{} phase=chram_fault get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x}",
+                label, sample.gp_get, sample.gp_put, sample.input, sample.output, sample.fence, chram);
+            stopped!("dispatch_chram", error)
+        });
+        let now = sex_pdx::get_ticks();
+        if now.wrapping_sub(started) >= 1_000 {
+            log!("{} phase=timeout get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} idle={} backing=retained unmap=none",
+                label, sample.gp_get, sample.gp_put, sample.input, sample.output,
+                sample.fence, chram, idle as u8);
+            stopped!("dispatch_timeout", Error::Gsp("Mesa add-one completion timeout"));
+        }
+        if sample.completed && idle {
+            let since = *quiet_since.get_or_insert(now);
+            let quiet_ms = now.wrapping_sub(since);
+            if quiet_ms >= QUIET_MS {
+                log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} quiet_ms={}",
+                    label, sample.gp_get, sample.gp_put, sample.input, sample.output,
+                    sample.fence, chram, quiet_ms);
+                return;
+            }
+        } else {
+            quiet_since = None;
+        }
+        clock.pause().unwrap_or_else(|error| stopped!("dispatch_wait", error));
+    }
+}
+
+#[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+fn stop_mesa_shader(label: &str, phase: &str, error: Error, submission: &str) -> ! {
+    log!("{} stopped phase={} reason={:?} backing=retained submission={}",
+        label, phase, error, submission);
+    park()
 }
 
 /// Mirror the R535 completed-channel STOP control used by CE2. An ACK alone
@@ -1399,7 +1429,6 @@ fn stop_fresh_gr_channel(
 
 #[cfg(any(
     feature = "diagnostic-compute-gr-fresh-control",
-    feature = "diagnostic-compute-gr-mesa-add-one",
     feature = "diagnostic-graphics-gr-fresh-control",
 ))]
 fn stop_control(label: &str, phase: &str, error: Error, published: bool) -> ! {
