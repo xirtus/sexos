@@ -32,10 +32,17 @@ struct App {
     /// Stack pages committed on the run's first touch, below the `STACK_COMMIT` it
     /// starts with (`stack_fault`). Kept apart so heap pages stay the manifest's last.
     stack:alloc::vec::Vec<PrivatePage>,
+    /// Services that asked to hear when a run of this row ends (`watch`).
+    watch:[Watch;2],
 }
+/// One service's watch on one run. The row's fixed holders gate the row's reuse; a
+/// watcher never does: it is told, with the same backoff, until it answers or is gone.
+#[derive(Clone,Copy)]
+struct Watch{holder:u32,task:u32,last:u64,tries:u8,sent:bool}
+impl Watch{const NONE:Self=Self{holder:0,task:0,last:0,tries:0,sent:false};}
 impl App {const fn new()->Self{Self{target:0,task:0,main:0,trampoline:0,pkey:0,surface:0,
     pages:alloc::vec::Vec::new(),count:0,captured:false,ready:false,pool:0,
-    coordinator:0,pager:0,services:[0;5],acked:0,identity:Incarnation::EMPTY,predecessor:0,activated:false,retired:false,reusable:false,boot_task:0,generation:0,rebirthing:false,pristine:0,entry:0,forced:false,stack_top:0,boot_pages:[PrivatePage::EMPTY;64],boot_count:0,arena:0,arena_pages:0,image_pages:0,grown:0,stack_pages:0,out:0,stack:alloc::vec::Vec::new(),last_hint:[0;6],hinted:0,kicked:false,waits:0,tries:[0;6]}}}
+    coordinator:0,pager:0,services:[0;5],acked:0,identity:Incarnation::EMPTY,predecessor:0,activated:false,retired:false,reusable:false,boot_task:0,generation:0,rebirthing:false,pristine:0,entry:0,forced:false,stack_top:0,boot_pages:[PrivatePage::EMPTY;64],boot_count:0,arena:0,arena_pages:0,image_pages:0,grown:0,stack_pages:0,out:0,stack:alloc::vec::Vec::new(),last_hint:[0;6],hinted:0,kicked:false,waits:0,tries:[0;6],watch:[Watch::NONE;2]}}}
 impl App {
     /// Sets manifest entry `i`, growing the manifest by one when `i` is its end.
     fn put(&mut self,i:usize,page:PrivatePage){
@@ -749,6 +756,52 @@ pub fn ack(pd:&ProtectionDomain,slot:u64,task:u64)->u64{
         if app.acked!=old{crate::serial_println!("[app.service.ack] target={} task={} holder={} role={} acked={} required={}",app.target,app.task,pd.id,g.ack_bit,app.acked,REQUIRED);}
         Ok(())})();result.map_or_else(|e|e,|()|0)
 }
+/// Whether run `task` of this row is over: a later run took the row, or it is dead.
+fn ended(app:&App,task:u32)->bool{task!=app.task||dead(app).is_ok()}
+/// A service asks to hear when the run of the program it is answering ends. Only the
+/// callee of a call in flight may ask (its inbox owes `caller` an answer), so no number
+/// a program sends can point a watch at a third party. Returns the run's task: no
+/// other run ever has it. A row holds two watchers; a watcher still owing its answer
+/// for an earlier run of the row waits (`RETRY`) until it has given it.
+pub fn watch(pd:&ProtectionDomain,caller:u64)->[u64;2]{
+    let result=(||{let mut apps=apps_lock!().ok_or(RETRY)?;
+        if apps.iter().any(|a|a.target==pd.id)||!pd.inbox.owes(caller as u32){return Err(DENIED)}
+        let app=apps.iter_mut().find(|a|a.ready&&a.target as u64==caller).ok_or(DENIED)?;
+        let main=app.main as *const crate::scheduler::Task;
+        if app.retired||app.rebirthing||app.forced||main.is_null(){return Err(DENIED)}
+        let task=unsafe{&*main};
+        if task.id!=app.task||task.state.snapshot().exited{return Err(DENIED)}
+        if let Some(w)=app.watch.iter().find(|w|w.holder==pd.id){return if w.task==app.task{Ok(app.task)}else{Err(RETRY)}}
+        *app.watch.iter_mut().find(|w|w.holder==0).ok_or(DENIED)?=Watch{holder:pd.id,task:app.task,..Watch::NONE};
+        Ok(app.task)})();
+    result.map_or_else(|e|[e,0],|task|[0,task as u64])
+}
+/// The watcher has dealt with the end of run `task`: its watch goes. It frees nothing
+/// of the run, which never waited for it. Asking twice, or for no watch, changes nothing.
+pub fn unwatch(pd:&ProtectionDomain,caller:u64,task:u64)->u64{
+    let Some(mut apps)=apps_lock!()else{return RETRY};
+    let Some(app)=apps.iter_mut().find(|a|a.ready&&a.target as u64==caller)else{return DENIED};
+    let Some(at)=app.watch.iter().position(|w|w.holder==pd.id&&w.task as u64==task)else{return 0};
+    if !ended(app,task as u32){return LIVE}
+    app.watch[at]=Watch::NONE;0
+}
+/// Tells each watcher of an ended run, again after a doubling gap until it answers.
+/// Returns whether a watcher was told for the first few times (keep scanning soon).
+fn tell_watchers(app:&mut App,now:u64)->bool{
+    let mut busy=false;
+    for at in 0..app.watch.len(){
+        let w=app.watch[at];
+        if w.holder==0{continue}
+        if crate::service_restart::gone(w.holder){app.watch[at]=Watch::NONE;continue}
+        if !ended(app,w.task){continue}
+        busy|=w.tries<4;
+        if w.sent&&now.wrapping_sub(w.last)<gap(w.tries){continue}
+        let Some(pd)=crate::ipc::DOMAIN_REGISTRY.get(w.holder)else{continue};
+        app.watch[at]=Watch{last:now,sent:true,tries:if w.sent{w.tries.saturating_add(1)}else{0},..w};
+        crate::ipc::notify(pd,sex_pdx::app_lifecycle::OP_APP_EXIT,[app.target as u64,w.task as u64,sex_pdx::app_lifecycle::EXIT_WATCHED]);
+    }
+    busy
+}
 pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
     let result=(||{let g=grant(pd,slot)?;let mut apps=apps_lock!().ok_or(RETRY)?;
         let index=apps.iter().position(|a|a.ready&&a.target==g.target_pd).ok_or(DENIED)?;
@@ -831,6 +884,7 @@ pub fn poll_exit_notifications()->bool{
     let mut busy=false;
     let now=crate::interrupts::TICKS.load(Ordering::Relaxed);
     for (index,app) in apps.iter_mut().enumerate(){
+        if app.ready{busy|=tell_watchers(app,now);}
         if app.ready && app.rebirthing {
             busy=true;
             // Everyone has forgotten the old run: wake the coordinator to commit.

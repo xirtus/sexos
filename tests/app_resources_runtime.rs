@@ -162,6 +162,16 @@ fn fixture_elf()->Vec<u8>{
  assert_eq!(app_resources::status(shell,38,1),[0,15,15,300,3]);
  assert_eq!(app_resources::status(shell,38,0),[LIVE,0,0,0,0]);
  assert_eq!(app_resources::status(shell,0x1_0000_0026,1),[INVALID,0,0,0,0]);
+ // Watchers: a service may watch only the program it is answering right now.
+ let gpu=ProtectionDomain::new_key(53,9);let other=ProtectionDomain::new_key(54,9);let late=ProtectionDomain::new_key(55,9);
+ assert_eq!(app_resources::watch(gpu,15),[DENIED,0],"no call from 15 is in flight");
+ for holder in [gpu,other,late]{assert!(holder.inbox.post([9,15,0,0,0,1],15,||true));}
+ assert_eq!(app_resources::watch(gpu,12),[DENIED,0],"a number names no third party");
+ assert!(spindle.inbox.post([9,15,0,0,0,1],15,||true));assert_eq!(app_resources::watch(spindle,15),[DENIED,0],"a program is no watcher");
+ assert_eq!(app_resources::watch(gpu,15),[0,15]);assert_eq!(app_resources::watch(gpu,15),[0,15],"asking again is the same watch");
+ assert_eq!(app_resources::watch(other,15),[0,15]);assert_eq!(app_resources::watch(late,15),[DENIED,0],"a row has two watchers");
+ assert_eq!(app_resources::unwatch(gpu,15,15),LIVE);assert_eq!(app_resources::unwatch(late,15,15),0,"no watch, nothing to end");
+ for holder in [gpu,other,late]{assert_eq!(holder.inbox.clear().0,1);}assert_eq!(spindle.inbox.clear().0,1);
  assert_eq!(app_resources::ack(shell,38,15),LIVE);assert_eq!(app_resources::retire(pager,38),[LIVE,0,0,0]);
  assert_eq!(app_resources::retire(shell,38),[DENIED,0,0,0]);
  let task=unsafe{&*target.main_task.load(Ordering::Acquire)};
@@ -172,6 +182,11 @@ fn fixture_elf()->Vec<u8>{
  // notice discarded by a nested wait; ACK alone stops periodic notifications.
  for _ in 0..inbox::MESSAGES{assert!(shell.inbox.post([9,0,0,0,0,0],0,||true));}
  app_resources::poll_exit_notifications();assert!(!app_resources::accepts_ipc(15));assert!(app_resources::accepts_ipc(9));
+ // The dead run's watchers are told, marked as watchers, with its task; one answers.
+ assert_eq!(gpu.inbox.take(),Some([0x107,0,15,15,1,0]));assert_eq!(other.inbox.take(),Some([0x107,0,15,15,1,0]));
+ assert_eq!(app_resources::unwatch(gpu,15,14),0,"another run's number ends nothing");
+ assert_eq!(app_resources::unwatch(gpu,15,15),0);assert_eq!(app_resources::unwatch(gpu,15,15),0,"twice is once");
+ assert!(gpu.inbox.post([9,15,0,0,0,1],15,||true));assert_eq!(app_resources::watch(gpu,15),[DENIED,0],"a dead run takes no watch");gpu.inbox.clear();
  assert_eq!(shell.inbox.clear(),(inbox::MESSAGES,0));
  interrupts::TICKS.store(15,Ordering::Release);app_resources::poll_exit_notifications();assert!(shell.inbox.take().is_none());
  interrupts::TICKS.store(16,Ordering::Release);app_resources::poll_exit_notifications();assert_eq!(shell.inbox.take(),Some([0x107,0,15,15,0,0]));
@@ -193,6 +208,9 @@ fn fixture_elf()->Vec<u8>{
  let held=unsafe{&*target.cap_table};for _ in 0..3{held.insert(capability::CapabilityData::Other);}held.seal();assert!(!held.holds_none(|_|true));
  let result=[0,0x9000_0000,17*4096,15];assert_eq!(app_resources::retire(pager,38),result);assert!(vmx::REVOKED.lock().contains(&15),"retire ends the run's VMs");assert_eq!(*leaves,[0;17]);assert_eq!(FLUSHES.lock().len(),17);
  assert_eq!(target.inbox.waiting(),0);assert!(!target.inbox.settle(13),"what the run owed went with it");
+ // The row went back although `other` never answered: a watcher gates nothing, and is still told.
+ other.inbox.clear();interrupts::TICKS.store(100_000,Ordering::Release);app_resources::poll_exit_notifications();
+ assert_eq!(other.inbox.take(),Some([0x107,0,15,15,1,0]));assert!(gpu.inbox.take().is_none());
  assert!(held.holds_none(|_|true));for id in 1..=4{assert!(held.find(id).is_none());}
  assert_eq!(app_resources::retire(pager,38),result);assert_eq!(FLUSHES.lock().len(),17);
  assert_eq!(ipc::DOMAIN_REGISTRY.get(15).unwrap().main_task.load(Ordering::Acquire),target.main_task.load(Ordering::Acquire));

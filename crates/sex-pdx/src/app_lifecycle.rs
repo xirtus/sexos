@@ -103,6 +103,31 @@ pub fn ack(slot: usize, task_id: u32) -> Result<(),u64> {
         lateout("rdx") _,lateout("r10") _,lateout("r8") _,out("rcx") _,out("r11") _,options(nostack)); }
     if status == OK { Ok(()) } else { Err(status) }
 }
+/// In place of a lifecycle slot: the caller is a service watching the run of a program
+/// it serves, not one of the row's fixed holders.
+pub const WATCHER: u64 = u64::MAX;
+/// Third word of an `OP_APP_EXIT` sent to a watcher (a fixed holder's is 0).
+pub const EXIT_WATCHED: u64 = 1;
+/// Asks to be told when the run of `caller` ends. Only while this service is answering a
+/// call from `caller`. Returns the run's task: the `OP_APP_EXIT` for it carries the same.
+/// The page a service lends the run, and its own records, are the service's to end then.
+#[cfg(target_arch = "x86_64")]
+pub fn watch(caller: u32) -> Result<u32,u64> {
+    let (status,task): (u64,u64);
+    unsafe { core::arch::asm!("syscall",inlateout("rax") SYS_INFO=>status,
+        in("rdi") WATCHER,inlateout("rsi") caller as u64=>_,lateout("rdx") task,
+        lateout("r10") _,lateout("r8") _,out("rcx") _,out("r11") _,options(nostack)); }
+    if status == OK { u32::try_from(task).map_err(|_|INVALID) } else { Err(status) }
+}
+/// The watcher has ended what it held for run `task` of `caller`. `LIVE` while it runs.
+#[cfg(target_arch = "x86_64")]
+pub fn unwatch(caller: u32, task: u32) -> Result<(),u64> {
+    let status:u64;
+    unsafe { core::arch::asm!("syscall",inlateout("rax") SYS_ACK=>status,
+        in("rdi") WATCHER,inlateout("rsi") caller as u64=>_,inlateout("rdx") task as u64=>_,
+        lateout("r10") _,lateout("r8") _,out("rcx") _,out("r11") _,options(nostack)); }
+    if status == OK { Ok(()) } else { Err(status) }
+}
 #[cfg(target_arch = "x86_64")]
 pub fn retire(slot: usize) -> Result<RetiredPool,u64> {
     let (status,base,length,task): (u64,u64,u64,u64);
