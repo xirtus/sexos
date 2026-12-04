@@ -1376,12 +1376,12 @@ fn stage_desktop_snapshot(
             let ready_at = sex_pdx::get_ticks();
             if desktop_receipt_due(request) {
                 if let Some(upload) = ce2.as_deref() {
-                    log!("{} phase=desktop_ce2_upload request={} bytes=8294400 chunks={} fence={} full_readback={} upload_ticks={} first_strip_to_ready_ticks={} request_to_capture_ticks={} capture_ticks={} ready_wait_ticks={}",
+                    log!("{} phase=desktop_ce2_upload request={} bytes=8294400 chunks={} fence={} full_readback={} upload_ticks={} first_strip_to_ready_ticks={} request_to_capture_ticks={} capture_ticks={} ready_wait_ticks={} early_fences={}",
                         LABEL, request, MAX_HEIGHT.div_ceil(MAX_ROWS), upload.terminal_token(), completed == 2,
                         ready_at.wrapping_sub(start), ready_at.wrapping_sub(start),
                         frame.capture_ticks.wrapping_sub(requested_at),
                         frame.published_ticks.wrapping_sub(frame.capture_ticks),
-                        start.wrapping_sub(frame.published_ticks));
+                        start.wrapping_sub(frame.published_ticks), upload.early_completions());
                 } else if completed < 2 {
                     log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified refresh={}",
                         LABEL, frame.generation, MAX_HEIGHT, frame.qualification_hash, refresh);

@@ -15,6 +15,7 @@ pub struct Upload<'a> {
     staging: Dma<'a>,
     images: [Range; 2],
     sequence: u32,
+    early_completions: u64,
     ready: bool,
 }
 
@@ -71,7 +72,7 @@ pub unsafe fn prepare<'a>(session: &mut Session<'_, '_>, io: &mut impl Mmio,
         bounce: None }).map_err(|failure| failure.error)?;
     // Same fixed FIFO route and USERD key as the v124 CHID 0 execution.
     prepared.diagnostic_r535_doorbell(1, 0)?;
-    Ok(Upload { probe: prepared.probe, staging, images, sequence: 0, ready: true })
+    Ok(Upload { probe: prepared.probe, staging, images, sequence: 0, early_completions: 0, ready: true })
 }
 
 fn strip_destination(images: &[Range; 2], address: u64, offset: u64, bytes: usize) -> Result<u64, Error> {
@@ -82,6 +83,12 @@ fn strip_destination(images: &[Range; 2], address: u64, offset: u64, bytes: usiz
         return Err(Error::Gsp("invalid desktop CE2 strip"));
     }
     Ok(DESTINATIONS[slot] + offset)
+}
+
+// Sample short CE2 completions earlier while retaining the original two-second
+// delay budget. Each strip adds at most one guarded poll on a slow channel.
+fn fence_poll_delays_us() -> impl Iterator<Item = u32> {
+    [25, 75].into_iter().chain(core::iter::repeat_n(100, 19_999))
 }
 
 impl Upload<'_> {
@@ -124,19 +131,23 @@ impl Upload<'_> {
         let mut port = Port { io, userd: &mut probe.userd, ring_page, put: 0, error: None };
         probe.ring.submit_push(&mut port, push_addr, words as u32)
             .map_err(|_| port.error.unwrap_or(Error::Gsp("CE2 desktop submit rejected")))?;
-        for _ in 0..20_000 {
+        for delay_us in fence_poll_delays_us() {
             if unsafe { probe.dma.terminal_fence_reached(terminal) }
                 && probe.dma.fence_words() == (copy, terminal)
                 && probe.userd.upload_consumed(io, probe.ring.put())? {
                 clock.checkpoint()?;
+                // The 75-us delay follows the extra check at +25 us.
+                if delay_us == 75 { self.early_completions += 1; }
                 self.sequence = terminal;
                 self.ready = true;
                 return Ok(());
             }
-            clock.delay_us(100);
+            clock.delay_us(delay_us);
         }
         Err(Error::Gsp("CE2 desktop upload fence timeout"))
     }
+
+    pub fn early_completions(&self) -> u64 { self.early_completions }
 
     pub fn terminal_token(&self) -> u32 { self.sequence }
 }
@@ -144,6 +155,15 @@ impl Upload<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_fence_poll_preserves_slow_channel_cadence_and_timeout() {
+        let mut delays = fence_poll_delays_us();
+        assert_eq!(delays.next(), Some(25));
+        assert_eq!(delays.next(), Some(75));
+        assert!(delays.all(|delay| delay == 100));
+        assert_eq!(fence_poll_delays_us().sum::<u32>(), 2_000_000);
+    }
+
     #[test]
     fn admits_only_whole_visible_strips_inside_the_two_registered_images() {
         let pair = [0x2200000, 0x4200000].map(|addr| Range { addr, size: 0x7f0000 });
