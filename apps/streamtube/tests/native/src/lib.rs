@@ -1,0 +1,130 @@
+#![cfg(test)]
+extern crate alloc;
+#[path = "../../../src/fullscreen_ui.rs"]
+mod fullscreen_ui;
+#[path = "../../../src/launch.rs"]
+mod launch;
+#[path = "../../../src/native.rs"]
+mod native;
+
+use serde_json::json;
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+const ID: &str = "jNQXAC9IVRw";
+
+#[test]
+fn fullscreen_controls_hide_after_idle_but_stay_for_paused_or_ended_video() {
+    let until = 6_000;
+    assert!(fullscreen_ui::controls_visible(true, false, false, 1_000, until));
+    assert!(!fullscreen_ui::controls_visible(true, false, false, until, until));
+    assert!(fullscreen_ui::controls_visible(true, true, false, until, until));
+    assert!(fullscreen_ui::controls_visible(true, false, true, until, until));
+    assert!(!fullscreen_ui::controls_visible(false, true, true, 0, u64::MAX));
+    assert_eq!(fullscreen_ui::CONTROLS_IDLE_MS, 5_000);
+}
+
+#[test]
+fn launch_defaults_to_native_and_keeps_arguments() {
+    assert_eq!(launch::parse(""), (launch::Backend::DefaultNative, ""));
+    assert_eq!(
+        launch::parse("animation tutorials"),
+        (launch::Backend::DefaultNative, "animation tutorials")
+    );
+    assert_eq!(
+        launch::parse("--native jNQXAC9IVRw"),
+        (launch::Backend::Native, "jNQXAC9IVRw")
+    );
+    assert_eq!(
+        launch::parse("--native http://192.168.1.2:8797"),
+        (launch::Backend::Native, "http://192.168.1.2:8797")
+    );
+}
+
+#[test]
+fn bridge_requires_explicit_opt_in() {
+    assert_eq!(launch::parse("--bridge"), (launch::Backend::Bridge, ""));
+    assert_eq!(
+        launch::parse("--bridge animation tutorials"),
+        (launch::Backend::Bridge, "animation tutorials")
+    );
+    assert_eq!(
+        launch::parse("--bridge --native jNQXAC9IVRw"),
+        (launch::Backend::Bridge, "--native jNQXAC9IVRw")
+    );
+}
+
+#[test]
+fn public_player_request_uses_one_consistent_client_identity() {
+    let body: serde_json::Value = serde_json::from_str(&native::player_body(ID)).unwrap();
+    let client = &body["context"]["client"];
+    assert_eq!(body["videoId"], ID);
+    assert_eq!(client["clientName"], "IOS_PRODUCER");
+    assert_eq!(client["clientVersion"], native::CLIENT_VERSION);
+    assert_eq!(native::CLIENT_NAME, "92");
+    assert!(native::CLIENT_USER_AGENT.contains(native::CLIENT_VERSION));
+}
+
+#[test]
+fn select_compatible_video_for_requested_id_and_quality() {
+    let muxed = |height, host| json!({"height":height,"mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","url":format!("https://{host}/videoplayback?height={height}")});
+    let video = |height, host| json!({"height":height,"mimeType":"video/mp4; codecs=\"avc1.64001F\"","url":format!("https://{host}/videoplayback?height={height}")});
+    let audio = |bitrate, host| json!({"bitrate":bitrate,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","url":format!("https://{host}/videoplayback?bitrate={bitrate}")});
+    let player = json!({"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":ID,"title":"Zoo"},"streamingData":{"formats":[muxed(360,"v.googlevideo.com"),muxed(480,"v.googlevideo.com.evil.test")],"adaptiveFormats":[video(720,"v.googlevideo.com"),video(480,"v.googlevideo.com"),audio(128000,"a.googlevideo.com")]}});
+    let body = player.to_string();
+    let media = native::source(&body, ID, 480, false).unwrap();
+    assert_eq!(
+        media.video,
+        "https://v.googlevideo.com/videoplayback?height=480"
+    );
+    assert_eq!(
+        media.audio.as_deref(),
+        Some("https://a.googlevideo.com/videoplayback?bitrate=128000")
+    );
+    assert_eq!(media.title, "Zoo");
+    assert!(native::source(&body, ID, 240, false).is_err());
+    assert!(native::source(&body, "8zCMEIWls_g", 720, false).is_err());
+}
+
+#[test]
+fn select_audio_only_and_muxed_fallback() {
+    let player = json!({"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":ID},"streamingData":{"formats":[{"height":360,"mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","url":"https://v.googlevideo.com/videoplayback?muxed=1"}],"adaptiveFormats":[{"bitrate":128000,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","url":"https://a.googlevideo.com/videoplayback?audio=1"}]}});
+    let body = player.to_string();
+    let audio = native::source(&body, ID, 360, true).unwrap();
+    assert_eq!(
+        audio.video,
+        "https://a.googlevideo.com/videoplayback?audio=1"
+    );
+    assert!(audio.audio.is_none());
+    let muxed = native::source(&body, ID, 360, false).unwrap();
+    assert_eq!(
+        muxed.video,
+        "https://v.googlevideo.com/videoplayback?muxed=1"
+    );
+    assert!(muxed.audio.is_none());
+}
+
+#[test]
+fn extract_unique_search_results() {
+    let row = json!({"videoRenderer":{"videoId":ID,"title":{"runs":[{"text":"Zoo"}]},"ownerText":{"runs":[{"text":"jawed"}]}}});
+    let data = json!({"contents":[row,row]});
+    assert_eq!(
+        native::search(&format!("<script>var ytInitialData = {data};</script>")),
+        [(ID.to_owned(), "Zoo".to_owned(), "jawed".to_owned())]
+    );
+}
+
+#[test]
+#[ignore = "requires a fresh public YouTube results capture"]
+fn public_search_capture() {
+    let html =
+        std::fs::read_to_string(std::env::var("STREAMTUBE_SEARCH_CAPTURE").unwrap()).unwrap();
+    let rows = native::search(&html);
+    assert!(!rows.is_empty());
+    println!("{} results; first video {}", rows.len(), rows[0].0);
+}
