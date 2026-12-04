@@ -74,6 +74,10 @@ use crate::{
     wallpaper_accent,
 };
 
+#[allow(dead_code)]
+#[path = "glass_compositor_pass.rs"]
+pub mod glass_compositor_pass;
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -84,6 +88,11 @@ pub use cursor_plane::{
 };
 #[allow(unused_imports)]
 pub use damage_regions::{BandwidthStats, DamageRect, DamageRegion, DEFAULT_MAX_RECTS};
+#[allow(unused_imports)]
+pub use glass_compositor_pass::{
+    hash_wallpaper_pixels, GlassCompositorPass, GlassPassStats, GlassQualityMode, GlassWindowSpec,
+    WallpaperThemeCache,
+};
 #[allow(unused_imports)]
 pub use hdr_gamut::{
     apply_p3_to_srgb_span, p3_srgb8_to_srgb8, HdrTransfer, ToneMapConfig, ToneMapLut10,
@@ -444,6 +453,7 @@ pub struct LiveCompositor {
     hdr: HdrToneMapper,
     p3: P3ToSrgb,
     subpixel: SubpixelTextBlender,
+    glass_pass: GlassCompositorPass,
     output_mode: ColorOutputMode,
 
     // Frame lifecycle state & cumulative counters.
@@ -480,6 +490,7 @@ impl LiveCompositor {
             hdr: HdrToneMapper::disabled(),
             p3: P3ToSrgb::new(false),
             subpixel: SubpixelTextBlender::new(SubpixelOrder::Rgb),
+            glass_pass: GlassCompositorPass::new(ThemeMode::Auto),
             output_mode: ColorOutputMode::SdrSrgb,
             frame_index: 0,
             frame_timestamp_us: 0,
@@ -563,6 +574,39 @@ impl LiveCompositor {
     #[inline]
     pub fn set_subpixel_order(&mut self, order: SubpixelOrder) {
         self.subpixel.set_order(order);
+    }
+
+    /// Read-only access to the integrated [`GlassCompositorPass`].
+    #[inline]
+    pub const fn glass_pass(&self) -> &GlassCompositorPass {
+        &self.glass_pass
+    }
+
+    /// Mutable access to the integrated [`GlassCompositorPass`].
+    #[inline]
+    pub fn glass_pass_mut(&mut self) -> &mut GlassCompositorPass {
+        &mut self.glass_pass
+    }
+
+    /// Configures the liquid-glass quality/power mode (`Full`, `ReducedMotion`, or `LowPower`).
+    #[inline]
+    pub fn set_glass_quality_mode(&mut self, mode: GlassQualityMode) {
+        self.glass_pass.set_quality_mode(mode);
+    }
+
+    /// Updates the wallpaper hash-keyed WCAG-AA accent theme cache.
+    /// Returns `(&AccentTheme, cache_hit)`.
+    #[inline]
+    pub fn update_wallpaper_theme(
+        &mut self,
+        pixels: &[u32],
+        width: usize,
+        height: usize,
+        format: PixelFormat,
+        mode: ThemeMode,
+    ) -> (&AccentTheme, bool) {
+        self.glass_pass
+            .update_wallpaper_theme(pixels, width, height, format, mode)
     }
 
     /// Configures the compositor's color output mode and updates the HDR/P3 stages.
@@ -807,6 +851,51 @@ impl LiveCompositor {
         stats.partial_damage_frames = self.partial_damage_frames;
         self.last_stats = stats;
         stats
+    }
+
+    /// Stage 3b: Executes [`LiveCompositor::composite_frame`] followed by the z-ordered,
+    /// damage-clipped [`GlassCompositorPass`] (Dual-Kawase frosted panels + Q8.8 SDF drop
+    /// shadows + dynamic WCAG-AA wallpaper tint) underneath the dedicated [`CursorPlane`].
+    ///
+    /// On `Idle` and `CursorOnly` fast-path frames, the glass pass is bypassed with zero
+    /// pixel work.
+    pub fn composite_frame_with_glass(
+        &mut self,
+        fb: &mut [u32],
+        fb_stride: usize,
+        layers: &[CompositorLayer<'_>],
+        glass_windows: &[GlassWindowSpec],
+    ) -> (CompositorStats, GlassPassStats) {
+        let mut stats = self.composite_frame(fb, fb_stride, layers);
+        if glass_windows.is_empty() || self.last_path != FramePath::PartialDamage {
+            let empty_glass = GlassPassStats::empty(
+                self.glass_pass.quality_mode(),
+                self.glass_pass.theme_cache().cache_hits(),
+                self.glass_pass.theme_cache().cache_misses(),
+            );
+            return (stats, empty_glass);
+        }
+
+        let w = self.screen_width;
+        let h = self.screen_height;
+        // Temporarily lift cursor so liquid-glass panels composite cleanly below the cursor plane.
+        let _ = self.cursor.restore_under(fb, w, h, fb_stride);
+        let glass_stats = self.glass_pass.execute_pass(
+            fb,
+            w as usize,
+            h as usize,
+            fb_stride,
+            glass_windows,
+            self.damage.rects(),
+        );
+        // Re-composite cursor on top with updated save-under containing the frosted glass.
+        let _ = self.cursor.composite_at_current(fb, w, h, fb_stride);
+
+        stats.pixels_composited = stats
+            .pixels_composited
+            .saturating_add(glass_stats.total_pixels_shaded());
+        self.last_stats = stats;
+        (stats, glass_stats)
     }
 
     /// Stage 4: Feeds frame timing into [`VrrPacer`] and returns the next scanout
@@ -1426,5 +1515,62 @@ mod tests {
         assert_eq!(st3.path, FramePath::CursorOnly);
         assert_eq!(fb[20 * 128 + 20], 0xFF00_CC00);
         assert_eq!(fb[80 * 128 + 80], 0xFFFF_FF00);
+    }
+
+    #[test]
+    fn live_compositor_glass_pass_integrates_with_damage_cursor_and_wallpaper_cache() {
+        let w = 96u32;
+        let h = 96u32;
+        let mut comp = LiveCompositor::new(w, h, VrrConfig::oled_48_240());
+        let cursor_sprite = [0xFFFF_FF00u32; 4 * 4];
+        assert!(comp.cursor_plane_mut().set_sprite(4, 4, 0, 0, &cursor_sprite));
+        comp.cursor_plane_mut().set_visible(true);
+
+        // Prime wallpaper theme cache with a rich cobalt wallpaper.
+        let wallpaper = vec![0xFF1C_48B8u32; 32 * 32];
+        let (theme, hit1) =
+            comp.update_wallpaper_theme(&wallpaper, 32, 32, PixelFormat::Argb8888, ThemeMode::Dark);
+        assert!(!hit1);
+        assert!(theme.contrast_on_surface_x100 >= WCAG_AA_NORMAL_X100);
+        let (_, hit2) =
+            comp.update_wallpaper_theme(&wallpaper, 32, 32, PixelFormat::Argb8888, ThemeMode::Dark);
+        assert!(hit2, "second frame with same wallpaper must hit theme cache");
+
+        let mut fb = make_pattern_fb(w as usize, h as usize);
+        let bg_layer = [CompositorLayer {
+            id: 1,
+            bounds: DamageRect::new(0, 0, w, h),
+            opaque: true,
+            color_space: LayerColorSpace::Srgb8,
+            content: LayerContent::Solid(0xFF40_5060),
+        }];
+        let glass_win = [GlassWindowSpec::new(
+            10,
+            1,
+            GlassPanelRect::new(16, 16, 48, 48),
+            LiquidGlassConfig::frosted_dark(0x8010_1824),
+        )
+        .with_shadow(DropShadowConfig::elevated_panel(10))
+        .with_wallpaper_tint(true)];
+
+        // Frame 1: PartialDamage with glass window + cursor sitting on top of the glass panel.
+        comp.begin_frame(1_000);
+        comp.move_cursor(32, 32, 1_000);
+        comp.submit_window_damage_xywh(16, 16, 48, 48);
+        let (st1, gst1) = comp.composite_frame_with_glass(&mut fb, w as usize, &bg_layer, &glass_win);
+        assert_eq!(st1.path, FramePath::PartialDamage);
+        assert_eq!(gst1.panels_composited, 1);
+        assert_eq!(gst1.kawase_blur_panels, 1);
+        assert!(gst1.glass_pixels_shaded > 0);
+        assert_eq!(gst1.theme_cache_hits, 1);
+        // Cursor must remain on top of the frosted glass at (32, 32).
+        assert_eq!(fb[32 * w as usize + 32], 0xFFFF_FF00);
+
+        // Frame 2: Idle frame bypasses glass pass completely.
+        comp.begin_frame(5_000);
+        let (st2, gst2) = comp.composite_frame_with_glass(&mut fb, w as usize, &bg_layer, &glass_win);
+        assert_eq!(st2.path, FramePath::Idle);
+        assert_eq!(gst2.panels_composited, 0);
+        assert_eq!(gst2.total_pixels_shaded(), 0);
     }
 }
