@@ -8,8 +8,17 @@ pub const SLOTS: usize = 6;
 pub const MAX_OBJECT: u64 = 128 * 1024;
 pub const MAX_TOTAL: u64 = 248 * 1024;
 pub const STAGING_BYTES: u64 = PAGE;
-pub const VA_START: u64 = 0x0200_0000;
+pub const VA_START: u64 = 0x01e0_0000;
 pub const VA_END: u64 = VA_START + 2 * 1024 * 1024;
+
+/// Require this for each existing or proposed non-resource span in the same
+/// channel VAS, including relocated commands and scratch, before publication.
+pub fn clears_resource_window(start: u64, bytes: u64) -> bool {
+    bytes != 0
+        && start
+            .checked_add(bytes)
+            .is_some_and(|end| end <= VA_START || start >= VA_END)
+}
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -369,6 +378,41 @@ mod tests {
     }
 
     #[test]
+    fn ga104_window_clears_native_layout_and_rejects_aliases() {
+        // GA104 add-one / child-VAS layout at b069280f5. Half-open intervals.
+        assert_eq!((VA_START, VA_END), (0x01e0_0000, 0x0200_0000));
+        assert_eq!(VA_START % (1 << 21), 0);
+        for (start, bytes) in [
+            (0x0060_0000, 8 * PAGE),                  // command, data, push, ring
+            (0x0080_0000, 16 << 20),                  // maximum native scratch
+            (0x01c0_0000, 1 << 21), // entire diagnostic slot, including absent neighbor
+            (0x0200_0000, 0x1000_0000 - 0x0200_0000), // upper bound on child contexts
+            (0x1_0000_0000, 1 << 29), // reserved R535 PDE
+            (0x1_2060_0000, 8 * PAGE), // relocated command test
+            (0x1_2080_0000, 16 << 20), // relocated scratch test
+        ] {
+            assert!(clears_resource_window(start, bytes));
+        }
+        for (start, bytes) in [
+            (VA_START - PAGE, 2 * PAGE),
+            (VA_START, PAGE),
+            (VA_END - PAGE, PAGE * 2),
+            (0, 0),
+            (u64::MAX, PAGE),
+        ] {
+            assert!(!clears_resource_window(start, bytes));
+        }
+        let mut c = context(1);
+        let obj = alloc(&mut c, PAGE);
+        for reserved in [0x0060_0000, 0x0080_0000, 0x01c0_0000, 0x0200_0000, 1 << 32] {
+            assert_eq!(
+                run(&mut c, Method::Bind, obj, reserved),
+                Err(Error::Invalid)
+            );
+        }
+    }
+
+    #[test]
     fn exact_mesa_peak_and_reuse() {
         let mut c = context(1);
         let token = c.token();
@@ -385,6 +429,8 @@ mod tests {
             va += kib * 1024;
         }
         assert_eq!(va - VA_START, MAX_TOTAL);
+        assert_eq!(va, 0x01e3_e000);
+        assert!(va <= VA_END);
         assert_eq!(
             run(&mut c, Method::AllocGart, token, PAGE),
             Err(Error::Busy)
