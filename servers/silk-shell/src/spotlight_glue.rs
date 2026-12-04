@@ -164,6 +164,11 @@ pub unsafe fn start_program(name: &str) -> bool {
     launch_named_program(name, program_needs_network(name))
 }
 
+/// Opens the desktop file manager through the shipped-program launch path.
+pub unsafe fn open_loom() -> bool {
+    LaunchTarget::Files.program_name().is_some_and(|name| start_program(name))
+}
+
 unsafe fn launch_named_program(name: &str, network: bool) -> bool {
     let Some(packed) = sex_pdx::program_store::pack_name(name.as_bytes()) else {
         return false;
@@ -220,9 +225,7 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Files => {
-            if !launch_named_program("loom", false) {
-                let _ = crate::open_linen_in_active_scene();
-            }
+            let _ = open_loom();
         }
         LaunchTarget::Settings => {
             if !launch_named_program("tatami", true) {

@@ -98,6 +98,15 @@ fn system_and_app_menus_have_expected_items_and_shortcut_hints() {
 }
 
 #[test]
+fn file_manager_entries_name_loom_and_share_the_launch_action() {
+    for (kind, index) in [(MenuKind::AppFile, 1), (MenuKind::DesktopContext, 3)] {
+        let row = MenuState::new(kind, 0, 0).row(index).unwrap();
+        assert_eq!(row.label, "Open Loom");
+        assert_eq!(row.action, MenuAction::LaunchFiles);
+    }
+}
+
+#[test]
 fn hover_switching_and_dismiss_on_outside_click_or_escape() {
     let mut ctrl = Controller::new();
     let mut st = MenuState::new(MenuKind::System, 10, 32);

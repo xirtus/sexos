@@ -150,7 +150,7 @@ pub enum LaunchTarget {
     Quil,
     /// PD Graph / Mesh visualizer (`open_mesh_in_active_scene`).
     PdGraph,
-    /// Files manager (`program_start_own("loom")` with Linen fallback).
+    /// Loom file manager (`program_start_own("loom")`).
     Files,
     /// System Settings (`program_start_own("tatami")` with scene settings fallback).
     Settings,
@@ -348,7 +348,7 @@ pub const CATALOG: [SpotlightApp; 59] = [
         monogram: "FS",
         category: Category::Apps,
         badge_rgb: 0x00F5_9E0B,
-        keywords: "files loom linen finder folder explorer storage",
+        keywords: "files loom finder folder explorer storage",
         target: LaunchTarget::Files,
     },
     SpotlightApp {

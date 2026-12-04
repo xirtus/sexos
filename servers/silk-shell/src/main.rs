@@ -14499,7 +14499,8 @@ unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64, arg2: u64
     // A hidden helper's frame lives off every workspace: no tile, no focus, not drawn.
     let place = launch_place(caller_pd);
     let scene = place.unwrap_or(ACTIVE_SCENE_IDX);
-    let hidden = scene != ACTIVE_SCENE_IDX;
+    let boot_minimized = frame_surface == 300 && boot_windows::quiet();
+    let hidden = boot_minimized || scene != ACTIVE_SCENE_IDX;
     // Create the frame with one tab
     FRAMES[slot_idx] = Some(ShellFrame {
         frame_id,
@@ -14515,7 +14516,7 @@ unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64, arg2: u64
             t
         },
         scene_id: scene,
-        flags: FRAME_FLAG_TOP_BAR, // top bar ON for app surfaces
+        flags: FRAME_FLAG_TOP_BAR | if boot_minimized { FRAME_FLAG_MINIMIZED } else { 0 },
         normal_x: 200,
         normal_y: 100,
         normal_w: 600,
@@ -14526,7 +14527,7 @@ unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64, arg2: u64
         e.bounds = Some((200, 100, 600, 400));
     }
     // Register lifecycle as Visible
-    lifecycle_register(frame_surface, if hidden { LifecycleState::Hidden } else { LifecycleState::Visible });
+    lifecycle_register(frame_surface, if boot_minimized { LifecycleState::Minimized } else if hidden { LifecycleState::Hidden } else { LifecycleState::Visible });
 
     // Upsert on sexdisplay via 0xEC (or combined upsert+clear+present via OP_WINDOW_OPEN_COMBINED)
     if hidden {
@@ -18701,7 +18702,8 @@ unsafe fn launcher_command(name: &str) -> bool {
         "Desktop Overview" | "Open Atlas" => Some(overview_toggle()),
         "Notifications" | "Open Bell" => Some(notify_center_glue::toggle()),
         "Open Mesh" => Some(spotlight_glue::start_program("mesh") || open_mesh_in_active_scene()),
-        "Open Linen" => Some(spotlight_glue::start_program("loom") || open_linen_in_active_scene()),
+        "Open Loom" => Some(spotlight_glue::open_loom()),
+        "Open Linen" => Some(open_linen_in_active_scene()),
         "Open Collar" => Some(spotlight_glue::start_program("tatami")),
         _ => None,
     };
@@ -22724,6 +22726,9 @@ unsafe fn restore_minimized_frame_inner(frame_id: u32, focus:bool) -> bool {
     for (index,frame) in app_catalog::spindle_views().map(|i|i.frame()).enumerate(){
         if surface_id==frame {SPINDLE_VIEWS[index].refresh();}
     }
+    if matches!(surface_id, SURFACE_ID_QUIL | SURFACE_ID_LINEN | 300) && sex_pdx::display_boot::quiet_desktop() {
+        if pdx_call_checked(SLOT_DISPLAY, sex_pdx::display_boot::OP_REVEAL_BOOT_FRAME, surface_id, 0, 0).is_err() { return false; }
+    }
     // Clear minimized flag.
     set_frame_minimized(frame_id, false);
     // A3: Track lifecycle state transition: Minimized -> Visible.
@@ -26738,6 +26743,7 @@ pub extern "C" fn _start() -> ! {
 
         // A3: Initialize lifecycle metadata for all known surfaces.
         lifecycle_init_all();
+        boot_windows::initialize();
         shell_catalog_init();
         // AP9: Emit surface input lifetime proof begin after lifecycle init.
         surface_input_lifetime_begin_once();
@@ -26896,6 +26902,9 @@ pub extern "C" fn _start() -> ! {
         SURFACE_200_H = linen_h;
     }
 
+    if boot_windows::quiet() {
+        sex_pdx::serial_record!("[shell.boot.windows] first_frame=hidden surfaces=200,201,300");
+    } else {
     pdx_call(SLOT_DISPLAY, 0xEC, SURFACE_ID_QUIL,
         (boot_quil_y as u64) << 32 | boot_quil_x as u64,
         (boot_quil_h as u64) << 32 | boot_quil_w as u64);
@@ -26991,6 +27000,7 @@ pub extern "C" fn _start() -> ! {
     serial_println!("[silk-shell.boot.ui.ready] surfaces=2 focus={}", SURFACE_ID_QUIL);
 
 
+    }
     // Send initial tab metadata for frame 1 (surface 100: 1 tab, active tab 0)
     unsafe { send_frame_tab_info(1); }
     serial_println!("[silk-shell] Boot tab info sent to sexdisplay");
@@ -27042,7 +27052,7 @@ pub extern "C" fn _start() -> ! {
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); }
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); autofill_routes::poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); tray_tick(); laptop_poll(); }
         bt_panel::poll();
-        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); meta_hub_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); boot_windows::poll(); }
+        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); meta_hub_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); }
         unsafe { sound_panel_poll(); share_poll(); }
         // Retain failed notification attempts while continuing normal receives.
         // Success means enqueue only; sexinput validates caller and version.

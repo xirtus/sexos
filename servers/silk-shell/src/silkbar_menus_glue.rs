@@ -265,9 +265,8 @@ unsafe fn dispatch_action(action: MenuAction) {
             let _ = crate::open_mesh_in_active_scene();
         }
         MenuAction::LaunchFiles => {
-            if !launch_named_program("loom", false) {
-                let _ = crate::open_linen_in_active_scene();
-            }
+            let ok = crate::spotlight_glue::open_loom();
+            sex_pdx::serial_record!("[shell.silkbar_menu.action] action=launch_files program=loom ok={}", ok as u8);
         }
         MenuAction::LaunchSettings | MenuAction::DisplaySettings | MenuAction::NetworkSettings => {
             let _ = open_settings_from_ui();

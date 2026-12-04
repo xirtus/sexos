@@ -12,6 +12,18 @@ mod desktop_keys;
 use spotlight::*;
 
 #[test]
+fn file_manager_search_resolves_to_the_shipped_loom_program() {
+    for query in ["files", "loom", "finder"] {
+        let (order, count) = filter_catalog(Category::All, query);
+        assert!(count > 0, "{query}");
+        let app = &CATALOG[order[0]];
+        assert_eq!(app.name, "Loom");
+        assert_eq!(app.target.program_name(), Some("loom"));
+    }
+    assert_eq!(resolve_program_alias("linen"), "linen");
+}
+
+#[test]
 fn wire_round_trip_and_invalid_rejection() {
     let mut ctrl = Controller::new();
     ctrl.open();

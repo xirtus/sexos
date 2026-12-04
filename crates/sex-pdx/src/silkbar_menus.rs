@@ -398,7 +398,7 @@ impl MenuState {
 
             // App contextual menus (with macOS Finder / KDE-style right-aligned shortcut hints)
             (MenuKind::AppFile, 0) => RowSpec::item("New Window", MenuAction::NewWindow).key("Super+Ret"),
-            (MenuKind::AppFile, 1) => RowSpec::item("Open Files", MenuAction::LaunchFiles),
+            (MenuKind::AppFile, 1) => RowSpec::item("Open Loom", MenuAction::LaunchFiles),
             (MenuKind::AppFile, 2) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep(),
             (MenuKind::AppFile, 3) => RowSpec::item("Quit App", MenuAction::QuitApp).key("Super+Q").danger(),
 
@@ -471,7 +471,7 @@ impl MenuState {
             (MenuKind::DesktopContext, 0) => RowSpec::item("New Terminal", MenuAction::LaunchTerminal).key("Super+Ret"),
             (MenuKind::DesktopContext, 1) => RowSpec::item("Open Browser", MenuAction::LaunchBrowser),
             (MenuKind::DesktopContext, 2) => RowSpec::item("Open Tailor AI", MenuAction::LaunchTailor),
-            (MenuKind::DesktopContext, 3) => RowSpec::item("Open Files", MenuAction::LaunchFiles),
+            (MenuKind::DesktopContext, 3) => RowSpec::item("Open Loom", MenuAction::LaunchFiles),
             (MenuKind::DesktopContext, 4) => RowSpec::item("Refresh Desktop", MenuAction::RefreshDesktop).sep(),
             (MenuKind::DesktopContext, 5) => RowSpec::item("Display Settings", MenuAction::DisplaySettings),
 

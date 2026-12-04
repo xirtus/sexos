@@ -453,7 +453,7 @@ pub unsafe fn enter() -> Enter {
                 LaunchTarget::Spindle => crate::open_spindle_in_active_scene(),
                 LaunchTarget::Quil => crate::open_quil_in_active_scene(),
                 LaunchTarget::PdGraph => launch_program("mesh", false) || crate::open_mesh_in_active_scene(),
-                LaunchTarget::Files => launch_program("loom", false) || crate::open_linen_in_active_scene(),
+                LaunchTarget::Files => crate::spotlight_glue::open_loom(),
                 LaunchTarget::Settings => launch_program("tatami", true),
                 LaunchTarget::Audio => launch_program("qupid", true),
                 LaunchTarget::Program(name) => {
