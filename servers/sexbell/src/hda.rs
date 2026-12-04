@@ -1003,6 +1003,24 @@ impl Hda {
         !self.queued[token as usize % PERIODS]
     }
 
+    /// Raw standard-HDA evidence sampled while the diagnostic stream is still
+    /// running: LPIB, stream control/status, and the selected display pin sense.
+    pub fn playback_evidence(&mut self) -> (u32, u32, u8, u32) {
+        let lpib = self.r32(self.sd + SD_LPIB);
+        let control = self.r32(self.sd + SD_CTL);
+        let status = self.r8(self.sd + SD_STS);
+        let routes = self.routes;
+        let mut sense = 0;
+        for (k, route) in routes[..self.outputs].iter().enumerate() {
+            let Some(route) = route else { continue };
+            if self.on & 1 << k == 0 || route.display.is_none() { continue; }
+            self.codec = route.codec;
+            sense = self.verb(route.pin, GET_PIN_SENSE, 0).unwrap_or(0);
+            break;
+        }
+        (lpib, control, status, sense)
+    }
+
     /// The machine is going to sleep (D3 for every audio function group with an
     /// output or microphone: amplifiers and converters power off, settings are kept)
     /// or woke (D0). HDA 7.3.3.10: the group's widgets follow it. Returns how many

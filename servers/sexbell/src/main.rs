@@ -674,9 +674,8 @@ pub extern "C" fn _start() -> ! {
                 && msg.arg1 <= sex_pdx::nvidia_gpu::HDA_PCM_TONE && msg.arg2 == 0;
             let result = if valid { sound::qualify_ga104_pcm(msg.arg1 == sex_pdx::nvidia_gpu::HDA_PCM_TONE) }
                 else { Err("invalid_request") };
-            let reply = result.map_or(0, |(first, last, completions, audible)|
-                sex_pdx::nvidia_gpu::HDA_PCM_QUALIFIED | u64::from(audible) << 31
-                | (completions.min(0x7fff) << 16) | u64::from(last.wrapping_sub(first) & 0xffff));
+            let reply = result.map_or(0, |p| sex_pdx::nvidia_gpu::HDA_PCM_QUALIFIED | u64::from(p.audible) << 31
+                | (p.irq_completions.min(0x7fff) << 16) | u64::from(p.final_lpib.wrapping_sub(p.silent_first) & 0xffff));
             // A failed PCI operation may leave command state uncertain. Only
             // a successful qualifier proves both teardown and BM readback.
             sex_pdx::serial_record!("[bell.hdmi.ga104.pcm] mode={} valid={} result={:?} reply={:#018x} teardown_ok={} bm_off_verified={}",

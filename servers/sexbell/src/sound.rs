@@ -757,7 +757,15 @@ pub fn verify_ga104_display_audio() -> Option<crate::hda::DisplayProbe> {
 
 /// Run the GA104 on its dedicated DMA pool. The laptop HDA card and pool remain
 /// live and untouched. Every exit masks IRQ, stops/reset the controller, and clears BM.
-pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static str> {
+#[derive(Clone, Copy, Debug)]
+pub struct Ga104PcmProof {
+    pub silent_first: u32, pub silent_last: u32, pub final_lpib: u32,
+    pub irq_completions: u64, pub periods_submitted: u32, pub periods_completed: u32,
+    pub elapsed_ms: u64, pub stream_control: u32, pub stream_status: u8,
+    pub pin_sense: u32, pub audible: bool,
+}
+
+pub fn qualify_ga104_pcm(tone: bool) -> Result<Ga104PcmProof, &'static str> {
     // Consume the verified route even if a later resource or PCI operation
     // fails. A subsequent test needs a new RM ELD publication and pin probe.
     let verified = unsafe { core::ptr::replace(core::ptr::addr_of_mut!(GA104_ELD_VERIFIED), false) };
@@ -802,7 +810,9 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static s
         let mut h = crate::hda::Hda::open(view, dma, irq)?;
         let (advanced, first, last, completions) = h.qualify_silence(120);
         if !advanced { let _ = h.shutdown(); return Err("silent_lpib_stalled"); }
-        let mut audible = false;
+        let mut proof = Ga104PcmProof { silent_first: first, silent_last: last, final_lpib: last,
+            irq_completions: completions, periods_submitted: 0, periods_completed: 0,
+            elapsed_ms: 0, stream_control: 0, stream_status: 0, pin_sense: 0, audible: false };
         if tone {
             let period = unsafe { &mut *core::ptr::addr_of_mut!(GA104_TEST_PERIOD) };
             for (frame, sample) in period.chunks_exact_mut(4).enumerate() {
@@ -810,17 +820,47 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static s
                 sample[..2].copy_from_slice(&value.to_le_bytes());
                 sample[2..].copy_from_slice(&value.to_le_bytes());
             }
-            let mut token = None;
-            for _ in 0..6 { token = h.submit(period); if token.is_none() { break; } }
-            let deadline = sex_pdx::get_ticks().saturating_add(400);
-            while token.is_some_and(|t| !h.done(t)) && sex_pdx::get_ticks() < deadline {
-                let _ = sex_pdx::sys_wait_self_ticks(1); h.ack();
+            let started = sex_pdx::get_ticks();
+            let deadline = started.saturating_add(1_500);
+            let mut tokens = [0u16; crate::hda::PERIODS];
+            let (mut first_token, mut flying) = (0usize, 0usize);
+            while sex_pdx::get_ticks() < deadline {
+                while flying < tokens.len() && h.room() {
+                    let Some(token) = h.submit(period) else { break };
+                    tokens[(first_token + flying) % tokens.len()] = token;
+                    flying += 1;
+                    proof.periods_submitted += 1;
+                }
+                let _ = sex_pdx::sys_wait_self_ticks(1);
+                h.ack();
+                while flying > 0 && h.done(tokens[first_token]) {
+                    first_token = (first_token + 1) % tokens.len();
+                    flying -= 1;
+                    proof.periods_completed += 1;
             }
-            audible = token.is_some_and(|t| h.done(t));
+            }
+            let drain = sex_pdx::get_ticks().saturating_add(500);
+            while flying > 0 && sex_pdx::get_ticks() < drain {
+                let _ = sex_pdx::sys_wait_self_ticks(1);
+                h.ack();
+                while flying > 0 && h.done(tokens[first_token]) {
+                    first_token = (first_token + 1) % tokens.len();
+                    flying -= 1;
+                    proof.periods_completed += 1;
+                }
+            }
+            proof.elapsed_ms = sex_pdx::get_ticks().saturating_sub(started);
+            proof.audible = proof.elapsed_ms >= 1_000 && proof.periods_completed >= 24 && flying == 0;
         }
+        let (lpib, control, status, sense) = h.playback_evidence();
+        proof.final_lpib = lpib;
+        proof.stream_control = control;
+        proof.stream_status = status;
+        proof.pin_sense = sense;
+        proof.irq_completions = h.completions;
         let stopped = h.shutdown();
         if !stopped { return Err("stream_teardown"); }
-        Ok((first, last, completions, audible))
+        Ok(proof)
     })();
     let _ = sex_pdx::device::irq_mask(slot, 0);
     let quiesced = crate::hda::quiesce_display_controller(view);
