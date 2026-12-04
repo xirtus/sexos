@@ -256,6 +256,9 @@ members = [
     "crates/tether-proto",
     "tools/tether-bridge",
     "apps/tether",
+    "crates/sex-hotswap",
+    "crates/sex-arch-aarch64",
+    "servers/patchwork",
 ]
 [workspace.package]
 license = "GPL-3.0-only"

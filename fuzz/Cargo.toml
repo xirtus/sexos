@@ -47,6 +47,8 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+sex-arch-aarch64 = { path = "../crates/sex-arch-aarch64" }
+patchwork = { path = "../servers/patchwork" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -210,4 +212,14 @@ path = "fuzz_targets/fuzz_swingers_rpc.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_aarch64_hal_mmu_dtb_virtio"
+path = "fuzz_targets/fuzz_aarch64_hal_mmu_dtb_virtio.rs"
+test = false
+doc = false
 
+[[bin]]
+name = "fuzz_patchwork_ota_rollback"
+path = "fuzz_targets/fuzz_patchwork_ota_rollback.rs"
+test = false
+doc = false
