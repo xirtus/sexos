@@ -458,7 +458,7 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
         eval(aml, r, "_OFF", Vec::new());
         let sta = resource_on(aml, r);
         let _ = write!(log, " {}._OFF sta={}", r, match sta { Some(true) => "1", Some(false) => "0", None => "none" });
-        if sta != Some(true) { off += 1; }
+        if sta == Some(false) { off += 1; }
     }
     off
 }
@@ -495,41 +495,112 @@ fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool) {
         serial_println!("[gpu.power] at={} name=\"{}\" action=off state=d3hot acpi=no_node resources_off=0", g.gpu, g.label);
         return (None, None, false);
     };
-    let _ = dgpu(w::DGPU_DONE, g.index, off as u64, 1);
     let gone = !answers(g.gpu);
-    let state = if gone { "d3cold" } else if off > 0 { "d3cold_requested" } else { "d3hot" };
+    let receipt = dgpu(w::DGPU_DONE, g.index, off as u64, gone as u64);
+    serial_println!("[gpu.power.custody] at={} status={:#x} cold={} generation={} group_gone={} functions={}",
+        g.gpu, receipt[0], receipt[1], receipt[2], receipt[3], receipt[4]);
+    let state = match (receipt[0] == w::OK && receipt[1] != 0, gone, off > 0) {
+        (true, _, _) => "d3cold",
+        (false, true, false) => "link_inaccessible",
+        (false, _, true) => "d3cold_requested",
+        (false, false, false) => "d3hot",
+    };
     serial_println!("[gpu.power] at={} name=\"{}\" action=off state={} gpu_node={} port={} port_node={} resources_off={} config_gone={} steps:{}",
         g.gpu, g.label, state, gpu_node, port, port_node.as_ref().map_or(String::from("kept_on"), |p| p.as_string()), off, gone as u8, log);
     (Some(gpu_node), port_node, gate)
 }
 
-/// Every discrete GPU the kernel parked: firmware power off (and, for the gate's test
-/// GPU, back on and off again).
-fn power_off_gpus(aml: &Aml) {
+/// A GPU the kernel parked at boot, with the ACPI nodes its power-off used, so it can be
+/// turned back on (and off again) at run time.
+pub(crate) struct Parked {
+    g: Gpu,
+    gpu_node: Option<AmlName>,
+    port_node: Option<AmlName>,
+    on: bool,
+    recovery_only: bool,
+}
+
+/// GPUs in the kernel power list. Boot-parked GPUs go through firmware power
+/// off here; an actively leased NVIDIA GPU is enrolled but left untouched.
+fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
+    let mut parked = Vec::new();
     for index in 0..16 {
         let info = dgpu(w::DGPU_INFO, index, 0, 0);
         if info[0] != w::OK { break; }
-        // DGPU_INFO bit 17 marks a driver-owned GPU enrolled for crash recovery.
-        // Its firmware power methods must stay idle during boot enumeration.
-        if info[1] & (1 << 17) != 0 {
-            serial_println!("[gpu.power] at={} action=keep reason=driver recovery_enrolled=1", unpack(info[1] & 0xFFFF));
-            continue;
-        }
         let len = ((info[1] >> 20) & 15) as usize;
         if len == 0 { continue; }
         let chain = (0..len.min(8)).map(|i| unpack(info[2 + i / 4] >> ((i % 4) * 16) & 0xFFFF)).collect();
         let g = Gpu { index, gpu: unpack(info[1] & 0xFFFF), label: w::gpu_product((info[1] >> 32) as u16, info[4] as u16), chain, port_alone: (info[1] >> 16) & 1 != 0 };
+        if (info[1] >> 17) & 1 != 0 {
+            // The NVIDIA entry owns this GPU at boot. Keep the ACPI handle
+            // available for a later, kernel-qualified crash power cut only.
+            serial_println!("[gpu.power] at={} action=keep reason=driver recovery_enrolled=1", g.gpu);
+            parked.push(Parked { g, gpu_node: None, port_node: None, on: true, recovery_only: true });
+            continue;
+        }
         let (gpu_node, port_node, gate) = gpu_off(aml, &g);
-        if !gate { continue; }
-        bounded(|| {
-            if let Some(p) = &port_node { acpi_on(aml, p); }
-            if let Some(n) = &gpu_node { acpi_on(aml, n); }
-        });
-        let r = dgpu(w::DGPU_RESTORE, index, 0, 0);
-        let on = r[0] == w::OK && r[1] != 0;
-        serial_println!("[gpu.power.cycle] at={} on={} restored={}", g.gpu, on as u8, (on && r[2] != 0) as u8);
-        if on && dgpu(w::DGPU_PREPARE, index, 0, 0)[0] == w::OK { gpu_off(aml, &g); }
+        let mut p = Parked { g, gpu_node, port_node, on: false, recovery_only: false };
+        if gate && gpu_on(aml, &mut p, "gate", 0) { gpu_park(aml, &mut p, "gate", 0); }
+        parked.push(p);
     }
+    parked
+}
+
+/// Power back on: firmware `_ON` (port first), then the kernel restores the headers.
+fn gpu_on(aml: &Aml, p: &mut Parked, why: &str, request: u64) -> bool {
+    if p.recovery_only {
+        let ready = dgpu(w::DGPU_RECOVERY_WAKE_READY, p.g.index, 0, 0);
+        if ready[0] != w::OK || ready[1] == 0 {
+            serial_println!("[sexacpi.gpu] at={} action=on ok=0 reason=recovery_wake_unverified by={} request={}", p.g.gpu, why, request);
+            return false;
+        }
+        serial_println!("[gpu.recovery.wake] at={} cold_generation={} functions={} pool=quarantined", p.g.gpu, ready[2], ready[3]);
+    }
+    if p.on { serial_println!("[sexacpi.gpu] at={} action=on ok=1 already=1 by={} request={}", p.g.gpu, why, request); return true; }
+    bounded(|| {
+        if let Some(n) = &p.port_node { acpi_on(aml, n); }
+        if let Some(n) = &p.gpu_node { acpi_on(aml, n); }
+    });
+    let r = dgpu(w::DGPU_RESTORE, p.g.index, 0, 0);
+    serial_println!("[gpu.wake] restore_status={:#x} on={} back={}", r[0], r[1], r[2]);
+    p.on = r[0] == w::OK && r[1] != 0;
+    let restored = p.on && r[2] != 0;
+    serial_println!("[gpu.power.cycle] at={} on={} restored={}", p.g.gpu, p.on as u8, restored as u8);
+    serial_println!("[sexacpi.gpu] at={} name=\"{}\" action=on ok={} restored={} answers={} by={} request={}", p.g.gpu, p.g.label,
+        p.on as u8, restored as u8, answers(p.g.gpu) as u8, why, request);
+    p.on
+}
+
+/// Back to D3cold the way boot does it.
+fn gpu_park(aml: &Aml, p: &mut Parked, why: &str, request: u64) {
+    if !p.on {
+        serial_println!("[sexacpi.gpu] at={} action=off already_parked=1 by={} request={}", p.g.gpu, why, request);
+        return;
+    }
+    let reply = dgpu(w::DGPU_PREPARE, p.g.index, 0, 0);
+    if reply[0] != w::OK {
+        serial_println!("[sexacpi.gpu] at={} action=off ok=0 prepare={:#x} by={} request={}", p.g.gpu, reply[0], why, request);
+        return;
+    }
+    let (gpu_node, port_node, _) = gpu_off(aml, &p.g);
+    p.gpu_node = gpu_node;
+    p.port_node = port_node;
+    p.on = false;
+    serial_println!("[sexacpi.gpu] at={} action=off parked=1 answers={} by={} request={}", p.g.gpu, answers(p.g.gpu) as u8, why, request);
+}
+
+/// `CTL_DGPU` from the desktop (Spindle's `gpu nvidia on|off`).
+pub(crate) fn dgpu_control(aml: &Aml, parked: &mut [Parked], value: u8) {
+    let index = (value >> 1) as usize;
+    let Some(p) = parked.iter_mut().find(|p| p.g.index == index) else {
+        serial_println!("[sexacpi.gpu] index={} action={} ok=0 reason=not_enrolled", index, if value & 1 == w::DGPU_ON { "on" } else { "off" });
+        return;
+    };
+    static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let on = value & 1 == w::DGPU_ON;
+    serial_println!("[gpu.request] at={} action={} request={}", p.g.gpu, if on { "on" } else { "off" }, request);
+    if on { gpu_on(aml, p, "desktop", request); } else { gpu_park(aml, p, "desktop", request); }
 }
 
 // ── Bring-up ───────────────────────────────────────────────────────────────
@@ -636,7 +707,7 @@ pub extern "C" fn _start() -> ! {
         devices.batteries.len(), devices.ac.len(), devices.lids.len(), devices.thermal.len(), devices.processors.len(), devices.i2c_hid.len(),
         s5, if idle == w::OK { "mwait" } else { "hlt" }, ec.is_some() as u8, light.output.is_some() as u8);
 
-    power_off_gpus(aml);
+    let mut gpus = power_off_gpus(aml);
     let mut touchpads = bounded(|| touchpad::find(aml, &devices.i2c_hid));
     // Vendor extras over WMI: Alienware fans and thermal profiles, Dell hotkeys and
     // battery charge modes (tokens from the SMBIOS table).
@@ -665,7 +736,7 @@ pub extern "C" fn _start() -> ! {
         if !touchpads.is_empty() { touchpad::send(&mut touchpads); }
         // Firmware events: EC queries run `_Qxx`, which notify devices.
         if let Some(dev) = &ec { laptop::ec_events(aml, dev); }
-        let mut refresh = laptop::controls(aml, &mut light, &mut awcc, &mut charge);
+        let mut refresh = laptop::controls(aml, &mut light, &mut awcc, &mut charge, &mut gpus);
         for event in laptop::notifications(aml, &devices, &light, hotkeys.as_ref()) {
             match event {
                 laptop::Event::Brightness(up) => { light.step(aml, up, "key"); refresh = true; }

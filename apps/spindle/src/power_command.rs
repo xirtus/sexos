@@ -166,3 +166,26 @@ pub fn fan_command(sb: &mut Scrollback) {
         sb.push(b"Tip: switch fan curves with `profile quiet|balanced|performance|gmode`");
     }
 }
+
+/// Queue power control for the Image66 RTX GPU (index 0 in the kernel power list).
+pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
+    let mut words = args.split(|b| *b == b' ').filter(|word| !word.is_empty());
+    let value = match (words.next(), words.next(), words.next()) {
+        (Some(b"nvidia"), Some(b"on"), None) => p::DGPU_ON,
+        (Some(b"nvidia"), Some(b"off"), None) => p::DGPU_OFF,
+        (Some(b"nvidia"), Some(b"status") | None, None) => {
+            crate::hw_command::newest(b"[sexacpi.gpu]", sb);
+            crate::hw_command::newest(b"[gpu.power.custody]", sb);
+            return;
+        }
+        _ => {
+            sb.push(b"Usage: gpu nvidia on|off|status");
+            return;
+        }
+    };
+    let action = if value == p::DGPU_ON { "on" } else { "off" };
+    match p::control(p::CTL_DGPU, value) {
+        Ok(()) => say!(sb, "GPU {} request queued. See `gpu nvidia status`.", action),
+        Err(status) => say!(sb, "GPU {} request refused (status={:#x}).", action, status),
+    }
+}
