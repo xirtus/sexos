@@ -520,6 +520,10 @@ pub(super) mod tests {
     const PAGE: usize = r::PAGE as usize;
 
     pub(crate) fn fixture(test: impl FnOnce(Engine<'_>)) {
+        fixture_with_tables(|engine, _| test(engine));
+    }
+
+    pub(crate) fn fixture_with_tables(test: impl FnOnce(Engine<'_>, &GrVramReservation)) {
         let fb = 8u64 << 30;
         let base = 0x0208_0000u64;
         let mut bytes = [0; STATIC_INFO_SIZE];
@@ -551,6 +555,9 @@ pub(super) mod tests {
             HostVramEpoch::establish(&mut allocator, &info, &report, Some(true), heads, &[])
         }
         .unwrap();
+        let tables = epoch
+            .reserve_gr_context(sex_gpu_nv::gr_vm::TABLE_PAGES as u64 * r::PAGE, r::PAGE)
+            .unwrap();
         let local = epoch.reserve_gr_context(r::MAX_TOTAL, r::PAGE).unwrap();
         let mut gart_bytes = [0; r::MAX_TOTAL as usize];
         let mut staging_bytes = [0; PAGE];
@@ -566,7 +573,7 @@ pub(super) mod tests {
             arenas,
         )
         .unwrap();
-        test(engine);
+        test(engine, &tables);
     }
 
     fn run(engine: &mut Engine<'_>, method: Method, target: u64, value: u64) -> Result<u64, Error> {
