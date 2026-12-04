@@ -762,6 +762,7 @@ pub struct Ga104PcmProof {
     pub silent_first: u32, pub silent_last: u32, pub final_lpib: u32,
     pub irq_completions: u64, pub periods_submitted: u32, pub periods_completed: u32,
     pub elapsed_ms: u64, pub stream_control: u32, pub stream_status: u8,
+    pub stream_errors: u8,
     pub pin_sense: u32, pub audible: bool,
 }
 
@@ -812,7 +813,8 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<Ga104PcmProof, &'static str> {
         if !advanced { let _ = h.shutdown(); return Err("silent_lpib_stalled"); }
         let mut proof = Ga104PcmProof { silent_first: first, silent_last: last, final_lpib: last,
             irq_completions: completions, periods_submitted: 0, periods_completed: 0,
-            elapsed_ms: 0, stream_control: 0, stream_status: 0, pin_sense: 0, audible: false };
+            elapsed_ms: 0, stream_control: 0, stream_status: 0, stream_errors: 0,
+            pin_sense: 0, audible: false };
         if tone {
             let period = unsafe { &mut *core::ptr::addr_of_mut!(GA104_TEST_PERIOD) };
             for (frame, sample) in period.chunks_exact_mut(4).enumerate() {
@@ -850,14 +852,22 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<Ga104PcmProof, &'static str> {
                 }
             }
             proof.elapsed_ms = sex_pdx::get_ticks().saturating_sub(started);
-            proof.audible = proof.elapsed_ms >= 1_000 && proof.periods_completed >= 24 && flying == 0;
+            // This is only a software stream qualification; human audibility
+            // still needs confirmation from the connected monitor.
+            proof.audible = proof.elapsed_ms >= 1_000 && proof.periods_submitted >= 24
+                && proof.periods_completed >= 24 && flying == 0;
         }
         let (lpib, control, status, sense) = h.playback_evidence();
         proof.final_lpib = lpib;
         proof.stream_control = control;
         proof.stream_status = status;
+        proof.stream_errors = h.stream_errors | (status & 0x18);
         proof.pin_sense = sense;
         proof.irq_completions = h.completions;
+        proof.audible &= control & 0x2 != 0
+            && proof.stream_errors == 0
+            && (sense & (crate::hdmi::SENSE_PRESENT | crate::hdmi::SENSE_ELD_VALID))
+                == (crate::hdmi::SENSE_PRESENT | crate::hdmi::SENSE_ELD_VALID);
         let stopped = h.shutdown();
         if !stopped { return Err("stream_teardown"); }
         Ok(proof)

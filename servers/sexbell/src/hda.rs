@@ -278,6 +278,8 @@ pub struct Hda {
     armed: u32,
     /// Period ends seen by `ack`.
     pub completions: u64,
+    /// Sticky playback FIFO/descriptor errors, including bits cleared by ack().
+    pub stream_errors: u8,
 }
 
 /// Widgets one pin's path search visits at most. Paths are at most 6 widgets with
@@ -636,7 +638,7 @@ impl Hda {
             tail: 0, head: 1, queued: [false; PERIODS], pending: 0, vendor: 0, dac: 0, pins: 0,
             routes: [None; MAX_OUTPUTS], outputs: 0, on: 0, home: 0, auto: true,
             mics: [None; MAX_MICS], mic_count: 0, mic_sd: 0, mic_on: None, mic_tail: 0, walk: 0,
-            irq, armed: 0, completions: 0 };
+            irq, armed: 0, completions: 0, stream_errors: 0 };
         if h.length < 0x180 { return Err("short_view"); }
         h.w32(INTCTL, 0);
         let codecs = h.reset()?;
@@ -796,6 +798,7 @@ impl Hda {
         for sd in [self.sd, self.mic_sd] {
             if sd == 0 { continue; }
             let sts = self.r8(sd + SD_STS);
+            if sd == self.sd { self.stream_errors |= sts & (SD_STS_ALL & !SD_STS_BCIS); }
             if sts & SD_STS_ALL != 0 { self.w8(sd + SD_STS, sts & SD_STS_ALL); }
             n += (sts & SD_STS_BCIS != 0) as u32;
         }
