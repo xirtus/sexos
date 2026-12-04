@@ -6,7 +6,12 @@ pub(super) fn quiet() -> bool {
     sex_pdx::display_boot::quiet_desktop() && sex_pdx::crash_log::restarts() == 0
 }
 
-static mut WHORL_PENDING: bool = false;
+/// The first window still owed: Spindle, the everyday terminal program.
+static mut SPINDLE_PENDING: bool = false;
+/// When the Shell first tried to start Spindle (0 = not yet).
+static mut SPINDLE_SINCE: u64 = 0;
+/// Spindle must have started by then, or Whorl (the recovery console) opens instead.
+const SPINDLE_GIVE_UP_TICKS: u64 = 20_000;
 
 pub(super) unsafe fn initialize() {
     if !quiet() { return; }
@@ -17,17 +22,36 @@ pub(super) unsafe fn initialize() {
         }
     }
     FOCUSED_SURFACE_ID = 0;
-    WHORL_PENDING = true;
+    SPINDLE_PENDING = true;
 }
 
-/// Whorl owns the first normal window. Its content may register after Shell.
+/// A running Spindle program (the terminal, not Whorl), if any.
+unsafe fn spindle_running() -> bool {
+    APP_CUSTODY.iter().flatten().any(|entry| !entry.dead && !entry.retired && !entry.close_pending
+        && crate::program_notify::name(entry.target) == Some("spindle"))
+}
+
+/// Boot opens the desktop and Spindle, nothing else. Whorl stays a hidden recovery
+/// console (Super+Enter, Scroll Lock). Spindle starts once the settings are read, so
+/// its first frame is in the saved theme, and once no other start holds the program
+/// store (a restored session's programs take turns with it).
 pub(super) unsafe fn poll() {
-    if !WHORL_PENDING || crate::lock::locked() { return; }
-    if FOCUSED_SURFACE_ID != 0 && FOCUSED_SURFACE_ID != SURFACE_ID_SPINDLE {
-        WHORL_PENDING = false;
-    } else if open_spindle_in_active_scene() {
-        WHORL_PENDING = false;
-        sex_pdx::serial_record!("[shell.boot.whorl] open=1 surface={}", SURFACE_ID_SPINDLE);
+    if !SPINDLE_PENDING || crate::lock::locked() || !crate::config_watch::current() { return; }
+    let now = sex_pdx::get_ticks();
+    if SPINDLE_SINCE == 0 { SPINDLE_SINCE = now.max(1); }
+    // Someone already opened a window (or a restored session brought Spindle back).
+    if (FOCUSED_SURFACE_ID != 0 && FOCUSED_SURFACE_ID != SURFACE_ID_SPINDLE) || spindle_running() {
+        SPINDLE_PENDING = false;
+        sex_pdx::serial_record!("[shell.boot.spindle] open=0 reason={}", if spindle_running() { "running" } else { "focused" });
+        return;
+    }
+    let started = sex_pdx::program_store::pack_name(b"spindle").is_some_and(|name| program_start_own(name));
+    if started {
+        SPINDLE_PENDING = false;
+        sex_pdx::serial_record!("[shell.boot.spindle] open=1 program=spindle waited_ms={}", now.wrapping_sub(SPINDLE_SINCE));
+    } else if now.wrapping_sub(SPINDLE_SINCE) >= SPINDLE_GIVE_UP_TICKS && open_spindle_in_active_scene() {
+        SPINDLE_PENDING = false;
+        sex_pdx::serial_record!("[shell.boot.spindle] open=1 program=whorl reason=spindle_did_not_start surface={}", SURFACE_ID_SPINDLE);
     }
 }
 

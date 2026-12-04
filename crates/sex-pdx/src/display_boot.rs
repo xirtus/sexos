@@ -159,12 +159,24 @@ mod tests {
     }
 }
 
-/// Reference VM fixtures retain the tiled diagnostic desktop.
+/// Reference VM fixtures retain the tiled diagnostic desktop. A physical
+/// machine boots quiet: only the desktop and Spindle, no BOOT text apps.
+/// The answer is cached: CPUID exits to the hypervisor in a VM, and callers
+/// ask from hot loops.
 pub fn quiet_desktop() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static QUIET: AtomicU8 = AtomicU8::new(0);
+    match QUIET.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     #[cfg(target_arch = "x86_64")]
-    { core::arch::x86_64::__cpuid(1).ecx & (1 << 31) == 0 }
+    let quiet = core::arch::x86_64::__cpuid(1).ecx & (1 << 31) == 0;
     #[cfg(not(target_arch = "x86_64"))]
-    { true }
+    let quiet = true;
+    QUIET.store(if quiet { 2 } else { 1 }, Ordering::Relaxed);
+    quiet
 }
 /// Only the registered window manager may reveal a cold-start frame.
 pub const OP_REVEAL_BOOT_FRAME: u64 = 0x36b;

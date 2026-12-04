@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check boot visibility before app registration and after direct application paint."""
+"""Check boot visibility before app registration and after direct application paint:
+a physical machine shows only the desktop and Spindle, in the saved theme."""
 import argparse,os,re,shutil,sys
 from pathlib import Path
 from quil_autosave_gate import boot
@@ -27,12 +28,11 @@ def main():
   g['wait'](r'\[boot.firstpaint.display_surface\] ok=1 settings=current mode=light',0,90)
   g['wait'](r'\[bootgraph\.boot\.dormant\] target=kaleidoscope id=15 reason=quiet_desktop',0,90)
   g['wait'](r'\[sexbell\.ready\]',0,90)
-  g['wait'](r'\[shell.boot.whorl\] open=1 surface=153',0,90)
-  g['wait'](r'\[launcher\.action\] target=12 [^\n]*frame=153 [^\n]*focused=1',0,90)
-  mark=g['size']()
-  g['q'].key_sequence(['h','w'])
-  g['wait'](r'\[spindle\.(text|line\.edit)',mark,60)
+  # Boot opens Spindle, the terminal program; Whorl (the recovery console) stays hidden.
+  g['wait'](r'\[shell.boot.spindle\] open=1 program=spindle ',0,90)
+  g['wait'](r'\[term\.ready\] target=\d+ task=\d+ ',0,240)
   log=g['text']()
+  assert re.search(r'\[launcher\.action\] target=12 [^\n]*frame=153 [^\n]*focused=1',log) is None,'Whorl opened at boot'
   assert '[bootgraph.boot.handoff] target=kaleidoscope id=15 ' not in log
   assert '[browser.render.buffer.ready] virt=surface pfn=surface sid=300' not in log
   assert '[shell.app.registered.reply] target=15 ' not in log

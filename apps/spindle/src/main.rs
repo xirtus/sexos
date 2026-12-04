@@ -2887,7 +2887,7 @@ pub extern "C" fn _start() -> ! {
     serial_println!("[spindle.grid.expand.begin]");
     spindle_grid_create();
     if sb.total_lines == 0 {
-        sb.push(b"SPINDLE TERMINAL");
+        sb.push(b"WHORL RECOVERY CONSOLE");
         sb.push(b"TYPE HELP");
     }
     unsafe { content_render(&line, sb) };

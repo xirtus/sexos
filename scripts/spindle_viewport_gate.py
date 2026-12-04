@@ -185,7 +185,7 @@ def main():
             key('end',r'\[spindle.line.cursor\] pos=62 len=62');zoom();capture('long-expanded','> <'+'z'*36+'|',False)
         if args.scroll:
             key('pgup',r'\[spindle.page.nav\] dir=up offset=1 ok=1 visible=1 step=1');capture('page-one','> echo spindle17',True,'TYPE HELP')
-            key('pgup',r'\[spindle.page.nav\] dir=up offset=2 ok=1 visible=1 step=1');capture('page-oldest','> echo spindle17',True,'SPINDLE TERMINAL')
+            key('pgup',r'\[spindle.page.nav\] dir=up offset=2 ok=1 visible=1 step=1');capture('page-oldest','> echo spindle17',True,'WHORL RECOVERY CONSOLE')
             key('pgdn',r'\[spindle.page.nav\] dir=down offset=1 ok=1 visible=1 step=1')
             key('pgdn',r'\[spindle.page.nav\] dir=down offset=0 ok=1 visible=1 step=1');capture('page-live','> echo spindle17',True,'History loaded: vali')
             zoom();key('pgup',r'\[spindle.page.nav\] dir=up offset=0 ok=1 visible=11 step=11');capture('page-expanded','> echo spindle17',False)
