@@ -169,6 +169,8 @@ impl Source for BufferedSource {
 
 struct Request {
     at: u64,
+    url: String,
+    redirects: u8,
     exchange: net::Exchange,
 }
 
@@ -181,19 +183,24 @@ struct Remote {
 }
 
 impl Remote {
-    fn start(&self, window: &mut Window, at: u64) -> Result<Request, net::Error> {
+    fn start(window: &mut Window, at: u64, url: &str, redirects: u8) -> Result<Request, net::Error> {
         let range = format!("bytes={at}-{}", at + PIECE - 1);
         let headers = [("Range", range.as_str())];
         let request = sex_fetch::Request {
             method: "GET",
-            url: &self.url,
+            url,
             headers: &headers,
             body: &[],
             trusted_origin: false,
             referrer: None,
         };
         let exchange = net::Exchange::start(window, &request, None, PIECE as usize)?;
-        Ok(Request { at, exchange })
+        Ok(Request {
+            at,
+            url: url.into(),
+            redirects,
+            exchange,
+        })
     }
 
     fn cancel(&mut self, window: &mut Window) {
@@ -205,6 +212,12 @@ impl Remote {
     fn retry(&mut self, cache: &mut Cache, at: u64, message: &str) -> Result<(), String> {
         self.retries += 1;
         if self.retries > RETRY_LIMIT {
+            sex_pdx::serial_record!(
+                "[streamtube.media.failed] track={} offset={} error={}",
+                self.kind,
+                at,
+                message
+            );
             return Err(message.into());
         }
         self.retry_at = sex_pdx::get_ticks().saturating_add(150);
@@ -230,7 +243,7 @@ impl Remote {
             let Some(at) = cache.borrow_mut().needed() else {
                 return Ok(());
             };
-            match self.start(window, at) {
+            match Self::start(window, at, &self.url, 0) {
                 Ok(request) => self.request = Some(request),
                 Err(error) => {
                     let message = core::str::from_utf8(net::message(error))
@@ -259,6 +272,26 @@ impl Remote {
                 return self.retry(&mut cache, request.at, message);
             }
         };
+        if let Some(url) = crate::redirect::target(&request.url, &response.head, request.redirects)?
+        {
+            if request.at == 0 {
+                sex_pdx::serial_record!(
+                    "[streamtube.media.redirect] track={} status={} hop={}",
+                    self.kind,
+                    response.head.status,
+                    request.redirects + 1
+                );
+            }
+            match Self::start(window, request.at, &url, request.redirects + 1) {
+                Ok(next) => self.request = Some(next),
+                Err(error) => {
+                    let message = core::str::from_utf8(net::message(error))
+                        .unwrap_or("Media connection failed.");
+                    return self.retry(&mut cache, request.at, message);
+                }
+            }
+            return Ok(());
+        }
         if response.head.status == 416 && cache.live {
             if let Some(size) = response
                 .head
@@ -350,7 +383,7 @@ impl Track {
             retry_at: 0,
             retries: 0,
         };
-        remote.request = Some(remote.start(window, 0).map_err(|error| {
+        remote.request = Some(Remote::start(window, 0, url, 0).map_err(|error| {
             core::str::from_utf8(net::message(error))
                 .unwrap_or("Media connection failed.")
                 .to_string()
