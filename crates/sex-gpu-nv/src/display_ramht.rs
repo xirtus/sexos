@@ -108,7 +108,9 @@ fn binding(
 }
 
 /// Fresh private RAMHT. The first page after the table holds three 24-byte
-/// descriptors at 32-byte spacing. Only the two prior entries need a shadow.
+/// descriptors at 32-byte spacing. R535's first C67D channel binds core sync
+/// at 0x2000, before a window image or window sync context. Only the two
+/// prior entries need a shadow.
 /// Nouveau passes no gf119_dma_v0 extension for the sync context, selecting
 /// PAGE_SP (0x40), RW (0x04), VRAM (0x01) in gv100_dmaobj_new.
 pub fn fresh_bindings(
@@ -135,25 +137,25 @@ pub fn fresh_bindings(
         return Err(Error::Gsp("invalid display sync allocation"));
     }
     let user = u32::from(window) + 1;
-    let image = binding(
-        |_| [0, 0],
-        user,
-        image_handle,
-        client,
-        0x2000,
-        image,
-        image_end,
-        5,
-    )?;
     let core = binding(
-        |i| if i == image.slot { image.entry } else { [0, 0] },
+        |_| [0, 0],
         0,
         sync_handle,
         client,
-        0x2020,
+        0x2000,
         sync,
         sync_end,
         0x45,
+    )?;
+    let image = binding(
+        |i| if i == core.slot { core.entry } else { [0, 0] },
+        user,
+        image_handle,
+        client,
+        0x2020,
+        image,
+        image_end,
+        5,
     )?;
     let wndw = binding(
         |i| {
@@ -173,5 +175,5 @@ pub fn fresh_bindings(
         sync_end,
         0x45,
     )?;
-    Ok([image, core, wndw])
+    Ok([core, image, wndw])
 }

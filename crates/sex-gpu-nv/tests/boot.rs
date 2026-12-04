@@ -992,7 +992,7 @@ impl Mmio for Sim {
             let address = (self.reg(0x1700) << 16) + a - 0x700000;
             let value = self.reg(address);
             let bad_userd = self.fail_step == 7 && address == 0x180648c && value != 0;
-            let bad_descriptor = self.fail_step == 41 && address & 0xffff == 0x2000 && value == 5;
+            let bad_descriptor = self.fail_step == 41 && address & 0xffff == 0x2000 && value == 0x45;
             return value ^ u32::from(bad_userd || bad_descriptor);
         }
         if (regs::PROM..regs::PROM + regs::PROM_SIZE).contains(&a) {
@@ -2757,8 +2757,8 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
             let mut scratch = [0; 4096];
             assert!(unsafe { owner.bind_scanout_and_sync(sim, &mut scratch, 2, 0xbeef, 0x123) }.is_err());
             unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
-            let binding = display_ramht::linear_window_binding(
-                &[[0; 2]; display_ramht::SLOTS], 2, 0xbeef, rm::CLIENT, 0x2000, surface, info.fb_length,
+            let [_, binding, _] = display_ramht::fresh_bindings(
+                2, 0xbeef, 0x123, rm::CLIENT, surface, sync_extent,
             ).unwrap();
             let entry = instance + binding.slot as u32 * 8;
             sim.copy_dma = Some(0); // enable the simulated PRAMIN window
@@ -2772,7 +2772,7 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
                 assert_eq!((image.context, image.offset, image.pitch_bytes), (0xbeef, 0, 7680));
                 assert_eq!([sim.reg(entry), sim.reg(entry + 4)], binding.entry);
                 for (index, word) in binding.descriptor.into_iter().enumerate() {
-                    assert_eq!(sim.reg(instance + 0x2000 + index as u32 * 4), word);
+                    assert_eq!(sim.reg(instance + 0x2020 + index as u32 * 4), word);
                 }
                 use sex_gpu_nv::display_notifier::{Record, Status};
                 let sync = owner.sync_page().unwrap();

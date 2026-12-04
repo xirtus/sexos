@@ -156,7 +156,7 @@ fn run_once(
         path, connector: monitor.connector, display_id: monitor.display_id,
         head, window, present_heads: heads.present,
         present_windows: display.window_mask, boot_report: report,
-        live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
+        live_vram: &[], image_handle: 0xfb00_0000, sync_handle: 0xf000_0000,
     };
     let mut scratch = [0u8; 4096];
     // SAFETY: fresh exclusive GPU/host VRAM epoch qualified above, and both
