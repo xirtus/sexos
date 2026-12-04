@@ -467,6 +467,7 @@ fn run_once(
                 [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)],
                 prepared.channels.crc_probe_trace());
             check_events(session, bar0, &mut clock)?;
+            log_window_fetch_sweep(bar0, &mut clock, "first_image", window)?;
             let progress = crc_snapshot(owner, bar0, &mut clock,
                 "first_image", CrcProgress::default(), window, false)?;
             check_events(session, bar0, &mut clock)?;
@@ -498,6 +499,7 @@ fn run_once(
             #[cfg(feature = "diagnostic-hdmi-live-crc")]
             {
                 check_events(session, bar0, &mut clock)?;
+                log_window_fetch_sweep(bar0, &mut clock, "second_image", window)?;
                 let post = crc_snapshot(owner, bar0, &mut clock,
                     "second_image", crc_progress, window, true)?;
                 log!("{} phase=crc_compare baseline={:08x?} latest={:08x?} changed={} fresh_after_flip={} alt_begun={} frontier={} conclusion={}",
@@ -548,6 +550,47 @@ struct CrcProgress {
     baseline: Option<[u32; 3]>,
     changed_from_baseline: bool,
     alt_begun: bool,
+}
+
+/// One bounded 20 ms observation across a 60 Hz frame. GA102 documents
+/// IHUB_WINDOW_REQ.LINE as a read-only field, but does not promise that it
+/// counts every memory fetch; static values must not be called a fetch fault.
+/// SWITCH_CTLB.STATUS_IN_WINDOW and THREAD_GROUP.ENABLE are documented bits
+/// of 0x628034 and 0x628074 respectively (window stride 0x200).
+/// Source: NVIDIA open-gpu-doc, `manuals/ampere/ga102/dev_display_withoffset.ref.txt`,
+/// `NV_PDISP_IHUB_WINDOW_REQ`, `NV_PDISP_IHUB_WINDOW_SWITCH_CTLB`, and
+/// `NV_PDISP_IHUB_WINDOW_THREAD_GROUP`.
+#[cfg(feature = "diagnostic-hdmi-live-crc")]
+fn log_window_fetch_sweep(bar0: &mut Bar0, clock: &mut GuardClock,
+    image: &str, window: u8) -> Result<(), Error> {
+    if window >= 32 { return Err(Error::Gsp("invalid window fetch probe index")); }
+    let base = 0x628000 + u32::from(window) * 512;
+    let mut first = 0u16;
+    let mut last = 0u16;
+    let mut min = u16::MAX;
+    let mut max = 0u16;
+    let mut transitions = 0u8;
+    let mut in_window = 0u8;
+    let mut group_enabled = 0u8;
+    let mut switch_last = 0u32;
+    let mut group_last = 0u32;
+    for sample in 0..80 {
+        let line = (bar0.read(base + 0x78) & 0xffff) as u16;
+        switch_last = bar0.read(base + 0x34);
+        group_last = bar0.read(base + 0x74);
+        if sample == 0 { first = line; }
+        else if line != last { transitions += 1; }
+        last = line;
+        min = min.min(line);
+        max = max.max(line);
+        in_window += (switch_last >> 31) as u8;
+        group_enabled += (group_last & 1) as u8;
+        clock.delay_us(250);
+    }
+    log!("{} phase=crc_window_sweep image={} win={} line={:04x}>{:04x} range={:04x}..{:04x} changes={} in_window={} group_enable={} switch={:08x} group={:08x}",
+        LABEL, image, window, first, last, min, max, transitions,
+        in_window, group_enabled, switch_last, group_last);
+    Ok(())
 }
 
 #[cfg(feature = "diagnostic-hdmi-live-crc")]
