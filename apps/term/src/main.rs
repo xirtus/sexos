@@ -1627,7 +1627,8 @@ impl Pane {
                                             Some(idx) => self.history[idx].clone(),
                                             None => self.recall_prefix.clone(),
                                         };
-                                        self.at = self.line.len().saturating_sub(1);
+                                        // Vi Normal mode sits on the last character: its first byte.
+                                        self.at = self.line.iter().rposition(|&b| b & 0xC0 != 0x80).unwrap_or(0);
                                         self.redraw_line();
                                     }
                                 }

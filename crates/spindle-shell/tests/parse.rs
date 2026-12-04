@@ -150,3 +150,13 @@ fn caret_under_wide_characters() {
     let e = spindle_shell::ShellError::at("x", Span::new(src.find("lss").unwrap(), src.len()), "here");
     assert_eq!(e.render(src, false), "error: x\n  echo 漢字 | lss\n              ^^^ here\n");
 }
+
+#[test]
+fn a_pipe_at_line_end_continues_on_the_next_line() {
+    // Term's continuation: `ls |`, Enter, `count` gives "ls |\ncount".
+    let p = pipeline("ls |\ncount");
+    let names: Vec<&str> = p.elements.iter().map(|e| call(e).name.as_str()).collect();
+    assert_eq!(names, ["ls", "count"]);
+    assert!(parse("ls |\n").is_err());
+    assert_eq!(parse("ls\ncount").unwrap().stmts.len(), 2);
+}
