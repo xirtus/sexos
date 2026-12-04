@@ -948,6 +948,11 @@ pub fn init() {
         let shell=crate::ipc::DOMAIN_REGISTRY.get(silkshell_id).expect("BOOT_SHELL_MISSING");
         assert!(shell.find_capability(sex_pdx::program_store::SHELL_ROUTE_SLOT as u32).is_none(),"BOOT_PROGRAM_ROUTE_SLOT");
         shell.grant_capability(sex_pdx::program_store::SHELL_ROUTE_SLOT,crate::capability::CapabilityData::Domain(sexfiles_id));
+        // Game controller rumble and lights: only the focused program's, checked by Shell.
+        if sexusb_id!=0{
+            assert!(shell.find_capability(sex_pdx::app_pad::SHELL_USB_SLOT as u32).is_none(),"BOOT_SHELL_PAD_SLOT");
+            shell.grant_capability(sex_pdx::app_pad::SHELL_USB_SLOT,crate::capability::CapabilityData::Domain(sexusb_id));
+        }
     }
     assert!(sext_id != 0 && kaleido_id != 0 && sexbell_id != 0, "BOOT_PAGING_DOMAINS_MISSING");
     // Replace the client's initial self-management edge at static genesis.

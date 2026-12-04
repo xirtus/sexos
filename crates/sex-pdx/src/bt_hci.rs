@@ -82,6 +82,19 @@ const HID_RING: usize = 512;
 /// HID records the mailbox holds.
 pub const HID_SLOTS: u32 = 32;
 const HID_RECORD: usize = 16;
+/// Controller output (rumble, light bar) from SexUSB for Cufflinks: a ring of
+/// [`PAD_OUT_SLOTS`] records after the HID mailbox.
+const W_PAD_OUT_PROD: usize = 56;
+const W_PAD_OUT_CONS: usize = 60;
+const PAD_OUT_RING: usize = HID_RING + HID_SLOTS as usize * HID_RECORD;
+pub const PAD_OUT_SLOTS: u32 = 16;
+const PAD_OUT_RECORD: usize = 8;
+const _: () = assert!(PAD_OUT_RING + PAD_OUT_SLOTS as usize * PAD_OUT_RECORD <= HEADER);
+
+/// What a Bluetooth controller should do now: both motors (0..=255 each, `low` the
+/// heavy one), its light bar and its player number. Every record is whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadOut { pub device: u8, pub low: u8, pub high: u8, pub rgb: [u8; 3], pub player: u8 }
 
 /// One input report from a Bluetooth keyboard or mouse, already decoded by Cufflinks.
 /// `device` names the device (Cufflinks's own small number) so SexUSB keeps each
@@ -94,6 +107,11 @@ pub enum HidInput {
     Pointer { device: u8, buttons: u8, dx: i16, dy: i16, wheel: i8 },
     /// The device went away: release whatever it held.
     Gone { device: u8 },
+    /// A game controller said which it is (`sex_gamepad::Kind` as `kind`, its USB ids).
+    PadConnected { device: u8, kind: u8, vendor: u16, product: u16 },
+    /// A game controller's input (`app_pad` layout; triggers carry 8 bits here, all a
+    /// Bluetooth controller reports). `battery` as in `app_pad::Pad::State`.
+    Pad { device: u8, buttons: u32, sticks: [i16; 4], triggers: [u8; 2], battery: u8 },
 }
 
 impl HidInput {
@@ -106,6 +124,17 @@ impl HidInput {
                 r[8..10].copy_from_slice(&dx.to_le_bytes()); r[10..12].copy_from_slice(&dy.to_le_bytes()); r[12] = wheel as u8;
             }
             HidInput::Gone { device } => { r[0] = 3; r[1] = device; }
+            HidInput::PadConnected { device, kind, vendor, product } => {
+                r[0] = 4; r[1] = device; r[2] = kind;
+                r[4..6].copy_from_slice(&vendor.to_le_bytes()); r[6..8].copy_from_slice(&product.to_le_bytes());
+            }
+            HidInput::Pad { device, buttons, sticks, triggers, battery } => {
+                r[0] = 5; r[1] = device;
+                r[2..5].copy_from_slice(&buttons.to_le_bytes()[..3]);
+                r[5] = battery;
+                for (n, v) in sticks.iter().enumerate() { r[6 + 2 * n..8 + 2 * n].copy_from_slice(&v.to_le_bytes()); }
+                r[14] = triggers[0]; r[15] = triggers[1];
+            }
         }
         r
     }
@@ -115,6 +144,11 @@ impl HidInput {
             1 => Some(HidInput::Keys { device: r[1], modifiers: r[2], keys: u64::from_le_bytes(r[8..16].try_into().ok()?) & 0xffff_ffff_ffff }),
             2 => Some(HidInput::Pointer { device: r[1], buttons: r[2], dx: le16(8), dy: le16(10), wheel: r[12] as i8 }),
             3 => Some(HidInput::Gone { device: r[1] }),
+            4 => Some(HidInput::PadConnected { device: r[1], kind: r[2], vendor: u16::from_le_bytes([r[4], r[5]]), product: u16::from_le_bytes([r[6], r[7]]) }),
+            5 => Some(HidInput::Pad {
+                device: r[1], buttons: u32::from_le_bytes([r[2], r[3], r[4], 0]), battery: r[5],
+                sticks: [le16(6), le16(8), le16(10), le16(12)], triggers: [r[14], r[15]],
+            }),
             _ => None,
         }
     }
@@ -135,7 +169,7 @@ impl Shared {
     /// SexUSB: a controller is ready (`Some((vendor, product))`) or gone (`None`). Rings start empty.
     pub fn set_link(&self, ids: Option<(u16, u16)>) {
         self.store(W_LINK, 0);
-        for w in [W_RX_PROD, W_RX_CONS, W_TX_PROD, W_TX_CONS, W_SCO_WANTED, W_SCO_ALT] { self.store(w, 0); }
+        for w in [W_RX_PROD, W_RX_CONS, W_TX_PROD, W_TX_CONS, W_SCO_WANTED, W_SCO_ALT, W_PAD_OUT_PROD, W_PAD_OUT_CONS] { self.store(w, 0); }
         if let Some((vendor, product)) = ids {
             self.store(W_IDS, vendor as u32 | (product as u32) << 16);
             self.store(W_GENERATION, self.load(W_GENERATION).wrapping_add(1));
@@ -212,6 +246,26 @@ impl Shared {
             if let Some(i) = HidInput::decode(&r) { return Some(i); }
         }
     }
+    /// SexUSB: a controller output for Cufflinks. False when the ring is full.
+    pub fn pad_out_push(&self, o: PadOut) -> bool {
+        let (p, c) = (self.load(W_PAD_OUT_PROD), self.load(W_PAD_OUT_CONS));
+        if p.wrapping_sub(c) >= PAD_OUT_SLOTS { return false; }
+        let r = [o.device, o.low, o.high, o.rgb[0], o.rgb[1], o.rgb[2], o.player, 0];
+        let at = PAD_OUT_RING + (p % PAD_OUT_SLOTS) as usize * PAD_OUT_RECORD;
+        unsafe { core::ptr::copy_nonoverlapping(r.as_ptr(), self.base.add(at), PAD_OUT_RECORD); }
+        self.store(W_PAD_OUT_PROD, p.wrapping_add(1));
+        true
+    }
+    /// Cufflinks: the next controller output.
+    pub fn pad_out_pop(&self) -> Option<PadOut> {
+        let (p, c) = (self.load(W_PAD_OUT_PROD), self.load(W_PAD_OUT_CONS));
+        if p == c { return None; }
+        let at = PAD_OUT_RING + (c % PAD_OUT_SLOTS) as usize * PAD_OUT_RECORD;
+        let mut r = [0u8; PAD_OUT_RECORD];
+        unsafe { core::ptr::copy_nonoverlapping(self.base.add(at), r.as_mut_ptr(), PAD_OUT_RECORD); }
+        self.store(W_PAD_OUT_CONS, c.wrapping_add(1));
+        Some(PadOut { device: r[0], low: r[1], high: r[2], rgb: [r[3], r[4], r[5]], player: r[6] })
+    }
     /// Cufflinks: how many HID devices are connected.
     pub fn set_hid_links(&self, n: u32) { self.store(W_HID_LINKS, n); }
     /// SexUSB: whether Bluetooth input may arrive (poll the mailbox often).
@@ -262,6 +316,15 @@ mod tests {
         assert_eq!(s.link().unwrap().1, 2);
     }
     #[test]
+    fn pad_out_ring() {
+        let mut mem = vec![0u32; BYTES as usize / 4];
+        let s = unsafe { Shared::at(mem.as_mut_ptr() as *mut u8) };
+        for n in 0..PAD_OUT_SLOTS { assert!(s.pad_out_push(PadOut { device: n as u8, low: 1, high: 2, rgb: [3, 4, 5], player: 1 })); }
+        assert!(!s.pad_out_push(PadOut { device: 99, low: 0, high: 0, rgb: [0; 3], player: 0 }));
+        for n in 0..PAD_OUT_SLOTS { assert_eq!(s.pad_out_pop(), Some(PadOut { device: n as u8, low: 1, high: 2, rgb: [3, 4, 5], player: 1 })); }
+        assert_eq!(s.pad_out_pop(), None);
+    }
+    #[test]
     fn hid_mailbox() {
         let mut mem = vec![0u32; BYTES as usize / 4];
         let s = unsafe { Shared::at(mem.as_mut_ptr() as *mut u8) };
@@ -273,6 +336,10 @@ mod tests {
         for n in 0..HID_SLOTS { assert!(s.hid_push(HidInput::Gone { device: n as u8 })); }
         assert!(!s.hid_push(k));
         for n in 0..HID_SLOTS { assert_eq!(s.hid_pop(), Some(HidInput::Gone { device: n as u8 })); }
+        let c = HidInput::PadConnected { device: 4, kind: 3, vendor: 0x054C, product: 0x0CE6 };
+        let pad = HidInput::Pad { device: 4, buttons: 0x1F_FFFF, sticks: [-32768, 32767, -1, 128], triggers: [255, 0], battery: 0x80 | 55 };
+        assert!(s.hid_push(c) && s.hid_push(pad));
+        assert_eq!((s.hid_pop(), s.hid_pop()), (Some(c), Some(pad)));
         s.set_link(Some((1, 2)));
         s.set_hid_links(1);
         assert!(s.hid_active());

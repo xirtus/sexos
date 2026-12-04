@@ -193,6 +193,7 @@ mod recording_indicator;
 static mut RECORDING_CAPTURE:recording_capture::Server=recording_capture::Server::new();
 static mut SCREEN_CAPTURE:screen_capture::Server=screen_capture::Server::new();
 mod screen_share;
+mod fullscreen;
 static mut SCREEN_SHARE:screen_share::Server=screen_share::Server::new();
 fn draw_screen_share(fb:*mut u32,w:usize,h:usize,total:usize,scene:&scene::SceneSnapshot){unsafe{(*core::ptr::addr_of!(SCREEN_SHARE)).draw(fb,w,h,total,scene);}}
 fn screen_share_published(w:usize,h:usize,front:&[u32],scene:&scene::SceneSnapshot){unsafe{(*core::ptr::addr_of_mut!(SCREEN_SHARE)).published(w,h,front,scene,sex_pdx::get_ticks());}}
@@ -2910,11 +2911,22 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
     if plan.settle_only(){return true;}
     let (fb,w,h,total)=(target.pointer(),target.width(),target.height(),target.len());
     if !plan.is_full(){restore_cursor_under(fb,w,h,total,scene.metrics);}
+    // A program full screen (`fullscreen.rs`): its page is the frame, and only the
+    // modal overlays below are drawn over it.
+    let full_screen=fullscreen::active(scene);
     let body=match plan.content{
+        _ if full_screen.is_some()=>plan.cursor_only()||fullscreen::blit(fb,w,h,full_screen.unwrap_or(0)),
         Content::Full=>raster_full(target,scene),Content::Area=>raster_area(target,scene),
         Content::Damage(rect)=>raster_damage(target,rect,scene),Content::None|Content::Settle|Content::Cursor=>true};
     if !body||plan.strip&&!raster_strip(target,scene){return false;}
-    if !plan.cursor_only(){
+    if !plan.cursor_only()&&full_screen.is_some(){
+        // The strip pass drew the SilkBar: the program covers it again.
+        if plan.strip&&!fullscreen::blit(fb,w,h,full_screen.unwrap_or(0)){return false;}
+        draw_window_switcher(fb,w,h,total,scene);
+        spotlight::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        spotlight::draw_center(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        meta_hub::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+    }else if !plan.cursor_only(){
         glass_body(fb,w,h,scene,plan);
         if plan.is_full()||matches!(plan.content,Content::Area)||plan.strip{
             draw_atlas_cards_pass(fb,w,h,total,scene);
@@ -5495,6 +5507,10 @@ pub extern "C" fn _start() -> ! {
                 continue;
             }
 
+            if msg.type_id==sex_pdx::app_fullscreen::OP_DISPLAY_FULLSCREEN{
+                if fullscreen::set(msg.caller_pd,msg.arg0,msg.arg1 as u32){pending_paint.request_full();}
+                continue;
+            }
             if msg.type_id==sex_pdx::screen_capture::OP{
                 if unsafe{SCREEN_CAPTURE.request(msg,&lifecycle,sex_pdx::get_ticks(),FB_W as usize,FB_H as usize)}{pending_paint.request_full();}
                 continue;
@@ -5787,7 +5803,8 @@ pub extern "C" fn _start() -> ! {
                         let pixels = sex_pdx::pixel_region::page_span(unsafe { PIXEL_BYTES[k] }, page).1 as usize / 4;
                         let w = ((msg.arg1 >> 32) as usize).min(pixels);
                         let h = if w == 0 { 0 } else { ((msg.arg1 & 0xFFFF_FFFF) as usize).min(pixels / w) };
-                        let same_shape = unsafe { PIXEL_SIZE[k] } == (w, h) && w != 0;
+                        // Full screen: every new picture is the whole frame.
+                        let same_shape = unsafe { PIXEL_SIZE[k] } == (w, h) && w != 0 && fullscreen::surface() != Some(msg.arg0);
                         unsafe { PIXEL_SIZE[k] = (w, h); PIXEL_PAGE[k] = page; }
                         // A new picture of the same size changes only that window: redraw its
                         // rectangle, not the desktop, wallpaper and every other window's frame

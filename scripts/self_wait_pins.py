@@ -299,4 +299,6 @@ PINS = (
 
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
 
+    ('timed', 'servers/sexusb/src/main.rs', '6e6272a5c0020fe8162f8b7cb34b364aa41be294c85798b29db28ac82145ce16'),  # gamepad output (rumble/light) messages handled in the loop; quiet predicate and waits unchanged (PR 1076), 2026-12-04
+
 )

@@ -9,8 +9,11 @@
 //! * audio: the program's sound ring, which Bell mixes into the sound card. SDL's
 //!   mixing thread is a sex-libc pthread, so it runs on one of the program's workers.
 //! * timers: sex-libc's `clock_gettime` and `nanosleep`.
+//! * joysticks and game controllers: the controllers Shell tells the focused window
+//!   about (`sex_app::pad`), already in SDL's standard layout, so every one is a game
+//!   controller with SDL's real type (Xbox, PS4, PS5) from its USB ids.
 //!
-//! Joysticks, haptics, sensors, HIDAPI, OpenGL/Vulkan and shared objects are off.
+//! Haptics, sensors, HIDAPI, OpenGL/Vulkan and shared objects are off.
 //!
 //! The C side (crates/sex-sdl/c) calls the `extern "C"` functions below. Nothing here
 //! goes past the program's own window and sound ring, so SDL holds only the authority
@@ -61,6 +64,18 @@ mod shim {
         let (width, height) = window().size();
         unsafe { *w = width as i32; *h = height as i32; }
     }
+
+    /// Full screen on (1) or off (0): 1 when the Shell took the request.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_window_fullscreen(on: i32) -> i32 {
+        let ok = window().set_fullscreen(on != 0);
+        sex_std::record(&format!("[sdl.fullscreen] on={} sent={}", (on != 0) as u8, ok as u8));
+        ok as i32
+    }
+
+    /// The window's Shell surface id, for `VK_SEXOS_surface`.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_window_surface() -> u64 { window().surface() }
 
     static PRESENTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -115,11 +130,68 @@ mod shim {
                 e.x = width as i32;
                 e.y = height as i32;
             }
+            Event::KeyUp(key) => {
+                e.kind = 5;
+                e.code = key.code as i32;
+            }
             // SDL games take no drops.
-            Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => return 0,
+            Event::Drop { .. } | Event::DragEnded { .. } => return 0,
         }
         unsafe { out.write(e) };
         1
+    }
+
+    #[repr(C)]
+    pub struct SexSdlPad {
+        op: i32,
+        pad: i32,
+        kind: i32,
+        vendor: i32,
+        product: i32,
+        bluetooth: i32,
+        buttons: u32,
+        /// Left X, left Y, right X, right Y, left trigger, right trigger.
+        axes: [i16; 6],
+        battery: i32,
+    }
+
+    /// The oldest controller event: 1 and the event, or 0 when none waits. Controller
+    /// words arrive with the window's events, so `sex_sdl_poll` runs first.
+    #[no_mangle]
+    pub unsafe extern "C" fn sex_sdl_pad_take(out: *mut SexSdlPad) -> i32 {
+        use sex_std::sex_pdx::app_pad::Pad;
+        let Some(p) = sex_app::pad::take() else { return 0 };
+        let mut e = SexSdlPad { op: 0, pad: p.pad() as i32, kind: 0, vendor: 0, product: 0, bluetooth: 0, buttons: 0, axes: [0; 6], battery: 0 };
+        match p {
+            Pad::Connected { kind, vendor, product, bluetooth, .. } => {
+                e.op = 1; e.kind = kind as i32; e.vendor = vendor as i32; e.product = product as i32; e.bluetooth = bluetooth as i32;
+                sex_std::record(&format!("[sdl.pad] pad={} event=connected kind={kind} vendor={vendor:#06x} product={product:#06x}", e.pad));
+            }
+            Pad::State { input: i, battery, .. } => {
+                e.op = 2; e.buttons = i.buttons; e.battery = battery as i32;
+                e.axes = [i.left_x, i.left_y, i.right_x, i.right_y, i.left_trigger, i.right_trigger];
+            }
+            Pad::Gone { .. } => {
+                e.op = 3;
+                sex_std::record(&format!("[sdl.pad] pad={} event=gone", e.pad));
+            }
+        }
+        unsafe { out.write(e) };
+        1
+    }
+
+    /// Rumble controller `pad` (SDL's two motors): 1 when the Shell took it.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_pad_rumble(pad: i32, low: u16, high: u16) -> i32 {
+        let Ok(pad) = u8::try_from(pad) else { return 0 };
+        sex_app::pad::output(sex_std::sex_pdx::app_pad::Output { pad, rumble: Some((low, high)), rgb: None }) as i32
+    }
+
+    /// Light controller `pad`'s light bar: 1 when the Shell took it.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_pad_light(pad: i32, red: u8, green: u8, blue: u8) -> i32 {
+        let Ok(pad) = u8::try_from(pad) else { return 0 };
+        sex_app::pad::output(sex_std::sex_pdx::app_pad::Output { pad, rumble: None, rgb: Some([red, green, blue]) }) as i32
     }
 
     /// The sound ring, shared by SDL's audio thread and the main task. The ring is

@@ -1,0 +1,9 @@
+[package]
+name = "sex-gamepad"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "Game controllers without the bus: Xbox (GIP and 360), DualSense, DualShock 4 and generic HID gamepads, decoded into one standard layout"
+
+[lib]
+path = "src/lib.rs"
