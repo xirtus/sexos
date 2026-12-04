@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::{
+    nvk_backing::{self, TABLE_ARENA_BYTES, TABLE_BYTES},
     nvk_inbox,
     vtd_guard::{check_events, GuardClock},
     Bar0,
 };
 use sex_gpu_nv::{
-    copy_vm, external_vas::ExternalVas, layout::Range, pte, rm::Session, tlb, Dma, Error,
+    copy_vm, display_vram::CopyVramReservation, external_vas::ExternalVas, pte, rm::Session, tlb,
+    Dma, Error,
 };
 use sex_pdx::{
     nvidia_gpu::{self, resource as r},
     PdxMessage,
 };
 
-const TABLE_BYTES: usize = copy_vm::TABLE_PAGES * copy_vm::PAGE_BYTES;
 const VAS_HANDLES: [u32; r::MAP_SLOTS] = [0x90f1_0001, 0x90f1_0002];
 const _: () = assert!(copy_vm::WINDOW_BYTES == r::VA_WINDOW_BYTES);
 
@@ -36,7 +37,7 @@ pub(super) enum Response {
     Retire,
 }
 
-fn first_epoch() -> Result<u64, Error> {
+pub(super) fn first_epoch() -> Result<u64, Error> {
     match (
         nvidia_gpu::current_epoch(nvidia_gpu::SLOT),
         sex_pdx::crash_log::self_epoch(),
@@ -87,7 +88,7 @@ impl Client {
         session: &mut Session<'_, '_>,
         io: &mut Bar0,
         clock: &mut GuardClock,
-        vram: Option<Range>,
+        vram: Option<&CopyVramReservation>,
         dma: Dma,
     ) -> Result<(), Error> {
         let mut active = self.begin(session, io, clock, vram, dma)?;
@@ -111,35 +112,24 @@ impl Client {
         session: &mut Session<'_, '_>,
         io: &mut Bar0,
         clock: &mut GuardClock,
-        vram: Option<Range>,
+        vram: Option<&CopyVramReservation>,
         dma: Dma<'a>,
     ) -> Result<Active<'a>, Error> {
         let bytes = self.0.allocation().bytes();
-        let table_bytes = TABLE_BYTES * r::MAP_SLOTS;
         let sysmem_bytes = if self.memory() == r::Memory::CoherentSystem {
             bytes
         } else {
             0
         };
-        let required = table_bytes + sysmem_bytes as usize;
         let iommu = sex_pdx::dma_lend::info();
-        if !iommu.active
-            || iommu.domain != clock.0.domain
-            || iommu.pages_lent != 0
-            || dma.bus == 0
-            || dma.bus % r::ALIGN != 0
-            || dma
-                .bus
-                .checked_add(required as u64)
-                .is_none_or(|end| end > 1 << 47)
-            || dma.len() < required
-        {
+        if !iommu.active || iommu.domain != clock.0.domain || iommu.pages_lent != 0 {
             return Err(Error::Gsp("unqualified NVK DMA backing"));
         }
-        let (aperture, backing) = match (self.memory(), vram) {
+        let (arena, _) = nvk_backing::split_dma(dma, sysmem_bytes as usize)?;
+        let (aperture, backing) = match (self.memory(), vram.map(CopyVramReservation::extent)) {
             (r::Memory::CoherentSystem, None) => {
-                let start = dma.bus + table_bytes as u64;
-                dma.cpu[table_bytes..required].fill(0);
+                let start = arena.bus + TABLE_ARENA_BYTES as u64;
+                arena.cpu[TABLE_ARENA_BYTES..].fill(0);
                 (pte::Aperture::CoherentSystem, start..start + bytes)
             }
             (r::Memory::Vram, Some(extent)) if extent.size == r::BYTES => {
@@ -172,7 +162,7 @@ impl Client {
         check_events(session, io, clock)?;
         Ok(Active {
             owner: self.0,
-            dma,
+            dma: arena,
             aperture,
             backing,
             lease: Some(r::VaLease::default()),

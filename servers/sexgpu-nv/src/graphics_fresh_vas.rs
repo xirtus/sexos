@@ -50,6 +50,15 @@ static mut STAGING: Staging = Staging([0; IMAGE_BYTES]);
 ))]
 static mut ZERO_PAGE: [u8; PAGE] = [0; PAGE];
 
+struct Prepared<'a> {
+    tables: GrVramReservation,
+    golden: GoldenContext<'a>,
+    image: R535LocalImage<'static>,
+    route: GrRoute,
+    #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+    resource_vram: sex_gpu_nv::display_vram::CopyVramReservation,
+}
+
 pub(super) fn probe(
     session: &mut Session<'_, '_>,
     bar0: &mut Bar0,
@@ -64,7 +73,21 @@ pub(super) fn probe(
 ) -> ! {
     let mut owner = DisplayVram::default();
     let mut clock = Tsc;
-    let (tables, golden, image, _route) = prepare(
+    #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+    let (resource_dma, runtime_dma) = {
+        super::nvk_resource::first_epoch()
+            .unwrap_or_else(|error| stopped("resource_epoch", error));
+        super::nvk_backing::split_dma(runtime_dma, n::resource::BYTES as usize)
+            .unwrap_or_else(|error| stopped("resource_dma", error))
+    };
+    let Prepared {
+        tables,
+        golden,
+        image,
+        route: _route,
+        #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+        resource_vram,
+    } = prepare(
         session,
         bar0,
         &mut clock,
@@ -204,6 +227,10 @@ pub(super) fn probe(
         #[cfg(feature = "diagnostic-gr-golden-fresh-c56f")]
         log!("{} complete channel={:#x} c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none", LABEL, channel);
         core::hint::black_box((&tables, &golden, &image, &tree, &vas, &golden_reservation));
+        // The future combined dispatcher must take these arenas into its
+        // lifetime. Neither reservation is linked into the GR execution VAS.
+        #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+        core::hint::black_box((&resource_vram, &resource_dma));
         #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
         probe_compute_child(session, bar0, chip, info, &mut golden, &tree, runtime_dma, &mut channels,
             &_route, channel, &vas);
@@ -1172,15 +1199,7 @@ fn prepare<'a>(
     bars: n::Bars,
     framebuffer_disjoint: Option<bool>,
     owner: &'a mut DisplayVram,
-) -> Result<
-    (
-        GrVramReservation,
-        GoldenContext<'a>,
-        R535LocalImage<'static>,
-        GrRoute,
-    ),
-    Error,
-> {
+) -> Result<Prepared<'a>, Error> {
     let route = graphics_smoke::preflight(session, bar0, report, chip, info, vendor, product, bars)?;
     let host = qualify_boot_copy_pool(info, report)?;
     let display = session.display_static_info(bar0, clock, info)?;
@@ -1201,6 +1220,8 @@ fn prepare<'a>(
     let mut epoch =
         unsafe { HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[]) }?;
     let tables = epoch.reserve_gr_context(IMAGE_BYTES as u64, PAGE as u64)?;
+    #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+    let resource_vram = super::vram_memlist::reserve_from_epoch(&mut epoch, host)?;
     let golden = GoldenContext::reserve(epoch, plan)?;
     #[cfg(any(
         feature = "diagnostic-gr-golden-fresh-c56f",
@@ -1263,7 +1284,14 @@ fn prepare<'a>(
     let scratch = unsafe { &mut (*core::ptr::addr_of_mut!(STAGING)).0 };
     let image = gr_vm::stage_r535_local_image(scratch, local.addr..local.end(), &mapping.spans)?;
     stage_pages(bar0, &image)?;
-    Ok((tables, golden, image, route))
+    Ok(Prepared {
+        tables,
+        golden,
+        image,
+        route,
+        #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+        resource_vram,
+    })
 }
 
 fn stage_pages(bar0: &mut Bar0, image: &R535LocalImage<'_>) -> Result<(), Error> {
