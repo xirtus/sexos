@@ -1,0 +1,220 @@
+--- a/drivers/gpu/drm/nouveau/dispnv50/disp.h
++++ b/drivers/gpu/drm/nouveau/dispnv50/disp.h
+@@ -70,6 +70,8 @@
+ 	u32 cur;
+ 	u32 put;
+ 	u32 max;
++	u32 x17_trace_wrap_end;
++	u8 x17_trace_chan;
+ };
+ 
+ struct nv50_outp_atom {
+--- a/drivers/gpu/drm/nouveau/dispnv50/disp.c
++++ b/drivers/gpu/drm/nouveau/dispnv50/disp.c
+@@ -33,6 +33,7 @@
+ #include <linux/hdmi.h>
+ #include <linux/component.h>
+ #include <linux/iopoll.h>
++#include <linux/tracepoint.h>
+ 
+ #include <drm/display/drm_dp_helper.h>
+ #include <drm/display/drm_scdc_helper.h>
+@@ -130,6 +131,35 @@
+ 	nvif_mem_dtor(&dmac->push.mem);
+ }
+ 
++/* Diagnostic trace only. Cursors and offsets are in dwords. */
++static void
++x17_dmac_trace(struct nv50_dmac *dmac)
++{
++	static atomic_t next = ATOMIC_INIT(0);
++	struct nvif_object *obj = &dmac->base.user;
++	u32 __iomem *map = dmac->push.mem.object.map.ptr;
++	u32 from = dmac->put, to = dmac->cur;
++	u32 id, pos, end = to < from ? dmac->x17_trace_wrap_end : to;
++
++	if (!tracing_is_on() || (obj->oclass != 0xc67d && obj->oclass != 0xc67e))
++		return;
++
++	id = atomic_inc_return(&next);
++	trace_printk("X17_PUT id=%u class=%04x chan=%u from=%u to=%u end=%u get=%u\n",
++		     id, obj->oclass, dmac->x17_trace_chan, from, to, end,
++		     NVIF_RV32(obj, NV507C, GET, PTR));
++	for (pos = from; pos < end; pos += 8) {
++		u32 word[8] = {};
++		unsigned int i, count = min(8U, end - pos);
++
++		for (i = 0; i < count; i++)
++			word[i] = ioread32(map + pos + i);
++		trace_printk("X17_WORDS id=%u pos=%u n=%u %08x %08x %08x %08x %08x %08x %08x %08x\n",
++			     id, pos, count, word[0], word[1], word[2], word[3],
++			     word[4], word[5], word[6], word[7]);
++	}
++}
++
+ static void
+ nv50_dmac_kick(struct nvif_push *push)
+ {
+@@ -149,6 +179,7 @@
+ 			);
+ 		}
+ 
++		x17_dmac_trace(dmac);
+ 		NVIF_WV32(&dmac->base.user, NV507C, PUT, PTR, dmac->cur);
+ 		dmac->put = dmac->cur;
+ 	}
+@@ -184,6 +215,7 @@
+ 			return -ETIMEDOUT;
+ 	}
+ 
++	dmac->x17_trace_wrap_end = dmac->cur + 1;
+ 	PUSH_RSVD(&dmac->push, PUSH_JUMP(&dmac->push, 0));
+ 	dmac->cur = 0;
+ 	return 0;
+@@ -269,6 +301,7 @@
+ 	if (disp->oclass < GV100_DISP)
+ 		dmac->max -= 12;
+ 
++	dmac->x17_trace_chan = args->id;
+ 	args->pushbuf = nvif_handle(&dmac->push.mem.object);
+ 
+ 	ret = nv50_chan_create(device, disp, oclass, head, data, size,
+--- a/drivers/gpu/drm/nouveau/dispnv50/corec37d.c
++++ b/drivers/gpu/drm/nouveau/dispnv50/corec37d.c
+@@ -87,6 +87,11 @@
+ 			break;
+ 		usleep_range(1, 2);
+ 	);
++
++	trace_printk("X17_NTFY state=DONE offset=%u rc=%lld words=%08x,%08x,%08x,%08x\n",
++		     offset, time < 0 ? time : 0,
++		     nouveau_bo_rd32(bo, offset / 4), nouveau_bo_rd32(bo, offset / 4 + 1),
++		     nouveau_bo_rd32(bo, offset / 4 + 2), nouveau_bo_rd32(bo, offset / 4 + 3));
+ 	return time < 0 ? time : 0;
+ }
+ 
+--- a/drivers/gpu/drm/nouveau/dispnv50/base507c.c
++++ b/drivers/gpu/drm/nouveau/dispnv50/base507c.c
+@@ -152,6 +152,11 @@
+ 			break;
+ 		usleep_range(1, 2);
+ 	);
++
++	trace_printk("X17_NTFY state=BEGUN offset=%u rc=%lld words=%08x,%08x,%08x,%08x\n",
++		     offset, time < 0 ? time : 0,
++		     nouveau_bo_rd32(bo, offset / 4), nouveau_bo_rd32(bo, offset / 4 + 1),
++		     nouveau_bo_rd32(bo, offset / 4 + 2), nouveau_bo_rd32(bo, offset / 4 + 3));
+ 	return time < 0 ? time : 0;
+ }
+ 
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
+@@ -1890,6 +1890,7 @@
+ 	int ret;
+ 
+ 	wpr2_hi = nvkm_rd32(device, 0x1fa828);
++	trace_printk("X17_RESET stage=wpr_before value=%08x\n", wpr2_hi);
+ 	if (!wpr2_hi) {
+ 		nvkm_debug(subdev, "WPR2 not set - skipping booter unload\n");
+ 		return 0;
+@@ -1900,6 +1901,7 @@
+ 		return ret;
+ 
+ 	wpr2_hi = nvkm_rd32(device, 0x1fa828);
++	trace_printk("X17_RESET stage=wpr_after value=%08x\n", wpr2_hi);
+ 	if (WARN_ON(wpr2_hi))
+ 		return -EIO;
+ 
+@@ -2335,6 +2337,7 @@
+ r535_gsp_fini(struct nvkm_gsp *gsp, bool suspend)
+ {
+ 	u32 mbox0 = 0xff, mbox1 = 0xff;
++	s64 ack;
+ 	int ret;
+ 
+ 	if (!gsp->running)
+@@ -2368,20 +2371,24 @@
+ 	}
+ 
+ 	ret = r535_gsp_rpc_unloading_guest_driver(gsp, suspend);
++	trace_printk("X17_RESET stage=rpc suspend=%d rc=%d\n", suspend, ret);
+ 	if (WARN_ON(ret))
+ 		return ret;
+ 
+-	nvkm_msec(gsp->subdev.device, 2000,
++	ack = nvkm_msec(gsp->subdev.device, 2000,
+ 		if (nvkm_falcon_rd32(&gsp->falcon, 0x040) & 0x80000000)
+ 			break;
+ 	);
+ 
++	trace_printk("X17_RESET stage=mailbox rc=%lld\n", ack < 0 ? ack : 0);
+ 	nvkm_falcon_reset(&gsp->falcon);
+ 
+ 	ret = nvkm_gsp_fwsec_sb(gsp);
++	trace_printk("X17_RESET stage=fwsec_sb rc=%d\n", ret);
+ 	WARN_ON(ret);
+ 
+ 	ret = r535_gsp_booter_unload(gsp, mbox0, mbox1);
++	trace_printk("X17_RESET stage=booter rc=%d\n", ret);
+ 	WARN_ON(ret);
+ 
+ 	gsp->running = false;
+--- a/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c
++++ b/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c
+@@ -546,6 +546,7 @@
+ 	struct nvkm_device *device = sor->disp->engine.subdev.device;
+ 	const u32 hdmi = head * 0x400;
+ 
++	trace_printk("X17_AUDIO head=%d output=%u enable=%d\n", head, sor->asy.outp->index, enable);
+ 	r535_sor_hdmi_ctrl_audio(sor->asy.outp, enable);
+ 	r535_sor_hdmi_ctrl_audio_mute(sor->asy.outp, !enable);
+ 
+@@ -1359,6 +1360,7 @@
+ 	if (WARN_ON(repc < sizeof(*hpd)))
+ 		return;
+ 
++	trace_printk("X17_HPD plug=%08x unplug=%08x\n", hpd->plugDisplayMask, hpd->unplugDisplayMask);
+ 	nvkm_debug(&disp->engine.subdev, "event: hpd plug %08x unplug %08x\n",
+ 		   hpd->plugDisplayMask, hpd->unplugDisplayMask);
+ 
+--- a/drivers/pci/pci.c
++++ b/drivers/pci/pci.c
+@@ -4532,13 +4532,22 @@
+  */
+ int pcie_flr(struct pci_dev *dev)
+ {
+-	if (!pci_wait_for_pending_transaction(dev))
++	bool witness = dev->vendor == PCI_VENDOR_ID_NVIDIA && dev->device == 0x24dd;
++	int pending_clear, initiated, rc;
++
++	pending_clear = pci_wait_for_pending_transaction(dev);
++	if (!pending_clear)
+ 		pci_err(dev, "timed out waiting for pending transaction; performing function level reset anyway\n");
+ 
+-	pcie_capability_set_word(dev, PCI_EXP_DEVCTL, PCI_EXP_DEVCTL_BCR_FLR);
+-
+-	if (dev->imm_ready)
++	initiated = pcie_capability_set_word(dev, PCI_EXP_DEVCTL, PCI_EXP_DEVCTL_BCR_FLR);
++	if (witness)
++		trace_printk("X17_FLR bdf=%s pending_clear=%d initiate_rc=%d\n",
++			     pci_name(dev), pending_clear, initiated);
++	if (dev->imm_ready) {
++		if (witness)
++			trace_printk("X17_FLR bdf=%s ready_rc=0 immediate=1\n", pci_name(dev));
+ 		return 0;
++	}
+ 
+ 	/*
+ 	 * Per PCIe r4.0, sec 6.6.2, a device must complete an FLR within
+@@ -4547,7 +4556,10 @@
+ 	 */
+ 	msleep(100);
+ 
+-	return pci_dev_wait(dev, "FLR", PCIE_RESET_READY_POLL_MS);
++	rc = pci_dev_wait(dev, "FLR", PCIE_RESET_READY_POLL_MS);
++	if (witness)
++		trace_printk("X17_FLR bdf=%s ready_rc=%d immediate=0\n", pci_name(dev), rc);
++	return rc;
+ }
+ EXPORT_SYMBOL_GPL(pcie_flr);
+ 
