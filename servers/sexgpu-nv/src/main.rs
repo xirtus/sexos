@@ -67,6 +67,8 @@ compile_error!("fresh golden C56F-only and promotion diagnostics are mutually ex
 
 #[cfg(all(feature = "diagnostic-graphics-gr-fresh-c797", feature = "diagnostic-compute-gr-fresh-c7c0"))]
 compile_error!("fresh C797 and C7C0 allocation diagnostics are mutually exclusive");
+#[cfg(all(feature = "diagnostic-compute-gr-mesa-add-one", feature = "diagnostic-compute-gr-fresh-control"))]
+compile_error!("Mesa add-one and shader-free C7C0 controls require separate fresh GPU epochs");
 
 extern crate alloc;
 mod hdmi_probe;
@@ -109,8 +111,12 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
+#[cfg(any(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+mod nvk_inbox;
 #[cfg(feature = "nvk-resource-service")]
 mod nvk_resource;
+#[cfg(feature = "nvk-submit-service")]
+mod nvk_submit;
 #[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback", feature = "diagnostic-hdmi-i2c-402c-ports", feature = "diagnostic-hdmi-i2c-402c-read"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
@@ -204,6 +210,10 @@ fn reply_or_reject(message: sex_pdx::PdxMessage) {
         };
         let reply = n::nvk_capability_reply(message.arg0, message.arg1, message.arg2, epoch);
         let _ = sex_pdx::pdx_reply(message.caller_pd, reply);
+        return;
+    }
+    if message.type_id == n::submit::OP {
+        let _ = sex_pdx::pdx_reply(message.caller_pd, n::submit::UNAVAILABLE);
         return;
     }
     if message.type_id == n::resource::OP {

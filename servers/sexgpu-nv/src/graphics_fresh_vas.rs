@@ -22,6 +22,11 @@ use sex_gpu_nv::{
 use sex_gpu_nv::{
     gr_channel_context::ChannelContextOwner, gr_child_dma::ChildDma, Dma, Mmio,
 };
+#[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+use sex_gpu_nv::{
+    compute_owned::{ComputePages, ScratchPages, SLM_TPC_STRIDE},
+    compute_probe,
+};
 #[cfg(any(
     feature = "diagnostic-gr-golden-fresh-c56f",
     feature = "diagnostic-gr-golden-fresh-promotion",
@@ -346,8 +351,36 @@ fn probe_compute_child(
     let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)
         .unwrap_or_else(|error| stop(CHILD, "method_bytes", error));
 
-    let (dma, _unused) = ChildDma::reserve(tail, method_bytes)
+    let (mut dma, unused) = ChildDma::reserve(tail, method_bytes)
         .unwrap_or_else(|error| stop(CHILD, "dma", error));
+    #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+    let shader_scratch = {
+        let bytes = usize::try_from(info.tpcs).ok()
+            .and_then(|n| n.checked_mul(SLM_TPC_STRIDE))
+            .unwrap_or_else(|| stop(CHILD, "scratch_size", Error::Gsp("compute SLM size overflow")));
+        if unused.len() < bytes {
+            stop(CHILD, "scratch_size", Error::BufferTooSmall { need: bytes, have: unused.len() });
+        }
+        let (cpu, _) = unused.cpu.split_at_mut(bytes);
+        ScratchPages::new(Dma::new(cpu, unused.bus), 0x0080_0000, info.tpcs)
+            .unwrap_or_else(|error| stop(CHILD, "scratch", error))
+    };
+    #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+    let shader_plan = {
+        let mut pages = ComputePages::new(dma.command, 0x0060_0000)
+            .unwrap_or_else(|error| stop(CHILD, "fixture_pages", error));
+        let plan = pages.stage_add_one(
+            &[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS],
+            sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
+            0xc7c0_0001,
+            &shader_scratch,
+        ).unwrap_or_else(|error| stop(CHILD, "fixture_stage", error));
+        dma.command = pages.into_dma()
+            .unwrap_or_else(|error| stop(CHILD, "fixture_dma", error));
+        log!("[nvidia.compute.mesa_add_one] phase=staged program_bytes=192 root_bytes=2048 set0_bytes=64 qmd_bytes=256 tpcs={} slm_bytes={} input={:#010x} expected={:#010x} backing=retained submission=none",
+            info.tpcs, shader_scratch.bytes(), plan.input_word(), plan.expected_word());
+        plan
+    };
     let commands = command_spans(&dma.command)
         .unwrap_or_else(|error| stop(CHILD, "command_spans", error));
     let tables = golden.reserve_child_buffer(IMAGE_BYTES as u64, PAGE as u64)
@@ -364,12 +397,19 @@ fn probe_compute_child(
 
     let extent = tables.extent();
     let context = &owner.plan().spans;
+    #[cfg(not(feature = "diagnostic-compute-gr-mesa-add-one"))]
     let spans: [_; 16] = core::array::from_fn(|index| {
         if index < commands.len() {
             commands[index].clone()
         } else {
             context[index - commands.len()].clone()
         }
+    });
+    #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+    let spans: [_; 17] = core::array::from_fn(|index| {
+        if index < commands.len() { commands[index].clone() }
+        else if index < commands.len() + context.len() { context[index - commands.len()].clone() }
+        else { shader_scratch.extent() }
     });
     // Reuse the otherwise unused DMA table slice as a CPU comparison image.
     // Only the local VRAM directory addresses are passed to RM.
@@ -991,7 +1031,7 @@ fn probe_compute_child(
                             {
                                 stop(TOKEN, "after_state", Error::Gsp("GR state changed after token query"));
                             }
-                            #[cfg(not(feature = "diagnostic-compute-gr-fresh-control"))]
+                            #[cfg(not(any(feature = "diagnostic-compute-gr-fresh-control", feature = "diagnostic-compute-gr-mesa-add-one")))]
                             log!(
                                 "{} complete rm_token={:#010x} pf_candidate={:#010x} quiet_ms={} backing=retained submission=none",
                                 TOKEN, token, pf_candidate, vtd_guard::QUIET_MS
@@ -1024,14 +1064,82 @@ fn probe_compute_child(
                                 );
                                 core::hint::black_box(&control);
                             }
+                            #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+                            {
+                                const SHADER: &str = "[nvidia.compute.mesa_add_one]";
+                                #[cfg(feature = "nvk-submit-service")]
+                                let mut queue = {
+                                    let epoch = sex_pdx::crash_log::self_epoch().ok();
+                                    if epoch != Some(1) {
+                                        stop_mesa_shader(SHADER, "service_epoch",
+                                            Error::Gsp("NVK fixture requires first boot epoch"), "none");
+                                    }
+                                    let mut queue = super::nvk_submit::Queue::await_context(1);
+                                    queue.await_submit();
+                                    queue
+                                };
+                                // The fresh VAS, promoted object, token, and host
+                                // reservation still identify this private child.
+                                let launch = check_events(session, bar0, &mut clock)
+                                    .and_then(|()| unsafe { owner.submit_add_one(
+                                        bar0, chip, &vas, &reservation, &route, object, token,
+                                        &shader_plan, &shader_scratch,
+                                    ) });
+                                let launch = match launch {
+                                    Ok(launch) => launch,
+                                    Err(error) => {
+                                        #[cfg(feature = "nvk-submit-service")]
+                                        {
+                                            log!("{} stopped phase=publication reason={:?} backing=retained submission=uncertain", SHADER, error);
+                                            queue.finish(false);
+                                            queue.acknowledge(false);
+                                            queue.serve_terminal();
+                                        }
+                                        #[cfg(not(feature = "nvk-submit-service"))]
+                                        stop_mesa_shader(SHADER, "publication", error, "uncertain");
+                                    }
+                                };
+                                let started = sex_pdx::get_ticks();
+                                #[cfg(feature = "nvk-submit-service")]
+                                queue.acknowledge(true);
+                                log!("{} phase=published slot=0 put=1 dispatches=1 input={:#010x} expected={:#010x} backing=retained",
+                                    SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
+                                    sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT);
+                                let result = wait_mesa_shader(SHADER, session, bar0, &mut clock, &launch,
+                                    started, chip, &route,
+                                    #[cfg(feature = "nvk-submit-service")]
+                                    || queue.service_one());
+                                #[cfg(feature = "nvk-submit-service")]
+                                let verified = result.is_ok();
+                                match result {
+                                    Ok(()) => log!("{} complete dispatches=1 result={:#010x} backing=retained submission=shader_completed",
+                                        SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT),
+                                    Err((phase, error)) => {
+                                        #[cfg(feature = "nvk-submit-service")]
+                                        log!("{} stopped phase={} reason={:?} backing=retained submission=shader_published",
+                                            SHADER, phase, error);
+                                        #[cfg(not(feature = "nvk-submit-service"))]
+                                        stop_mesa_shader(SHADER, phase, error, "shader_published");
+                                    }
+                                }
+                                core::hint::black_box((&launch, &shader_scratch));
+                                #[cfg(feature = "nvk-submit-service")]
+                                {
+                                    queue.finish(verified);
+                                    queue.serve_terminal();
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
-    core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
-    park()
+    #[cfg(not(feature = "nvk-submit-service"))]
+    {
+        core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
+        park()
+    }
 }
 
 #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
@@ -1270,6 +1378,66 @@ fn wait_fresh_control(
         clock.pause()
             .unwrap_or_else(|error| stop_control(label, "control_wait", error, true));
     }
+}
+
+#[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+#[allow(clippy::too_many_arguments)]
+fn wait_mesa_shader(
+    label: &str,
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock,
+    launch: &sex_gpu_nv::compute_owned::ShaderLaunch<'_>,
+    started: u64,
+    chip: Chip,
+    route: &GrRoute,
+    #[cfg(feature = "nvk-submit-service")] mut service_request: impl FnMut(),
+) -> Result<(), (&'static str, Error)> {
+    use super::{compute_child::CHID, vtd_guard::{check_events, QUIET_MS}};
+    use sex_gpu_nv::fifo::gr_channel_fence_quiet;
+
+    let mut quiet_since = None;
+    loop {
+        check_events(session, bar0, clock).map_err(|error| ("dispatch_events", error))?;
+        let sample = launch.sample(bar0).map_err(|error| ("dispatch_readback", error))?;
+        let chram = route.ga104_channel_state(bar0, chip, CHID)
+            .map_err(|error| ("dispatch_chram", error))?;
+        let idle = gr_channel_fence_quiet(chram).map_err(|error| {
+            log!("{} phase=chram_fault get={} put={} input={:#010x} output={:#010x} fence={:#010x} guard={:#010x} chram={:#010x}",
+                label, sample.gp_get, sample.gp_put, sample.input, sample.output, sample.fence, sample.guard, chram);
+            ("dispatch_chram", error)
+        })?;
+        let now = sex_pdx::get_ticks();
+        if now.wrapping_sub(started) >= 1_000 {
+            log!("{} phase=timeout get={} put={} input={:#010x} output={:#010x} fence={:#010x} guard={:#010x} chram={:#010x} idle={} backing=retained unmap=none",
+                label, sample.gp_get, sample.gp_put, sample.input, sample.output,
+                sample.fence, sample.guard, chram, idle as u8);
+            return Err(("dispatch_timeout", Error::Gsp("Mesa add-one completion timeout")));
+        }
+        if sample.completed && idle {
+            let since = *quiet_since.get_or_insert(now);
+            let quiet_ms = now.wrapping_sub(since);
+            if quiet_ms >= QUIET_MS {
+                check_events(session, bar0, clock).map_err(|error| ("dispatch_events", error))?;
+                log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} fence={:#010x} guard={:#010x} chram={:#010x} quiet_ms={} rm_fault_delta=0 vtd_delta=0",
+                    label, sample.gp_get, sample.gp_put, sample.input, sample.output,
+                    sample.fence, sample.guard, chram, quiet_ms);
+                return Ok(());
+            }
+        } else {
+            quiet_since = None;
+        }
+        #[cfg(feature = "nvk-submit-service")]
+        service_request();
+        clock.pause().map_err(|error| ("dispatch_wait", error))?;
+    }
+}
+
+#[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+fn stop_mesa_shader(label: &str, phase: &str, error: Error, submission: &str) -> ! {
+    log!("{} stopped phase={} reason={:?} backing=retained submission={}",
+        label, phase, error, submission);
+    park()
 }
 
 /// Mirror the R535 completed-channel STOP control used by CE2. An ACK alone
