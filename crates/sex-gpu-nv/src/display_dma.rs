@@ -373,7 +373,7 @@ impl DisplayChannels {
         Ok(())
     }
 
-    /// Run the exact core initialization used by the full HDMI packet, then
+    /// Run the core initialization methods used by the full HDMI packet, then
     /// a separate notified zero-interlock UPDATE. No owner, output, SOR,
     /// window, or scanout methods are submitted.
     /// # Safety
