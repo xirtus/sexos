@@ -44,6 +44,9 @@ mod dsp;
 #[path = "routing.rs"]
 mod routing;
 
+#[path = "webrtc_voice_bridge.rs"]
+pub mod webrtc_voice_bridge;
+
 #[allow(unused_imports)]
 pub use compressor_bus::{
     BandCompressorConfig, CrossoverMode, DetectorMode, MasterBusCompressor, MasterBusConfig,
