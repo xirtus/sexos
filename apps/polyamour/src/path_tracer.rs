@@ -1260,7 +1260,9 @@ impl PathTracer {
                         if !scene.occluded(shadow_ray, 0.0, shadow_t_max) {
                             let brdf = mat.eval_brdf(n, v, ls.dir);
                             let pdf_light = light_pick_pdf * ls.pdf_solid_angle;
-                            let mis_w = if ls.is_delta {
+                            // Delta lights can't be hit by BSDF sampling, and at the last
+                            // bounce no BSDF continuation is traced: NEE takes full weight.
+                            let mis_w = if ls.is_delta || bounce == self.config.max_bounces {
                                 1.0
                             } else {
                                 let pdf_brdf = mat.pdf(n, v, ls.dir);
@@ -1533,6 +1535,49 @@ mod tests {
                 "furnace test '{label}' failed: mean={mean:?}, expected in [{lo}, {hi}]"
             );
         }
+    }
+
+    #[test]
+    fn last_bounce_direct_light_is_not_darkened_by_mis() {
+        // A white plane under a large area light, nothing else: direct light alone, so
+        // max_bounces 0 and 1 must agree.
+        let mut b = PtScene::builder();
+        let mid = b.add_material(PtMaterial::lambertian(Vec3::ONE));
+        b.add_quad(
+            Vec3::new(-10.0, 0.0, -10.0),
+            Vec3::new(10.0, 0.0, -10.0),
+            Vec3::new(10.0, 0.0, 10.0),
+            Vec3::new(-10.0, 0.0, 10.0),
+            mid,
+        );
+        b.add_light(PtLight::AreaQuad {
+            corner: Vec3::new(-5.0, 2.0, -5.0),
+            edge_u: Vec3::new(10.0, 0.0, 0.0),
+            edge_v: Vec3::new(0.0, 0.0, 10.0),
+            emission: Vec3::ONE,
+            two_sided: true,
+        });
+        b.set_environment(PtEnvironment::Constant(Vec3::ZERO));
+        let scene = b.build();
+        let ray = Ray::new(Vec3::new(0.0, 1.0, 0.5), Vec3::new(0.0, -1.0, -0.5).normalize());
+        let mean = |max_bounces: u32| {
+            let pt = PathTracer::new(PtConfig {
+                max_bounces,
+                rr_start_bounce: 8,
+                firefly_clamp: 0.0,
+                ..Default::default()
+            });
+            let mut rng = Pcg32::new(0x5eed, 7);
+            let n = 4096;
+            let mut sum = 0.0;
+            for _ in 0..n {
+                sum += pt.trace_ray(&scene, ray, &mut rng).radiance.x;
+            }
+            sum / n as f32
+        };
+        let (m0, m1) = (mean(0), mean(1));
+        assert!(m1 > 0.1, "direct light expected, got {m1}");
+        assert!((m0 - m1).abs() < 0.1 * m1, "max_bounces 0 gave {m0}, 1 gave {m1}");
     }
 
     #[test]

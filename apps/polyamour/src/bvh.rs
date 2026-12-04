@@ -700,20 +700,26 @@ fn ray_aabb_t_near(
     t_min: f32,
     t_max: f32,
 ) -> Option<f32> {
-    let tx1 = (bounds.min.x - origin.x) * inv_dir.x;
-    let tx2 = (bounds.max.x - origin.x) * inv_dir.x;
-    let mut tmin = t_min.max(tx1.min(tx2));
-    let mut tmax = t_max.min(tx1.max(tx2));
-
-    let ty1 = (bounds.min.y - origin.y) * inv_dir.y;
-    let ty2 = (bounds.max.y - origin.y) * inv_dir.y;
-    tmin = tmin.max(ty1.min(ty2));
-    tmax = tmax.min(ty1.max(ty2));
-
-    let tz1 = (bounds.min.z - origin.z) * inv_dir.z;
-    let tz2 = (bounds.max.z - origin.z) * inv_dir.z;
-    tmin = tmin.max(tz1.min(tz2));
-    tmax = tmax.min(tz1.max(tz2));
+    let mut tmin = t_min;
+    let mut tmax = t_max;
+    for (o, inv, lo, hi) in [
+        (origin.x, inv_dir.x, bounds.min.x, bounds.max.x),
+        (origin.y, inv_dir.y, bounds.min.y, bounds.max.y),
+        (origin.z, inv_dir.z, bounds.min.z, bounds.max.z),
+    ] {
+        if inv.is_infinite() {
+            // Ray parallel to this slab: inside it or never (avoids 0 * inf = NaN when the
+            // origin lies on the boundary).
+            if o < lo || o > hi {
+                return None;
+            }
+            continue;
+        }
+        let t1 = (lo - o) * inv;
+        let t2 = (hi - o) * inv;
+        tmin = tmin.max(t1.min(t2));
+        tmax = tmax.min(t1.max(t2));
+    }
 
     if tmax >= tmin {
         Some(tmin)
@@ -793,6 +799,27 @@ mod tests {
             tris.push(BvhTriangle::new(v0, v1, v2, (i / 16) as u32, i as u32));
         }
         tris
+    }
+
+    #[test]
+    fn axis_parallel_ray_on_aabb_boundary_still_hits() {
+        // The ray has zero x and y direction and its origin's x lies on the triangle's
+        // bounding-box face (x = 0): the slab test must not turn 0 * inf into NaN.
+        let tri = BvhTriangle::new(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            0,
+            0,
+        );
+        let bvh = Bvh::build(vec![tri]);
+        let ray = Ray::new(Vec3::new(0.0, 0.25, 1.0), Vec3::new(0.0, 0.0, -1.0));
+        let brute = bvh.raycast_brute_force(ray, 0.0, 10.0).expect("brute-force hit");
+        let fast = bvh.raycast(ray, 0.0, 10.0).expect("BVH hit");
+        assert!((fast.t - 1.0).abs() < 1e-5 && (brute.t - 1.0).abs() < 1e-5);
+        // Parallel and outside the slab: no hit.
+        let miss = Ray::new(Vec3::new(-0.5, 0.25, 1.0), Vec3::new(0.0, 0.0, -1.0));
+        assert!(bvh.raycast(miss, 0.0, 10.0).is_none());
     }
 
     #[test]

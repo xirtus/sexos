@@ -50,39 +50,81 @@ impl LodMesh {
     }
 
     /// Convert a `sex_3d::mesh::Mesh` into a triangulated `LodMesh` (fan-triangulating n-gons).
+    ///
+    /// UVs live on face corners in `sex_3d` but per vertex here, so a position whose corners
+    /// carry different UVs (a UV seam) is split into one vertex per distinct UV. Seam edges
+    /// are carried over to every split copy of the edge.
     pub fn from_sex3d(mesh: &Mesh) -> Self {
+        let has_any_uv = mesh
+            .faces
+            .iter()
+            .any(|f| f.verts.len() >= 3 && f.uvs.len() == f.verts.len());
+        let mut positions = Vec::new();
+        let mut uvs = Vec::new();
+        let mut original = Vec::new();
+        let mut index: HashMap<(u32, u32, u32), u32> = HashMap::new();
         let mut triangles = Vec::new();
-        let mut uvs = vec![Vec2::ZERO; mesh.positions.len()];
-        let mut has_any_uv = false;
 
         for face in &mesh.faces {
             if face.verts.len() < 3 {
                 continue;
             }
-            if face.uvs.len() == face.verts.len() {
-                has_any_uv = true;
-                for (&vi, &uv) in face.verts.iter().zip(face.uvs.iter()) {
-                    if let Some(slot) = uvs.get_mut(vi as usize) {
-                        *slot = uv;
+            let face_uvs = face.uvs.len() == face.verts.len();
+            let corner: Vec<u32> = face
+                .verts
+                .iter()
+                .enumerate()
+                .map(|(k, &vi)| {
+                    if !has_any_uv {
+                        return vi;
                     }
-                }
-            }
-            let v0 = face.verts[0];
-            for i in 1..(face.verts.len() - 1) {
-                triangles.push([v0, face.verts[i], face.verts[i + 1]]);
+                    let uv = if face_uvs { face.uvs[k] } else { Vec2::ZERO };
+                    *index.entry((vi, uv.x.to_bits(), uv.y.to_bits())).or_insert_with(|| {
+                        positions.push(mesh.positions[vi as usize]);
+                        uvs.push(uv);
+                        original.push(vi);
+                        (positions.len() - 1) as u32
+                    })
+                })
+                .collect();
+            for i in 1..(corner.len() - 1) {
+                triangles.push([corner[0], corner[i], corner[i + 1]]);
             }
         }
 
-        let seam_edges = mesh
-            .seams
-            .iter()
-            .map(|&(a, b)| canonical_edge(a, b))
-            .collect();
+        if !has_any_uv {
+            let seam_edges = mesh
+                .seams
+                .iter()
+                .map(|&(a, b)| canonical_edge(a, b))
+                .collect();
+            return Self {
+                positions: mesh.positions.clone(),
+                triangles,
+                uvs: Vec::new(),
+                seam_edges,
+            };
+        }
+
+        let seams: HashSet<(u32, u32)> =
+            mesh.seams.iter().map(|&(a, b)| canonical_edge(a, b)).collect();
+        let mut seam_edges = Vec::new();
+        let mut seen = HashSet::new();
+        for t in &triangles {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let e = canonical_edge(a, b);
+                if seams.contains(&canonical_edge(original[a as usize], original[b as usize]))
+                    && seen.insert(e)
+                {
+                    seam_edges.push(e);
+                }
+            }
+        }
 
         Self {
-            positions: mesh.positions.clone(),
+            positions,
             triangles,
-            uvs: if has_any_uv { uvs } else { Vec::new() },
+            uvs,
             seam_edges,
         }
     }
@@ -1152,6 +1194,36 @@ mod tests {
         assert_eq!(chain.select_for_screen_coverage(0.35).level, 1);
         assert_eq!(chain.select_for_screen_coverage(0.15).level, 2);
         assert_eq!(chain.select_for_screen_coverage(0.02).level, 3);
+    }
+
+    #[test]
+    fn sex3d_uv_seams_split_vertices_instead_of_overwriting() {
+        // Two triangles sharing edge 1-2, with different UVs on that edge's corners.
+        let mut mesh = Mesh {
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+            ],
+            ..Default::default()
+        };
+        let mut a = Face::new(vec![0, 1, 2]);
+        a.uvs = vec![Vec2::new(0.0, 0.0), Vec2::new(0.5, 0.0), Vec2::new(0.0, 0.5)];
+        let mut b = Face::new(vec![1, 3, 2]);
+        b.uvs = vec![Vec2::new(0.6, 0.0), Vec2::new(1.0, 0.5), Vec2::new(0.6, 0.5)];
+        mesh.faces = vec![a, b];
+        mesh.seams.insert((1, 2));
+
+        let lod = LodMesh::from_sex3d(&mesh);
+        assert_eq!(lod.vertex_count(), 6, "positions 1 and 2 split at the UV seam");
+        assert_eq!(lod.triangle_count(), 2);
+        // Every triangle keeps its own corner UVs.
+        let back = lod.to_sex3d();
+        assert_eq!(back.faces[0].uvs, mesh.faces[0].uvs);
+        assert_eq!(back.faces[1].uvs, mesh.faces[1].uvs);
+        // The seam is carried to both copies of edge 1-2.
+        assert_eq!(lod.seam_edges.len(), 2);
     }
 
     #[test]
