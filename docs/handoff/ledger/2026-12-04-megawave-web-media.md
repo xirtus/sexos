@@ -102,3 +102,16 @@ of `apps/web` (`x86_64-sex-app.json`) and `apps/kaleidoscope` (`x86_64-sex.json`
 with the stage's `--cfg aes_force_soft --cfg polyval_force_soft`); the ten fuzz
 targets built without sanitizer (debug assertions on), run over their seeds and
 fuzzed 30-60 s each, clean after the fixes above.
+
+Review fixes (Codex review on the PR):
+- `audio_worklet::SpscQueue` was `Sync` with `push`/`pop` on `&self`, so two
+  threads could pop the same slot (double drop). The queue is no longer `Sync`;
+  `push`/`pop` take `&mut self`, and `split` gives one `Producer` and one
+  `Consumer` (each `Send`, neither `Clone` nor `Sync`). `MessagePort` methods
+  and `AudioWorkletProcessor::process`'s port take `&mut`; the node gains
+  `port_mut`. Test moves boxed items across threads through the split ends.
+- `oauth_auth_flow`: a code-flow callback carries no ID token, so the nonce
+  check rejected every valid OIDC callback and burned its state. The callback
+  now checks a nonce only when an ID token came on the redirect;
+  `VerifiedOAuthSession` carries the expected nonce and
+  `verify_id_token_nonce` checks the token-exchange ID token. Test.
