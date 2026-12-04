@@ -582,17 +582,46 @@ impl<'m, 'a> Session<'m, 'a> {
     pub fn nv402c_port_info(&mut self, m: &mut impl Mmio, c: &mut impl Clock)
         -> Result<[u8; crate::scdc::NV402C_PORTS], Error>
     {
+        self.nv402c_open(m, c)?;
+        let info = self.nv402c_port_info_open(m, c)?;
+        self.nv402c_close(m, c)?;
+        Ok(info)
+    }
+
+    pub fn nv402c_open(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         const OBJECT: u32 = 0x1c2c_0000;
-        self.alloc(m, c, CLIENT, SUBDEVICE, OBJECT, crate::scdc::NV40_I2C_CLASS, &[])?;
+        self.alloc(m, c, CLIENT, SUBDEVICE, OBJECT, crate::scdc::NV40_I2C_CLASS, &[])
+    }
+
+    pub fn nv402c_port_info_open(&mut self, m: &mut impl Mmio, c: &mut impl Clock)
+        -> Result<[u8; crate::scdc::NV402C_PORTS], Error>
+    {
+        const OBJECT: u32 = 0x1c2c_0000;
         // The public GET_PORT_INFO command has a 16-byte output-only array.
         // Poisoning it distinguishes a real returned inventory from an RM
         // success that simply copies the request unchanged.
         let reply = self.control(m, c, CLIENT, OBJECT,
             crate::scdc::NV402C_GET_PORT_INFO,
             &crate::scdc::NV402C_PORT_INFO_SENTINEL)?;
-        let info = crate::scdc::nv402c_port_info(reply)?;
+        crate::scdc::nv402c_port_info(reply)
+    }
+
+    /// One read-only inline SMBus register byte. The caller must first open
+    /// NV40_I2C and correlate the selected port to the active HDMI EDID.
+    pub fn nv402c_smbus_byte_read_open(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        port: u8, slave7: u8, register: u8) -> Result<u8, Error>
+    {
+        const OBJECT: u32 = 0x1c2c_0000;
+        let request = crate::scdc::nv402c_byte_read_request(port, slave7, register)?;
+        let reply = self.control(m, c, CLIENT, OBJECT,
+            crate::scdc::NV402C_I2C_TRANSACTION, &request)?;
+        crate::scdc::nv402c_byte_read_reply(&request, reply)
+    }
+
+    pub fn nv402c_close(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
+        const OBJECT: u32 = 0x1c2c_0000;
         match self.free_receipt(m, c, CLIENT, OBJECT)? {
-            FreeReply::Object { client, object } if (client, object) == (CLIENT, OBJECT) => Ok(info),
+            FreeReply::Object { client, object } if (client, object) == (CLIENT, OBJECT) => Ok(()),
             _ => Err(Error::Gsp("uncorrelated NV40_I2C free reply")),
         }
     }

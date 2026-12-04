@@ -12,6 +12,10 @@ pub const RM_I2C_READ_REG: u32 = 0x2080_0603;
 /// object under NV20_SUBDEVICE_0 before exposing physical I2C adapters.
 pub const NV40_I2C_CLASS: u32 = 0x402c;
 pub const NV402C_GET_PORT_INFO: u32 = 0x402c_0101;
+pub const NV402C_I2C_TRANSACTION: u32 = 0x402c_0105;
+pub const NV402C_SMBUS_BYTE_RW: u32 = 4;
+/// Compiler-checked against R535.113.01 `NV402C_CTRL_I2C_TRANSACTION_PARAMS`.
+pub const NV402C_TRANSACTION_BYTES: usize = 96;
 pub const NV402C_PORTS: usize = 16;
 pub const NV402C_PORT_INFO_SENTINEL: [u8; NV402C_PORTS] = [0xa5; NV402C_PORTS];
 pub const NV402C_PORT_IMPLEMENTED: u8 = 1;
@@ -30,6 +34,34 @@ pub fn nv402c_port_info(reply: &[u8]) -> Result<[u8; NV402C_PORTS], Error> {
         return Err(Error::Gsp("invalid NV402C port flags"));
     }
     Ok(info)
+}
+
+/// Inline, pointer-free SMBus read. R535's Linux path sends wire-format
+/// addresses (`addr << 1`); zero flags select 7-bit, 100 kHz, normal mode.
+pub fn nv402c_byte_read_request(port: u8, slave7: u8, register: u8) -> Result<[u8; NV402C_TRANSACTION_BYTES], Error> {
+    if usize::from(port) >= NV402C_PORTS || slave7 > 0x7f {
+        return Err(Error::Gsp("NV402C byte read address outside public ABI"));
+    }
+    let mut params = [0; NV402C_TRANSACTION_BYTES];
+    params[0] = port;
+    params[8..10].copy_from_slice(&(u16::from(slave7) << 1).to_le_bytes());
+    params[12..16].copy_from_slice(&NV402C_SMBUS_BYTE_RW.to_le_bytes());
+    // `transData.smbusByteData.bWrite` at offset 16 remains false.
+    params[17] = register;
+    params[18] = 0xa5; // output poison; an unchanged successful reply is not evidence.
+    Ok(params)
+}
+
+pub fn nv402c_byte_read_reply(request: &[u8; NV402C_TRANSACTION_BYTES], reply: &[u8]) -> Result<u8, Error> {
+    if reply.len() != NV402C_TRANSACTION_BYTES || reply[..18] != request[..18]
+        || reply[19..] != request[19..]
+    {
+        return Err(Error::Gsp("uncorrelated NV402C byte-read reply"));
+    }
+    if reply[18] == request[18] {
+        return Err(Error::Gsp("NV402C byte-read output untouched"));
+    }
+    Ok(reply[18])
 }
 /// `NV2080_CTRL_I2C_MAX_REG_LEN` in R535.113.01 ctrl2080i2c.h.
 pub const RM_I2C_MAX_REG_LEN: u8 = 8;
@@ -290,6 +322,23 @@ mod tests {
         info[4] = NV402C_PORT_IMPLEMENTED | NV402C_PORT_DCB_DECLARED
             | NV402C_PORT_DDC_CHANNEL | NV402C_PORT_VALID;
         assert_eq!(nv402c_port_info(&info).unwrap(), info);
+    }
+
+    #[test]
+    fn nv402c_byte_read_matches_r535_c_layout_and_rejects_echo() {
+        let request = nv402c_byte_read_request(4, I2C_ADDRESS, TMDS_CONFIG).unwrap();
+        assert_eq!(request.len(), 96);
+        assert_eq!(request[0], 4);
+        assert_eq!(&request[4..8], &[0; 4]);
+        assert_eq!(&request[8..10], &[0xa8, 0]);
+        assert_eq!(&request[12..16], &[4, 0, 0, 0]);
+        assert_eq!(&request[16..19], &[0, TMDS_CONFIG, 0xa5]);
+        assert!(nv402c_byte_read_reply(&request, &request).is_err());
+        let mut reply = request;
+        reply[18] = 0x03;
+        assert_eq!(nv402c_byte_read_reply(&request, &reply), Ok(3));
+        reply[16] = 1; // a reply that changed the write direction is invalid
+        assert!(nv402c_byte_read_reply(&request, &reply).is_err());
     }
 
     fn sink() -> Edid {
