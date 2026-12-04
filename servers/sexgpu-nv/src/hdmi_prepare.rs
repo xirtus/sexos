@@ -459,10 +459,13 @@ fn run_once(
                     request.image_handle, request.sync_handle, handle, info.fb_length);
             }
             let core_put = crc_commit?;
-            log!("{} phase=crc_arm core_put={} core_get={} exception={:08x?}",
+            log_crc_ramht_readback(owner, bar0, &mut scratch, window,
+                request.image_handle, request.sync_handle, handle, info.fb_length);
+            log!("{} phase=crc_arm core_put={} core_get={} exception={:08x?} trace={:?}",
                 LABEL, core_put,
                 sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)),
-                [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)]);
+                [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)],
+                prepared.channels.crc_probe_trace());
             check_events(session, bar0, &mut clock)?;
             crc_snapshot(owner, bar0, &mut clock, "first_image")?;
             check_events(session, bar0, &mut clock)?;
@@ -522,13 +525,13 @@ fn run_once(
     Ok(ProbeState { prepared, acquired: None })
 }
 
-/// Capture two time-separated raw notifier views per image. CRC validity is
+/// Capture bounded time-separated raw notifier views per image. CRC validity is
 /// judged after comparing complete image generations, never from one zero.
 #[cfg(feature = "diagnostic-hdmi-live-crc")]
 fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
     clock: &mut GuardClock, image: &str) -> Result<(), Error> {
     let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
-    for sample in 0..2 {
+    for sample in 0..10 {
         // The selected EDID mode is 60 Hz; 50 ms spans at least two frames.
         clock.delay_us(50_000);
         let status = unsafe { crc.status_word(bar0) }?;

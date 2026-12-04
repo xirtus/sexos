@@ -4,22 +4,24 @@ use sex_gpu_nv::{display_crc::{self, Source}, scanout::Method};
 fn core_append_is_bounded_and_does_not_touch_prior_commit() {
     let mut page = [0xa5u8; 512];
     let original = page;
-    assert!(display_crc::append_core_probe(&mut page[..479], 114, 0,
+    assert!(display_crc::append_core_probe(&mut page[..495], 114, 0,
         0xf000_0002, Source::Sor0).is_err());
     assert_eq!(page, original);
     let next = display_crc::append_core_probe(&mut page, 114, 0,
         0xf000_0002, Source::Sor0).unwrap();
-    assert_eq!(next, 120);
+    assert_eq!(next, 124);
     assert_eq!(&page[..456], &original[..456]);
     let expected = [
         (1u32 << 18) | 0x2180, 0xf000_0002,
         (1u32 << 18) | 0x2184, 0x0005_0020,
+        (1u32 << 18) | 0x0218, 0,
+        (1u32 << 18) | 0x021c, 0,
         (1u32 << 18) | 0x0200, 1,
     ];
     for (index, word) in expected.iter().enumerate() {
         assert_eq!(&page[456 + index * 4..460 + index * 4], &word.to_le_bytes());
     }
-    assert_eq!(&page[480..], &original[480..]);
+    assert_eq!(&page[496..], &original[496..]);
 }
 
 #[test]

@@ -70,16 +70,18 @@ pub fn enable_methods(head: u8, context: u32, source: Source) -> Result<[Method;
     Ok([Method(0x2180 + offset, context), Method(0x2184 + offset, 0x20 | primary)])
 }
 
-/// Append two CRC setup methods and one core UPDATE to the retained coherent
-/// C67D page. Capacity and the exact prior cursor are checked before writing.
+/// Append the CRC setup and Nouveau's un-interlocked core UPDATE to the
+/// retained coherent C67D page. The prior paired update left window interlock
+/// state; clear both masks before this core-only publication.
 pub fn append_core_probe(out: &mut [u8], prior_put: u32, head: u8,
     context: u32, source: Source) -> Result<u32, Error> {
     let methods = enable_methods(head, context, source)?;
     let start = (prior_put as usize).checked_mul(4)
         .ok_or(Error::Gsp("CRC core cursor overflow"))?;
-    let end = start.checked_add(24).ok_or(Error::Gsp("CRC core cursor overflow"))?;
+    let end = start.checked_add(40).ok_or(Error::Gsp("CRC core cursor overflow"))?;
     if end > out.len() { return Err(Error::BufferTooSmall { need: end, have: out.len() }); }
-    for (index, method) in [methods[0], methods[1], Method(0x200, 1)].iter().enumerate() {
+    for (index, method) in [methods[0], methods[1],
+        Method(0x218, 0), Method(0x21c, 0), Method(0x200, 1)].iter().enumerate() {
         for (word, value) in method.packet().iter().enumerate() {
             crate::wr32(out, start + index * 8 + word * 4, *value);
         }

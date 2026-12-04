@@ -59,10 +59,13 @@ The server feature `diagnostic-hdmi-live-crc` is disabled by default and
 requires the separately owned two-image path. It adds
 a 64 KiB `DisplayVram` reservation, zeroes and verifies its sixteen pages,
 binds a distinct core-user RAMHT context at instance offset `0x2260`, and
-appends a six-dword C67D packet after the first completed display commit.
-A bounded C67D GET wait and decoded FE exception readback precede two
-50 ms-separated PRAMIN snapshots of the first 32 indexed entries. The
-distinct second-image window flip follows, then two more snapshots. Any
+appends a ten-dword C67D packet after the first completed display commit.
+The CRC-only UPDATE now clears both core/window interlock masks, matching
+Nouveau `corec37d_update`; the previous six-dword packet had inherited the
+first paired commit's window interlock. A bounded C67D GET wait and decoded
+FE exception readback precede ten 50 ms-separated PRAMIN snapshots of the
+first 32 indexed entries. The distinct second-image window flip follows,
+then another ten snapshots. Any
 timeout retains all allocations. Successful x17 v249-v252 core exception
 readbacks were `[0x83, 0, 0]`. GA102's published `NV_PDISP_FE_EXCEPT`
 layout gives bits 11:0 as the last method offset and bits 14:12 as the
@@ -86,4 +89,5 @@ Do not describe a CRC read as pixel correctness without these checks.
 - Nouveau v6.13: <https://raw.githubusercontent.com/torvalds/linux/v6.13/drivers/gpu/drm/nouveau/dispnv50/crcc57d.c>
 - Nouveau v6.13: <https://raw.githubusercontent.com/torvalds/linux/v6.13/drivers/gpu/drm/nouveau/dispnv50/crcc37d.h>
 - Nouveau v6.13: <https://raw.githubusercontent.com/torvalds/linux/v6.13/drivers/gpu/drm/nouveau/dispnv50/crcc37d.c>
+- Nouveau v6.13 core UPDATE: <https://raw.githubusercontent.com/torvalds/linux/v6.13/drivers/gpu/drm/nouveau/dispnv50/corec37d.c>
 - NVIDIA GA102 display register definitions: <https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/manuals/ampere/ga102/dev_display_withoffset.ref.txt>
