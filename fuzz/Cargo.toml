@@ -31,7 +31,8 @@ gaze-codecs = { path = "../crates/gaze-codecs" }
 sex-html = { path = "../crates/sex-html" }
 sex-http = { path = "../crates/sex-http" }
 sex-volumes = { path = "../crates/sex-volumes" }
-sex-font = { path = "../crates/sex-font" }
+sex-font = { path = "../crates/sex-font", features = ["alloc"] }
+weft = { path = "../crates/weft" }
 sex-mail = { path = "../crates/sex-mail" }
 sex-ebook = { path = "../crates/sex-ebook" }
 sex-feed = { path = "../crates/sex-feed" }
@@ -99,6 +100,24 @@ doc = false
 [[bin]]
 name = "fuzz_font"
 path = "fuzz_targets/fuzz_font.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_sexfont_atlas_shaper"
+path = "fuzz_targets/fuzz_sexfont_atlas_shaper.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_weft_widgets"
+path = "fuzz_targets/fuzz_weft_widgets.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_weft_editor_chart"
+path = "fuzz_targets/fuzz_weft_editor_chart.rs"
 test = false
 doc = false
 
