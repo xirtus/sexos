@@ -106,6 +106,7 @@ mod wifi_command;
 mod tui_commands;
 mod hw_command;
 mod tether_command;
+mod tether_replay;
 mod desk;
 mod autoconf;
 mod calc_command;

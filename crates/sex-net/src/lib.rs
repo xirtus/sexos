@@ -619,6 +619,10 @@ impl<'a> Engine<'a>{
             _=>OpenState::Closed,
         }
     }
+    /// Bytes sent or waiting to be sent that the TCP peer has yet to acknowledge.
+    pub fn open_send_queue(&self,flow:usize)->Result<usize,Error>{
+        Ok(self.flows.get::<tcp::Socket>(self.tcp_handle(flow)?).send_queue())
+    }
     pub fn open_send(&mut self,flow:usize,bytes:&[u8])->Result<usize,Error>{
         let flow=self.flows.get_mut::<tcp::Socket>(self.tcp_handle(flow)?);
         // A flow the peer or we closed takes nothing more: say so, rather than 0 forever.
