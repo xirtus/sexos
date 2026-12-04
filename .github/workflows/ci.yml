@@ -566,14 +566,26 @@ jobs:
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/program_avx_gate.py --copies 4 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/avx-kvm-4"
         out="$RUNNER_TEMP/sexos-runtime/kvm-bench"
         for run in 1 2 3; do
-          python3 scripts/program_bench_gate.py --accel kvm --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku-$run"
+          python3 scripts/program_bench_gate.py --accel kvm --scoreboard-extras --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku-$run"
           python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-nopku-$run"
           SEXOS_GATE_CORES=4 python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/4core-nopku-$run"
         done
-        python3 scripts/bench_median.py "$out"
+        # App launch to first frame on KVM (3 runs of jot).
+        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host python3 scripts/program_start_gate.py --programs jot --runs 3 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/start-kvm"
         # IPC v2 endpoints on the real CPU (kernel pass 2, K1a): 1 core with PKU, 4 cores.
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-1"
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-4"
+        # Ubuntu Linux baseline on the same KVM machine (-cpu host, 1 and 4 cores, median of 3).
+        sudo chmod a+r /boot/vmlinuz-* 2>/dev/null || true
+        python3 tools/bench/linux/run_kvm.py --accel kvm --runs 3 --cores 1,4 --out "$out"
+        python3 scripts/bench_median.py "$out" \
+          --boot-times "$RUNNER_TEMP/sexos-runtime/boot-time-kvm-4/boot-times.json" \
+          --start-times "$out/start-kvm/start-times.json" \
+          --ipc2-1core "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-1/ipc2.json" \
+          --ipc2-4core "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-4/ipc2.json" \
+          --scoreboard-md "$out/SCOREBOARD.md" \
+          --scoreboard-md docs/perf/SCOREBOARD.md \
+          --summary
     - name: Preserve runtime evidence
       if: always()
       uses: actions/upload-artifact@v4
