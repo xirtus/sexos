@@ -599,13 +599,14 @@ fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
         let request_after = bar0.read(request_register);
         let exception_register = 0x611020 + (1 + u32::from(window)) * 12;
         let window_exception = bar0.read(exception_register);
-        log!("{} phase=crc_snapshot image={} sample={} header={:08x} new_range={}..{} first_crc={:08x?} latest={:08x?} first_changed={:?} alt_notifier={:?} core_put={} core_get={} fe_window={:08x} ihub_request_line={:04x}->{:04x} window_exception={:08x}",
+        log!("{} phase=crc_snapshot image={} sample={} header={:08x} new_range={}..{} first_crc={:08x?} latest={:08x?} first_changed={:?} alt_notifier={:?} core_put={} core_get={}",
             LABEL, image, sample, status, first_new, progress.next,
             first_crc, progress.latest, first_changed, alt,
             sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680000)),
-            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)),
-            window_fe, request_before & 0xffff, request_after & 0xffff,
-            window_exception);
+            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
+        log!("{} phase=crc_window_hw image={} sample={} fe={:08x} req={:04x}>{:04x} ex={:08x}",
+            LABEL, image, sample, window_fe, request_before & 0xffff,
+            request_after & 0xffff, window_exception);
     }
     if !second_window { progress.baseline = progress.latest; }
     Ok(progress)
