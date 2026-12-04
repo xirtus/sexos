@@ -7673,6 +7673,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-gpu-amd-accel"
+version = "0.1.0"
+dependencies = [
+ "sex-gpu-amd",
+]
+
+[[package]]
 name = "sex-gpu-intel"
 version = "0.1.0"
 dependencies = [
