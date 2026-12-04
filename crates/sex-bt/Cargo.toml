@@ -6,5 +6,6 @@ license = "GPL-2.0-or-later OR MIT"
 description = "Native Bluetooth host stack core for SexOS (Cufflinks): HCI, Intel firmware loading, scanning, L2CAP, SMP and SSP pairing"
 
 [dependencies]
+sex-gamepad = { path = "../sex-gamepad" }
 aes = { version = "=0.8.4", default-features = false }
 p256 = { version = "=0.13.2", default-features = false, features = ["arithmetic"] }

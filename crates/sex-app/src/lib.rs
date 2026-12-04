@@ -15,6 +15,7 @@ pub mod autofill;
 pub mod settings;
 pub mod text_field;
 pub mod doc;
+pub mod pad;
 
 pub use text_field::{
     RichTextInput, TextFieldEvent, TextFieldPalette, TextFieldRect, TextMode,
@@ -204,6 +205,20 @@ mod pages {
 }
 
 impl Window {
+    /// Ask for full screen (a game: no title bar, no SilkBar) or leave it
+    /// (`sex_pdx::fullscreen::OP_REQUEST`). Shell resizes the window to the whole screen.
+    pub fn set_fullscreen(&self, on: bool) -> bool {
+        for _ in 0..64 {
+            match pdx_call_checked(SLOT_SHELL, sex_pdx::fullscreen::OP_REQUEST, on as u64, 0, 0) {
+                Ok(_) => return true,
+                Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+    /// This window's Shell surface id (what a Vulkan surface names, `VK_SEXOS_surface`).
+    pub fn surface(&self) -> u64 { self.surface }
     /// The row's own window, framed by Shell and on screen.
     pub fn open() -> Self {
         let identity = lifecycle::catalog(lifecycle::SELF_CATALOG_SLOT).unwrap_or_else(|_| sex_pdx::task_finish(3));
@@ -376,6 +391,8 @@ impl Window {
         }
         if m.type_id == 0x202 {
             if let Some(p) = sex_pdx::app_pointer::Pointer::decode(m.arg0, m.arg1, m.arg2) { return Some(Event::Pointer(p)); }
+            // Game controllers wait for `pad::take` and `pad::get`.
+            if let Some(p) = sex_pdx::app_pad::Pad::decode(m.arg0, m.arg1, m.arg2) { pad::receive(p); return None; }
         }
         if m.type_id == sex_pdx::dnd::OP_DROP { return dnd::receive(m); }
         // Tray items and notification answers wait for `tray::take` or `next_any`.

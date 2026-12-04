@@ -412,6 +412,7 @@ pub extern "C" fn _start() -> ! {
         busy |= usb.bt_hid_pump();
         busy |= usb.audio_pump();
         busy |= usb.uvc_pump();
+        busy |= usb.pads_pump();
         if usb.changed && files != 0 {
             usb.changed = false;
             let (status, _) = sex_pdx::pdx_call(sex_pdx::usb_disk::SLOT, sex_pdx::usb_disk::OP_CHANGED, usb.generation, 0, 0);
@@ -425,6 +426,14 @@ pub extern "C" fn _start() -> ! {
                 if let Some(b) = bolt.as_mut() { b.sleep(m.arg0 == 1); }
                 let ports = usb.device_sleep(m.arg0 == 1);
                 serial_println!("[sexusb.sleep] asleep={} devices={} ports={}", m.arg0, usb.summary().slots, ports);
+                continue;
+            }
+            // A controller's rumble or light, from Shell only (it checked the program has focus).
+            if m.type_id == sex_pdx::app_pad::OP_PAD_OUT {
+                match sex_pdx::app_pad::Output::decode(m.arg0, m.arg1).filter(|_| m.caller_pd == sex_pdx::shell_ready::SHELL_PD_ID) {
+                    Some(o) => usb.pad_output(o),
+                    None => serial_println!("[sexusb.pad.out.refused] caller={}", m.caller_pd),
+                }
                 continue;
             }
             if m.caller_pd != files || region == 0 {

@@ -308,5 +308,6 @@ PINS = (
     ('timed', 'kernel/src/init.rs', 'fn-v1:17fb2a31d0ff957c25dc90c2b53f193ffec0add85eb104e7f398d072ffee7d95'),  # fixed service routes moved to the sex_pdx::boot_routes table; the Shell's SLOT_NET grant is a table row, sexnet_id feeds the ids array (no wait change), 2026-12-04
     ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:b7f592c9b2afb7124ead9f7f0b856d79bd17f0ce95ccbf88c93e59f4739a15d4'),  # dead memory-lend wrappers 50/51 removed (wait wrappers unchanged), 2026-12-04
     ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:e3305e01ef309bd8957176f4264cc01f3bcb15be25b582546c35436b2e381630'),  # x17 test image v323: 50/51 wrappers removed on the test/x17-322 tree (wait wrappers unchanged), 2026-12-04
+    ('timed', 'servers/sexusb/src/main.rs', '6e6272a5c0020fe8162f8b7cb34b364aa41be294c85798b29db28ac82145ce16'),  # gamepad output (rumble/light) messages handled in the loop; quiet predicate and waits unchanged (PR 1076), 2026-12-04
 
 )
