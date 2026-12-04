@@ -43,11 +43,11 @@ jobs:
         truncate -s 1G "$RUNNER_TEMP/soak-source.img"
         python3 scripts/soak_gate.py --inject --hours "$SOAK_HOURS" --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/soak-source.img" --out "$RUNNER_TEMP/sexos-soak"
     - name: Soak report
-      if: always()
+      if: ${{ !cancelled() }}
       run: |
         python3 scripts/soak_report.py "$RUNNER_TEMP/sexos-soak/soak.json" | tee -a "$GITHUB_STEP_SUMMARY" || true
     - name: Preserve soak evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: soak-${{ github.run_id }}

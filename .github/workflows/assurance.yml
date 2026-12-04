@@ -165,10 +165,10 @@ jobs:
         python3 scripts/isolation_matrix_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/iso-source.img" \
           --out "$RUNNER_TEMP/sexos-isolation" | tee "$RUNNER_TEMP/isolation.txt"
     - name: Matrix summary
-      if: always()
+      if: ${{ !cancelled() }}
       run: grep -E '^\||isolation\.' "$RUNNER_TEMP/isolation.txt" >> "$GITHUB_STEP_SUMMARY" || true
     - name: Preserve evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: isolation-${{ github.run_id }}
@@ -210,7 +210,7 @@ jobs:
           | tee "$RUNNER_TEMP/fuzz-result.txt"
         tail -1 "$RUNNER_TEMP/fuzz-result.txt" >> "$GITHUB_STEP_SUMMARY"
     - name: Preserve evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: syscall-fuzz-${{ github.run_id }}
