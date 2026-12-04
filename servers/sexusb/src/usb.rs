@@ -38,9 +38,6 @@ mod sleep;
 #[path = "eject_guard.rs"]
 mod eject_guard;
 #[allow(dead_code)]
-#[path = "isoc_stream.rs"]
-pub mod isoc_stream;
-#[allow(dead_code)]
 #[path = "ctap2_hid.rs"]
 pub mod ctap2_hid;
 
