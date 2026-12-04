@@ -577,6 +577,20 @@ impl<'m, 'a> Session<'m, 'a> {
         self.control_frame(m, c, client, object, cmd, &mut req[..n])
     }
 
+    /// Read one bounded register range through the public R535 subdevice I2C
+    /// control. This exposes no write command and makes no port assumption.
+    pub fn i2c_read_register(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                             port: u32, address: u32, register: u8, out: &mut [u8])
+        -> Result<(), Error>
+    {
+        let size = u8::try_from(out.len()).ok().filter(|size| *size != 0)
+            .ok_or(Error::Gsp("R535 I2C read must contain 1..255 bytes"))?;
+        let request = crate::scdc::rm_i2c_read_params(port, address, register, size)?;
+        let reply = self.control(m, c, CLIENT, SUBDEVICE, crate::scdc::RM_I2C_READ_REG, &request)?;
+        out.copy_from_slice(crate::scdc::rm_i2c_read_reply(&request, reply)?);
+        Ok(())
+    }
+
     /// R535 internal GR context-buffer inventory. The public 512-byte
     /// control helper cannot carry the fixed 8 × 25 × 8-byte payload.
     /// This is a read-only query; allocation/promotion is separate.

@@ -70,6 +70,8 @@ compile_error!("fresh C797 and C7C0 allocation diagnostics are mutually exclusiv
 
 extern crate alloc;
 mod hdmi_probe;
+#[cfg(feature = "diagnostic-hdmi-scdc-readback")]
+mod scdc_readback;
 #[cfg(feature = "diagnostic-hdmi-prepare")]
 mod hdmi_prepare;
 #[cfg(feature = "diagnostic-hdmi-raw-push")]
@@ -693,6 +695,14 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    #[cfg(feature = "diagnostic-hdmi-scdc-readback")]
+    {
+        if let Some((mut session, _)) = session {
+            scdc_readback::probe(&mut session, &mut bar0, chip, &vbios[..report.vbios_len]);
+        }
+        log!("[nvidia.scdc.readback] unavailable reason=rm_bringup_failed writes=0");
+        park()
+    }
     #[cfg(feature = "diagnostic-hdmi-prepare")]
     {
         if let Some((mut session, info)) = session {

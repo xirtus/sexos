@@ -4,6 +4,50 @@
 use crate::Error;
 use sex_kms::{edid::Edid, mode::cta_vic};
 
+/// R535.113.01 `NV2080_CTRL_I2C_RW_REG_PARAMS` byte layout.
+// 273 bytes of fields followed by three bytes of C ABI tail padding.
+pub const RM_I2C_RW_REG_BYTES: usize = 276;
+pub const RM_I2C_READ_REG: u32 = 0x2080_0603;
+/// Public R535 I2C port namespace. Port zero is the dynamic selector and is
+/// deliberately excluded from discovery because it cannot identify a bus.
+pub const RM_I2C_FIRST_PORT: u32 = 1;
+pub const RM_I2C_LAST_PORT: u32 = 0x10;
+
+/// Address conventions seen at the public RM boundary. Discovery must prove
+/// one convention by matching EDID bytes before using it for SCDC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RmI2cAddress { SevenBit, Wire }
+
+impl RmI2cAddress {
+    pub const fn encode(self, address: u8) -> u32 {
+        match self { Self::SevenBit => address as u32, Self::Wire => (address as u32) << 1 }
+    }
+}
+
+pub fn rm_i2c_read_params(port: u32, address: u32, register: u8, bytes: u8)
+    -> Result<[u8; RM_I2C_RW_REG_BYTES], Error>
+{
+    if !(RM_I2C_FIRST_PORT..=RM_I2C_LAST_PORT).contains(&port) || bytes == 0 {
+        return Err(Error::Gsp("invalid bounded R535 I2C read"));
+    }
+    let mut params = [0; RM_I2C_RW_REG_BYTES];
+    params[4..8].copy_from_slice(&port.to_le_bytes());
+    params[12..16].copy_from_slice(&address.to_le_bytes());
+    params[16] = register;
+    params[17] = bytes;
+    Ok(params)
+}
+
+pub fn rm_i2c_read_reply<'a>(request: &[u8; RM_I2C_RW_REG_BYTES], reply: &'a [u8])
+    -> Result<&'a [u8], Error>
+{
+    if reply.len() != request.len() || reply[4..18] != request[4..18] {
+        return Err(Error::Gsp("uncorrelated R535 I2C read reply"));
+    }
+    let size = usize::from(request[17]);
+    reply.get(18..18 + size).ok_or(Error::Gsp("short R535 I2C register reply"))
+}
+
 /// Linux DRM's SCDC I2C slave and TMDS_CONFIG register.
 pub const I2C_ADDRESS: u8 = 0x54;
 pub const TMDS_CONFIG: u8 = 0x20;
@@ -62,6 +106,23 @@ pub fn verify_high_tmds_readback(plan: TmdsConfigPlan, observed: u8) -> Result<(
 mod tests {
     use super::*;
     use sex_kms::edid::HdmiForumCaps;
+
+    #[test]
+    fn r535_read_reg_layout_and_correlation() {
+        let request = rm_i2c_read_params(5, 0x50, 0, 16).unwrap();
+        assert_eq!(request.len(), 276);
+        assert_eq!(&request[273..], &[0; 3]);
+        assert_eq!(&request[4..8], &5u32.to_le_bytes());
+        assert_eq!(&request[12..16], &0x50u32.to_le_bytes());
+        assert_eq!(&request[16..18], &[0, 16]);
+        let mut reply = request;
+        reply[0..4].copy_from_slice(&7u32.to_le_bytes());
+        reply[18..34].copy_from_slice(b"0123456789abcdef");
+        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"0123456789abcdef");
+        reply[4] ^= 1;
+        assert!(rm_i2c_read_reply(&request, &reply).is_err());
+        assert!(rm_i2c_read_params(0, 0x50, 0, 1).is_err());
+    }
 
     fn sink() -> Edid {
         let mut edid = Edid {

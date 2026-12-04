@@ -45,6 +45,9 @@ pub struct HdmiMonitor {
     /// Identity of two matching, complete GET_EDID_V2 replies.
     pub edid_bytes: usize,
     pub edid_fingerprint: u64,
+    /// First base-block bytes used to correlate a raw DDC port read with this
+    /// exact RM display inventory. Includes vendor/product/serial identity.
+    pub edid_prefix: [u8; 16],
     pub dfp: DfpInfo,
     pub mode: Option<HdmiMode>,
 }
@@ -109,12 +112,15 @@ impl HdmiInventory {
             .ok_or(Error::Gsp("HDMI monitor disconnected during EDID read"))?;
         validate_hdmi_edid(&snapshot.edid)?;
         let mode = scanout::select_hdmi_mode(&snapshot.edid).ok();
+        let edid_prefix = snapshot.raw[..16].try_into()
+            .map_err(|_| Error::Gsp("short HDMI EDID identity"))?;
         Ok(Some(HdmiMonitor {
             display_id,
             connector,
             edid: snapshot.edid,
             edid_bytes: snapshot.bytes,
             edid_fingerprint: snapshot.fingerprint,
+            edid_prefix,
             dfp,
             mode,
         }))
