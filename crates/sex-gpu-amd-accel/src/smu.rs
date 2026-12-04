@@ -199,13 +199,23 @@ impl Smu {
                 return Err(Error::BadArgument);
             }
         }
-        if let Some(hi) = soft_max {
-            self.send(m, d, Msg::SetSoftMaxGfxClk, hi)?;
+        // PMFW refuses a ceiling under the current floor and a floor over the
+        // current ceiling. Raising goes ceiling-first, lowering floor-first; we
+        // don't track the current range, so try ceiling-first and on a
+        // prerequisite refusal go floor-first.
+        let ceiling_first = |s: &mut Self, m: &mut _, d: &mut _| -> Result<(), Error> {
+            if let Some(hi) = soft_max { s.send(m, d, Msg::SetSoftMaxGfxClk, hi)?; }
+            if let Some(lo) = hard_min { s.send(m, d, Msg::SetHardMinGfxClk, lo)?; }
+            Ok(())
+        };
+        match ceiling_first(self, m, d) {
+            Err(Error::Smu { msg, resp: resp::REJECTED_PREREQ }) if msg == Msg::SetSoftMaxGfxClk as u32 && hard_min.is_some() => {
+                self.send(m, d, Msg::SetHardMinGfxClk, hard_min.unwrap())?;
+                self.send(m, d, Msg::SetSoftMaxGfxClk, soft_max.unwrap())?;
+                Ok(())
+            }
+            r => r,
         }
-        if let Some(lo) = hard_min {
-            self.send(m, d, Msg::SetHardMinGfxClk, lo)?;
-        }
-        Ok(())
     }
 
     /// Power the video engine instance `inst` (0 or 1) and its JPEG block.

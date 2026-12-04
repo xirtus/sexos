@@ -126,6 +126,9 @@ fn clock_range_order_and_refusals() {
     s.gfx_clock_range(&mut p, &mut c, Some(2000), Some(2500)).unwrap();
     assert_eq!(p.gfxclk, (2000, 2500));
     assert_eq!(s.gfx_clock_range(&mut p, &mut c, None, Some(1500)), Err(Error::Smu { msg: 0x1B, resp: 0xFD }));
+    // Lowering both bounds under the old floor goes floor-first.
+    s.gfx_clock_range(&mut p, &mut c, Some(600), Some(1500)).unwrap();
+    assert_eq!(p.gfxclk, (600, 1500));
     assert_eq!(s.vcn_power(&mut p, &mut c, 2, true), Err(Error::BadArgument));
 }
 
