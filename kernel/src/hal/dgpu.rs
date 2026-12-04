@@ -142,7 +142,6 @@ fn scan() -> Vec<Found> {
     out
 }
 
-pub fn powered_off(b: Bdf) -> bool { OFF.lock().iter().any(|o| !o.on && o.gpu.bus == b.bus && o.gpu.dev == b.dev) }
 
 /// BOOT: find discrete GPUs and park the ones nothing will drive in D3hot.
 /// `nvidia_driven`: the boot entry started `sexgpu-nv`, which boots NVIDIA GPUs

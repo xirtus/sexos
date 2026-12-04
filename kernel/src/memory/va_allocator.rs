@@ -29,8 +29,6 @@ fn allocate_from(cursor:&AtomicU64,size:usize)->Option<u64>{
 
 pub fn allocate_va(size:usize)->Option<u64>{allocate_from(&NEXT_VA,size)}
 
-// Observation only; the cursor itself confers no authority.
-pub fn current_va_cursor()->u64{NEXT_VA.load(Ordering::Relaxed)}
 
 #[cfg(test)]
 mod tests {
