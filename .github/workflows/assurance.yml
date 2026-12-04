@@ -73,6 +73,7 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-pkg/**'
       - 'crates/sex-archive/**'
       - 'servers/collar/**'
+      - 'servers/patchwork/**'
       - 'servers/sexacpi/**'
       - 'servers/sexbell/**'
       - 'servers/sexdisplay/**'
@@ -95,6 +96,7 @@ name: Kernel models and nightly fuzzing
       - 'apps/settings/src/model.rs'
       - 'apps/settings/src/os_migrator.rs'
       - 'apps/splicy/**'
+      - 'apps/spindle/**'
       - 'apps/moan/**'
       - 'apps/polyamour/**'
       - 'apps/store/**'
@@ -162,6 +164,7 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-pkg/**'
       - 'crates/sex-archive/**'
       - 'servers/collar/**'
+      - 'servers/patchwork/**'
       - 'servers/sexacpi/**'
       - 'servers/sexbell/**'
       - 'servers/sexdisplay/**'
@@ -184,6 +187,7 @@ name: Kernel models and nightly fuzzing
       - 'apps/settings/src/model.rs'
       - 'apps/settings/src/os_migrator.rs'
       - 'apps/splicy/**'
+      - 'apps/spindle/**'
       - 'apps/moan/**'
       - 'apps/polyamour/**'
       - 'apps/store/**'
@@ -423,7 +427,8 @@ jobs:
           --bin fuzz_wgsl_webgl2_threejs_svg2 --bin fuzz_4k60_eme_webrtc_h264_vp9 \
           --bin fuzz_conquest_engine_teleport --bin fuzz_copilot_devtools_collar_perms \
           --bin fuzz_kaleidoscope_silk_glass_ui --bin fuzz_studio_office_tether_ui \
-          --bin fuzz_sexnet_display_bell_files_pipe --bin fuzz_qupid_tether_fetch_brootlite
+          --bin fuzz_sexnet_display_bell_files_pipe --bin fuzz_qupid_tether_fetch_brootlite \
+          --bin fuzz_patchwork_ota_rollback --bin fuzz_spindle_crash_dump_sxcd
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -472,7 +477,8 @@ jobs:
           fuzz_wgsl_webgl2_threejs_svg2 fuzz_4k60_eme_webrtc_h264_vp9 \
           fuzz_conquest_engine_teleport fuzz_copilot_devtools_collar_perms \
           fuzz_kaleidoscope_silk_glass_ui fuzz_studio_office_tether_ui \
-          fuzz_sexnet_display_bell_files_pipe fuzz_qupid_tether_fetch_brootlite; do
+          fuzz_sexnet_display_bell_files_pipe fuzz_qupid_tether_fetch_brootlite \
+          fuzz_patchwork_ota_rollback fuzz_spindle_crash_dump_sxcd; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \

@@ -720,6 +720,18 @@ path = "fuzz_targets/fuzz_qupid_tether_fetch_brootlite.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_patchwork_ota_rollback"
+path = "fuzz_targets/fuzz_patchwork_ota_rollback.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_spindle_crash_dump_sxcd"
+path = "fuzz_targets/fuzz_spindle_crash_dump_sxcd.rs"
+test = false
+doc = false
+
 
 
 
