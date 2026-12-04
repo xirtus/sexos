@@ -31,8 +31,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub use audio_worklet::{
-    AnalyserNode, AudioParam, AudioWorkletNode, AudioWorkletProcessor, AutomationRate, MessagePort,
-    SpscQueue, WorkletContext, WorkletMessage,
+    AnalyserNode, AudioParam, AudioWorkletNode, AudioWorkletProcessor, AutomationRate, Consumer,
+    MessagePort, Producer, SpscQueue, WorkletContext, WorkletMessage,
 };
 pub use node::{Kind, Node};
 pub use param::Param;

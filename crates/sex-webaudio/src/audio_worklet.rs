@@ -23,16 +23,20 @@ pub const DEFAULT_PORT_CAPACITY: usize = 64;
 /// Lock-free, fixed-capacity, single-producer single-consumer (SPSC) ring buffer.
 ///
 /// Zero heap allocations. `CAP` must be a non-zero power of two.
+///
+/// The queue itself is not `Sync`: [`push`](Self::push) and [`pop`](Self::pop)
+/// take `&mut self`. To use it from two threads, [`split`](Self::split) it into
+/// one [`Producer`] and one [`Consumer`]; each endpoint is `Send` but neither is
+/// `Clone` or `Sync`, so only one thread can push and only one can pop.
 pub struct SpscQueue<T, const CAP: usize = DEFAULT_PORT_CAPACITY> {
     head: AtomicUsize,
     tail: AtomicUsize,
     buf: UnsafeCell<[MaybeUninit<T>; CAP]>,
 }
 
-// SAFETY: Single-producer / single-consumer protocol with Acquire/Release ordering
-// on `head` and `tail` guarantees each slot is accessed by at most one thread at a time.
+// SAFETY: Moving the whole queue to another thread moves the `T`s it holds.
+// There is deliberately no `Sync` impl: shared access goes through `split`.
 unsafe impl<T: Send, const CAP: usize> Send for SpscQueue<T, CAP> {}
-unsafe impl<T: Send, const CAP: usize> Sync for SpscQueue<T, CAP> {}
 
 impl<T, const CAP: usize> Default for SpscQueue<T, CAP> {
     fn default() -> Self {
@@ -78,14 +82,36 @@ impl<T, const CAP: usize> SpscQueue<T, CAP> {
     /// Pushes `item` into the queue without blocking or allocating.
     /// Returns `Err(item)` if the queue is full.
     #[inline]
-    pub fn push(&self, item: T) -> Result<(), T> {
+    pub fn push(&mut self, item: T) -> Result<(), T> {
+        // SAFETY: `&mut self` means no other producer or consumer exists.
+        unsafe { self.push_shared(item) }
+    }
+
+    /// Pops the oldest element from the queue without blocking or allocating.
+    #[inline]
+    pub fn pop(&mut self) -> Option<T> {
+        // SAFETY: `&mut self` means no other producer or consumer exists.
+        unsafe { self.pop_shared() }
+    }
+
+    /// Splits the queue into its producer and consumer endpoints. The queue stays
+    /// borrowed while they live, so there is exactly one of each.
+    pub fn split(&mut self) -> (Producer<'_, T, CAP>, Consumer<'_, T, CAP>) {
+        let q: &Self = self;
+        (Producer { queue: q }, Consumer { queue: q })
+    }
+
+    /// # Safety
+    /// The caller must be the only party that pushes for as long as this runs.
+    #[inline]
+    unsafe fn push_shared(&self, item: T) -> Result<(), T> {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
         if tail.wrapping_sub(head) >= CAP {
             return Err(item);
         }
         let slot = tail & (CAP - 1);
-        // SAFETY: Producer exclusively owns `slot` while `tail - head < CAP`.
+        // SAFETY: The single producer owns `slot` while `tail - head < CAP`.
         unsafe {
             (*self.buf.get())[slot].write(item);
         }
@@ -93,19 +119,78 @@ impl<T, const CAP: usize> SpscQueue<T, CAP> {
         Ok(())
     }
 
-    /// Pops the oldest element from the queue without blocking or allocating.
+    /// # Safety
+    /// The caller must be the only party that pops for as long as this runs.
     #[inline]
-    pub fn pop(&self) -> Option<T> {
+    unsafe fn pop_shared(&self) -> Option<T> {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head == tail {
             return None;
         }
         let slot = head & (CAP - 1);
-        // SAFETY: Consumer exclusively owns `slot` while `head != tail`.
+        // SAFETY: The single consumer owns `slot` while `head != tail`.
         let item = unsafe { (*self.buf.get())[slot].assume_init_read() };
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(item)
+    }
+}
+
+/// The pushing end of a split [`SpscQueue`]. Not `Clone`, not `Sync`.
+pub struct Producer<'a, T, const CAP: usize = DEFAULT_PORT_CAPACITY> {
+    queue: &'a SpscQueue<T, CAP>,
+}
+
+/// The popping end of a split [`SpscQueue`]. Not `Clone`, not `Sync`.
+pub struct Consumer<'a, T, const CAP: usize = DEFAULT_PORT_CAPACITY> {
+    queue: &'a SpscQueue<T, CAP>,
+}
+
+// SAFETY: `split` hands out exactly one producer and one consumer, and their
+// methods take `&mut self`, so at most one thread pushes and one pops. Head and
+// tail use Acquire/Release so each slot is touched by one side at a time.
+unsafe impl<T: Send, const CAP: usize> Send for Producer<'_, T, CAP> {}
+unsafe impl<T: Send, const CAP: usize> Send for Consumer<'_, T, CAP> {}
+
+impl<T, const CAP: usize> Producer<'_, T, CAP> {
+    /// Pushes `item`; returns `Err(item)` if the queue is full.
+    #[inline]
+    pub fn push(&mut self, item: T) -> Result<(), T> {
+        // SAFETY: This is the only producer (see `split`).
+        unsafe { self.queue.push_shared(item) }
+    }
+
+    /// Approximate number of queued elements.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Returns `true` if no elements are currently queued.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
+
+impl<T, const CAP: usize> Consumer<'_, T, CAP> {
+    /// Pops the oldest element, if any.
+    #[inline]
+    pub fn pop(&mut self) -> Option<T> {
+        // SAFETY: This is the only consumer (see `split`).
+        unsafe { self.queue.pop_shared() }
+    }
+
+    /// Approximate number of queued elements.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Returns `true` if no elements are currently queued.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
     }
 }
 
@@ -147,8 +232,9 @@ impl WorkletMessage {
     }
 }
 
-/// Bidirectional lock-free SPSC `MessagePort` connecting the main thread and the
-/// real-time audio worklet thread with zero heap allocations.
+/// Bidirectional SPSC `MessagePort` between the main thread and the audio worklet,
+/// with zero heap allocations. Its methods take `&mut self`; for a queue shared
+/// across two threads use [`SpscQueue::split`].
 pub struct MessagePort<T = WorkletMessage, const CAP: usize = DEFAULT_PORT_CAPACITY> {
     to_audio: SpscQueue<T, CAP>,
     to_main: SpscQueue<T, CAP>,
@@ -177,25 +263,25 @@ impl<T, const CAP: usize> MessagePort<T, CAP> {
 
     /// Main thread -> audio thread: enqueue a message without blocking.
     #[inline]
-    pub fn post_to_audio(&self, msg: T) -> Result<(), T> {
+    pub fn post_to_audio(&mut self, msg: T) -> Result<(), T> {
         self.to_audio.push(msg)
     }
 
     /// Audio thread: receive the next message posted by the main thread.
     #[inline]
-    pub fn recv_from_main(&self) -> Option<T> {
+    pub fn recv_from_main(&mut self) -> Option<T> {
         self.to_audio.pop()
     }
 
     /// Audio thread -> main thread: enqueue a message without blocking.
     #[inline]
-    pub fn post_to_main(&self, msg: T) -> Result<(), T> {
+    pub fn post_to_main(&mut self, msg: T) -> Result<(), T> {
         self.to_main.push(msg)
     }
 
     /// Main thread: receive the next message posted by the audio thread.
     #[inline]
-    pub fn recv_from_audio(&self) -> Option<T> {
+    pub fn recv_from_audio(&mut self) -> Option<T> {
         self.to_main.pop()
     }
 
@@ -523,7 +609,7 @@ pub trait AudioWorkletProcessor {
         input: &RenderQuantum,
         output: &mut RenderQuantum,
         params: &[[f32; RENDER_QUANTUM_FRAMES]],
-        port: &MessagePort<WorkletMessage>,
+        port: &mut MessagePort<WorkletMessage>,
         context: &WorkletContext,
     ) -> bool;
 }
@@ -611,6 +697,12 @@ impl<P: AudioWorkletProcessor, const MAX_PARAMS: usize> AudioWorkletNode<P, MAX_
         &self.port
     }
 
+    /// Mutable reference to the node's [`MessagePort`], for posting and receiving.
+    #[inline]
+    pub fn port_mut(&mut self) -> &mut MessagePort<WorkletMessage> {
+        &mut self.port
+    }
+
     /// Reference to the underlying processor.
     #[inline]
     pub fn processor(&self) -> &P {
@@ -666,7 +758,7 @@ impl<P: AudioWorkletProcessor, const MAX_PARAMS: usize> AudioWorkletNode<P, MAX_
             input,
             output,
             &param_bufs[..self.param_count],
-            &self.port,
+            &mut self.port,
             &ctx,
         );
         self.current_frame += RENDER_QUANTUM_FRAMES as u64;
@@ -1002,7 +1094,7 @@ mod tests {
             input: &RenderQuantum,
             output: &mut RenderQuantum,
             params: &[[f32; RENDER_QUANTUM_FRAMES]],
-            port: &MessagePort<WorkletMessage>,
+            port: &mut MessagePort<WorkletMessage>,
             context: &WorkletContext,
         ) -> bool {
             while let Some(msg) = port.recv_from_main() {
@@ -1047,7 +1139,7 @@ mod tests {
 
         // Post a message from main thread -> audio thread.
         assert_eq!(
-            node.port().post_to_audio(WorkletMessage::SetParam {
+            node.port_mut().post_to_audio(WorkletMessage::SetParam {
                 id: 0,
                 value: 0.5,
             }),
@@ -1076,18 +1168,18 @@ mod tests {
         // Verify telemetry reply arrived on main thread via SPSC queue.
         assert_eq!(node.port().pending_to_main(), 1);
         assert_eq!(
-            node.port().recv_from_audio(),
+            node.port_mut().recv_from_audio(),
             Some(WorkletMessage::Telemetry {
                 code: 1,
                 values: [0.5, 0.0, 0.0, 0.0],
             })
         );
-        assert_eq!(node.port().recv_from_audio(), None);
+        assert_eq!(node.port_mut().recv_from_audio(), None);
     }
 
     #[test]
     fn spsc_queue_capacity_wraparound_and_full_rejection() {
-        let q: SpscQueue<u32, 4> = SpscQueue::new();
+        let mut q: SpscQueue<u32, 4> = SpscQueue::new();
         assert!(q.is_empty());
         for i in 0..4 {
             assert_eq!(q.push(i), Ok(()));
@@ -1108,6 +1200,42 @@ mod tests {
         assert_eq!(q.pop(), Some(5));
         assert_eq!(q.pop(), None);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn spsc_split_endpoints_move_items_between_threads() {
+        extern crate std;
+        use alloc::boxed::Box;
+        let mut q: SpscQueue<Box<u32>, 8> = SpscQueue::new();
+        let (mut tx, mut rx) = q.split();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                for i in 0..1000u32 {
+                    let mut item = Box::new(i);
+                    loop {
+                        match tx.push(item) {
+                            Ok(()) => break,
+                            Err(back) => {
+                                item = back;
+                                std::thread::yield_now();
+                            }
+                        }
+                    }
+                }
+            });
+            let mut next = 0u32;
+            while next < 1000 {
+                match rx.pop() {
+                    Some(v) => {
+                        assert_eq!(*v, next);
+                        next += 1;
+                    }
+                    None => std::thread::yield_now(),
+                }
+            }
+        });
+        assert!(q.is_empty());
+        assert_eq!(q.pop(), None);
     }
 
     #[test]

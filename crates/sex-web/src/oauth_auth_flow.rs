@@ -702,7 +702,10 @@ pub struct OAuthCallback {
     pub error_description: Option<String>,
     /// Exact redirect URI on which this callback was received.
     pub redirect_uri: String,
-    /// OIDC `nonce` claim extracted from an ID token, when present.
+    /// OIDC `nonce` claim of an ID token delivered on the redirect itself
+    /// (hybrid or implicit flows). The authorization-code flow returns no ID
+    /// token here, so this is `None`; the nonce is then checked after the token
+    /// exchange with [`VerifiedOAuthSession::verify_id_token_nonce`].
     pub id_token_nonce: Option<String>,
 }
 
@@ -717,8 +720,9 @@ pub struct VerifiedOAuthSession {
     pub redirect_uri: String,
     /// Granted scopes originally requested.
     pub scopes: Vec<String>,
-    /// Verified OIDC nonce, if present.
-    pub nonce: Option<String>,
+    /// OIDC nonce the session was started with. The ID token returned by the
+    /// token exchange must carry it: see [`Self::verify_id_token_nonce`].
+    expected_nonce: Option<String>,
     authorization_code: String,
     pkce_verifier: String,
     /// Monotonic timestamp (ms) at which the callback completed.
@@ -735,6 +739,22 @@ impl VerifiedOAuthSession {
     pub fn pkce_verifier(&self) -> &str {
         &self.pkce_verifier
     }
+
+    /// The OIDC nonce the session was started with, if any.
+    pub fn expected_nonce(&self) -> Option<&str> {
+        self.expected_nonce.as_deref()
+    }
+
+    /// Checks the `nonce` claim of the ID token obtained from the token
+    /// exchange against the session's nonce (constant-time). A session started
+    /// without a nonce accepts any value.
+    pub fn verify_id_token_nonce(&self, id_token_nonce: Option<&str>) -> Result<(), OAuthError> {
+        match (&self.expected_nonce, id_token_nonce) {
+            (None, _) => Ok(()),
+            (Some(expected), Some(got)) if constant_time_eq(expected.as_bytes(), got.as_bytes()) => Ok(()),
+            (Some(_), _) => Err(OAuthError::NonceMismatch),
+        }
+    }
 }
 
 impl fmt::Debug for VerifiedOAuthSession {
@@ -743,7 +763,7 @@ impl fmt::Debug for VerifiedOAuthSession {
             .field("client_id", &self.client_id)
             .field("redirect_uri", &self.redirect_uri)
             .field("scopes", &self.scopes)
-            .field("nonce", &self.nonce)
+            .field("expected_nonce", &self.expected_nonce)
             .field("authorization_code", &"[REDACTED]")
             .field("pkce_verifier", &"[REDACTED]")
             .field("completed_at_ms", &self.completed_at_ms)
@@ -874,7 +894,9 @@ impl OAuthFlowManager {
     /// Validates an incoming [`OAuthCallback`] against pending sessions.
     ///
     /// Enforces one-shot `state` consumption, TTL expiration, redirect URI binding,
-    /// and constant-time OIDC `nonce` verification.
+    /// and constant-time OIDC `nonce` verification of an ID token delivered on the
+    /// redirect. Without one (the code flow), call
+    /// [`VerifiedOAuthSession::verify_id_token_nonce`] after the token exchange.
     pub fn complete_callback(
         &mut self,
         callback: &OAuthCallback,
@@ -926,9 +948,12 @@ impl OAuthFlowManager {
             return Err(OAuthError::MissingAuthorizationCode);
         }
 
-        if let Some(ref expected_nonce) = session.nonce {
-            match &callback.id_token_nonce {
-                Some(got) if constant_time_eq(expected_nonce.as_bytes(), got.as_bytes()) => {}
+        // An ID token on the redirect (hybrid/implicit) is checked now. In the
+        // code flow there is none yet: the expected nonce travels in the
+        // verified session and is checked after the token exchange.
+        if let Some(ref got) = callback.id_token_nonce {
+            match session.nonce {
+                Some(ref expected) if constant_time_eq(expected.as_bytes(), got.as_bytes()) => {}
                 _ => return Err(OAuthError::NonceMismatch),
             }
         }
@@ -937,7 +962,7 @@ impl OAuthFlowManager {
             client_id: session.client_id,
             redirect_uri: session.redirect_uri,
             scopes: session.scopes,
-            nonce: session.nonce,
+            expected_nonce: session.nonce,
             authorization_code: code.clone(),
             pkce_verifier: session.pkce_verifier,
             completed_at_ms: now_ms,
@@ -1733,6 +1758,31 @@ mod tests {
             "https://app.example.com/cb", Some("tampered-nonce-12345678"),
         );
         assert_eq!(mgr.complete_callback(&bad_nonce_cb, 2_000), Err(OAuthError::NonceMismatch));
+    }
+
+    #[test]
+    fn oidc_code_flow_callback_without_id_token_checks_nonce_after_exchange() {
+        let pkce = generate_pkce_s256(RFC7636_VERIFIER).unwrap();
+        let mut mgr = OAuthFlowManager::new();
+        let req = OAuthRequest::new(
+            "oidc-client", "https://idp.example.com/auth", "https://app.example.com/cb",
+            vec!["openid".into()], "state-code-flow-00000001", Some("expected-nonce-12345678".into()), &pkce,
+        );
+        mgr.begin_flow(req, 1_000).unwrap();
+
+        // Code-flow redirect: code and state, no ID token yet.
+        let cb = mk_cb("state-code-flow-00000001", Some("code-ok"), "https://app.example.com/cb", None);
+        let verified = mgr.complete_callback(&cb, 2_000).expect("code-flow callback accepted");
+        assert_eq!(verified.authorization_code(), "code-ok");
+        assert_eq!(verified.expected_nonce(), Some("expected-nonce-12345678"));
+
+        // After the token exchange: the ID token's nonce is checked.
+        assert_eq!(verified.verify_id_token_nonce(Some("expected-nonce-12345678")), Ok(()));
+        assert_eq!(
+            verified.verify_id_token_nonce(Some("tampered-nonce-12345678")),
+            Err(OAuthError::NonceMismatch)
+        );
+        assert_eq!(verified.verify_id_token_nonce(None), Err(OAuthError::NonceMismatch));
     }
 
     fn sample_fedcm_broker() -> (FedCmBroker, FedCmRequest) {
