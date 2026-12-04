@@ -228,7 +228,7 @@ fn strip_odf_fn_prefixes(formula: &str) -> String {
             let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_' && bytes[i - 1] != b'.';
             if prev_ok {
                 let rest = &formula[i..];
-                if let Some(p) = PREFIXES.iter().find(|p| rest.len() > p.len() && rest[..p.len()].eq_ignore_ascii_case(p)) {
+                if let Some(p) = PREFIXES.iter().find(|p| rest.len() > p.len() && rest.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())) {
                     // Only strip when followed by a function name and `(`.
                     let after = &rest[p.len()..];
                     let fn_len = after.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.').count();
@@ -981,6 +981,9 @@ mod tests {
             to_excel("of:=\"COM.MICROSOFT.XLOOKUP(x)\"").as_deref(),
             Some("=\"COM.MICROSOFT.XLOOKUP(x)\"")
         );
+        // Multibyte text where a prefix would end mid-character must not panic.
+        assert!(to_excel("of:=['日本語日本語'.A1]").is_some());
+        assert_eq!(strip_odf_fn_prefixes("日本語日本語+1"), "日本語日本語+1");
     }
 
     #[test]

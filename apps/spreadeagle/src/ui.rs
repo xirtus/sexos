@@ -557,7 +557,12 @@ impl Ui {
                 if typed.is_empty() { return false; }
                 if matches!(ask, Ask::Open(_)) {
                     self.keep();
-                    let opened = if std::fs::metadata(&typed).is_ok() {
+                    // Changes kept for this workbook (by `keep()` or a crash) come back first, as at start.
+                    let recovered = Book::open_recovered(&typed);
+                    let was_recovered = recovered.is_some();
+                    let opened = if let Some(book) = recovered {
+                        Ok(book)
+                    } else if std::fs::metadata(&typed).is_ok() {
                         Book::open(&typed).map(|(b, _)| b)
                     } else {
                         Ok(Book::blank(&typed))
@@ -567,12 +572,16 @@ impl Ui {
                             self.ask = None;
                             self.book = book;
                             self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
-                            self.recovered = false;
+                            self.recovered = was_recovered;
                             self.unkept = None;
                             self.copied = None;
                             self.home();
-                            sex_std::record(&format!("[spreadeagle.open] name={typed} sheets={}", self.book.sheets().join(",")));
-                            self.message = format!("Opened {}", self.name);
+                            sex_std::record(&format!("[spreadeagle.open] name={typed} sheets={} recovered={}", self.book.sheets().join(","), was_recovered as u8));
+                            self.message = if was_recovered {
+                                "Brought back the changes not saved last time: Ctrl+S keeps them, Esc throws them away".into()
+                            } else {
+                                format!("Opened {}", self.name)
+                            };
                             return true;
                         }
                         Err(e) => { self.message = e; return false; }

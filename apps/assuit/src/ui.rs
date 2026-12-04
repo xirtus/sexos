@@ -327,18 +327,29 @@ impl Ui {
         if typed.is_empty() { return; }
         if matches!(ask, Ask::Open(_)) {
             self.keep();
-            let opened = if std::fs::metadata(&typed).is_ok() { Book::open(&typed) } else { Ok(Book::blank(&typed)) };
+            // Changes kept for this document (by `keep()` or a crash) come back first, as at start.
+            let recovered = Book::open_recovered(&typed);
+            let was_recovered = recovered.is_some();
+            let opened = match recovered {
+                Some(book) => Ok(book),
+                None if std::fs::metadata(&typed).is_ok() => Book::open(&typed),
+                None => Ok(Book::blank(&typed)),
+            };
             match opened {
                 Ok(book) => {
                     self.ask = None;
                     self.book = book;
                     self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
                     self.scroll = 0;
-                    self.recovered = false;
+                    self.recovered = was_recovered;
                     self.unkept = None;
                     self.invalidate();
-                    sex_std::record(&format!("[assuit.open] name={typed} pages={}", self.book.pages()));
-                    self.message = format!("Opened {}", self.name);
+                    sex_std::record(&format!("[assuit.open] name={typed} pages={} recovered={}", self.book.pages(), was_recovered as u8));
+                    self.message = if was_recovered {
+                        "Brought back the changes not saved last time: Ctrl+S keeps them, Esc throws them away".into()
+                    } else {
+                        format!("Opened {}", self.name)
+                    };
                 }
                 Err(e) => self.message = e,
             }

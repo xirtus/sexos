@@ -1118,6 +1118,14 @@ fn write_session(window: &mut Window, tabs: &[Tab]) {
         if files::write(window, RECOVERY_DRAFT, &framed).is_ok() {
             sex_pdx::serial_record!("[jot.recovery.saved] bytes={} fnv={:016x}", framed.len(), fnv(&framed));
         }
+    } else {
+        // Nothing unsaved: overwrite any earlier draft with a clean one (no FLAG_DIRTY), so
+        // the next launch does not restore stale text over what was saved or discarded.
+        let clean = editor_ops::RecoveryDraft { path: Vec::new(), content: Vec::new(), cursor: 0, saved_tick_ms: sex_pdx::get_ticks(), flags: 0 };
+        let framed = editor_ops::encode_recovery_draft(&clean);
+        if files::write(window, RECOVERY_DRAFT, &framed).and_then(|()| files::sync(window)).is_ok() {
+            sex_pdx::serial_record!("[jot.recovery.cleared]");
+        }
     }
 }
 fn restore_recovery_draft(window: &mut Window, tabs: &mut Vec<Tab>) -> usize {
