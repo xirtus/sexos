@@ -19,6 +19,8 @@
 pub mod devices;
 pub mod fw;
 pub mod h2c;
+pub mod mac;
+pub mod boot;
 pub mod pcie;
 pub mod power;
 pub mod regs;

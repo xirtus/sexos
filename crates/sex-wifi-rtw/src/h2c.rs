@@ -58,6 +58,7 @@ pub fn fwdl_header_packet(img: &Image<'_>, part_size: u32, seq: u8, out: &mut [u
 /// The section packets that follow the header, in order: raw bytes of each
 /// section sent (no command header) in `part_size` pieces. On a secure-boot
 /// part the section's key replaces the end of its last piece.
+#[derive(Clone)]
 pub struct SectionPackets<'a> {
     sections: &'a [Section<'a>],
     part_size: usize,

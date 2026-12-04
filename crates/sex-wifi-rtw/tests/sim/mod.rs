@@ -50,6 +50,28 @@ pub struct SimChip {
     pub fwcmds: Vec<(u32, Vec<u8>)>,
     /// TX DMA engine stalls (models a stuck DMA: the busy bits never clear).
     pub dma_stuck: bool,
+    /// The chip's own address space behind the indirect window.
+    pub cpu_mem: BTreeMap<u32, u32>,
+    pub rom: Rom,
+    /// Require HCI_FUNC_EN for DMA (true once a test goes through the full boot).
+    pub rom_strict: bool,
+}
+
+/// The boot ROM's side of the firmware download.
+#[derive(Default)]
+pub struct Rom {
+    pub running: bool,
+    /// Bytes of sections the header announced.
+    pub expect: usize,
+    pub got: Vec<u8>,
+    pub header: Vec<u8>,
+    pub starts: u32,
+    /// Reject this many download attempts with this status before accepting.
+    pub reject: Option<(u32, u32)>,
+    /// Never open the H2C path (dead CPU).
+    pub mute: bool,
+    /// Packets dropped because flow control or the DLE was not set up.
+    pub dropped: u32,
 }
 
 impl SimChip {
@@ -63,7 +85,8 @@ impl SimChip {
         regs.insert(r::SYS_ISO_CTRL_EXTEND, r::CMAC1_FEN);
         regs.insert(r::AFE_CTRL1, 0x1f);
         Self { regs, xtal: [0; 256], writes: Vec::new(), rail_ok: true, onmac_reads: 2, onmac_left: None,
-            xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false }
+            xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false,
+            cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false }
     }
 
     pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
@@ -71,6 +94,45 @@ impl SimChip {
     fn hci_running(&self) -> bool {
         let c = self.reg(pcie::HAXI_INIT_CFG1);
         c & pcie::STOP_AXI_MST == 0 && c & pcie::TXHCI_EN != 0
+    }
+
+    fn set_status(&mut self, st: u32) {
+        let v = self.reg(r::WCPU_FW_CTRL) & !r::FWDL_STS_MASK;
+        self.regs.insert(r::WCPU_FW_CTRL, v | st << r::FWDL_STS_SHIFT);
+    }
+
+    /// What the boot ROM does with one firmware-command packet.
+    fn rom_take(&mut self, w0: u32, payload: &[u8]) {
+        if !self.rom.running { return; }
+        let h2c_ok = self.reg(r::HCI_FC_CTRL) & r::HCI_FC_CH12_EN != 0 && self.reg(r::PLE_QTA_CFG + 12) & 0xfff != 0;
+        if !h2c_ok { self.rom.dropped += 1; return; }
+        let kind = w0 >> 24;
+        let ctrl = self.reg(r::WCPU_FW_CTRL);
+        if kind == 13 && ctrl & r::FWDL_PATH_RDY == 0 {
+            let w = |i: usize| u32::from_le_bytes(payload[8 + i * 4..12 + i * 4].try_into().unwrap());
+            let h0 = u32::from_le_bytes(payload[..4].try_into().unwrap());
+            assert_eq!(h0 & 0xffff, 1 | 3 << 2, "FWDL header command");
+            assert_eq!(u32::from_le_bytes(payload[4..8].try_into().unwrap()) as usize, payload.len(), "command length");
+            let count = ((w(6) >> 8) & 0xff) as usize;
+            assert_eq!(w(7) & 0xffff, 2020, "packet size written into the header");
+            self.rom.expect = (0..count).map(|i| {
+                let s1 = w(8 + i * 4 + 1);
+                (s1 & 0xff_ffff) as usize + if s1 & (1 << 28) != 0 { 8 } else { 0 }
+            }).sum();
+            self.rom.header = payload[8..].to_vec();
+            self.rom.got.clear();
+            self.regs.insert(r::WCPU_FW_CTRL, ctrl | r::FWDL_PATH_RDY);
+            self.set_status(1);
+        } else if kind == 14 && ctrl & r::FWDL_PATH_RDY != 0 {
+            assert!(payload.len() <= 2020);
+            self.rom.got.extend_from_slice(payload);
+            if self.rom.got.len() >= self.rom.expect {
+                match self.rom.reject {
+                    Some((n, st)) if self.rom.starts <= n => self.set_status(st),
+                    _ => self.set_status(7),
+                }
+            }
+        }
     }
 
     fn ring_base(&self, desa: u32) -> u64 {
@@ -83,13 +145,16 @@ impl SimChip {
     fn run_ch12(&mut self) {
         let t = pcie::TX_REGS[pcie::CH12];
         if !self.hci_running() || self.reg(pcie::HAXI_DMA_STOP1) & pcie::STOP_CH12 != 0 { return; }
+        if self.reg(r::HCI_FUNC_EN) & r::HCI_TXDMA_EN == 0 && self.rom_strict { return; }
         let Some(mem) = self.mem.clone() else { return };
-        let len = self.ring_len(t.num);
-        let base = self.ring_base(t.desa);
         let idx = self.reg(t.idx);
         let host = (idx & 0xfff) as u16;
         let mut hw = ((idx >> 16) & 0xfff) as u16;
+        if host == hw { return; }
+        let len = self.ring_len(t.num);
+        let base = self.ring_base(t.desa);
         let m = mem.0.borrow();
+        let before = self.fwcmds.len();
         while hw != host {
             let b = &m[(base + hw as u64 * 8) as usize..][..8];
             let n = u16::from_le_bytes([b[0], b[1]]) as usize;
@@ -103,6 +168,10 @@ impl SimChip {
             hw = (hw + 1) % len;
         }
         drop(m);
+        for i in before..self.fwcmds.len() {
+            let (w0, p) = self.fwcmds[i].clone();
+            self.rom_take(w0, &p);
+        }
         self.regs.insert(t.idx, (hw as u32) << 16 | host as u32);
     }
 
@@ -185,6 +254,22 @@ impl SimChip {
                 self.regs.insert(o, hw | (value & 0xffff));
             }
             pcie::HAXI_DMA_STOP1 => { self.regs.insert(off, value); self.run_ch12(); }
+            r::PLATFORM_ENABLE => {
+                let before = self.reg(off);
+                self.regs.insert(off, value);
+                if value & r::WCPU_EN != 0 && before & r::WCPU_EN == 0 {
+                    let ctrl = self.reg(r::WCPU_FW_CTRL);
+                    assert!(self.reg(r::SYS_CLK_CTRL) & r::CPU_CLK_EN != 0, "CPU started without its clock");
+                    if ctrl & r::WCPU_FWDL_EN != 0 {
+                        self.rom.running = true;
+                        self.rom.starts += 1;
+                        if !self.rom.mute { self.regs.insert(r::WCPU_FW_CTRL, ctrl | r::H2C_PATH_RDY); }
+                    }
+                } else if value & r::WCPU_EN == 0 {
+                    self.rom.running = false;
+                }
+            }
+            r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.insert(a, value); }
             _ => { self.regs.insert(off, value); }
         }
     }
@@ -218,6 +303,15 @@ impl Mmio for SimChip {
                 v
             }
             pcie::HAXI_DMA_BUSY1 if self.dma_stuck => pcie::STOP_TX_ALL1,
+            r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
+            r::WDE_INI_STATUS | r::PLE_INI_STATUS => {
+                let f = self.reg(r::DMAC_FUNC_EN);
+                let c = self.reg(r::DMAC_CLK_EN);
+                let on = f & (r::DLE_WDE_EN | r::DLE_PLE_EN) == r::DLE_WDE_EN | r::DLE_PLE_EN
+                    && c & (r::DLE_WDE_CLK_EN | r::DLE_PLE_CLK_EN) == r::DLE_WDE_CLK_EN | r::DLE_PLE_CLK_EN
+                    && self.reg(r::PLE_PKTBUF_CFG) >> 16 != 0;
+                if on { r::DLE_INI_RDY } else { 0 }
+            }
             _ => self.reg(off),
         }
     }

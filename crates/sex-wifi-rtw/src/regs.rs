@@ -107,3 +107,71 @@ pub mod xtal {
     pub const LDO_LPS: u8 = 0x70;
     pub const LPS_CAP: u8 = 0x0f;
 }
+
+/// Indirect window into the chip's own address space: write the address to
+/// FILTER_MODEL_ADDR, then read or write INDIR_ACCESS.
+pub const FILTER_MODEL_ADDR: u32 = 0x0c04;
+pub const INDIR_ACCESS: u32 = 0x4_0000;
+/// The Wi-Fi CPU's local registers in that space.
+pub const CPU_LOCAL: u32 = 0x1800_3000;
+
+pub const SYS_CLK_CTRL: u32 = 0x0008;
+pub const CPU_CLK_EN: u32 = 1 << 14;
+pub const HALT_H2C_CTRL: u32 = 0x0160;
+pub const HALT_C2H_CTRL: u32 = 0x0164;
+pub const HALT_H2C: u32 = 0x0168;
+pub const HALT_C2H: u32 = 0x016c;
+pub const UDM1: u32 = 0x01f4;
+pub const UDM2: u32 = 0x01f8;
+
+/// Firmware download control and status.
+pub const WCPU_FW_CTRL: u32 = 0x01e0;
+pub const WCPU_FWDL_EN: u32 = 1 << 0;
+pub const H2C_PATH_RDY: u32 = 1 << 1;
+pub const FWDL_PATH_RDY: u32 = 1 << 2;
+pub const FWDL_STS_SHIFT: u32 = 5;
+pub const FWDL_STS_MASK: u32 = 0x7 << FWDL_STS_SHIFT;
+pub const BOOT_REASON: u32 = 0x01e6;
+pub const BOOT_DBG: u32 = 0x83f0;
+
+/// Download states the boot ROM reports in WCPU_FW_CTRL bits 7:5.
+pub mod fwdl {
+    pub const INITIAL: u32 = 0;
+    pub const ONGOING: u32 = 1;
+    pub const CHECKSUM_FAIL: u32 = 2;
+    pub const SECURITY_FAIL: u32 = 3;
+    pub const CUT_MISMATCH: u32 = 4;
+    pub const WCPU_FWDL_RDY: u32 = 6;
+    pub const WCPU_FW_INIT_RDY: u32 = 7;
+}
+
+pub const HCI_FUNC_EN: u32 = 0x7880;
+pub const HCI_TXDMA_EN: u32 = 1 << 0;
+pub const HCI_RXDMA_EN: u32 = 1 << 1;
+pub const DMAC_CLK_EN: u32 = 0x8404;
+pub const MAC_FUNC_EN: u32 = 1 << 30;
+pub const DMAC_EN: u32 = 1 << 29;
+pub const DLE_WDE_EN: u32 = 1 << 26;
+pub const DLE_PLE_EN: u32 = 1 << 23;
+pub const AXIDMA_EN: u32 = 1 << 3;
+pub const DLE_WDE_CLK_EN: u32 = 1 << 26;
+pub const DLE_PLE_CLK_EN: u32 = 1 << 23;
+
+/// Data-link engine (the chip's packet memory): WDE holds descriptors, PLE packets.
+pub const WDE_PKTBUF_CFG: u32 = 0x8c08;
+pub const WDE_QTA_CFG: u32 = 0x8c40;
+pub const WDE_INI_STATUS: u32 = 0x8d00;
+pub const PLE_PKTBUF_CFG: u32 = 0x9008;
+pub const PLE_QTA_CFG: u32 = 0x9040;
+pub const PLE_INI_STATUS: u32 = 0x9100;
+pub const DLE_INI_RDY: u32 = 0x3;
+/// Page select (1:0), start bound in 8 KiB units (13:8), free pages (28:16).
+pub const PKTBUF_CFG_MASK: u32 = 0x1fff_3f03;
+
+/// Host flow control.
+pub const HCI_FC_CTRL: u32 = 0x1700;
+pub const HCI_FC_EN: u32 = 1 << 0;
+pub const HCI_FC_CH12_EN: u32 = 1 << 3;
+pub const HCI_FC_CH12_FULL_COND_MASK: u32 = 0x3 << 10;
+pub const CH_PAGE_CTRL: u32 = 0x1704;
+pub const PREC_PAGE_CH12_SHIFT: u32 = 16;

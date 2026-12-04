@@ -21,6 +21,13 @@ pub enum Op {
     Clear8(u32, u8),
     Write8(u32, u8),
     Write(u32, u32),
+    /// Fail unless all these bits are set / clear.
+    RequireSet(u32, u32),
+    RequireClear(u32, u32),
+    /// Write a word of the chip's own address space through the indirect window.
+    IndirectWrite(u32, u32),
+    /// Read-modify-write through the indirect window: (address, set, clear).
+    IndirectUpdate(u32, u32, u32),
     /// 16-bit read-modify-write (PHY registers sit two bytes apart).
     Clear16(u32, u16),
     /// Wait (up to `.2` microseconds) for bits to be set / cleared.
@@ -46,6 +53,8 @@ pub const fn s_cut_a(name: &'static str, op: Op) -> Step { Step { name, op, cut_
 pub enum Failure {
     AlreadyOn,
     Timeout,
+    /// A register did not hold the bits a step requires (`RequireSet`/`RequireClear`).
+    State(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +125,21 @@ impl Sequence {
                 Op::Clear8(reg, bits) => { let v = m.read8(reg); m.write8(reg, v & !bits); }
                 Op::Write8(reg, v) => m.write8(reg, v),
                 Op::Write(reg, v) => m.write32(reg, v),
+                Op::RequireSet(reg, bits) => {
+                    let v = m.read32(reg);
+                    if v & bits != bits || v == 0xffff_ffff || v == 0xeaea_eaea { return Err(fail(Failure::State(v))); }
+                }
+                Op::RequireClear(reg, bits) => {
+                    let v = m.read32(reg);
+                    if v & bits != 0 { return Err(fail(Failure::State(v))); }
+                }
+                Op::IndirectWrite(addr, v) => { m.write32(r::FILTER_MODEL_ADDR, addr); m.write32(r::INDIR_ACCESS, v); }
+                Op::IndirectUpdate(addr, set_bits, clear_bits) => {
+                    m.write32(r::FILTER_MODEL_ADDR, addr);
+                    let v = m.read32(r::INDIR_ACCESS);
+                    m.write32(r::FILTER_MODEL_ADDR, addr);
+                    m.write32(r::INDIR_ACCESS, (v | set_bits) & !clear_bits);
+                }
                 Op::Clear16(reg, bits) => { let v = m.read16(reg); m.write16(reg, v & !bits); }
                 Op::WaitSet(reg, bits, limit) | Op::WaitClear(reg, bits, limit) => {
                     let want_set = matches!(step.op, Op::WaitSet(..));
