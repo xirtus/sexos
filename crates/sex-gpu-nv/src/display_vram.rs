@@ -43,19 +43,25 @@ pub struct LinearScanout {
     pitch_bytes: u32,
     width: u16,
     height: u16,
-    test_pattern: TestPattern,
+    content: ScanoutContent,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum TestPattern { Unstaged, Incomplete, Complete }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanoutContent {
+    Unstaged,
+    Incomplete,
+    TestBars,
+    DesktopRows { generation: u64, next_row: u16 },
+    DesktopComplete { generation: u64 },
+}
 
 impl LinearScanout {
     pub fn extent(&self) -> Range { self.extent }
     pub fn pitch_bytes(&self) -> u32 { self.pitch_bytes }
 
     fn require_bindable(&self) -> Result<(), Error> {
-        if self.test_pattern == TestPattern::Incomplete {
-            return Err(Error::Gsp("incomplete scanout test pattern"));
+        if matches!(self.content, ScanoutContent::Incomplete | ScanoutContent::DesktopRows { .. }) {
+            return Err(Error::Gsp("incomplete scanout surface"));
         }
         Ok(())
     }
@@ -445,7 +451,7 @@ impl DisplayVram {
         let bytes = (u64::from(pitch_bytes) * u64::from(height)).next_multiple_of(INSTANCE_SIZE);
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
         let extent = find_extent(info, limit, live, self.reservations().into_iter().flatten(), bytes, INSTANCE_SIZE)?;
-        Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, test_pattern: TestPattern::Unstaged }))
+        Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, content: ScanoutContent::Unstaged }))
     }
 
     /// Write and verify an opaque eight-bar ARGB test image, zeroing row and allocation
@@ -463,7 +469,7 @@ impl DisplayVram {
             return Err(Error::Gsp("display scanout may already be bound"));
         }
         let surface = self.scanout.as_mut().ok_or(Error::Gsp("missing linear scanout reservation"))?;
-        if surface.test_pattern != TestPattern::Unstaged {
+        if surface.content != ScanoutContent::Unstaged {
             return Err(Error::Gsp("scanout test pattern already attempted"));
         }
         let extent = surface.extent;
@@ -479,7 +485,7 @@ impl DisplayVram {
             return Err(Error::Gsp("invalid scanout test pattern layout"));
         }
 
-        surface.test_pattern = TestPattern::Incomplete;
+        surface.content = ScanoutContent::Incomplete;
         for offset in (0..extent.size).step_by(PAGE_BYTES) {
             scratch.fill(0);
             for (word_index, word) in scratch.chunks_exact_mut(4).enumerate() {
@@ -492,7 +498,94 @@ impl DisplayVram {
             }
             unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
         }
-        surface.test_pattern = TestPattern::Complete;
+        surface.content = ScanoutContent::TestBars;
+        Ok(())
+    }
+
+    /// Stage one ordered 1920x1080 XRGB desktop strip into an unpublished
+    /// owned scanout. Convert every visible pixel to opaque A8R8G8B8, the
+    /// C67E format used by the qualified ONN/R535 command stream. Exactly 32
+    /// rows are required except for the final 24. Each strip starts and ends
+    /// on a 4 KiB page boundary; no previous page is rewritten. A failed page
+    /// leaves the surface unbindable and retained for GPU-epoch teardown.
+    ///
+    /// # Safety
+    /// Hold the exclusive GPU epoch and PRAMIN selector, verify local VRAM,
+    /// and ensure no display channel or other engine references this surface.
+    /// The caller must copy the source from the PD1 handoff into PD53-owned
+    /// CPU memory before calling, and retain that memory until this returns.
+    pub unsafe fn stage_scanout_desktop_strip(
+        &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
+        generation: u64, first_row: u16, rows: u16, pixels: &[u32],
+    ) -> Result<bool, Error> {
+        use crate::{copy_vm::PAGE_BYTES, pramin};
+        const WIDTH: u16 = 1920;
+        const HEIGHT: u16 = 1080;
+        const CHUNK: u16 = 32;
+        if self.instance.as_ref().is_some_and(|i| i.ramht_attempted || i.channels_reserved) {
+            return Err(Error::Gsp("desktop scanout already bound"));
+        }
+        let surface = self.scanout.as_mut().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        let expected_row = match surface.content {
+            ScanoutContent::Unstaged => 0,
+            ScanoutContent::DesktopRows { generation: staged, next_row } if staged == generation => next_row,
+            _ => return Err(Error::Gsp("desktop scanout staging unavailable")),
+        };
+        let end_row = first_row.checked_add(rows).ok_or(Error::Gsp("desktop strip row overflow"))?;
+        if generation == 0 || surface.width != WIDTH || surface.height != HEIGHT
+            || surface.pitch_bytes != u32::from(WIDTH) * 4
+            || first_row != expected_row || rows == 0 || rows > CHUNK
+            || end_row > HEIGHT || (end_row != HEIGHT && rows != CHUNK)
+            || pixels.len() != usize::from(WIDTH) * usize::from(rows)
+            || surface.extent.addr % PAGE_BYTES as u64 != 0
+        {
+            return Err(Error::Gsp("invalid desktop scanout strip"));
+        }
+        let start = u64::from(first_row) * u64::from(surface.pitch_bytes);
+        let bytes = u64::from(rows) * u64::from(surface.pitch_bytes);
+        let visible = u64::from(HEIGHT) * u64::from(surface.pitch_bytes);
+        let extent = surface.extent;
+        let end = extent.addr.checked_add(extent.size)
+            .filter(|&end| end <= 1 << 37 && extent.size >= visible)
+            .ok_or(Error::Gsp("desktop scanout outside owned VRAM"))?;
+        if start % PAGE_BYTES as u64 != 0 || bytes % PAGE_BYTES as u64 != 0
+            || end_row == HEIGHT && extent.size % PAGE_BYTES as u64 != 0
+        {
+            return Err(Error::Gsp("desktop scanout pages misaligned"));
+        }
+        surface.content = ScanoutContent::Incomplete;
+        for offset in (start..start + bytes).step_by(PAGE_BYTES) {
+            for (index, word) in scratch.chunks_exact_mut(4).enumerate() {
+                let source = ((offset - start) / 4) as usize + index;
+                word.copy_from_slice(&(pixels[source] | 0xff00_0000).to_le_bytes());
+            }
+            unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
+        }
+        if end_row == HEIGHT {
+            scratch.fill(0);
+            for offset in (visible..extent.size).step_by(PAGE_BYTES) {
+                unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
+            }
+            surface.content = ScanoutContent::DesktopComplete { generation };
+            Ok(true)
+        } else {
+            surface.content = ScanoutContent::DesktopRows { generation, next_row: end_row };
+            Ok(false)
+        }
+    }
+
+    /// Discard a clean partial generation before any display binding. A new
+    /// generation may overwrite every page from row zero. A PRAMIN failure
+    /// leaves `Incomplete` and cannot use this path; retain the allocation.
+    pub fn discard_partial_desktop(&mut self) -> Result<(), Error> {
+        if self.instance.as_ref().is_some_and(|i| i.ramht_attempted || i.channels_reserved) {
+            return Err(Error::Gsp("desktop scanout already bound"));
+        }
+        let surface = self.scanout.as_mut().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        if !matches!(surface.content, ScanoutContent::DesktopRows { .. }) {
+            return Err(Error::Gsp("no discardable desktop generation"));
+        }
+        surface.content = ScanoutContent::Unstaged;
         Ok(())
     }
 
@@ -502,8 +595,16 @@ impl DisplayVram {
     /// an incomplete or absent image is never exposed as scanout evidence.
     pub fn staged_scanout_layout(&self) -> Option<(Range, u32, u16)> {
         let surface = self.scanout.as_ref()?;
-        (surface.test_pattern == TestPattern::Complete)
+        (surface.content == ScanoutContent::TestBars)
             .then_some((surface.extent, surface.pitch_bytes, surface.width))
+    }
+
+    /// The complete, unpublished desktop surface. A partial generation can
+    /// never be published by the display channel.
+    pub fn staged_desktop_layout(&self) -> Option<(Range, u32, u16, u64)> {
+        let surface = self.scanout.as_ref()?;
+        let ScanoutContent::DesktopComplete { generation } = surface.content else { return None };
+        Some((surface.extent, surface.pitch_bytes, surface.width, generation))
     }
 
     /// Keep the GPU-writable completion records in one dedicated VRAM page.
@@ -669,6 +770,104 @@ fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, exclusions
 #[cfg(test)]
 mod gr_context_tests {
     use super::*;
+    extern crate std;
+    use std::vec;
+
+    #[test]
+    fn desktop_strips_stage_opaque_pages_in_order_before_binding() {
+        use crate::{copy_vm::PAGE_BYTES, Mmio};
+
+        struct Aperture {
+            selector: u32,
+            page: u64,
+            words: [u32; PAGE_BYTES / 4],
+            pages: usize,
+            first: Option<u32>,
+            last: Option<u32>,
+            padding_zero: bool,
+            fault: Option<u64>,
+        }
+        impl Aperture {
+            fn address(&self, register: u32) -> u64 {
+                (u64::from(self.selector) << 16) + u64::from(register - 0x700000)
+            }
+        }
+        impl Mmio for Aperture {
+            fn write(&mut self, register: u32, word: u32) {
+                if register == 0x1700 { self.selector = word; return; }
+                let address = self.address(register);
+                let page = address & !4095;
+                if self.page != page {
+                    self.page = page;
+                    self.words.fill(0);
+                    self.pages += 1;
+                }
+                self.words[(address as usize & 4095) / 4] = word;
+                if address == 0x2090000 { self.first = Some(word); }
+                if address == 0x2090000 + 1080 * 7680 - 4 { self.last = Some(word); }
+                if address >= 0x2090000 + 1080 * 7680 && word != 0 { self.padding_zero = false; }
+            }
+            fn read(&mut self, register: u32) -> u32 {
+                if register == 0x1700 { return self.selector; }
+                let address = self.address(register);
+                assert_eq!(address & !4095, self.page);
+                self.words[(address as usize & 4095) / 4] ^ u32::from(self.fault == Some(address))
+            }
+        }
+        let extent = Range { addr: 0x2090000, size: 0x7f0000 };
+        let mut owner = DisplayVram::default();
+        owner.scanout = Some(LinearScanout { extent, pitch_bytes: 7680,
+            width: 1920, height: 1080, content: ScanoutContent::Unstaged });
+        let mut aperture = Aperture { selector: 0x80, page: u64::MAX,
+            words: [0; PAGE_BYTES / 4], pages: 0, first: None, last: None,
+            padding_zero: true, fault: None };
+        let mut scratch = [0; PAGE_BYTES];
+        let pixels = vec![0x0012_3456; 1920 * 32];
+        assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            7, 32, 32, &pixels) }, Err(Error::Gsp("invalid desktop scanout strip")));
+        assert_eq!(aperture.pages, 0);
+        assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            7, 0, 32, &pixels) }, Ok(false));
+        assert_eq!(aperture.first, Some(0xff12_3456));
+        assert_eq!(owner.staged_desktop_layout(), None);
+        assert_eq!(owner.scanout.as_ref().unwrap().require_bindable(),
+            Err(Error::Gsp("incomplete scanout surface")));
+        assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            8, 32, 32, &pixels) }, Err(Error::Gsp("desktop scanout staging unavailable")));
+        for row in (32..1056).step_by(32) {
+            assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+                7, row, 32, &pixels) }, Ok(false));
+        }
+        let final_pixels = vec![0x0000_0000; 1920 * 24];
+        assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            7, 1056, 24, &final_pixels) }, Ok(true));
+        assert_eq!(owner.staged_desktop_layout(), Some((extent, 7680, 1920, 7)));
+        assert_eq!(owner.scanout.as_ref().unwrap().require_bindable(), Ok(()));
+        assert_eq!(aperture.last, Some(0xff00_0000));
+        assert!(aperture.padding_zero);
+        assert_eq!(aperture.selector, 0x80);
+        assert_eq!(aperture.pages, extent.size as usize / PAGE_BYTES);
+        let mut restarted = DisplayVram::default();
+        restarted.scanout = Some(LinearScanout { extent, pitch_bytes: 7680,
+            width: 1920, height: 1080, content: ScanoutContent::DesktopRows { generation: 3, next_row: 32 } });
+        assert_eq!(restarted.discard_partial_desktop(), Ok(()));
+        assert_eq!(unsafe { restarted.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            8, 0, 32, &pixels) }, Ok(false));
+        assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            7, 0, 32, &pixels) }, Err(Error::Gsp("desktop scanout staging unavailable")));
+
+        let mut failed = DisplayVram::default();
+        failed.scanout = Some(LinearScanout { extent, pitch_bytes: 7680,
+            width: 1920, height: 1080, content: ScanoutContent::Unstaged });
+        aperture.fault = Some(extent.addr);
+        assert_eq!(unsafe { failed.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            9, 0, 32, &pixels) }, Err(Error::Gsp("PRAMIN page readback mismatch")));
+        assert_eq!(failed.staged_desktop_layout(), None);
+        assert_eq!(failed.scanout.as_ref().unwrap().require_bindable(),
+            Err(Error::Gsp("incomplete scanout surface")));
+        assert_eq!(failed.discard_partial_desktop(),
+            Err(Error::Gsp("no discardable desktop generation")));
+    }
 
     #[test]
     fn argb_scanout_bars_are_distinct_and_opaque() {
@@ -691,9 +890,9 @@ mod gr_context_tests {
         assert_eq!(owner.staged_scanout_layout(), None);
         let extent = Range { addr: 0x200000, size: 0x800000 };
         owner.scanout = Some(LinearScanout { extent, pitch_bytes: 7680,
-            width: 1920, height: 1080, test_pattern: TestPattern::Incomplete });
+            width: 1920, height: 1080, content: ScanoutContent::Incomplete });
         assert_eq!(owner.staged_scanout_layout(), None);
-        owner.scanout.as_mut().unwrap().test_pattern = TestPattern::Complete;
+        owner.scanout.as_mut().unwrap().content = ScanoutContent::TestBars;
         assert_eq!(owner.staged_scanout_layout(), Some((extent, 7680, 1920)));
     }
 
