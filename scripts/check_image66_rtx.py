@@ -12,7 +12,7 @@ from pathlib import Path
 IMAGE66 = "fc5b2abd6a4fc697c036353bb31f7373e78cec06e47c52c2b4ae6e2739943da1"
 REBUILT = {
     "apps/spindle", "servers/sexbell", "servers/sexdisplay",
-    "servers/sexfiles", "servers/sexgpu-nv", "servers/silk-shell", "sexos-kernel",
+    "servers/sexfiles", "servers/sexgpu-nv", "servers/sexacpi", "servers/silk-shell", "sexos-kernel",
 }
 EXTERNAL_FIRMWARE = "EFI/SEXOS/NVGSP.PAK"
 
