@@ -5,7 +5,31 @@
 #![allow(dead_code)]
 use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::Mmio;
+use sex_wifi_rtw::pcie::{self, Dma};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// The leased DMA region, shared between the driver (as `Dma`) and the chip model.
+#[derive(Clone)]
+pub struct Memory(pub Rc<RefCell<Vec<u8>>>);
+
+impl Memory {
+    pub fn new(bytes: usize) -> Self { Self(Rc::new(RefCell::new(vec![0; bytes]))) }
+}
+
+impl Dma for Memory {
+    fn write(&mut self, offset: u64, bytes: &[u8]) {
+        self.0.borrow_mut()[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
+    }
+    fn read(&mut self, offset: u64, out: &mut [u8]) {
+        out.copy_from_slice(&self.0.borrow()[offset as usize..offset as usize + out.len()]);
+    }
+}
+
+/// Bus address the simulated region is mapped at (above 4 GiB, to exercise
+/// the high address bits).
+pub const BUS_BASE: u64 = 0x1_2340_0000;
 
 pub struct SimChip {
     pub regs: BTreeMap<u32, u32>,
@@ -20,6 +44,12 @@ pub struct SimChip {
     /// Reads of WLAN_XTAL_SI_CTRL before the analog block answers; None = never.
     pub xtal_reads: Option<u32>,
     xtal_left: u32,
+    /// DMA memory the chip reads BDs and buffers from (set by `attach`).
+    pub mem: Option<Memory>,
+    /// Firmware-command packets the chip took from CH12: (descriptor word 0, payload).
+    pub fwcmds: Vec<(u32, Vec<u8>)>,
+    /// TX DMA engine stalls (models a stuck DMA: the busy bits never clear).
+    pub dma_stuck: bool,
 }
 
 impl SimChip {
@@ -33,7 +63,73 @@ impl SimChip {
         regs.insert(r::SYS_ISO_CTRL_EXTEND, r::CMAC1_FEN);
         regs.insert(r::AFE_CTRL1, 0x1f);
         Self { regs, xtal: [0; 256], writes: Vec::new(), rail_ok: true, onmac_reads: 2, onmac_left: None,
-            xtal_reads: Some(1), xtal_left: 0 }
+            xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false }
+    }
+
+    pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
+
+    fn hci_running(&self) -> bool {
+        let c = self.reg(pcie::HAXI_INIT_CFG1);
+        c & pcie::STOP_AXI_MST == 0 && c & pcie::TXHCI_EN != 0
+    }
+
+    fn ring_base(&self, desa: u32) -> u64 {
+        ((self.reg(desa + 4) as u64) << 32 | self.reg(desa) as u64) - BUS_BASE
+    }
+
+    fn ring_len(&self, num: u32) -> u16 { (self.reg(num & !3) >> ((num & 2) * 8)) as u16 }
+
+    /// The chip takes every CH12 BD up to the host index.
+    fn run_ch12(&mut self) {
+        let t = pcie::TX_REGS[pcie::CH12];
+        if !self.hci_running() || self.reg(pcie::HAXI_DMA_STOP1) & pcie::STOP_CH12 != 0 { return; }
+        let Some(mem) = self.mem.clone() else { return };
+        let len = self.ring_len(t.num);
+        let base = self.ring_base(t.desa);
+        let idx = self.reg(t.idx);
+        let host = (idx & 0xfff) as u16;
+        let mut hw = ((idx >> 16) & 0xfff) as u16;
+        let m = mem.0.borrow();
+        while hw != host {
+            let b = &m[(base + hw as u64 * 8) as usize..][..8];
+            let n = u16::from_le_bytes([b[0], b[1]]) as usize;
+            let opt = u16::from_le_bytes([b[2], b[3]]);
+            assert!(opt & (1 << 14) != 0, "fw command BD without last-segment flag");
+            let bus = ((opt as u64 >> 6) & 0xff) << 32 | u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u64;
+            let buf = &m[(bus - BUS_BASE) as usize..][..n];
+            let w0 = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            assert_eq!((w0 & 0x3fff) as usize, n - 16, "descriptor length matches BD length");
+            self.fwcmds.push((w0, buf[16..].to_vec()));
+            hw = (hw + 1) % len;
+        }
+        drop(m);
+        self.regs.insert(t.idx, (hw as u32) << 16 | host as u32);
+    }
+
+    /// The chip writes one packet into RX queue `q` (info word + bytes), if the
+    /// host has left it a buffer. Returns false when the ring is full.
+    pub fn deliver(&mut self, q: usize, first: bool, last: bool, bytes: &[u8]) -> bool {
+        let x = pcie::RX_REGS[q];
+        let len = self.ring_len(x.num);
+        let idx = self.reg(x.idx);
+        let host = (idx & 0xfff) as u16;
+        let hw = ((idx >> 16) & 0xfff) as u16;
+        if (hw + 1) % len == host { return false; }
+        let mem = self.mem.clone().expect("attached");
+        let base = self.ring_base(x.desa);
+        let mut m = mem.0.borrow_mut();
+        let b = m[(base + hw as u64 * 8) as usize..][..8].to_vec();
+        let size = u16::from_le_bytes([b[0], b[1]]) as usize;
+        let opt = u16::from_le_bytes([b[2], b[3]]);
+        let bus = ((opt as u64 >> 6) & 0xff) << 32 | u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u64;
+        assert!(bytes.len() + 4 <= size, "packet larger than the posted buffer");
+        let off = (bus - BUS_BASE) as usize;
+        let info = bytes.len() as u32 | if first { 1 << 15 } else { 0 } | if last { 1 << 14 } else { 0 } | (hw as u32) << 16;
+        m[off..off + 4].copy_from_slice(&info.to_le_bytes());
+        m[off + 4..off + 4 + bytes.len()].copy_from_slice(bytes);
+        drop(m);
+        self.regs.insert(x.idx, (((hw + 1) % len) as u32) << 16 | host as u32);
+        true
     }
 
     pub fn reg(&self, off: u32) -> u32 { self.regs.get(&off).copied().unwrap_or(0) }
@@ -62,6 +158,33 @@ impl SimChip {
                 }
                 self.regs.insert(off, value);
             }
+            pcie::HAXI_INIT_CFG1 => {
+                // BD-RAM reset completes at once.
+                self.regs.insert(off, value & !pcie::RST_BDRAM);
+                self.run_ch12();
+            }
+            pcie::TXBD_RWPTR_CLR1 | pcie::TXBD_RWPTR_CLR2 | pcie::RXBD_RWPTR_CLR => {
+                // Self-clearing: zero both halves of the indexes named.
+                let regs: Vec<u32> = match off {
+                    pcie::TXBD_RWPTR_CLR1 => (0..10).chain([12]).map(|c| pcie::TX_REGS[c].idx).collect(),
+                    pcie::TXBD_RWPTR_CLR2 => vec![pcie::TX_REGS[10].idx, pcie::TX_REGS[11].idx],
+                    _ => pcie::RX_REGS.iter().map(|x| x.idx).collect(),
+                };
+                for (bit, reg) in regs.into_iter().enumerate() {
+                    if value & (1 << bit) != 0 { self.regs.insert(reg, 0); }
+                }
+            }
+            o if o == pcie::TX_REGS[pcie::CH12].idx => {
+                // The host index lives in the low half; the chip owns the high half.
+                let hw = self.reg(o) & 0xffff_0000;
+                self.regs.insert(o, hw | (value & 0xffff));
+                self.run_ch12();
+            }
+            o if pcie::RX_REGS.iter().any(|x| x.idx == o) => {
+                let hw = self.reg(o) & 0xffff_0000;
+                self.regs.insert(o, hw | (value & 0xffff));
+            }
+            pcie::HAXI_DMA_STOP1 => { self.regs.insert(off, value); self.run_ch12(); }
             _ => { self.regs.insert(off, value); }
         }
     }
@@ -94,12 +217,20 @@ impl Mmio for SimChip {
                 }
                 v
             }
+            pcie::HAXI_DMA_BUSY1 if self.dma_stuck => pcie::STOP_TX_ALL1,
             _ => self.reg(off),
         }
     }
     fn write32(&mut self, off: u32, value: u32) {
         self.writes.push((off, value, 4));
         self.store(off, value);
+    }
+    fn write16(&mut self, off: u32, value: u16) {
+        self.writes.push((off, value as u32, 2));
+        let word = off & !3;
+        let shift = (off & 2) * 8;
+        let v = (self.reg(word) & !(0xffff << shift)) | ((value as u32) << shift);
+        self.store(word, v);
     }
     fn write8(&mut self, off: u32, value: u8) {
         self.writes.push((off, value as u32, 1));
