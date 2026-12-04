@@ -93,6 +93,7 @@ pub mod r535_vas;
 pub mod rm_vram;
 pub mod rpc;
 pub mod scanout;
+pub mod scdc;
 pub mod sor;
 pub mod sequencer;
 pub mod tlb;
