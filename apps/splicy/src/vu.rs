@@ -10,7 +10,7 @@ use crate::view::Rect;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use sex_office::{Canvas, Pen};
+use crate::canvas::{Canvas, Pen};
 use sex_splice::{Micros, Timeline, TrackKind};
 
 pub const VU_STRIP_H: i32 = 28;

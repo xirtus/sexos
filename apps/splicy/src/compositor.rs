@@ -94,7 +94,7 @@ fn blend_pixel_alpha(dst: u32, src: u32, mode: BlendMode, alpha: u32) -> u32 {
     let g = blend_channel((dst >> 8) & 0xff, (src >> 8) & 0xff, mode);
     let b = blend_channel(dst & 0xff, src & 0xff, mode);
     let blended = (r << 16) | (g << 8) | b;
-    sex_office::mix(dst, blended, alpha)
+    crate::canvas::mix(dst, blended, alpha)
 }
 
 /// Composite layers onto a cleared canvas at full or quarter resolution.
@@ -205,7 +205,7 @@ pub fn composite_cpu(
                 let mut sx = sx_start;
                 let mut rem = rem_start;
                 for dst in dst_row.iter_mut() {
-                    *dst = sex_office::mix(*dst, src_row[sx] & 0x00ffffff, alpha);
+                    *dst = crate::canvas::mix(*dst, src_row[sx] & 0x00ffffff, alpha);
                     sx += step_q;
                     rem += step_r;
                     if rem >= scale64 {

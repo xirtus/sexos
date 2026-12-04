@@ -18,6 +18,7 @@ pub mod ai_router;
 pub mod audio_duck;
 pub mod brand_style;
 pub mod cache;
+pub mod canvas;
 pub mod color_grade;
 pub mod compositor;
 pub mod dub_lipsync;

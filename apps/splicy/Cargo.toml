@@ -15,7 +15,7 @@ sexos = ["dep:sex-pdx", "dep:sex-app", "dep:sex-media"]
 
 [dependencies]
 sex-splice = { path = "../../crates/sex-splice" }
-sex-office = { path = "../../crates/sex-office" }
+sex-font = { path = "../../crates/sex-font", default-features = false }
 sex-pdx = { path = "../../crates/sex-pdx", optional = true }
 sex-app = { path = "../../crates/sex-app", optional = true }
 sex-media = { path = "../../crates/sex-media", optional = true }

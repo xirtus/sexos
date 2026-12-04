@@ -11,7 +11,7 @@ use crate::{Editor, ToolKind};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use sex_office::{Canvas, Pen};
+use crate::canvas::{Canvas, Pen};
 use sex_splice::{Clip, Micros, Timeline, TrackKind, SECOND};
 
 // ── Noir + SexOS Candy Palette ────────────────────────────────────────────────
@@ -536,6 +536,20 @@ pub struct View {
     timeline_px: Vec<u32>,
 }
 
+impl View {
+    /// Binds an optional mapped `SXFP` v1 [`sex_font::SharedFontPool`] region and
+    /// re-resolves all UI pens zero-copy without statically embedded font blobs.
+    pub fn bind_font_pool(&mut self, pool_bytes: Option<&'static [u8]>) {
+        let pool = sex_font::FontPoolClient::try_bind_bytes(pool_bytes);
+        self.pen = Pen::sans_with_pool(15, &pool);
+        self.small = Pen::sans_with_pool(12, &pool);
+        self.big = Pen::mono_with_pool(17, &pool);
+        self.mono_small = Pen::mono_with_pool(11, &pool);
+        self.placed_key = None;
+        self.timeline_key = None;
+    }
+}
+
 impl Default for View {
     fn default() -> Self {
         View {
@@ -596,7 +610,7 @@ fn blit(c: &mut Canvas, r: Rect, clip: Rect, pic: Picture) {
 
 /// Mix `over` onto `under` by `alpha` of 255.
 fn shade(under: u32, over: u32, alpha: u32) -> u32 {
-    sex_office::mix(under, over, alpha)
+    crate::canvas::mix(under, over, alpha)
 }
 
 impl View {
