@@ -109,6 +109,8 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
+#[cfg(feature = "nvk-resource-service")]
+mod nvk_resource;
 #[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback", feature = "diagnostic-hdmi-i2c-402c-ports", feature = "diagnostic-hdmi-i2c-402c-read"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
@@ -202,6 +204,10 @@ fn reply_or_reject(message: sex_pdx::PdxMessage) {
         };
         let reply = n::nvk_capability_reply(message.arg0, message.arg1, message.arg2, epoch);
         let _ = sex_pdx::pdx_reply(message.caller_pd, reply);
+        return;
+    }
+    if message.type_id == n::resource::OP {
+        let _ = sex_pdx::pdx_reply(message.caller_pd, n::resource::UNAVAILABLE);
         return;
     }
     if message.type_id == n::NVK_IDENTITY_OP {

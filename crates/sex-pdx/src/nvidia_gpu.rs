@@ -516,3 +516,6 @@ mod console_tests {
         assert!(decode_console(bars, [3,0,0,0]).unwrap().1.is_none());
     }
 }
+
+#[path = "nvk_resource.rs"]
+pub mod resource;
