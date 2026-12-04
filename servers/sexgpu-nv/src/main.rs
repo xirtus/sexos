@@ -111,6 +111,8 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
+#[cfg(any(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+mod nvk_inbox;
 #[cfg(feature = "nvk-resource-service")]
 mod nvk_resource;
 #[cfg(feature = "nvk-submit-service")]
