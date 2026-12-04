@@ -25,7 +25,7 @@ use sex_gpu_nv::{
 #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
 use sex_gpu_nv::{
     compute_owned::{ComputePages, ScratchPages, SLM_TPC_STRIDE},
-    compute_probe::{self, Grid},
+    compute_probe,
 };
 #[cfg(any(
     feature = "diagnostic-gr-golden-fresh-c56f",
@@ -366,31 +366,21 @@ fn probe_compute_child(
             .unwrap_or_else(|error| stop(CHILD, "scratch", error))
     };
     #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
-    {
+    let shader_plan = {
         let mut pages = ComputePages::new(dma.command, 0x0060_0000)
             .unwrap_or_else(|error| stop(CHILD, "fixture_pages", error));
-        let plan = pages.prepare_mesa_fixture_with_scratch(0xc7c0_0001, &shader_scratch)
-            .unwrap_or_else(|error| stop(CHILD, "fixture_plan", error));
-        let draft = compute_probe::draft_mesa_fixture(
+        let plan = pages.stage_add_one(
             &[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS],
-            plan.windows(),
-            Grid { registers: 19, local_size: [1, 1, 1], groups: [1, 1, 1],
-                shared_bytes: 0, barriers: 0, root_bytes: 2048,
-                scratch_per_tpc: SLM_TPC_STRIDE as u64, tpc_count: info.tpcs,
-                fence_token: 0xc7c0_0001 },
-            0x0060_1800..0x0060_1810,
-        ).unwrap_or_else(|error| stop(CHILD, "fixture_draft", Error::Gsp(match error {
-            compute_probe::Error::MissingChannelClass => "fixture lacks C56F class",
-            compute_probe::Error::MissingComputeClass => "fixture lacks C7C0 class",
-            _ => "invalid bounded Mesa fixture",
-        })));
-        pages.stage_mesa_fixture(&draft)
-            .unwrap_or_else(|error| stop(CHILD, "fixture_stage", error));
+            sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
+            0xc7c0_0001,
+            &shader_scratch,
+        ).unwrap_or_else(|error| stop(CHILD, "fixture_stage", error));
         dma.command = pages.into_dma()
             .unwrap_or_else(|error| stop(CHILD, "fixture_dma", error));
         log!("[nvidia.compute.mesa_add_one] phase=staged program_bytes=192 root_bytes=2048 set0_bytes=64 qmd_bytes=256 tpcs={} slm_bytes={} input={:#010x} expected={:#010x} backing=retained submission=none",
             info.tpcs, shader_scratch.bytes(), plan.input_word(), plan.expected_word());
-    }
+        plan
+    };
     let commands = command_spans(&dma.command)
         .unwrap_or_else(|error| stop(CHILD, "command_spans", error));
     let tables = golden.reserve_child_buffer(IMAGE_BYTES as u64, PAGE as u64)
@@ -1091,8 +1081,9 @@ fn probe_compute_child(
                                 // The fresh VAS, promoted object, token, and host
                                 // reservation still identify this private child.
                                 let launch = check_events(session, bar0, &mut clock)
-                                    .and_then(|()| unsafe { owner.submit_fresh_compute_shader(
-                                        bar0, chip, &vas, &reservation, &route, object, token
+                                    .and_then(|()| unsafe { owner.submit_add_one(
+                                        bar0, chip, &vas, &reservation, &route, object, token,
+                                        &shader_plan, &shader_scratch,
                                     ) });
                                 let launch = match launch {
                                     Ok(launch) => launch,
@@ -1412,24 +1403,25 @@ fn wait_mesa_shader(
         let chram = route.ga104_channel_state(bar0, chip, CHID)
             .map_err(|error| ("dispatch_chram", error))?;
         let idle = gr_channel_fence_quiet(chram).map_err(|error| {
-            log!("{} phase=chram_fault get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x}",
-                label, sample.gp_get, sample.gp_put, sample.input, sample.output, sample.fence, chram);
+            log!("{} phase=chram_fault get={} put={} input={:#010x} output={:#010x} fence={:#010x} guard={:#010x} chram={:#010x}",
+                label, sample.gp_get, sample.gp_put, sample.input, sample.output, sample.fence, sample.guard, chram);
             ("dispatch_chram", error)
         })?;
         let now = sex_pdx::get_ticks();
         if now.wrapping_sub(started) >= 1_000 {
-            log!("{} phase=timeout get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} idle={} backing=retained unmap=none",
+            log!("{} phase=timeout get={} put={} input={:#010x} output={:#010x} fence={:#010x} guard={:#010x} chram={:#010x} idle={} backing=retained unmap=none",
                 label, sample.gp_get, sample.gp_put, sample.input, sample.output,
-                sample.fence, chram, idle as u8);
+                sample.fence, sample.guard, chram, idle as u8);
             return Err(("dispatch_timeout", Error::Gsp("Mesa add-one completion timeout")));
         }
         if sample.completed && idle {
             let since = *quiet_since.get_or_insert(now);
             let quiet_ms = now.wrapping_sub(since);
             if quiet_ms >= QUIET_MS {
-                log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} quiet_ms={}",
+                check_events(session, bar0, clock).map_err(|error| ("dispatch_events", error))?;
+                log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} fence={:#010x} guard={:#010x} chram={:#010x} quiet_ms={} rm_fault_delta=0 vtd_delta=0",
                     label, sample.gp_get, sample.gp_put, sample.input, sample.output,
-                    sample.fence, chram, quiet_ms);
+                    sample.fence, sample.guard, chram, quiet_ms);
                 return Ok(());
             }
         } else {

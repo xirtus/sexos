@@ -30,10 +30,48 @@ The candidate reached `[boot.firstpaint.shell_ready] ok=1`,
 `[shell.boot.windows] reference_layout=1` in QEMU. QEMU cannot execute the
 GA104 shader. A wrong base hash was rejected before writing an output image.
 
-Before an x17 run, compare and overlay the latest **accepted** signed base,
-sign a fresh one-time NVIDIA update, and preserve the current accepted slot as
-fallback. The first GPU result must report the fresh epoch, class admission,
-GET/PUT, exact add-one output `0xa5a55a5a`, fence `0xc7c00001`, guard words,
-CHRAM, RM/VT-d fault delta, and the required quiet interval. Retain mappings
-on any timeout or mismatch. Repeat on a second fresh boot before claiming the
-shader path works.
+## x17 acceptance
+
+1. Verify the pinned SPIR-V, SM86 program, metadata, root, set-0 and QMD
+   hashes with `bash scripts/ga104_nak_sm86/verify.sh`. Build the current
+   x86-64 PIE release server with `diagnostic-compute-gr-mesa-add-one`
+   only. The v310 control and the Mesa launch each consume the fresh
+   channel's single publication attempt.
+2. Record the source commit, server ELF hash and latest accepted signed
+   base hash. Use `scripts/image66_addone_overlay.py` to compare the
+   accepted base byte-for-byte, change only `servers/sexgpu-nv` and
+   record the candidate hash. Use a separately authorized one-time
+   NVIDIA update and preserve the current accepted fallback slot.
+3. Capture serial from a qualified fresh boot. Require verified local
+   R535 page-table readback, a correlated C56F/C7C0 child and live
+   RM/PF token, and initial GET=PUT=0 with a ready CHRAM. Check the
+   staged byte sizes `192/2048/64/256` and scratch size
+   `tpcs × 32768`. The fixture's bindings are program `0x600000`,
+   root `0x601000`, QMD `0x602000`, set-0 `0x601800`, storage
+   `0x604000`, push `0x605000`, fence `0x606000`, ring slot zero
+   `0x607000`, and scratch `0x800000`.
+4. Require one `phase=published slot=0 put=1 dispatches=1` and a
+   `phase=completed` sample with GET=PUT=1, input `0xa5a55a59`,
+   output `0xa5a55a5a`, fence `0x00000000`, guard `0x513ba710`,
+   and idle, fault-free CHRAM for at least 250 ms within the 1 s
+   timeout. Require `rm_fault_delta=0 vtd_delta=0` on the completion
+   record. The Mesa QMD disables semaphore
+   release. The `0xc7c00001` fence is the v310 control witness.
+5. Retain all backing after either outcome through verified retirement
+   or reset. Repeat on a second qualified fresh boot before accepting
+   the physical shader gate. Preserve both complete serial captures
+   and the hashes of the accepted base, candidate and server artifact.
+
+## Triage
+
+| Evidence | Inspect next |
+| --- | --- |
+| Staged, publication absent | Last VAS/RM/route phase, C56F/C7C0 identities, token reply, zero USERD, exact push and ring validation. |
+| Published, GET=0 and PUT=1 | Token/doorbell route, CHRAM and GPFIFO or push mapping and fetch. |
+| Published, GET=PUT=1 and sentinel `0xdecafbad` | Direct dispatch packet, QMD cache invalidate and address, CBUF addresses, and SSBO/PTE visibility. |
+| `dispatch_readback` error | Exact readback error, immutable input, zero fence, adjacent guard, and storage backing before another attempt. |
+| `dispatch_events`, `dispatch_chram` or `dispatch_wait` | First RM fault/event backlog, CHRAM raw word, VT-d pending and overflow state. Retain mappings. |
+
+The source changes after the recorded v320 candidate add strict packet
+validation and the adjacent output guard. Use a newly built image for
+these acceptance checks.
