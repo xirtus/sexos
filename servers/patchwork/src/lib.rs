@@ -6,4 +6,5 @@
 
 extern crate alloc;
 
+pub mod live_update_orchestrator;
 pub mod ota_delta_server;
