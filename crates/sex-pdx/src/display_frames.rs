@@ -39,6 +39,10 @@ pub const INTEL_CURSOR_BYTES:u64=256*256*4;
 /// physical start, from which Display finds the display addresses itself.
 pub const AMD_SCANOUT_SLOT:u64=31;
 pub const AMD_SCANOUT_REGION_ID:u32=0x4212;
+/// A read-only copy of the leased Radeon's video BIOS from ACPI VFCT (slice A4),
+/// starting at the image's first byte, page-rounded.
+pub const AMD_VBIOS_SLOT:u64=30;
+pub const AMD_VBIOS_REGION_ID:u32=0x4213;
 
 /// Geometry of the Intel scanout region: rows padded to the plane's 64-byte
 /// stride unit, each frame page-aligned, the cursor last.

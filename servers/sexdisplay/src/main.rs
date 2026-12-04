@@ -5202,6 +5202,8 @@ pub extern "C" fn _start() -> ! {
                 HEARTBEAT_TICK = now;
                 sex_pdx::serial_record!("[display.heartbeat] ticks={} loops={} last_op={:#x} last_caller={}", now, display_loop_counter, DISPLAY_LAST_OP, DISPLAY_LAST_CALLER);
             }
+            static mut HOTPLUG_TICK: u64 = 0;
+            if now.wrapping_sub(HOTPLUG_TICK) >= 1000 { HOTPLUG_TICK = now; amd::poll_hotplug(); }
         }
         // ── Per-cycle flags ──
         unsafe { REPAINT_SEEN=0; REPAINT_DRAINED=0; REPAINT_UPSERTS=0; REPAINT_FITTED_NOOPS=0; }

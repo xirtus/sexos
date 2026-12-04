@@ -873,6 +873,23 @@ pub fn amd_scanout(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice){
         pd.id,AMD_SCANOUT_SLOT,AMD_SCANOUT_REGION_ID,p.total,fb.width,fb.height,p.stride,ap.base,ap.top,ap.offset,p.carve_offset);
 }
 
+/// A copy of this Radeon's video BIOS from the ACPI VFCT table (slice A4), read only:
+/// its data tables say which connector hangs off which PHY, HPD pin and AUX line.
+pub fn amd_vbios(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice){
+    use sex_pdx::display_frames::{AMD_VBIOS_SLOT,AMD_VBIOS_REGION_ID};
+    require_boot();
+    let skip=|why:&str|{crate::serial_println!("[boot.display.amd_vbios] pd={} granted=0 reason={}",pd.id,why);};
+    let Some(t)=crate::iommu::find_table(sex_gpu_amd::vbios::VFCT_SIGNATURE) else{return skip("no_vfct")};
+    let Ok(r)=sex_gpu_amd::vbios::vfct_image(t,dev.bus as u32,u32::MAX,u32::MAX,dev.vendor_id,dev.device_id) else{return skip("no_image")};
+    let length=(r.len() as u64).next_multiple_of(4096);
+    let Some(physical)=try_backing(length) else{return skip("no_memory")};
+    let hhdm=crate::HHDM_REQUEST.response().expect("BOOT_REGION_NO_HHDM").offset;
+    unsafe{core::ptr::copy_nonoverlapping(t[r.clone()].as_ptr(),(physical+hhdm) as *mut u8,r.len());}
+    let virtual_base=alias(pd,physical,length,false,false);
+    grant(pd,AMD_VBIOS_SLOT,RegionGrant{region_id:AMD_VBIOS_REGION_ID,virtual_base,length,rights:QUERY_VIEW|READ,dma_base:None,peer_pd:None});
+    crate::serial_println!("[boot.display.amd_vbios] pd={} granted=1 slot={} region={:#x} image_bytes={} runtime_mint=0",pd.id,AMD_VBIOS_SLOT,AMD_VBIOS_REGION_ID,r.len());
+}
+
 /// The register BAR of a controller leased by class (HD Audio, AHCI), if its
 /// whole register prefix fits.
 pub fn class_bar(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,kind:crate::device_lease::Kind)->Option<(RegionGrant,(u32,u32))>{

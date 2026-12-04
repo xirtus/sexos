@@ -10,7 +10,7 @@
 //! boot reads to plan takeover (A3); the register logic is `sex-gpu-amd`,
 //! host-tested against a simulated DCN.
 
-use sex_gpu_amd::{aux, readout, Mmio};
+use sex_gpu_amd::{aux, hpd, readout, vbios, Mmio};
 use sex_pdx::{display_frames as df, memory_region as m};
 
 struct Bar { va: u64, len: u64 }
@@ -73,9 +73,85 @@ pub fn report() -> bool {
             Err(e) => sex_pdx::serial_record!("[display.amd.edid] aux=0 error={:?}", e),
         }
     }
+    wiring(&mut bar);
     sex_pdx::serial_record!("[display.amd] device={:04x} otgs_lit={} registers={} writes={}",
-        id.product, lit, view.length, if asic.apu { "aux_only" } else { "none" });
+        id.product, lit, view.length, if asic.apu { "aux_hpd_enable" } else { "hpd_enable" });
     true
+}
+
+/// The board's connectors from the VBIOS copy BOOT granted (slice A4), what is
+/// plugged into each, and a DisplayPort monitor's capabilities and EDID.
+struct Wired { paths: [vbios::Path; 8], count: usize, watch: hpd::Watch }
+static mut WIRED: Option<Wired> = None;
+
+fn wiring(bar: &mut Bar) {
+    let Ok(view) = sex_pdx::memory_region_full_view(df::AMD_VBIOS_SLOT, m::QUERY_VIEW | m::READ) else {
+        sex_pdx::serial_record!("[display.amd.vbios] present=0");
+        return;
+    };
+    let image = unsafe { core::slice::from_raw_parts(view.virtual_address as *const u8, view.length as usize) };
+    let rom = match vbios::Rom::parse(image) {
+        Ok(r) => r,
+        Err(e) => { sex_pdx::serial_record!("[display.amd.vbios] present=1 error={:?}", e); return; }
+    };
+    let mut paths = [vbios::Path::EMPTY; 8];
+    let count = match rom.wiring(sex_gpu_amd::regs::SEG2, &mut paths) {
+        Ok(n) => n,
+        Err(e) => { sex_pdx::serial_record!("[display.amd.vbios] present=1 paths_error={:?}", e); return; }
+    };
+    sex_pdx::serial_record!("[display.amd.vbios] present=1 bytes={} paths={} lcd_info={}", view.length, count, rom.has_lcd_info() as u8);
+    let mut blocks = [0u8; 8];
+    let mut nb = 0;
+    for p in &paths[..count] {
+        if let Some(b) = p.hpd { blocks[nb] = b; nb += 1; }
+    }
+    let watch = hpd::Watch::new(bar, &blocks[..nb]);
+    for (i, p) in paths[..count].iter().enumerate() {
+        let plugged = p.hpd.map_or(false, |b| watch.level & 1 << b != 0);
+        sex_pdx::serial_record!("[display.amd.connector] index={} kind={} object={:#06x} encoder={:#06x} phy={} hpd={} hpd_pin={:#x} aux={} ddc_pin={:#x} panel={} backlight={} usb_c={} plugged={}",
+            i, p.connector.name(), p.object, p.encoder, p.transmitter.map_or('-', |t| (b'A' + t) as char),
+            p.hpd.map_or(-1, |b| b as i32), p.hpd_pin.unwrap_or(0), p.ddc.map_or(-1, |d| d as i32), p.ddc_pin.unwrap_or(0),
+            p.is_panel() as u8, p.backlight as u8, p.usb_c as u8, plugged as u8);
+        if plugged && !p.is_panel() { sink(bar, i, p); }
+    }
+    unsafe { WIRED = Some(Wired { paths, count, watch }); }
+}
+
+/// A plugged external DisplayPort sink: its DPCD and EDID over its AUX line.
+/// HDMI's EDID needs the DC_I2C engine, which comes with the modeset slice.
+fn sink(bar: &mut Bar, index: usize, p: &vbios::Path) {
+    let Some(ch) = p.ddc.map(|d| d as u32) else { return };
+    if p.connector != vbios::Connector::DisplayPort {
+        sex_pdx::serial_record!("[display.amd.sink] index={} kind={} edid=later_dc_i2c", index, p.connector.name());
+        return;
+    }
+    match aux::caps(bar, ch) {
+        Ok(c) => sex_pdx::serial_record!("[display.amd.sink] index={} aux={} rev={:#x} max_link_khz={} lanes={}", index, ch, c.rev, c.max_link_khz, c.max_lanes),
+        Err(e) => sex_pdx::serial_record!("[display.amd.sink] index={} aux={} error={:?}", index, ch, e),
+    }
+    let mut edid = [0u8; 256];
+    if let Ok(len) = aux::read_edid(bar, ch, &mut edid) {
+        let id = u16::from_be_bytes([edid[8], edid[9]]);
+        let l = |s: u16| (b'A' - 1 + (s & 0x1f) as u8) as char;
+        sex_pdx::serial_record!("[display.amd.sink.edid] index={} bytes={} vendor={}{}{} product={:#06x}", index, len, l(id >> 10), l(id >> 5), l(id), u16::from_le_bytes([edid[10], edid[11]]));
+    }
+}
+
+/// Called about once a second: report connectors plugged or unplugged since.
+pub fn poll_hotplug() {
+    let Some(w) = (unsafe { (*core::ptr::addr_of_mut!(WIRED)).as_mut() }) else { return };
+    let Ok(view) = sex_pdx::memory_region_full_view(df::AMD_SLOT, m::QUERY_VIEW | m::READ | m::WRITE) else { return };
+    let mut bar = Bar { va: view.virtual_address, len: view.length };
+    let (on, off) = w.watch.poll(&mut bar);
+    if on | off == 0 { return; }
+    for i in 0..w.count {
+        let p = w.paths[i];
+        let Some(b) = p.hpd else { continue };
+        if (on | off) & 1 << b == 0 { continue; }
+        let plugged = on & 1 << b != 0;
+        sex_pdx::serial_record!("[display.amd.hotplug] index={} kind={} plugged={}", i, p.connector.name(), plugged as u8);
+        if plugged && !p.is_panel() { sink(&mut bar, i, &p); }
+    }
 }
 
 use sex_gpu_amd::scanout::{self, Placement};

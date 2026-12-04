@@ -21,11 +21,13 @@ extern crate alloc;
 pub mod asic;
 pub mod aux;
 pub mod discovery;
+pub mod hpd;
 pub mod plane;
 pub mod readout;
 pub mod regs;
 pub mod scanout;
 pub mod takeover;
+pub mod vbios;
 
 pub use asic::{from_discovery, identify, Asic, Layout};
 pub use discovery::{Discovery, DiscoveryError, Ip};
