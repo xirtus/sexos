@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Unified Formal Verification Proof Runner for SexOS.
 
-Executes all 9 formal verification proof suites (6 standalone `rustc`
+Executes all 10 formal verification proof suites (7 standalone `rustc`
 suites compiled into a temporary directory that is always cleaned up afterward,
 plus 3 `cargo test` integration suites), parses exact passed/failed/ignored
 counts and wall-clock durations, and emits optional Markdown and JSON reports.
 
-Exit code is 0 iff every selected suite (9/9 by default) compiles, executes,
+Exit code is 0 iff every selected suite (10/10 by default) compiles, executes,
 reports at least one passing proof, and has zero failures.
 """
 from __future__ import annotations
@@ -149,6 +149,19 @@ FORMAL_SUITES: Tuple[FormalSuite, ...] = (
             "sex-wasm WASI Preview 2 jail & Component Model linear handles, "
             "sexfiles FDE PCR & MirrorPool bit-rot healing, collar AiAgentGuard "
             "taint firewall, pdf_redact cryptographic zero-residue redaction)."
+        ),
+    ),
+    FormalSuite(
+        suite_id="kaleidoscope-conquest",
+        name="Wave 30-32 Kaleidoscope Conquest Security Boundaries",
+        source_path="tests/formal_kaleidoscope_conquest.rs",
+        runner="rustc",
+        description=(
+            "Wave 30-32 Kaleidoscope browser security boundaries "
+            "(webcrypto_subtle AES-256-GCM tamper/zeroize & non-extractable keys, "
+            "editing_forms HTML XSS sanitizer, web_security_policy CORS/CSP3/COOP/COEP/CHIPS, "
+            "tls13_trust_hsts RFC 8446 downgrade & RFC 6125 SAN wildcards, "
+            "oopif_isolation PKU SiteInstance & postMessage exact-origin proofs)."
         ),
     ),
 )
@@ -523,7 +536,7 @@ def build_json_payload(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run all 9 SexOS formal verification proof suites."
+        description="Run all 10 SexOS formal verification proof suites."
     )
     parser.add_argument(
         "--root",
@@ -536,7 +549,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="append",
         dest="suites",
         default=[],
-        help="Run only the specified suite ID (repeatable). Default: all 9 suites.",
+        help="Run only the specified suite ID (repeatable). Default: all 10 suites.",
     )
     parser.add_argument(
         "--markdown-out",
