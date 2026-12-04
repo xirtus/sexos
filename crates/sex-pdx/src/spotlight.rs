@@ -146,7 +146,7 @@ pub struct SpotlightApp {
 /// Curated SexOS Spotlight catalog — every tile launches a real shipped SexOS program.
 /// First 20 entries populate the default 5x4 "All" grid; all entries are searchable and
 /// browsable via category pills.
-pub const CATALOG: [SpotlightApp; 41] = [
+pub const CATALOG: [SpotlightApp; 42] = [
     SpotlightApp {
         id: "tailor",
         name: "Tailor AI",
@@ -166,6 +166,16 @@ pub const CATALOG: [SpotlightApp; 41] = [
         badge_rgb: 0x00C6_A0F6,
         keywords: "tether antigravity acp remote agent bridge waves snapshots hotswap",
         target: LaunchTarget::Program("tether"),
+    },
+    SpotlightApp {
+        id: "splicy",
+        name: "Splicy",
+        icon: "splicy",
+        monogram: "SP",
+        category: Category::Media,
+        badge_rgb: 0x00F9_7316,
+        keywords: "splicy video editor timeline cut premiere final cut studio",
+        target: LaunchTarget::Program("splicy"),
     },
     SpotlightApp {
         id: "kaleidoscope",
