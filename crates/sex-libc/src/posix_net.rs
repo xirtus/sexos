@@ -247,7 +247,9 @@ pub unsafe extern "C" fn poll(fds: *mut pollfd, n: usize, timeout: c_int) -> c_i
 pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut ap: ...) -> c_int {
     // F_DUPFD (0), F_SETFL (4) and F_DUPFD_CLOEXEC (1030) take an int.
     let arg = if matches!(cmd, 0 | 4 | 1030) { unsafe { ap.next_arg::<c_int>() } } else { 0 };
-    ret(unsafe { sys_fcntl(fd, cmd, arg) } as i64) as c_int
+    let r = ret(unsafe { sys_fcntl(fd, cmd, arg) } as i64) as c_int;
+    if matches!(cmd, 0 | 1030) { crate::posix::folder_dup(fd, r); }
+    r
 }
 
 // ---- names --------------------------------------------------------------------------------

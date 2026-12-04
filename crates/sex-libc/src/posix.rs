@@ -124,6 +124,9 @@ const O_DIRECTORY: c_int = 0o200000;
 const AT_FDCWD: c_int = -100;
 const AT_REMOVEDIR: c_int = 0x200;
 
+/// For `fcntl(F_DUPFD*)`: the duplicate names the same folder as `fd`.
+pub(crate) fn folder_dup(fd: c_int, dup: c_int) { folders::copy(fd, dup) }
+
 mod folders {
     use super::{c_int, Vec};
     use crate::pthread::spin_lock::Lock;
@@ -139,21 +142,40 @@ mod folders {
         let _held = LOCK.lock();
         unsafe { (*core::ptr::addr_of_mut!(OPEN)).retain(|(f, _)| *f != fd) };
     }
+    /// A duplicate `to` of the descriptor `from` names the same folder.
+    pub fn copy(from: c_int, to: c_int) {
+        if to < 0 { return; }
+        match path(from) { Some(p) => remember(to, p), None => forget(to) }
+    }
     pub fn path(fd: c_int) -> Option<Vec<u8>> {
         let _held = LOCK.lock();
         unsafe { (*core::ptr::addr_of!(OPEN)).iter().find(|(f, _)| *f == fd).map(|(_, p)| p.clone()) }
     }
 }
 
-/// `path` (no NUL) opened with `flags`; folders opened with O_DIRECTORY are remembered.
+/// `path` (no NUL) opened with `flags`; folders opened with O_DIRECTORY are remembered,
+/// by their full path: a later `chdir` must not move what the descriptor names.
 unsafe fn open_path(mut path: Vec<u8>, flags: c_int, mode: c_int) -> c_int {
     path.push(0);
     let fd = ret(unsafe { sys_open(path.as_ptr().cast(), flags, mode) } as i64) as c_int;
     if fd >= 0 && flags & O_DIRECTORY != 0 {
         path.pop();
-        folders::remember(fd, path);
+        folders::remember(fd, unsafe { anchored(path) });
     }
     fd
+}
+
+/// `path` made independent of the working folder: a relative path is joined to it.
+unsafe fn anchored(path: Vec<u8>) -> Vec<u8> {
+    if path.first() == Some(&b'/') || path.first() == Some(&b'@') { return path; }
+    let mut cwd = alloc::vec![0u8; 4096];
+    let n = unsafe { sys_sexos_getcwd(cwd.as_mut_ptr(), cwd.len()) };
+    if n < 0 { return path; }
+    cwd.truncate(cwd.iter().position(|&b| b == 0).unwrap_or(cwd.len()));
+    if cwd.is_empty() { return path; }
+    if !cwd.ends_with(b"/") { cwd.push(b'/'); }
+    cwd.extend_from_slice(&path);
+    cwd
 }
 
 /// `path` as seen from the folder `dirfd`, NUL-terminated; EBADF for a descriptor that
@@ -818,7 +840,11 @@ pub unsafe extern "C" fn pwrite(fd: c_int, buf: *const c_void, n: usize, offset:
     ret(unsafe { sys_pwrite(fd, buf.cast(), n, offset) } as i64) as isize
 }
 #[no_mangle]
-pub unsafe extern "C" fn dup(fd: c_int) -> c_int { ret(unsafe { sys_dup(fd) } as i64) as c_int }
+pub unsafe extern "C" fn dup(fd: c_int) -> c_int {
+    let d = ret(unsafe { sys_dup(fd) } as i64) as c_int;
+    folders::copy(fd, d);
+    d
+}
 #[no_mangle]
 pub unsafe extern "C" fn fdatasync(fd: c_int) -> c_int { unsafe { fsync(fd) } }
 #[no_mangle]
@@ -850,10 +876,12 @@ pub unsafe extern "C" fn getentropy(buf: *mut c_void, len: usize) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn dup2(old: c_int, new: c_int) -> c_int {
     if old == new { return new; }
+    folders::forget(new);
     unsafe { sys_close(new) };
     let d = unsafe { sys_dup(old) };
     if d < 0 { return ret(d as i64) as c_int; }
     if d != new { unsafe { sys_close(d) }; set_errno(16); return -1; }
+    folders::copy(old, new);
     new
 }
 /// File times are kept by the store, not set by programs.
