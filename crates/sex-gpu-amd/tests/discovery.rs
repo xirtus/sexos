@@ -10,8 +10,11 @@ struct Entry { hw: u16, inst: u8, ver: (u8, u8, u8), byte7: u8, bases: Vec<u64> 
 fn e(hw: u16, inst: u8, ver: (u8, u8, u8), bases: &[u64]) -> Entry { Entry { hw, inst, ver, byte7: 0, bases: bases.to_vec() } }
 
 /// A discovery binary: header, IP table header, then one die's entries.
-fn build(version: u16, base64: bool, dies: &[Vec<Entry>]) -> Vec<u8> {
-    let ip_off = 60usize;
+fn build(version: u16, base64: bool, dies: &[Vec<Entry>]) -> Vec<u8> { build_hdr(1, version, base64, dies) }
+
+/// The same with binary header version `hv` (v2 lists tables after `num_tables`).
+fn build_hdr(hv: u16, version: u16, base64: bool, dies: &[Vec<Entry>]) -> Vec<u8> {
+    let ip_off = 72usize;
     let ip_header = 14 + 16 * 4 + 2;
     let mut die_blobs = Vec::new();
     for entries in dies {
@@ -50,10 +53,11 @@ fn build(version: u16, base64: bool, dies: &[Vec<Entry>]) -> Vec<u8> {
 
     let mut b = Vec::new();
     b.extend_from_slice(&BINARY_SIGNATURE.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&hv.to_le_bytes());
     b.extend_from_slice(&0u16.to_le_bytes());
     b.extend_from_slice(&0u16.to_le_bytes()); // binary checksum, filled below
     b.extend_from_slice(&((ip_off + table_size) as u16).to_le_bytes());
+    if hv == 2 { b.extend_from_slice(&7u16.to_le_bytes()); b.extend_from_slice(&0u16.to_le_bytes()); }
     b.extend_from_slice(&(ip_off as u16).to_le_bytes());
     b.extend_from_slice(&checksum(&t).to_le_bytes());
     b.extend_from_slice(&(table_size as u16).to_le_bytes());
@@ -143,7 +147,33 @@ fn v1_harvest_and_64_bit_bases() {
 
     let bin = build(4, true, &[vec![e(hw::GC, 0, (12, 0, 0), &[0x1_0000_1260, 0xA000])]]);
     let d = Discovery::parse(&bin).unwrap();
-    assert_eq!(d.find(hw::GC, 0).unwrap().base(0), Some(0x1_0000_1260));
+    let gc = d.find(hw::GC, 0).unwrap();
+    assert_eq!(gc.bases[0], 0x1_0000_1260, "the raw value is kept");
+    assert_eq!(gc.base(0), Some(0x1260), "register base = low 32 bits, top two cleared, as amdgpu");
+    let bin = build(4, true, &[vec![e(hw::GC, 0, (12, 0, 0), &[0xC000_1260])]]);
+    assert_eq!(Discovery::parse(&bin).unwrap().find(hw::GC, 0).unwrap().base(0), Some(0x1260));
+}
+
+#[test]
+fn header_v2_lists_tables_after_their_count() {
+    let entries = || vec![e(hw::DMU, 0, (3, 5, 1), &[0x12, 0xC0, 0x34C0])];
+    let d2 = build_hdr(2, 4, false, &[entries()]);
+    assert_eq!(Discovery::parse(&d2).unwrap().dcn(), Some((3, 5, 1)));
+    assert_eq!(Discovery::parse(&d2).unwrap().binary_version.0, 2);
+    let d3 = build_hdr(3, 4, false, &[entries()]);
+    assert_eq!(Discovery::parse(&d3).unwrap_err(), DiscoveryError::HeaderVersion(3));
+}
+
+#[test]
+fn vcn_capability_bits_are_not_part_of_its_revision() {
+    // VCN 4.0.6 with encode disabled (0b10 in bits 7:6).
+    let bin = build(4, false, &[vec![e(hw::UVD, 0, (4, 0, 6 | 0x80), &[0x7800])]]);
+    let d = Discovery::parse(&bin).unwrap();
+    let vcn = d.find(hw::UVD, 0).unwrap();
+    assert_eq!((vcn.version(), vcn.vcn_config), ((4, 0, 6), 0x80));
+    // Other blocks keep the whole byte.
+    let bin = build(4, false, &[vec![e(hw::GC, 0, (11, 5, 0xC1), &[1])]]);
+    assert_eq!(Discovery::parse(&bin).unwrap().version(hw::GC), Some((11, 5, 0xC1)));
 }
 
 #[test]

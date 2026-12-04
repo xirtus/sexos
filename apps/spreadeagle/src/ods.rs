@@ -18,8 +18,8 @@ pub struct Found { pub sheet: usize, pub row: u32, pub col: u32, pub formula: St
 #[derive(Clone, Debug, PartialEq)]
 pub struct Styled { pub sheet: usize, pub row: u32, pub col: u32, pub font: (bool, bool, bool) }
 
-/// What GridCraft's ODS import leaves out: formulas, cell fonts, and column widths (sheet,
-/// column, width in pixels at 96 per inch).
+/// What GridCraft's ODS import leaves out: formulas, cell fonts, column widths (sheet,
+/// column, width in pixels at 96 per inch), percentages, and embedded charts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extras {
     pub formulas: Vec<Found>,
@@ -28,6 +28,8 @@ pub struct Extras {
     /// Percentages with other than two decimal places (GridCraft imports `0.00%`): sheet,
     /// row, column, format code.
     pub percents: Vec<(usize, u32, u32, String)>,
+    /// Embedded charts (`(sheet_index, Chart)`), restored when opening `.ods` files.
+    pub charts: Vec<(usize, gridcraft_engine::model::Chart)>,
 }
 
 /// Rows and columns past these are not walked (a repeat count can say a million).
@@ -52,6 +54,9 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
     let mut places: std::collections::HashMap<String, usize> = Default::default();
     let mut percent_style: Option<String> = None;
     let mut cell_percent: std::collections::HashMap<String, usize> = Default::default();
+    // Embedded chart object hrefs encountered per sheet: (sheet_idx, href, width_pt, height_pt).
+    let mut chart_refs: Vec<(usize, String, f32, f32)> = Vec::new();
+    let mut frame_size: (f32, f32) = (360.0, 216.0);
     loop {
         let event = reader.read_event().map_err(|e| e.to_string())?;
         match event {
@@ -111,6 +116,19 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
                         }
                         col = col.saturating_add(repeat);
                     }
+                    b"frame" => {
+                        let w_pt = attr(e, b"width").as_deref().and_then(length_px).map_or(360.0, |px| px * 72.0 / 96.0);
+                        let h_pt = attr(e, b"height").as_deref().and_then(length_px).map_or(216.0, |px| px * 72.0 / 96.0);
+                        frame_size = (w_pt, h_pt);
+                    }
+                    b"object" => {
+                        if let (Some(s), Some(href)) = (sheet, attr(e, b"href")) {
+                            let clean = href.trim_start_matches("./").trim_end_matches('/').to_string();
+                            if !clean.is_empty() {
+                                chart_refs.push((s, clean, frame_size.0, frame_size.1));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -119,6 +137,11 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
             Event::End(ref e) if e.local_name().as_ref() == b"percentage-style" => percent_style = None,
             Event::Eof => break,
             _ => {}
+        }
+    }
+    for (idx, (s, obj_dir, w_pt, h_pt)) in chart_refs.into_iter().enumerate() {
+        if let Some(chart) = read_chart(&mut zip, &obj_dir, (idx + 1) as u32, w_pt, h_pt) {
+            out.charts.push((s, chart));
         }
     }
     Ok(out)
@@ -183,7 +206,44 @@ pub fn to_excel(formula: &str) -> Option<String> {
             _ => out.push(c),
         }
     }
-    Some(out)
+    Some(strip_odf_fn_prefixes(&out))
+}
+
+/// Strips OpenFormula vendor prefixes (`COM.MICROSOFT.`, `ORG.OPENOFFICE.`, `ORG.LIBREOFFICE.`)
+/// before function calls outside string literals so GridCraft evaluates them natively.
+fn strip_odf_fn_prefixes(formula: &str) -> String {
+    const PREFIXES: &[&str] = &["COM.MICROSOFT.", "ORG.OPENOFFICE.", "ORG.LIBREOFFICE."];
+    let bytes = formula.as_bytes();
+    let mut out = String::with_capacity(formula.len());
+    let mut i = 0;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            in_str = !in_str;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if !in_str {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_' && bytes[i - 1] != b'.';
+            if prev_ok {
+                let rest = &formula[i..];
+                if let Some(p) = PREFIXES.iter().find(|p| rest.len() > p.len() && rest.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())) {
+                    // Only strip when followed by a function name and `(`.
+                    let after = &rest[p.len()..];
+                    let fn_len = after.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.').count();
+                    if fn_len > 0 && after.as_bytes().get(fn_len) == Some(&b'(') {
+                        i += p.len();
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = formula[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// `.A1`, `$Sheet1.$A$1:.B2`, `'My sheet'.A1` -> `A1`, `Sheet1!$A$1:B2`, `'My sheet'!A1`.
@@ -354,6 +414,7 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
 
     let mut cell_styles: BTreeMap<(bool, bool, bool, Kind), String> = BTreeMap::new();
     let mut col_styles: BTreeMap<u32, String> = BTreeMap::new();
+    let mut chart_objects: Vec<(String, String, String)> = Vec::new();
     let mut body = String::new();
     for sheet in &wb.sheets {
         let _ = write!(body, "<table:table table:name=\"{}\">", escape(&sheet.name));
@@ -437,6 +498,26 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
             let _ = write!(body, "<table:table-row>{row}</table:table-row>");
         }
         if next_row == 0 { body.push_str("<table:table-row><table:table-cell/></table:table-row>"); }
+        if !sheet.charts.is_empty() {
+            body.push_str("<table:shapes>");
+            for chart in &sheet.charts {
+                let dir = format!("Object {}", chart_objects.len() + 1);
+                let w_in = (chart.anchor.width / 72.0).max(0.5);
+                let h_in = (chart.anchor.height / 72.0).max(0.5);
+                let x_in = (chart.anchor.dx / 72.0).max(0.0);
+                let y_in = (chart.anchor.dy / 72.0).max(0.0);
+                let _ = write!(
+                    body,
+                    "<draw:frame svg:width=\"{w_in:.4}in\" svg:height=\"{h_in:.4}in\" svg:x=\"{x_in:.4}in\" svg:y=\"{y_in:.4}in\">\
+                     <draw:object xlink:href=\"./{dir}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>\
+                     </draw:frame>"
+                );
+                let content_xml = chart_content_xml(chart, &sheet.name);
+                let meta_xml = chart_meta_xml(chart);
+                chart_objects.push((dir, content_xml, meta_xml));
+            }
+            body.push_str("</table:shapes>");
+        }
         body.push_str("</table:table>");
     }
 
@@ -462,6 +543,9 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
         "xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" ",
         "xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" ",
         "xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" ",
+        "xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" ",
+        "xmlns:xlink=\"http://www.w3.org/1999/xlink\" ",
+        "xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" ",
         "xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" ",
         "xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" ",
         "xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" ",
@@ -481,13 +565,21 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}><office:styles><style:default-style style:family=\"table-cell\"/><style:style style:name=\"Default\" style:family=\"table-cell\"/></office:styles></office:document-styles>");
     let meta = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" office:version=\"1.3\"><office:meta><meta:generator>Spreadeagle</meta:generator></office:meta></office:document-meta>");
-    let manifest = concat!(
+    let mut manifest = String::from(concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">",
         "<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/>",
         "<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>",
         "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>",
-        "<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>",
-        "</manifest:manifest>");
+        "<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>"));
+    for (dir, _, _) in &chart_objects {
+        let _ = write!(
+            manifest,
+            "<manifest:file-entry manifest:full-path=\"{dir}/\" manifest:media-type=\"application/vnd.oasis.opendocument.chart\"/>\
+             <manifest:file-entry manifest:full-path=\"{dir}/content.xml\" manifest:media-type=\"text/xml\"/>\
+             <manifest:file-entry manifest:full-path=\"{dir}/meta.xml\" manifest:media-type=\"text/xml\"/>"
+        );
+    }
+    manifest.push_str("</manifest:manifest>");
 
     use std::io::Write as _;
     use zip::write::SimpleFileOptions;
@@ -497,11 +589,329 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
     zip.start_file("mimetype", SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).map_err(|e| err(&e))?;
     zip.write_all(b"application/vnd.oasis.opendocument.spreadsheet").map_err(|e| err(&e))?;
     let deflated = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (name, text) in [("META-INF/manifest.xml", manifest), ("content.xml", content.as_str()), ("styles.xml", styles_xml.as_str()), ("meta.xml", meta.as_str())] {
+    for (name, text) in [("META-INF/manifest.xml", manifest.as_str()), ("content.xml", content.as_str()), ("styles.xml", styles_xml.as_str()), ("meta.xml", meta.as_str())] {
         zip.start_file(name, deflated).map_err(|e| err(&e))?;
         zip.write_all(text.as_bytes()).map_err(|e| err(&e))?;
     }
+    for (dir, chart_xml, chart_meta) in &chart_objects {
+        zip.start_file(format!("{dir}/content.xml"), deflated).map_err(|e| err(&e))?;
+        zip.write_all(chart_xml.as_bytes()).map_err(|e| err(&e))?;
+        zip.start_file(format!("{dir}/meta.xml"), deflated).map_err(|e| err(&e))?;
+        zip.write_all(chart_meta.as_bytes()).map_err(|e| err(&e))?;
+    }
     Ok(zip.finish().map_err(|e| err(&e))?.into_inner())
+}
+
+/// Maps GridCraft's `ChartKind` to ODF 1.3 `chart:class` plus plot-area flags
+/// `(class, vertical, stacked, percentage, markers)`.
+fn odf_chart_props(kind: gridcraft_engine::model::ChartKind) -> (&'static str, bool, bool, bool, bool) {
+    use gridcraft_engine::model::ChartKind as K;
+    match kind {
+        K::ColumnClustered => ("chart:bar", false, false, false, false),
+        K::ColumnStacked => ("chart:bar", false, true, false, false),
+        K::ColumnStacked100 => ("chart:bar", false, true, true, false),
+        K::BarClustered => ("chart:bar", true, false, false, false),
+        K::BarStacked => ("chart:bar", true, true, false, false),
+        K::BarStacked100 => ("chart:bar", true, true, true, false),
+        K::Line => ("chart:line", false, false, false, false),
+        K::LineMarkers => ("chart:line", false, false, false, true),
+        K::LineStacked => ("chart:line", false, true, false, false),
+        K::Pie => ("chart:circle", false, false, false, false),
+        K::Doughnut => ("chart:ring", false, false, false, false),
+        K::Area => ("chart:area", false, false, false, false),
+        K::AreaStacked => ("chart:area", false, true, false, false),
+        K::AreaStacked100 => ("chart:area", false, true, true, false),
+        K::Scatter => ("chart:scatter", false, false, false, true),
+        K::ScatterLines => ("chart:scatter", false, false, false, false),
+        K::Bubble => ("chart:bubble", false, false, false, false),
+        K::Radar => ("chart:radar", false, false, false, false),
+        K::Stock => ("chart:stock", false, false, false, false),
+        // Extended Excel chart types fall back to `chart:bar` in ODF 1.3 while exact
+        // ChartKind is preserved in `Object N/meta.xml`.
+        K::Histogram | K::Waterfall | K::Funnel | K::Treemap | K::Sunburst | K::BoxWhisker | K::Combo => {
+            ("chart:bar", false, false, false, false)
+        }
+    }
+}
+
+/// Converts an Excel range like `Sheet1!$B$2:$B$4` or `'My sheet'!A1:B2` into an ODF
+/// cell-range-address like `Sheet1.B2:Sheet1.B4`.
+fn excel_range_to_odf(range: &str, default_sheet: &str) -> String {
+    let (sheet, cells) = match range.rsplit_once('!') {
+        Some((s, c)) => (s, c),
+        None => (default_sheet, range),
+    };
+    match cells.split_once(':') {
+        Some((a, b)) => format!("{sheet}.{}:{sheet}.{}", a.replace('$', ""), b.replace('$', "")),
+        None => format!("{sheet}.{}", cells.replace('$', "")),
+    }
+}
+
+/// Converts an ODF cell-range-address like `Sheet1.B2:Sheet1.B4` back to `Sheet1!B2:B4`.
+fn odf_range_to_excel(addr: &str) -> String {
+    match addr.split_once(':') {
+        Some((a, b)) => {
+            let (sa, ca) = a.rsplit_once('.').unwrap_or(("", a));
+            let (_, cb) = b.rsplit_once('.').unwrap_or(("", b));
+            if sa.is_empty() { format!("{ca}:{cb}") } else { format!("{sa}!{ca}:{cb}") }
+        }
+        None => match addr.rsplit_once('.') {
+            Some((s, c)) if !s.is_empty() => format!("{s}!{c}"),
+            _ => addr.to_string(),
+        },
+    }
+}
+
+/// Generates a standard ODF 1.3 `Object N/content.xml` for `chart`.
+fn chart_content_xml(chart: &gridcraft_engine::model::Chart, sheet_name: &str) -> String {
+    use gridcraft_engine::model::LegendPos;
+    use std::fmt::Write as _;
+
+    let (class, vertical, stacked, percentage, markers) = odf_chart_props(chart.kind);
+    let mut plot_props = String::new();
+    if vertical { plot_props.push_str(" chart:vertical=\"true\""); }
+    if stacked { plot_props.push_str(" chart:stacked=\"true\""); }
+    if percentage { plot_props.push_str(" chart:percentage=\"true\""); }
+    if markers { plot_props.push_str(" chart:symbol-type=\"automatic\""); }
+
+    let title_xml = chart.title.as_deref().map_or_else(String::new, |t| {
+        format!("<chart:title><text:p>{}</text:p></chart:title>", escape(t))
+    });
+    let legend_xml = match chart.legend {
+        LegendPos::None => String::new(),
+        LegendPos::Bottom => "<chart:legend chart:legend-position=\"bottom\"/>".to_string(),
+        LegendPos::Top => "<chart:legend chart:legend-position=\"top\"/>".to_string(),
+        LegendPos::Left => "<chart:legend chart:legend-position=\"start\"/>".to_string(),
+        LegendPos::Right => "<chart:legend chart:legend-position=\"end\"/>".to_string(),
+    };
+    let categories_xml = chart.series.first().and_then(|s| s.categories.as_deref()).map_or_else(String::new, |cat| {
+        format!("<chart:categories table:cell-range-address=\"{}\"/>", escape(&excel_range_to_odf(cat, sheet_name)))
+    });
+    let mut series_xml = String::new();
+    for s in &chart.series {
+        let vals = escape(&excel_range_to_odf(&s.values, sheet_name));
+        let label = s.name.as_deref().map_or_else(String::new, |n| {
+            format!(" chart:label-cell-address=\"{}\"", escape(&excel_range_to_odf(n, sheet_name)))
+        });
+        let s_class = s.kind.map(|k| odf_chart_props(k).0).unwrap_or(class);
+        let _ = write!(series_xml, "<chart:series chart:class=\"{s_class}\" chart:values-cell-range-address=\"{vals}\"{label}/>");
+    }
+    let w_in = (chart.anchor.width / 72.0).max(0.5);
+    let h_in = (chart.anchor.height / 72.0).max(0.5);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <office:document-content \
+         xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+         xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
+         xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
+         xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" \
+         xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" \
+         xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
+         office:version=\"1.3\">\
+         <office:automatic-styles>\
+         <style:style style:name=\"ch1\" style:family=\"chart\"><style:chart-properties{plot_props}/></style:style>\
+         </office:automatic-styles>\
+         <office:body><office:chart>\
+         <chart:chart chart:class=\"{class}\" svg:width=\"{w_in:.4}in\" svg:height=\"{h_in:.4}in\">\
+         {title_xml}{legend_xml}\
+         <chart:plot-area chart:style-name=\"ch1\">\
+         <chart:axis chart:dimension=\"x\">{categories_xml}</chart:axis>\
+         <chart:axis chart:dimension=\"y\"/>\
+         {series_xml}\
+         </chart:plot-area>\
+         </chart:chart>\
+         </office:chart></office:body></office:document-content>"
+    )
+}
+
+/// Generates `Object N/meta.xml` preserving exact GridCraft `Chart` metadata for lossless
+/// round-trips of all 26 chart kinds, anchors, and styling.
+fn chart_meta_xml(chart: &gridcraft_engine::model::Chart) -> String {
+    let json = serde_json::to_string(chart).unwrap_or_default();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <office:document-meta \
+         xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+         xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" \
+         office:version=\"1.3\">\
+         <office:meta>\
+         <meta:user-defined meta:name=\"spreadeagle:chart\">{}</meta:user-defined>\
+         </office:meta></office:document-meta>",
+        escape(&json)
+    )
+}
+
+/// Reads an embedded ODF chart from `Object N/`: prefers exact `meta.xml` if present,
+/// otherwise parses standard ODF `content.xml` (e.g. charts saved by LibreOffice Calc).
+fn read_chart<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    obj_dir: &str,
+    fallback_id: u32,
+    w_pt: f32,
+    h_pt: f32,
+) -> Option<gridcraft_engine::model::Chart> {
+    if let Ok(mut f) = zip.by_name(&format!("{obj_dir}/meta.xml")) {
+        let mut xml = String::new();
+        if f.read_to_string(&mut xml).is_ok() {
+            if let Some(chart) = parse_chart_meta(&xml) {
+                return Some(chart);
+            }
+        }
+    }
+    let mut f = zip.by_name(&format!("{obj_dir}/content.xml")).ok()?;
+    let mut xml = String::new();
+    f.read_to_string(&mut xml).ok()?;
+    parse_chart_content(&xml, fallback_id, w_pt, h_pt)
+}
+
+fn parse_chart_meta(xml: &str) -> Option<gridcraft_engine::model::Chart> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut in_tag = false;
+    let mut buf = String::new();
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(ref e) if e.local_name().as_ref() == b"user-defined" => {
+                if attr(e, b"name").as_deref() == Some("spreadeagle:chart") {
+                    in_tag = true;
+                    buf.clear();
+                }
+            }
+            Event::Text(ref t) if in_tag => {
+                buf.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0).ok()?);
+            }
+            Event::GeneralRef(ref r) if in_tag => {
+                if let Some(ch) = r.resolve_char_ref().ok().flatten() {
+                    buf.push(ch);
+                } else {
+                    match r.decode().ok()?.as_ref() {
+                        "amp" => buf.push('&'),
+                        "lt" => buf.push('<'),
+                        "gt" => buf.push('>'),
+                        "quot" => buf.push('"'),
+                        "apos" => buf.push('\''),
+                        _ => {}
+                    }
+                }
+            }
+            Event::End(ref e) if in_tag && e.local_name().as_ref() == b"user-defined" => {
+                return serde_json::from_str(&buf).ok();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parses a standard ODF 1.3 `Object N/content.xml` into a GridCraft `Chart`.
+fn parse_chart_content(xml: &str, id: u32, w_pt: f32, h_pt: f32) -> Option<gridcraft_engine::model::Chart> {
+    use gridcraft_engine::core::CellRef;
+    use gridcraft_engine::model::{Anchor, Chart, ChartKind, LegendPos, Series};
+
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut class: Option<String> = None;
+    let mut vertical = false;
+    let mut stacked = false;
+    let mut percentage = false;
+    let mut markers = false;
+    let mut in_title = false;
+    let mut title: Option<String> = None;
+    let mut legend = LegendPos::None;
+    let mut categories: Option<String> = None;
+    let mut series: Vec<Series> = Vec::new();
+
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(ref e) | Event::Empty(ref e) => match e.local_name().as_ref() {
+                b"chart-properties" => {
+                    if attr(e, b"vertical").as_deref() == Some("true") { vertical = true; }
+                    if attr(e, b"stacked").as_deref() == Some("true") { stacked = true; }
+                    if attr(e, b"percentage").as_deref() == Some("true") { percentage = true; }
+                    if attr(e, b"symbol-type").is_some_and(|s| s != "none") { markers = true; }
+                }
+                b"chart" => {
+                    if class.is_none() { class = attr(e, b"class"); }
+                }
+                b"title" => { in_title = true; }
+                b"legend" => {
+                    legend = match attr(e, b"legend-position").as_deref() {
+                        Some("top") => LegendPos::Top,
+                        Some("start") | Some("left") => LegendPos::Left,
+                        Some("end") | Some("right") => LegendPos::Right,
+                        _ => LegendPos::Bottom,
+                    };
+                }
+                b"categories" => {
+                    if let Some(addr) = attr(e, b"cell-range-address") {
+                        categories = Some(odf_range_to_excel(&addr));
+                    }
+                }
+                b"series" => {
+                    if let Some(vals) = attr(e, b"values-cell-range-address") {
+                        let name = attr(e, b"label-cell-address").map(|a| odf_range_to_excel(&a));
+                        series.push(Series {
+                            name,
+                            categories: categories.clone(),
+                            values: odf_range_to_excel(&vals),
+                            ..Series::default()
+                        });
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(ref t) if in_title => {
+                let s = t.xml_content(quick_xml::XmlVersion::Implicit1_0).ok()?.into_owned();
+                if !s.is_empty() {
+                    title.get_or_insert_with(String::new).push_str(&s);
+                }
+            }
+            Event::End(ref e) if e.local_name().as_ref() == b"title" => { in_title = false; }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let class = class?;
+    let kind = match class.strip_prefix("chart:").unwrap_or(&class) {
+        "bar" => match (vertical, stacked, percentage) {
+            (true, true, true) => ChartKind::BarStacked100,
+            (true, true, false) => ChartKind::BarStacked,
+            (true, false, _) => ChartKind::BarClustered,
+            (false, true, true) => ChartKind::ColumnStacked100,
+            (false, true, false) => ChartKind::ColumnStacked,
+            (false, false, _) => ChartKind::ColumnClustered,
+        },
+        "line" => if stacked { ChartKind::LineStacked } else if markers { ChartKind::LineMarkers } else { ChartKind::Line },
+        "circle" => ChartKind::Pie,
+        "ring" => ChartKind::Doughnut,
+        "area" => if percentage { ChartKind::AreaStacked100 } else if stacked { ChartKind::AreaStacked } else { ChartKind::Area },
+        "scatter" => if markers { ChartKind::Scatter } else { ChartKind::ScatterLines },
+        "bubble" => ChartKind::Bubble,
+        "radar" | "filled-radar" => ChartKind::Radar,
+        "stock" => ChartKind::Stock,
+        _ => ChartKind::ColumnClustered,
+    };
+    for s in &mut series {
+        if s.categories.is_none() { s.categories = categories.clone(); }
+    }
+    Some(Chart {
+        id,
+        kind,
+        anchor: Anchor { cell: CellRef::new(1, 3), dx: 0.0, dy: 0.0, width: w_pt, height: h_pt, ..Anchor::default() },
+        title,
+        series,
+        legend,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 0,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        source: None,
+        by_rows: false,
+        pivot: None,
+    })
 }
 
 #[cfg(test)]
@@ -550,5 +960,74 @@ mod tests {
     fn finds_formulas_with_repeats() {
         let found = extras(include_bytes!("../assets/sample.ods")).unwrap().formulas;
         assert_eq!(found, [Found { sheet: 0, row: 4, col: 1, formula: "=SUM(B2:B4)".into() }]);
+    }
+
+    #[test]
+    fn strips_openformula_vendor_prefixes() {
+        assert_eq!(
+            to_excel("of:=COM.MICROSOFT.XLOOKUP([.A1];[.B1:.B5];[.C1:.C5])").as_deref(),
+            Some("=XLOOKUP(A1,B1:B5,C1:C5)")
+        );
+        assert_eq!(
+            to_excel("of:=ORG.OPENOFFICE.DATEDIF([.E1];[.E2];\"Y\")").as_deref(),
+            Some("=DATEDIF(E1,E2,\"Y\")")
+        );
+        assert_eq!(
+            to_excel("of:=COM.MICROSOFT.TEXTJOIN(\"-\";TRUE();[.A1:.A3])").as_deref(),
+            Some("=TEXTJOIN(\"-\",TRUE(),A1:A3)")
+        );
+        // Inside a string literal, the text stays untouched.
+        assert_eq!(
+            to_excel("of:=\"COM.MICROSOFT.XLOOKUP(x)\"").as_deref(),
+            Some("=\"COM.MICROSOFT.XLOOKUP(x)\"")
+        );
+        // Multibyte text where a prefix would end mid-character must not panic.
+        assert!(to_excel("of:=['日本語日本語'.A1]").is_some());
+        assert_eq!(strip_odf_fn_prefixes("日本語日本語+1"), "日本語日本語+1");
+    }
+
+    #[test]
+    fn parses_standard_odf_chart_content_xml_without_meta() {
+        use gridcraft_engine::model::{ChartKind, LegendPos};
+        let cases = [
+            ("chart:bar", " chart:vertical=\"true\"", ChartKind::BarClustered),
+            ("chart:bar", " chart:stacked=\"true\"", ChartKind::ColumnStacked),
+            ("chart:bar", " chart:stacked=\"true\" chart:percentage=\"true\"", ChartKind::ColumnStacked100),
+            ("chart:line", " chart:symbol-type=\"automatic\"", ChartKind::LineMarkers),
+            ("chart:circle", "", ChartKind::Pie),
+            ("chart:ring", "", ChartKind::Doughnut),
+            ("chart:area", " chart:stacked=\"true\"", ChartKind::AreaStacked),
+            ("chart:scatter", " chart:symbol-type=\"automatic\"", ChartKind::Scatter),
+            ("chart:radar", "", ChartKind::Radar),
+        ];
+        for (class, props, expected) in cases {
+            let xml = format!(
+                "<?xml version=\"1.0\"?>\
+                 <office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+                 xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
+                 xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" \
+                 xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" \
+                 xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">\
+                 <office:automatic-styles>\
+                 <style:style style:name=\"ch1\" style:family=\"chart\"><style:chart-properties{props}/></style:style>\
+                 </office:automatic-styles>\
+                 <office:body><office:chart>\
+                 <chart:chart chart:class=\"{class}\">\
+                 <chart:title><text:p>Sales</text:p></chart:title>\
+                 <chart:legend chart:legend-position=\"end\"/>\
+                 <chart:plot-area chart:style-name=\"ch1\">\
+                 <chart:axis chart:dimension=\"x\"><chart:categories table:cell-range-address=\"Sheet1.A2:Sheet1.A4\"/></chart:axis>\
+                 <chart:series chart:values-cell-range-address=\"Sheet1.B2:Sheet1.B4\" chart:label-cell-address=\"Sheet1.B1\"/>\
+                 </chart:plot-area></chart:chart></office:chart></office:body></office:document-content>"
+            );
+            let chart = parse_chart_content(&xml, 1, 360.0, 216.0).expect("parses");
+            assert_eq!(chart.kind, expected, "class={class} props={props}");
+            assert_eq!(chart.title.as_deref(), Some("Sales"));
+            assert_eq!(chart.legend, LegendPos::Right);
+            assert_eq!(chart.series.len(), 1);
+            assert_eq!(chart.series[0].values, "Sheet1!B2:B4");
+            assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!A2:A4"));
+            assert_eq!(chart.series[0].name.as_deref(), Some("Sheet1!B1"));
+        }
     }
 }

@@ -24,9 +24,11 @@ mod io;
 mod path;
 mod sevenz;
 mod tar;
+pub mod tar_ustar_pax;
 mod write;
 mod xz;
 mod zip;
+pub mod zip_safe;
 
 use alloc::boxed::Box;
 use alloc::string::String;

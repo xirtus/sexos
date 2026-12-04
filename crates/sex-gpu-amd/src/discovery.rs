@@ -8,7 +8,10 @@
 //! (Ryzen AI Max, Radeon 8060S), which amdgpu itself only finds this way.
 //!
 //! The binary layout is from AMD's MIT-licensed `include/discovery.h` and the
-//! block ids from `include/soc15_hw_ip.h` (docs/BRIDGE_LEDGER.md table 2). No
+//! block ids from `include/soc15_hw_ip.h`; how the fields are read (header v2's
+//! table list, the 64-bit base flag at every table version, base masking, VCN
+//! capability bits, sub-revision only from table v3) was checked line by line
+//! against amdgpu's `amdgpu_discovery.c` (docs/BRIDGE_LEDGER.md table 2). No
 //! amdgpu code is used; the parser is written for SexOS. It takes the table as
 //! bytes, wherever it came from (the top 64 KiB of VRAM or the APU carve-out,
 //! a firmware file, or a test), and every read is bounds-checked: a damaged
@@ -26,7 +29,9 @@ pub const MAX_DIES: usize = 16;
 /// format allows 255, the rest are counted but not stored).
 pub const MAX_BASES: usize = 8;
 
-const BINARY_HEADER: usize = 12 + 6 * 8;
+/// The v0/v1 header up to its first table entry, and v2's (`num_tables`, padding).
+const BINARY_HEADER: usize = 12 + 8;
+const BINARY_HEADER_V2: usize = 16 + 8;
 const IP_HEADER: usize = 14 + MAX_DIES * 4 + 2;
 
 /// Hardware block ids (`soc15_hw_ip.h`), the ones SexOS drivers look for.
@@ -76,6 +81,8 @@ pub enum DiscoveryError {
     TableChecksum { want: u16, got: u16 },
     /// A table version SexOS does not know (1, 3 and 4 are known).
     Version(u16),
+    /// A binary header version SexOS does not know (0, 1 and 2 are known).
+    HeaderVersion(u16),
     /// A die or entry points outside the binary.
     BadOffset,
 }
@@ -111,7 +118,12 @@ pub struct Ip {
     pub variant: u8,
     /// Table v1 only: nonzero when this block is fused off.
     pub harvest: u8,
-    /// Register segment bases, in dwords (byte offset = base * 4).
+    /// VCN only: bits 7:6 of the table's revision byte, which carry the engine's
+    /// capability (0b00 normal, 0b10 encode disabled, 0b01 decode disabled); amdgpu
+    /// strips them from the revision, and so does [`Ip::revision`].
+    pub vcn_config: u8,
+    /// Register segment bases as the table gives them. 64-bit tables put
+    /// chip-specific bits above bit 31: [`Ip::base`] gives the register base.
     pub bases: [u64; MAX_BASES],
     /// How many bases the table gave (may exceed [`MAX_BASES`]).
     pub num_bases: u8,
@@ -119,9 +131,10 @@ pub struct Ip {
 
 impl Ip {
     pub fn version(&self) -> (u8, u8, u8) { (self.major, self.minor, self.revision) }
-    /// Segment `seg`'s base in dwords, if the table gave one.
-    pub fn base(&self, seg: usize) -> Option<u64> {
-        if seg < MAX_BASES && seg < self.num_bases as usize { Some(self.bases[seg]) } else { None }
+    /// Segment `seg`'s register base in dwords (byte offset = base * 4), if the table
+    /// gave one: the low 32 bits with the top two cleared, as amdgpu stores it.
+    pub fn base(&self, seg: usize) -> Option<u32> {
+        if seg < MAX_BASES && seg < self.num_bases as usize { Some(self.bases[seg] as u32 & 0x3FFF_FFFF) } else { None }
     }
 }
 
@@ -151,9 +164,16 @@ impl<'a> Discovery<'a> {
         if got != want { return Err(DiscoveryError::BinaryChecksum { want, got }); }
         let bin = &bin[..size];
 
-        // table_list[0] is the IP discovery table.
-        let off = u16_at(bin, 12)? as usize;
-        let table_sum = u16_at(bin, 14)?;
+        // table_list[0] is the IP discovery table. Header v0/v1 lists tables from byte
+        // 12; v2 (`binary_header_v2`) puts `num_tables` and padding first.
+        let list = match binary_version.0 {
+            0 | 1 => 12,
+            2 if bin.len() >= BINARY_HEADER_V2 && u16_at(bin, 12)? >= 1 => 16,
+            2 => return Err(DiscoveryError::NoIpTable),
+            v => return Err(DiscoveryError::HeaderVersion(v)),
+        };
+        let off = u16_at(bin, list)? as usize;
+        let table_sum = u16_at(bin, list + 2)?;
         if off == 0 || u32_at(bin, off)? != IP_TABLE_SIGNATURE { return Err(DiscoveryError::NoIpTable); }
         let table_version = u16_at(bin, off + 4)?;
         let table_size = u16_at(bin, off + 6)? as usize;
@@ -171,7 +191,8 @@ impl<'a> Discovery<'a> {
             *d = (u16_at(bin, at)?, u16_at(bin, at + 2)?);
             if d.1 as usize + 4 > bin.len() { return Err(DiscoveryError::BadOffset); }
         }
-        let base64 = table_version >= 4 && bin[off + 14 + MAX_DIES * 4] & 1 != 0;
+        // amdgpu reads the flag at every table version (it is padding, so zero, before v4).
+        let base64 = bin[off + 14 + MAX_DIES * 4] & 1 != 0;
         Ok(Self { bin, table_version, binary_version, base64, dies, num_dies })
     }
 
@@ -212,12 +233,14 @@ impl<'a> Discovery<'a> {
             let p = at + 8 + i * width;
             *slot = if self.base64 { u64_at(b, p)? } else { u32_at(b, p)? as u64 };
         }
-        let (sub_revision, variant, harvest) = if self.table_version == 1 {
+        // amdgpu reads sub-revision and variant only from table v3 on.
+        let (sub_revision, variant, harvest) = if self.table_version < 3 {
             (0, 0, head[5] & 0xF)
         } else {
             (head[5] & 0xF, head[5] >> 4, 0)
         };
-        Ok((Ip { die, hw_id, instance: head[0], major: head[2], minor: head[3], revision: head[4], sub_revision, variant, harvest, bases, num_bases }, len))
+        let (revision, vcn_config) = if hw_id == hw::UVD { (head[4] & !0xC0, head[4] & 0xC0) } else { (head[4], 0) };
+        Ok((Ip { die, hw_id, instance: head[0], major: head[2], minor: head[3], revision, sub_revision, variant, harvest, vcn_config, bases, num_bases }, len))
     }
 }
 

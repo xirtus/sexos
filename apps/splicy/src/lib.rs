@@ -13,17 +13,175 @@
 
 extern crate alloc;
 
+pub mod ai_index;
+pub mod ai_router;
+pub mod audio_duck;
+pub mod brand_style;
 pub mod cache;
+pub mod color_grade;
 pub mod compositor;
+pub mod dub_lipsync;
+pub mod editorial;
+pub mod export_presets;
+pub mod keyframe_curves;
+pub mod local_ai_captions;
 pub mod media;
+pub mod motion_import;
+pub mod motion_track;
+pub mod node_color_grade;
+pub mod optical_retime;
+pub mod project_health;
+pub mod proxy;
+pub mod render_dag;
+pub mod shorts;
+pub mod smart_ingest;
+pub mod stem_roundtrip;
+pub mod studio_color_ui;
+pub mod studio_pipeline;
+pub mod subtitles;
+pub mod timeline_edit;
+pub mod video_scopes;
 pub mod view;
 pub mod vu;
+pub mod waveform;
 pub mod words;
 
+pub use ai_index::{
+    detect_filler_words, detect_retakes, detect_scene_cuts, detect_silence_from_rms_db,
+    detect_silence_spans, normalize_token, CutReason, EditCut, EditCutList, FillerMatch,
+    IndexedWord, LumaHistogram, MultimodalIndex, RetakeMatch, SceneCut, SilenceDetectorConfig,
+    SilenceSpan, TranscriptSegment, DEFAULT_INDEX_WINDOW_MS, LUMA_HIST_BINS,
+    MAX_INDEX_DURATION_MS,
+};
+pub use ai_router::{
+    parse_markdown_skill, AiJobSession, AiModelRouter, EditJob, JobRoute, JobSessionStatus,
+    MarkdownSkill, ModelEndpoint, ModelProvider, RedirectDirective, SkillParseError,
+    SkillRegistry, BUILTIN_DIALOGUE_PASS_MD, BUILTIN_SHORTS_PACK_MD,
+};
+pub use brand_style::{
+    BrandApplicationReport, BrandPalette, BrandStyle, BrandStyleError, CaptionPosition,
+    CaptionStyle, FontSpec, ProjectStyleState, RgbaColor, SfxStingerRef, TransitionKind,
+    TransitionSpec,
+};
+pub use editorial::{
+    format_chapter_timestamp, generate_split_screen_layout, generate_youtube_chapters,
+    ChapterMarker, Easing, FootageNote, FootageNoteBook, MotionGraphicSpec, NoteCategory,
+    PaneRect, RemoteEditOp, SampledGraphicState, SplitLayoutKind, SplitScreenLayout,
+    TitleKeyframe, X9EditDeltaPacket, X9PacketError, YouTubeChapterError, SXP9_MAGIC,
+    SXP9_VERSION, YOUTUBE_MIN_CHAPTER_GAP_MS,
+};
+pub use export_presets::{
+    estimate_output_file_size, format_bytes_human, validate_youtube_chapters, AudioCodec,
+    ChapterValidationError, ColorTransfer, ContainerFormat, DeliveryLoudness, DeliveryPreset,
+    ExportSpec, ExportSpecError, FileSizeEstimate, Resolution, ValidatedYouTubeChapters,
+    VideoCodec, DELIVERY_LOUDNESS_BROADCAST_LUFS, DELIVERY_LOUDNESS_PODCAST_LUFS,
+    DELIVERY_LOUDNESS_YOUTUBE_LUFS, DELIVERY_TRUE_PEAK_CEILING_DBTP, YOUTUBE_MIN_CHAPTER_COUNT,
+};
+pub use project_health::{
+    AutoFixAction, ClipEffectStatus, HealthClip, HealthIssue, HealthIssueKind, HealthReport,
+    HealthStatus, HealthTrack, IssueSeverity, ProjectHealthChecker, ProjectHealthConfig,
+    ProjectMediaAsset, ProjectSnapshot, DEFAULT_BLACK_FLASH_MAX_FRAMES,
+    DEFAULT_BLACK_FLASH_MIN_FRAMES, HEALTH_TRUE_PEAK_CEILING_DBTP,
+};
+pub use shorts::{
+    extract_top_shorts, CropRect, ReframeConfig, ShortCandidate, ShortsConfig, SmartReframer,
+    SubjectAnchor,
+};
+
+pub use audio_duck::{
+    db_to_linear, linear_to_db, measure_integrated_lufs, measure_true_peak_dbtp,
+    normalize_to_lufs, stereo_rms, AutoDucker, AutoDuckerConfig, NormalizationResult,
+    DEFAULT_TRUE_PEAK_CEILING_DBTP, YOUTUBE_TARGET_LUFS,
+};
 pub use cache::{CacheConfig, CachedFrame, FrameCache};
+pub use color_grade::{ClippingTelemetry, ColorGrade, GradeLut1D, RgbHistogram};
+pub use proxy::{
+    align_macroblock_16, compute_proxy_dimensions, estimate_bitrate_bps, estimate_storage_bytes,
+    ConformMode, ConformedFrame, FrameRate, FrameRateConformer, MediaSource, ProxyClipPlan,
+    ProxyCodec, ProxyPlanner, ProxyScale, ProxyStatus, RenderPurpose, MACROBLOCK_ALIGN,
+};
+pub use render_dag::{
+    hash_effect_stack, hash_frame_key, schedule_horizontal_tiles, FrameDescriptor,
+    FrameDisposition, FrameKey, RenderCacheConfig, RenderFrameCache, RenderPlan, RenderedFrame,
+    TileJob,
+};
+pub use waveform::{
+    PeakBucket, PeakMipLevel, WaveformCacheConfig, WaveformMipmap, WaveformPeakCache,
+    DEFAULT_BASE_BUCKET_SAMPLES, MAX_MIP_LEVELS,
+};
 pub use compositor::{
     composite_cpu, fit_anamorphic_rect, sample_ken_burns_q16, BlendMode, CompositeOutput,
     LayerInput, LayerTransform, QualityMode,
+};
+pub use subtitles::{
+    format_srt_timecode, format_vtt_timecode, parse_timecode, QaIssue, QaIssueKind, SubtitleCue,
+    SubtitleError, SubtitleTrack, DEFAULT_MAX_CPS,
+};
+pub use keyframe_curves::{
+    evaluate_cubic_bezier, evaluate_curve, AnimProperty, BezierHandles, ClipKeyframes,
+    CurveInterpolation, EvaluatedProperties, Keyframe, KeyframeTrack,
+};
+pub use local_ai_captions::{
+    detect_auto_chapters, format_auto_chapters_youtube, is_filler_word, ActiveWordSpan,
+    AutoChapter, CaptionEngineConfig, CaptionGenerationOutput, CaptionLayoutStyle,
+    LocalCaptionEngine, SpeakerChangeBehavior, StyledCaptionCue, TextTilingConfig, TimedWord,
+    DEFAULT_MAX_PAUSE_MS, DEFAULT_MIN_DEPTH_SCORE, DEFAULT_TILING_BLOCK_WORDS,
+};
+pub use timeline_edit::{
+    solve_three_column_layout, ClipId, EditTool, EditTrackKind, EditorCommand, KeyCode,
+    LayoutRect, LinkGroupId, MagneticTimeline, Modifiers, ShortcutDecoder, ThreeColumnConfig,
+    ThreeColumnLayout, TimelineClip, TimelineEditError, TimelineTrack, TrackId, TrimMode,
+    TrimOutcome, WorkspacePane,
+};
+pub use motion_track::{
+    compute_stabilization_offsets, parabolic_peak_offset, rgba8_to_luma, smooth_track_path,
+    LumaFrame, PinAttachment, PlanarTracker, SmoothingMode, StabilizationOffset, TrackBox,
+    TrackError, TrackPoint, TrackStatus, TrackerConfig,
+};
+pub use dub_lipsync::{
+    align_dub_segment, map_phoneme_to_viseme, AlignedSegment, CoarticulationConfig, DubError,
+    DubProject, DubSegment, DubSubtitleCue, DubTrack, PhonemeEvent, VisemeCurve, VisemeId,
+    VisemeSample, MAX_TEMPO_RATIO, MIN_TEMPO_RATIO, VISEME_COUNT,
+};
+pub use optical_retime::{
+    FrameBuffer, InterpolatedFrame, MotionField, MotionVector, OpticalFlowConfig,
+    OpticalFlowRetimer, RetimeError, RetimeSample, SceneCutAnalysis, SpeedKeyframe,
+    SpeedRampCurve, SpeedRampEasing, DEFAULT_BLOCK_SIZE, DEFAULT_SCENE_CUT_THRESHOLD,
+    DEFAULT_SEARCH_RADIUS, MAX_SPEED, MIN_SPEED,
+};
+pub use smart_ingest::{
+    format_sha256_hex, sha256, CameraColorSpace, IngestConfig, IngestDecision, IngestPipeline,
+    IngestStatus, IngestSummary, LutRecommendation, MediaAssetMeta, ProxyPriority,
+    ProxyTranscodeJob, Sha256Hasher, SmartBin, DEFAULT_AROLL_MIN_DURATION_MS,
+    DEFAULT_BROLL_HIGH_FPS, DEFAULT_PROXY_MIN_BITRATE_BPS, DEFAULT_PROXY_MIN_HEIGHT,
+    DEFAULT_PROXY_MIN_WIDTH,
+};
+pub use stem_roundtrip::{
+    export_timeline_stems, frames_to_samples, relink_mastered_stems, revert_relink,
+    samples_to_frames, BackupClipRecord, LoudnessTarget, MasteredStemReturn, RelinkPolicy,
+    RelinkReport, RelinkStatus, RelinkWarning, SmpteTimecode, StemEntry, StemMarker, StemPack,
+    StemRelinkOutcome, StemRoundTripError, StemTrackKind, TimelineStemExportSpec,
+    DEFAULT_SAMPLE_RATE_HZ, DEFAULT_STEM_TRUE_PEAK_DBTP, LOUDNESS_BROADCAST_LUFS,
+    LOUDNESS_YOUTUBE_LUFS, SXST_MAGIC, SXST_VERSION,
+};
+pub use motion_import::{
+    encode_sxmg_package, parse_sxmg_header, premultiplied_to_straight_pixel,
+    straight_to_premultiplied_pixel, ColorSlotOverride, MotionImportError, MotionOverlayClip,
+    MotionRenderLayer, ResolvedTextSlot, RgbaFrame, SxmgColorSlot, SxmgHeader, SxmgPackage,
+    SxmgTextSlot, TextSlotOverride, ZDepthCompositeOp, ZDepthCompositeStats, ZDepthMode,
+    SXMG_FLAG_HAS_Z_BUFFER, SXMG_FLAG_LOWER_THIRD_PRESET, SXMG_FLAG_PREMULTIPLIED_ALPHA,
+    SXMG_MAGIC, SXMG_VERSION,
+};
+pub use studio_color_ui::{
+    ColorUiAction, ColorUiError, ColorUiResponse, GamutAlertBadge, GamutAlertSeverity,
+    GradeSnapshot, RenderedColorFrame, ScopeConfig, ScopeFrameData, ScopeViewMode, StudioColorUi,
+    DEFAULT_MAX_HISTORY, DEFAULT_MAX_SAFE_CHROMA,
+};
+pub use studio_pipeline::{
+    ClipRetimeBinding, DeliveryRequest, DeliveryTarget, ExecutionBackend, ExportedStemBundle,
+    IngestAssetOutcome, LocalRenderSummary, PlaceAndTrimRequest, PlacedClipOutcome,
+    SplicyStudioSession, StudioAsset, StudioExportPlan, StudioPipelineError, X9OffloadManifest,
+    X9RenderChunk, MAX_LOCAL_PLAN_FRAMES,
 };
 pub use view::LayoutMode;
 pub use vu::{TrackMeter, VuStrip, VU_STRIP_H};
@@ -549,3 +707,6 @@ impl Editor {
 
 #[cfg(test)]
 mod tests;
+pub mod multicam;
+pub mod beat_voice;
+pub mod hdr_log;

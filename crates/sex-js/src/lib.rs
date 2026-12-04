@@ -17,8 +17,25 @@ pub mod baseline;
 pub mod capture;
 pub mod recorder;
 pub mod code_cache;
+pub mod collections_proxy;
 pub mod document;
+pub mod es2022_compiler;
+pub mod es2024_parser;
+pub mod es_modules;
+pub mod es_stdlib;
+pub mod event_loop_timers;
+pub mod fast_vm;
+pub mod generational_gc;
+pub mod idb_store;
+pub mod promise_microtask;
+pub mod regexp_engine;
+pub mod shape_ic;
 pub mod storage;
+pub mod string_intern;
+pub mod tier2_ssa_jit;
+pub mod typed_array_fast;
+pub mod wasm_js_bridge;
+pub mod webcrypto_subtle;
 pub mod webgl;
 #[cfg(sexjs_native)]
 mod native;
@@ -26,6 +43,39 @@ pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
 pub use capture::{Capture, CaptureAsk, Decision};
 pub use recorder::Recorders;
 pub use code_cache::CodeCache;
+pub use collections_proxy::{
+    same_value_zero, DateTimeParts, DateTimeStyle, IntlDateTimeFormat, IntlNumberFormat, JsMap,
+    JsProxy, JsSet, JsWeakMap, NumberStyle, ProxyError, ProxyHandler, ProxyTarget, Reflect,
+    RevokeHandle,
+};
+pub use es2022_compiler::{
+    execute_chunk_with_exceptions, ClassDescriptor, CompileError, CompiledChunk, Es2022Compiler,
+    ExceptionHandler, ExecOutcome, GeneratorResult, GeneratorState, GeneratorStatus, ThrowSite,
+    UpvalueDesc, YieldSite,
+};
+pub use es_modules::{
+    BindingValue, ExportBinding, ExportKind, ImportKind, ImportMap, ImportSpec, LiveBindingStore,
+    ModuleError, ModuleGraph, ModuleId, ModuleRecord, ResolvedBinding,
+};
+pub use fast_vm::{
+    FastFunction, FastOp, FastVm, FuncId, IcSlot, Reg, RegexIdx, VmConfig, VmError, VmMetrics,
+    VmValue,
+};
+pub use generational_gc::{
+    GcColor, GcConfig, GcRef, GcStats, GenGcHeap, Generation, MajorPhase,
+};
+pub use idb_store::{
+    IdbDatabase, IdbEngine, IdbError, IdbKey, IdbRecord, IndexSpec, KeyRange, ObjectStore,
+    ObjectStoreOptions, SecondaryIndex, Transaction, TransactionMode,
+};
+pub use promise_microtask::{
+    AsyncPoll, AsyncTaskRunner, MicrotaskQueue, Promise, PromiseId, PromiseRuntime, PromiseState,
+    PromiseValue, ReactionResult, SettledStatus,
+};
+pub use regexp_engine::{RegExp, RegExpError, RegExpFlags, RegExpMatch};
+pub use shape_ic::{PropertyIc, ShapeId, ShapeTable, SlotIdx, SlotObject};
+pub use string_intern::{InternStats, InternedStr, StringInterner};
+pub use typed_array_fast::{TypedArrayError, TypedArrayKind, TypedSlice, TypedSliceMut};
 
 use alloc::{format, string::String, vec::Vec};
 use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};

@@ -32,6 +32,9 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
     let mut nvme = 0u32;
     let safe = crate::safe_start();
     if safe { serial_println!("[kernel.safe_start] skipped=dgpu_power_off,iommu,msi,wifi,sound,touchpad,intel_display"); }
+    // Monitor-only HD Audio last, so a chipset controller with analog sound always
+    // takes the sound slot first (the order is otherwise PCI order).
+    devices.sort_by_key(|d| d.class_id == 0x04 && d.subclass_id == 0x03 && crate::device_lease::display_audio(d));
     for dev in devices {
         // A service this boot did not start passes its devices on (the NVIDIA GPU to
         // Display) instead of leaving them unleased.
@@ -77,7 +80,7 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
             Lease::Nic => nic_lease(&dev, pd, slot),
             // HDMI/DisplayPort-only audio on a graphics card plays nothing from the
             // speakers; it must not take the sound slot.
-            Lease::Hda if crate::device_lease::display_audio(&dev) => {
+            Lease::Hda if crate::device_lease::display_audio(&dev) && !crate::device_lease::display_audio_driven(&dev) => {
                 serial_println!("[kernel.cap.class.skip] kind=Hda reason=display_audio vendor={:04x} device={:04x}", dev.vendor_id, dev.device_id);
                 false
             }
@@ -297,6 +300,9 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
             dev.bus, dev.dev, dev.func, kind, bar, bar_lo, bar_hi, cmd, pmcsr);
         return false;
     };
+    if kind == crate::device_lease::Kind::Hda && matches!(dev.vendor_id, 0x1002 | 0x1022) && crate::device_lease::snoop_always(dev) {
+        serial_println!("[kernel.pci.hda.snoop] {:02x}:{:02x}.{} no_snoop=off", dev.bus, dev.dev, dev.func);
+    }
     if kind == crate::device_lease::Kind::Thunderbolt {
         let ready = crate::device_lease::force_power(dev);
         serial_println!("[kernel.pci.tb.force_power] {:02x}:{:02x}.{} fw_ready={}", dev.bus, dev.dev, dev.func, ready >> 31);

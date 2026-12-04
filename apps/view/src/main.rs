@@ -16,9 +16,12 @@
 
 extern crate alloc;
 
+mod batch_export;
 mod canvas;
+mod color_hist;
 mod studio;
 mod thumb;
+mod transforms;
 
 use alloc::vec::Vec;
 use gaze_core::apply_full_develop;
