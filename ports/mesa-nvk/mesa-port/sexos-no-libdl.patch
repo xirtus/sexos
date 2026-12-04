@@ -9,3 +9,9 @@
    if not cc.has_function('dlopen')
      dep_dl = cc.find_library('dl', required : true)
    endif
+--- a/src/util/u_dl.c
++++ b/src/util/u_dl.c
+@@ -30 +30,2 @@
+-#include "detect_os.h"
++#include <stddef.h>
++#include "detect_os.h"
