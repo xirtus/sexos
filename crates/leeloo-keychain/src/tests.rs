@@ -37,6 +37,9 @@ fn fill_replaces_only_this_entry() {
     assert_eq!(fill(b"a: {{secret x", b"x", b"v", 4096), Err(FillError::Other));
     assert_eq!(fill(b"a: {{secret x}}", b"x", &[b'v'; 100], 50), Err(FillError::TooLong));
     assert_eq!(fill(b"{{secret x}}{{secret x}}", b"x", b"ab", 64).unwrap(), b"abab".to_vec());
+    assert_eq!(fill(b"authorization: Basic {{secret nas.lan base64}}\r\n", b"nas.lan", b"user:pass", 128).unwrap(), b"authorization: Basic dXNlcjpwYXNz\r\n".to_vec());
+    assert_eq!(fill(b"{{secret nas.lan base64}}", b"nas.lan", b"f", 64).unwrap(), b"Zg==".to_vec());
+    assert_eq!(fill(b"{{secret nas.lan hex}}", b"nas.lan", b"f", 64), Err(FillError::Other));
 }
 
 #[test]

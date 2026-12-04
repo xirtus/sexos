@@ -151,27 +151,47 @@ pub enum FillError {
     /// The filled request would pass `max` bytes.
     TooLong,
 }
-/// `request` with every `{{secret name}}` replaced by `value`. Every placeholder must
-/// name this entry, and at least one must be there.
+/// What a placeholder may add after the name: ` base64` puts the value in base64,
+/// for HTTP Basic sign-ins (`authorization: Basic {{secret nas.lan base64}}` with the
+/// value `user:password`).
+pub const BASE64_SUFFIX: &[u8] = b" base64";
+
+/// `request` with every `{{secret name}}` (or `{{secret name base64}}`) replaced by
+/// `value`. Every placeholder must name this entry, and at least one must be there.
 pub fn fill(request: &[u8], name: &[u8], value: &[u8], max: usize) -> Result<Vec<u8>, FillError> {
     let mut out = Vec::new();
     let mut at = 0;
     let mut found = false;
+    let mut coded = Vec::new();
     while let Some(k) = find(&request[at..], PLACEHOLDER_OPEN) {
         let start = at + k;
         let inner = start + PLACEHOLDER_OPEN.len();
-        let Some(len) = find(&request[inner..], PLACEHOLDER_CLOSE) else { wipe(&mut out); return Err(FillError::Other) };
-        if &request[inner..inner + len] != name { wipe(&mut out); return Err(FillError::Other); }
-        if out.len() + (start - at) + value.len() > max { wipe(&mut out); return Err(FillError::TooLong); }
+        let Some(len) = find(&request[inner..], PLACEHOLDER_CLOSE) else { wipe(&mut out); wipe(&mut coded); return Err(FillError::Other) };
+        let said = &request[inner..inner + len];
+        let v: &[u8] = if said == name { value }
+            else if said.strip_suffix(BASE64_SUFFIX) == Some(name) { if coded.is_empty() { coded = base64(value); } &coded }
+            else { wipe(&mut out); wipe(&mut coded); return Err(FillError::Other); };
+        if out.len() + (start - at) + v.len() > max { wipe(&mut out); wipe(&mut coded); return Err(FillError::TooLong); }
         out.extend_from_slice(&request[at..start]);
-        out.extend_from_slice(value);
+        out.extend_from_slice(v);
         at = inner + len + PLACEHOLDER_CLOSE.len();
         found = true;
     }
+    wipe(&mut coded);
     if !found { return Err(FillError::Missing); }
     if out.len() + request.len() - at > max { wipe(&mut out); return Err(FillError::TooLong); }
     out.extend_from_slice(&request[at..]);
     Ok(out)
+}
+
+fn base64(data: &[u8]) -> Vec<u8> {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 { out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] } else { b'=' }); }
+    }
+    out
 }
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> { hay.windows(needle.len()).position(|w| w == needle) }
 

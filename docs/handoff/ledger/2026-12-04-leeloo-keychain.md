@@ -69,3 +69,7 @@ Update (same PR): Settings > Users & Accounts > Keychain card.
 - Test: `keychain_card_has_every_field_and_prune_and_never_draws_the_key`;
   `TATAMI_SNAP_DIR` dumps `accounts-keychain`.
 - Still to come: confirming with passkey or Wink before ADD/PRUNE.
+
+Update: `{{secret NAME base64}}` fills the value in base64, for HTTP Basic sign-ins
+(`authorization: Basic {{secret nas.lan base64}}` with the value `user:password`);
+Sexport's WebDAV cloud saves use it.
