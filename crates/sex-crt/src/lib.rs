@@ -10,12 +10,9 @@
 //! arrives here instead; this hands the program's own `main` (now `__real_main`) to
 //! sex-libc, which seeds `environ`, runs the static constructors, calls it and
 //! leaves through `exit` (atexit work, stream flushes).
-#![no_std]
 // On a host build (workspace checks) there is nothing to start: the archive is only
 // meaningful for x86_64-sex-std.json.
 #![cfg(target_os = "hermit")]
-extern crate alloc;
-use alloc::vec::Vec;
 use core::ffi::{c_char, c_int};
 use sex_std as _;
 
