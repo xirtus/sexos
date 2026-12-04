@@ -30,6 +30,14 @@ ROOT=$PWD
 LLVM_TAG=${LLVM_TAG:-llvmorg-18.1.8}
 OUT=$ROOT/target/libcxx
 WORK=$OUT/work
+# An install from this exact script is reused; any other (an older script's, restored
+# from a cache) is rebuilt, so no program links a libc++ built with other options.
+STAMP=$(sha256sum "$0" 2>/dev/null || shasum -a 256 "$0")
+STAMP=${STAMP%% *}
+if [[ -f $OUT/lib/libc++abi.a && "$(cat "$OUT/lib/build-stamp" 2>/dev/null)" == "$STAMP" ]]; then
+  echo "libc++ for SexOS programs is up to date: $OUT/lib"
+  exit 0
+fi
 mkdir -p "$WORK"
 
 if [[ -z "${MUSL_INCLUDE:-}" ]]; then
@@ -74,4 +82,5 @@ cmake -G Ninja -S "$LLVM_SRC/runtimes" -B "$BUILD" \
   -DLIBCXXABI_STATICALLY_LINK_UNWINDER_IN_STATIC_LIBRARY=ON \
   -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
 ninja -C "$BUILD" install-unwind install-cxx install-cxxabi
+echo "$STAMP" > "$OUT/lib/build-stamp"
 echo "libc++ for SexOS programs: $OUT/lib"

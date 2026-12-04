@@ -27,7 +27,7 @@ ROOT=$PWD
 OUT=${SEXOS_SYSROOT:-$ROOT/target/sexos-sysroot}
 CXX=${SEXOS_LIBCXX:-$ROOT/target/libcxx}
 
-[[ -f $CXX/lib/libc++abi.a ]] || bash scripts/build_libcxx.sh
+[[ -n ${SEXOS_LIBCXX:-} ]] || bash scripts/build_libcxx.sh  # no-op when up to date
 
 # The C runtime: sex-std + sex-libc as one static archive, for the std target.
 SRC=$(python3 scripts/sex_std_source.py | tail -1)
