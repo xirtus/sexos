@@ -7,6 +7,7 @@
  * button rumbles the controller and turns a light bar pink, and releasing it ends
  * the wait as a key does. */
 #include <SDL.h>
+#include <SDL_mixer.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +46,13 @@ int main(int argc, char **argv)
            SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
 
     printf("[sdltest] controllers=%d\n", SDL_NumJoysticks());
+    {
+        const SDL_version *m = Mix_Linked_Version();
+        int want = MIX_INIT_OGG | MIX_INIT_FLAC | MIX_INIT_MP3;
+        printf("[sdltest] mixer version=%d.%d.%d decoders=%s\n", m->major, m->minor, m->patch,
+               (Mix_Init(want) & want) == want ? "ogg,flac,mp3,wav" : "partial");
+        Mix_Quit();
+    }
 
     window = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);
     if (!window) {
