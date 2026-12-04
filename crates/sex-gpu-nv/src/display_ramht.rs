@@ -223,6 +223,15 @@ pub fn fresh_r535_bindings(
         add(3 + (i as usize) * 2, user, global_handle,
             0x2060 + i * 0x40, global, 0x45)?;
     }
-    add(18, u32::from(window) + 1, image_handle, 0x2240, image, 5)?;
+    // v244's absolute SET_OFFSET with a nonzero descriptor START faulted the
+    // window FE. R535 Nouveau uses START=0 and an absolute image offset. This
+    // opt-in comparator retains SexOS's owned upper bound while changing only
+    // START; it does not grant the whole FB range used by the Linux oracle.
+    let image_context = if cfg!(feature = "diag-r535-zero-base-image") {
+        Range { addr: 0, size: image_end }
+    } else {
+        image
+    };
+    add(18, u32::from(window) + 1, image_handle, 0x2240, image_context, 5)?;
     Ok(result.map(|b| b.expect("all 19 R535 bindings filled")))
 }
