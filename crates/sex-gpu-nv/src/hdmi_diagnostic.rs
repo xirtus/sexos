@@ -606,12 +606,13 @@ impl HdmiDiagnostic<'_> {
 
         unsafe { owner.stage_scanout_test_pattern(m, scratch) }?;
         let image = unsafe {
-            owner.bind_scanout_and_sync(
+            owner.bind_r535_scanout_and_sync(
                 m,
                 scratch,
                 self.window,
                 self.image_handle,
                 self.sync_handle,
+                info.fb_length,
             )
         }?;
         let plan = scanout::plan_hdmi(

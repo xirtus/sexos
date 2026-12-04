@@ -6,7 +6,7 @@ use crate::{layout::Range, Error};
 pub const TABLE_BYTES: usize = 0x2000;
 pub const SLOTS: usize = TABLE_BYTES / 8;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding {
     /// Slot relative to RAMHT base, with two little-endian dwords per slot.
     pub slot: usize,
@@ -176,4 +176,53 @@ pub fn fresh_bindings(
         0x45,
     )?;
     Ok([core, image, wndw])
+}
+
+/// R535's fresh display instance installs a core sync and whole-FB context,
+/// the same pair for every window, then the first visible image context.
+/// The global handle is not placed in a method stream by this constructor.
+/// Keep the image binding limited to the owned scanout extent.
+pub fn fresh_r535_bindings(
+    window: u8, image_handle: u32, sync_handle: u32, client: u32,
+    image: Range, sync: Range, fb_bytes: u64,
+) -> Result<[Binding; 19], Error> {
+    let global_handle = sync_handle.checked_add(1)
+        .ok_or(Error::Gsp("invalid R535 display RAMHT handles"))?;
+    if window >= 8 || image_handle == global_handle
+        || fb_bytes == 0 || fb_bytes % 256 != 0 || fb_bytes > (1 << 40)
+    {
+        return Err(Error::Gsp("invalid R535 display RAMHT extent or handles"));
+    }
+    let sync_end = sync.addr.checked_add(sync.size)
+        .ok_or(Error::Gsp("invalid display sync allocation"))?;
+    let image_end = image.addr.checked_add(image.size)
+        .ok_or(Error::Gsp("invalid image allocation"))?;
+    if sync.size != 4096 || sync.addr % 4096 != 0
+        || (sync.addr < image_end && image.addr < sync_end)
+    {
+        return Err(Error::Gsp("invalid display sync allocation"));
+    }
+    let global = Range { addr: 0, size: fb_bytes };
+    let mut result: [Option<Binding>; 19] = [None; 19];
+    let mut add = |index: usize, user: u32, handle: u32, offset: u32,
+                   extent: Range, flags: u32| -> Result<(), Error> {
+        let b = binding(
+            |slot| result.iter().flatten().find(|b| b.slot == slot)
+                .map_or([0, 0], |b| b.entry),
+            user, handle, client, offset, extent, fb_bytes, flags,
+        )?;
+        result[index] = Some(b);
+        Ok(())
+    };
+    add(0, 0, sync_handle, 0x2000, sync, 0x45)?;
+    add(1, 0, global_handle, 0x2020, global, 0x45)?;
+    for i in 0..8 {
+        let user = i + 1;
+        add(2 + (i as usize) * 2, user, sync_handle,
+            0x2040 + i * 0x40, sync, 0x45)?;
+        add(3 + (i as usize) * 2, user, global_handle,
+            0x2060 + i * 0x40, global, 0x45)?;
+    }
+    add(18, u32::from(window) + 1, image_handle, 0x2240, image, 5)?;
+    Ok(result.map(|b| b.expect("all 19 R535 bindings filled")))
 }

@@ -84,3 +84,39 @@ fn r535_core_sync_binding_matches_first_owner_ramht_layout() {
     assert_eq!((window.slot, window.entry), (0x343, [0xf000_0000, 0x0240_8001]));
     assert_eq!(window.descriptor, core.descriptor);
 }
+
+#[test]
+fn fresh_r535_bindings_match_onn_and_lg_first_owner_layout() {
+    let image = Range { addr: 0x2090000, size: 0x7f0000 };
+    let sync = Range { addr: 0x2880000, size: 4096 };
+    let b = fresh_r535_bindings(
+        0, 0xfb00_0000, 0xf000_0000, 0xc1d0_0001,
+        image, sync, 0x2_0000_0000,
+    ).unwrap();
+    assert_eq!(b.len(), 19);
+    assert_eq!(b.map(|binding| binding.slot), [
+        0x303, 0x302, 0x343, 0x342, 0x383, 0x382,
+        0x3c3, 0x3c2, 0x203, 0x202, 0x243, 0x242,
+        0x283, 0x282, 0x2c3, 0x2c2, 0x103, 0x102, 0x3f3,
+    ]);
+    assert_eq!((b[0].slot, b[0].entry, b[0].descriptor),
+        (0x303, [0xf000_0000, 0x0040_0001], [0x45, 0x28800, 0, 0x2880f, 0]));
+    assert_eq!((b[1].slot, b[1].entry, b[1].descriptor),
+        (0x302, [0xf000_0001, 0x0040_4001], [0x45, 0, 0, 0x1ff_ffff, 0]));
+    for window in 0..8usize {
+        let sync_binding = &b[2 + 2 * window];
+        let global_binding = &b[3 + 2 * window];
+        let user = window as u32 + 1;
+        let sync_offset = 0x2040 + window as u32 * 0x40;
+        let global_offset = sync_offset + 0x20;
+        assert_eq!(sync_binding.entry,
+            [0xf000_0000, (user << 25) | (sync_offset << 9) | 1]);
+        assert_eq!(global_binding.entry,
+            [0xf000_0001, (user << 25) | (global_offset << 9) | 1]);
+        assert_eq!(sync_binding.descriptor, b[0].descriptor);
+        assert_eq!(global_binding.descriptor, b[1].descriptor);
+    }
+    assert_eq!((b[18].slot, b[18].entry, b[18].descriptor),
+        (0x3f3, [0xfb00_0000, 0x0244_8001], [5, 0x20900, 0, 0x287ff, 0]));
+    assert!(fresh_r535_bindings(0, 1, 0xf000_0000, 1, image, sync, 0).is_err());
+}

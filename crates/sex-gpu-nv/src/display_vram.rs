@@ -484,16 +484,51 @@ impl DisplayVram {
     pub unsafe fn bind_scanout_and_sync(&mut self, m: &mut impl crate::Mmio,
         scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], window: u8, image_handle: u32, sync_handle: u32,
     ) -> Result<crate::scanout::LinearImage, Error> {
-        use crate::{copy_vm::PAGE_BYTES, display::CommonStage, display_ramht, pramin, rm, wr32};
+        use crate::{display_ramht, rm};
         let surface = self.scanout.as_ref().ok_or(Error::Gsp("missing linear scanout reservation"))?;
         surface.require_bindable()?;
         let sync = self.sync.as_ref().ok_or(Error::Gsp("missing display sync reservation"))?;
+        let bindings = display_ramht::fresh_bindings(window,image_handle,sync_handle,rm::CLIENT,
+                                                     surface.extent(),sync.extent())?;
+        unsafe { self.stage_ramht_bindings(m, scratch, &bindings) }?;
+        Ok(self.scanout.as_ref().unwrap().image(image_handle))
+    }
+
+    /// Stage Nouveau R535's complete first-owner RAMHT layout on a fresh
+    /// instance. This adds a global VRAM context to the core and every window
+    /// while retaining the image context's owned scanout bounds.
+    ///
+    /// # Safety
+    /// Same exclusive epoch, PRAMIN, VRAM ownership and no-live-channel
+    /// requirements as `bind_scanout_and_sync`.
+    pub unsafe fn bind_r535_scanout_and_sync(&mut self, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], window: u8,
+        image_handle: u32, sync_handle: u32, fb_bytes: u64,
+    ) -> Result<crate::scanout::LinearImage, Error> {
+        use crate::{display_ramht, rm};
+        let surface = self.scanout.as_ref().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        surface.require_bindable()?;
+        let sync = self.sync.as_ref().ok_or(Error::Gsp("missing display sync reservation"))?;
+        let bindings = display_ramht::fresh_r535_bindings(
+            window, image_handle, sync_handle, rm::CLIENT,
+            surface.extent(), sync.extent(), fb_bytes,
+        )?;
+        unsafe { self.stage_ramht_bindings(m, scratch, &bindings) }?;
+        Ok(self.scanout.as_ref().unwrap().image(image_handle))
+    }
+
+    unsafe fn stage_ramht_bindings(&mut self, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
+        bindings: &[crate::display_ramht::Binding],
+    ) -> Result<(), Error> {
+        use crate::{copy_vm::PAGE_BYTES, display::CommonStage, display_ramht, pramin, wr32};
+        if bindings.len() * 32 > PAGE_BYTES {
+            return Err(Error::Gsp("display RAMHT descriptor page full"));
+        }
         let instance = self.instance.as_mut().ok_or(Error::Gsp("missing display instance"))?;
         if instance.registration != CommonStage::Open || instance.ramht_attempted || instance.channels_reserved {
             return Err(Error::Gsp("display RAMHT is not available for initial binding"));
         }
-        let bindings = display_ramht::fresh_bindings(window,image_handle,sync_handle,rm::CLIENT,
-                                                     surface.extent(),sync.extent())?;
         let base = instance.address();
         let owned = base..instance.extent().end();
         instance.ramht_attempted = true;
@@ -504,7 +539,7 @@ impl DisplayVram {
         unsafe { pramin::stage_page(m,owned.clone(),base + display_ramht::TABLE_BYTES as u64,scratch) }?;
         for page in 0..display_ramht::TABLE_BYTES/PAGE_BYTES {
             scratch.fill(0);
-            for b in &bindings {
+            for b in bindings {
                 let offset = b.slot*8;
                 if offset / PAGE_BYTES == page {
                     wr32(scratch,offset%PAGE_BYTES,b.entry[0]);
@@ -513,7 +548,7 @@ impl DisplayVram {
             }
             unsafe { pramin::stage_page(m,owned.clone(),base + (page*PAGE_BYTES) as u64,scratch) }?;
         }
-        Ok(surface.image(image_handle))
+        Ok(())
     }
 
     /// Install the first binding in the fresh instance RAMHT. The descriptor
