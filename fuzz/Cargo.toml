@@ -49,6 +49,9 @@ sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
 sex-canvas = { path = "../crates/sex-canvas" }
 sex-gl = { path = "../crates/sex-gl" }
+sex-webaudio = { path = "../crates/sex-webaudio" }
+sex-codecs = { path = "../crates/sex-codecs", default-features = false, features = ["std"] }
+sex-web = { path = "../crates/sex-web" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -233,5 +236,65 @@ doc = false
 [[bin]]
 name = "fuzz_wgsl_webgl2_threejs_svg2"
 path = "fuzz_targets/fuzz_wgsl_webgl2_threejs_svg2.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_4k60_eme_webrtc_h264_vp9"
+path = "fuzz_targets/fuzz_4k60_eme_webrtc_h264_vp9.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_oopif_spa_shields_oauth"
+path = "fuzz_targets/fuzz_oopif_spa_shields_oauth.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_pwa_sxui"
+path = "fuzz_targets/fuzz_pwa_sxui.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_reader_downloads"
+path = "fuzz_targets/fuzz_reader_downloads.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_web_autofill_shields"
+path = "fuzz_targets/fuzz_web_autofill_shields.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_web_blocker"
+path = "fuzz_targets/fuzz_web_blocker.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_web_cache"
+path = "fuzz_targets/fuzz_web_cache.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_webrtc_webauthn"
+path = "fuzz_targets/fuzz_webrtc_webauthn.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_yt_mse"
+path = "fuzz_targets/fuzz_yt_mse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_copilot_devtools_collar_perms"
+path = "fuzz_targets/fuzz_copilot_devtools_collar_perms.rs"
 test = false
 doc = false
