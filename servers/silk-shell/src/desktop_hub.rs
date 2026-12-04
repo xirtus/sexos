@@ -60,6 +60,8 @@ pub mod semantic_spotlight;
 pub mod oobe_wizard;
 #[path = "x9_continuity.rs"]
 pub mod x9_continuity;
+#[path = "shell_ui_actions.rs"]
+pub mod shell_ui_actions;
 
 #[cfg(not(test))]
 use crate::{
@@ -99,6 +101,10 @@ pub use semantic_spotlight::{
 pub use shell_router::{
     CollarConsentState, CollarDecision, CollarDeferReason, CollarPromptEntry, MonitorProfile,
     ShellEffect, ShellEvent, ShellEventRouter, SystemIpcCommand,
+};
+pub use shell_ui_actions::{
+    AccentThemeTokens, ActiveShellOverlay, ShellOverlayState, ShellUiCommand, ShellUiDispatcher,
+    ShellUiError, ShellUiOutcome, WCAG_AA_MIN_CONTRAST_X100,
 };
 pub use session_restore::{
     DecodeError, ScratchpadSnapshot, SessionSnapshot, WindowPlacement, WindowSnapshot,
@@ -262,6 +268,7 @@ pub struct DesktopHub {
     pub oobe: OobeWizard,
     pub boot_menu: HotswapBootMenu,
     pub continuity: X9ContinuityBridge,
+    pub ui_dispatcher: ShellUiDispatcher,
     clipboard_overlay_open: bool,
     work_area: scratchpad::Rect,
     screen_rect: session_restore::Rect,
@@ -297,6 +304,7 @@ impl DesktopHub {
             oobe: OobeWizard::new(),
             boot_menu: HotswapBootMenu::default(),
             continuity: X9ContinuityBridge::new(),
+            ui_dispatcher: ShellUiDispatcher::new(),
             clipboard_overlay_open: false,
             work_area: scratchpad::Rect::new(0, 0, w, h),
             screen_rect: session_restore::Rect::new(0, 0, w, h),
@@ -386,6 +394,30 @@ impl DesktopHub {
     #[inline]
     pub fn continuity_summary(&self) -> ContinuitySummary {
         self.continuity.summary()
+    }
+
+    /// Dispatch a live interactive `ShellUiCommand` through `self.ui_dispatcher` against this `DesktopHub`.
+    pub fn dispatch_ui_command(
+        &mut self,
+        cmd: ShellUiCommand,
+        now_ms: u64,
+    ) -> Result<ShellUiOutcome, ShellUiError> {
+        let mut dispatcher = core::mem::take(&mut self.ui_dispatcher);
+        let result = dispatcher.dispatch(self, cmd, now_ms);
+        self.ui_dispatcher = dispatcher;
+        result
+    }
+
+    /// Current live interactive shell overlay state managed by `self.ui_dispatcher`.
+    #[inline]
+    pub fn shell_overlay_state(&self) -> &ShellOverlayState {
+        self.ui_dispatcher.state()
+    }
+
+    /// Active WCAG-AA validated wallpaper accent theme tokens.
+    #[inline]
+    pub fn accent_theme_tokens(&self) -> AccentThemeTokens {
+        self.ui_dispatcher.accent_theme()
     }
 
     /// Update viewport dimensions (e.g. after monitor hotplug/resolution change).
