@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Unified Formal Verification Proof Runner for SexOS.
 
-Executes all 11 formal verification proof suites (8 standalone `rustc`
+Executes all 12 formal verification proof suites (9 standalone `rustc`
 suites compiled into a temporary directory that is always cleaned up afterward,
 plus 3 `cargo test` integration suites), parses exact passed/failed/ignored
 counts and wall-clock durations, and emits optional Markdown and JSON reports.
 
-Exit code is 0 iff every selected suite (11/11 by default) compiles, executes,
+Exit code is 0 iff every selected suite (12/12 by default) compiles, executes,
 reports at least one passing proof, and has zero failures.
 """
 from __future__ import annotations
@@ -176,6 +176,20 @@ FORMAL_SUITES: Tuple[FormalSuite, ...] = (
             "kaleidoscope_transport exhaustive SSRF & IPv4-mapped IPv6 blocking, "
             "webgpu_surface_bridge fence monotonicity/double-present/client quota, "
             "x9_wireguard_tunnel 64-bit anti-replay & ChaCha20+HMAC-SHA256-128 tamper refusal)."
+        ),
+    ),
+    FormalSuite(
+        suite_id="aarch64-supply-chain",
+        name="Wave 37-38 AArch64 Hardware & Supply-Chain Security Invariants",
+        source_path="tests/formal_aarch64_and_supply_chain.rs",
+        runner="rustc",
+        description=(
+            "Wave 37-38 AArch64 hardware & supply-chain security invariants "
+            "(paging_mmu strict W^X/automatic user PXN/non-canonical VA rejection, "
+            "virtio_mmio descriptor-chain cycle/OOB index/spec 3.1.1 state machine, "
+            "dtb_boot zero-panic truncated/corrupt/oversized FDT & depth-limit refusal, "
+            "registry_mirror single-bit quarantine failover/SemVer cycle/AirGapBundle SHA-256, "
+            "ota_delta_server monotonic anti-rollback/tampered chunk refusal/3-failure SlotA rollback)."
         ),
     ),
 )
@@ -550,7 +564,7 @@ def build_json_payload(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run all 11 SexOS formal verification proof suites."
+        description="Run all 12 SexOS formal verification proof suites."
     )
     parser.add_argument(
         "--root",
@@ -563,7 +577,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="append",
         dest="suites",
         default=[],
-        help="Run only the specified suite ID (repeatable). Default: all 11 suites.",
+        help="Run only the specified suite ID (repeatable). Default: all 12 suites.",
     )
     parser.add_argument(
         "--markdown-out",

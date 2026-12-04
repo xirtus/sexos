@@ -31,19 +31,20 @@ EXPECTED_SUITE_IDS = (
     "w24-w28-invariants",
     "kaleidoscope-conquest",
     "chaos-plumbing-invariants",
+    "aarch64-supply-chain",
 )
 
 
 class TestFormalSuiteRegistry(unittest.TestCase):
-    def test_registers_all_eleven_suites(self) -> None:
-        self.assertEqual(len(fp.FORMAL_SUITES), 11)
+    def test_registers_all_twelve_suites(self) -> None:
+        self.assertEqual(len(fp.FORMAL_SUITES), 12)
         ids = tuple(s.suite_id for s in fp.FORMAL_SUITES)
         self.assertEqual(len(ids), len(set(ids)), "Suite IDs must be unique")
         self.assertEqual(ids, EXPECTED_SUITE_IDS)
 
         rustc_suites = [s for s in fp.FORMAL_SUITES if s.runner == "rustc"]
         cargo_suites = [s for s in fp.FORMAL_SUITES if s.runner == "cargo"]
-        self.assertEqual(len(rustc_suites), 8)
+        self.assertEqual(len(rustc_suites), 9)
         self.assertEqual(len(cargo_suites), 3)
 
     def test_w24_w28_invariants_suite_metadata(self) -> None:
@@ -94,6 +95,24 @@ class TestFormalSuiteRegistry(unittest.TestCase):
         ):
             self.assertIn(token, suite.description)
 
+    def test_aarch64_supply_chain_suite_metadata(self) -> None:
+        suite = next(s for s in fp.FORMAL_SUITES if s.suite_id == "aarch64-supply-chain")
+        self.assertEqual(suite.source_path, "tests/formal_aarch64_and_supply_chain.rs")
+        self.assertEqual(suite.runner, "rustc")
+        self.assertEqual(suite.cargo_args, ())
+        self.assertEqual(
+            suite.command_display(),
+            "rustc --edition=2021 --test tests/formal_aarch64_and_supply_chain.rs",
+        )
+        for token in (
+            "paging_mmu",
+            "virtio_mmio",
+            "dtb_boot",
+            "registry_mirror",
+            "ota_delta_server",
+        ):
+            self.assertIn(token, suite.description)
+
     def test_all_registered_suite_sources_present_on_disk(self) -> None:
         for suite in fp.FORMAL_SUITES:
             self.assertTrue(
@@ -103,22 +122,24 @@ class TestFormalSuiteRegistry(unittest.TestCase):
 
 
 class TestCliListAndFiltering(unittest.TestCase):
-    def test_list_flag_outputs_all_eleven_suites(self) -> None:
+    def test_list_flag_outputs_all_twelve_suites(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
             rc = fp.main(["--list"])
         self.assertEqual(rc, 0)
         lines = [line for line in buf.getvalue().splitlines() if line.strip()]
-        self.assertEqual(len(lines), 11)
+        self.assertEqual(len(lines), 12)
         output = buf.getvalue()
         for suite in fp.FORMAL_SUITES:
             self.assertIn(suite.suite_id, output)
             self.assertIn(suite.source_path, output)
         self.assertIn("kaleidoscope-conquest", output)
         self.assertIn("chaos-plumbing-invariants", output)
+        self.assertIn("aarch64-supply-chain", output)
         self.assertIn("[rustc]", output)
         self.assertIn("tests/formal_kaleidoscope_conquest.rs", output)
         self.assertIn("tests/formal_chaos_ota_invariants.rs", output)
+        self.assertIn("tests/formal_aarch64_and_supply_chain.rs", output)
 
     def test_unknown_suite_returns_exit_code_2(self) -> None:
         stderr = io.StringIO()
@@ -130,6 +151,7 @@ class TestCliListAndFiltering(unittest.TestCase):
         self.assertIn("w24-w28-invariants", err_text)
         self.assertIn("kaleidoscope-conquest", err_text)
         self.assertIn("chaos-plumbing-invariants", err_text)
+        self.assertIn("aarch64-supply-chain", err_text)
 
     def test_duplicate_suite_flags_are_deduplicated(self) -> None:
         executed: list[str] = []
@@ -296,54 +318,55 @@ class TestReporting(unittest.TestCase):
             )
         return results
 
-    def test_render_markdown_all_pass_eleven_suites(self) -> None:
+    def test_render_markdown_all_pass_twelve_suites(self) -> None:
         results = self._sample_results(fail_last=False)
         md = fp.render_markdown(
             results=results,
-            total_duration_s=2.75,
-            branch="next-wave/w37-l9-chaos-formal-proofs",
+            total_duration_s=3.00,
+            branch="next-wave/w39-l2-formal-aarch64-pkg",
             commit="abc1234",
             generated_at="2026-12-03T00:00:00Z",
         )
         self.assertIn("- **Overall Gate:** **PASS**", md)
-        self.assertIn("- **Suites:** `11` / `11` passed (`0` failed)", md)
-        self.assertIn("- **Proofs:** `110` passed, `0` failed, `0` ignored", md)
+        self.assertIn("- **Suites:** `12` / `12` passed (`0` failed)", md)
+        self.assertIn("- **Proofs:** `120` passed, `0` failed, `0` ignored", md)
         self.assertIn("| `kaleidoscope-conquest` | `rustc --edition=2021 --test` | `tests/formal_kaleidoscope_conquest.rs` | **PASS** | 10 | 0 | 0 | 0.25 |", md)
         self.assertIn("| `chaos-plumbing-invariants` | `rustc --edition=2021 --test` | `tests/formal_chaos_ota_invariants.rs` | **PASS** | 10 | 0 | 0 | 0.25 |", md)
+        self.assertIn("| `aarch64-supply-chain` | `rustc --edition=2021 --test` | `tests/formal_aarch64_and_supply_chain.rs` | **PASS** | 10 | 0 | 0 | 0.25 |", md)
         self.assertNotIn("## Failures", md)
 
     def test_render_markdown_with_failure_section(self) -> None:
         results = self._sample_results(fail_last=True)
         md = fp.render_markdown(
             results=results,
-            total_duration_s=2.75,
+            total_duration_s=3.00,
             branch="main",
             commit="deadbee",
             generated_at="2026-12-03T00:00:00Z",
         )
         self.assertIn("- **Overall Gate:** **FAIL**", md)
-        self.assertIn("- **Suites:** `10` / `11` passed (`1` failed)", md)
+        self.assertIn("- **Suites:** `11` / `12` passed (`1` failed)", md)
         self.assertIn("## Failures", md)
-        self.assertIn("### `chaos-plumbing-invariants` — 1 proof(s) failed", md)
+        self.assertIn("### `aarch64-supply-chain` — 1 proof(s) failed", md)
         self.assertIn("thread 'test_x' panicked", md)
 
     def test_build_json_payload_and_cli_report_files(self) -> None:
         results = self._sample_results(fail_last=False)
         payload = fp.build_json_payload(
             results=results,
-            total_duration_s=2.75,
+            total_duration_s=3.00,
             branch="main",
             commit="1234567",
             generated_at="2026-12-03T00:00:00Z",
         )
         self.assertEqual(payload["schema_version"], fp.SCHEMA_VERSION)
         self.assertEqual(payload["overall_status"], "PASS")
-        self.assertEqual(payload["suites_total"], 11)
-        self.assertEqual(payload["suites_passed"], 11)
+        self.assertEqual(payload["suites_total"], 12)
+        self.assertEqual(payload["suites_passed"], 12)
         self.assertEqual(payload["suites_failed"], 0)
-        self.assertEqual(payload["proofs_passed"], 110)
-        self.assertEqual(len(payload["suites"]), 11)
-        self.assertEqual(payload["suites"][-1]["suite_id"], "chaos-plumbing-invariants")
+        self.assertEqual(payload["proofs_passed"], 120)
+        self.assertEqual(len(payload["suites"]), 12)
+        self.assertEqual(payload["suites"][-1]["suite_id"], "aarch64-supply-chain")
 
         with tempfile.TemporaryDirectory() as tmp:
             md_out = Path(tmp) / "out" / "report.md"
@@ -383,11 +406,12 @@ class TestReporting(unittest.TestCase):
             self.assertTrue(md_out.is_file())
             self.assertTrue(json_out.is_file())
             md_text = md_out.read_text(encoding="utf-8")
-            self.assertIn("`11` / `11` passed", md_text)
+            self.assertIn("`12` / `12` passed", md_text)
             self.assertIn("`kaleidoscope-conquest`", md_text)
             self.assertIn("`chaos-plumbing-invariants`", md_text)
+            self.assertIn("`aarch64-supply-chain`", md_text)
             json_data = json.loads(json_out.read_text(encoding="utf-8"))
-            self.assertEqual(json_data["suites_total"], 11)
+            self.assertEqual(json_data["suites_total"], 12)
             self.assertEqual(json_data["overall_status"], "PASS")
 
 
