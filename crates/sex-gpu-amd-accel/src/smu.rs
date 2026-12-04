@@ -226,43 +226,50 @@ impl Smu {
         self.send(m, d, msg, 0).map(|_| ())
     }
 
-    /// Pin the GFX clock range (MHz). `None` leaves a bound alone.
-    pub fn gfx_clock_range(&mut self, m: &mut impl Mmio, d: &mut impl Delay, hard_min: Option<u32>, soft_max: Option<u32>) -> Result<(), Error> {
-        if let (Some(lo), Some(hi)) = (hard_min, soft_max) {
+    /// Limit the GFX clock range (MHz); `None` leaves a bound alone. As the
+    /// Linux driver does (`smu_v14_0_0_set_soft_freq_limited_range`): soft
+    /// minimum first (a hard minimum would override the soft maximum), then
+    /// soft maximum; the answer to the last message sent decides.
+    pub fn gfx_clock_range(&mut self, m: &mut impl Mmio, d: &mut impl Delay, soft_min: Option<u32>, soft_max: Option<u32>) -> Result<(), Error> {
+        if let (Some(lo), Some(hi)) = (soft_min, soft_max) {
             if lo > hi {
                 return Err(Error::BadArgument);
             }
         }
-        // PMFW refuses a ceiling under the current floor and a floor over the
-        // current ceiling. Raising goes ceiling-first, lowering floor-first; we
-        // don't track the current range, so try ceiling-first and on a
-        // prerequisite refusal go floor-first.
-        let ceiling_first = |s: &mut Self, m: &mut _, d: &mut _| -> Result<(), Error> {
-            if let Some(hi) = soft_max { s.send(m, d, Msg::SetSoftMaxGfxClk, hi)?; }
-            if let Some(lo) = hard_min { s.send(m, d, Msg::SetHardMinGfxClk, lo)?; }
-            Ok(())
-        };
-        match ceiling_first(self, m, d) {
-            Err(Error::Smu { msg, resp: resp::REJECTED_PREREQ }) if msg == Msg::SetSoftMaxGfxClk as u32 && hard_min.is_some() => {
-                self.send(m, d, Msg::SetHardMinGfxClk, hard_min.unwrap())?;
-                self.send(m, d, Msg::SetSoftMaxGfxClk, soft_max.unwrap())?;
-                Ok(())
-            }
-            r => r,
+        let mut r = Ok(());
+        if let Some(lo) = soft_min {
+            r = self.send(m, d, Msg::SetSoftMinGfxclk, lo).map(|_| ());
         }
+        if let Some(hi) = soft_max {
+            r = self.send(m, d, Msg::SetSoftMaxGfxClk, hi).map(|_| ());
+        }
+        r
     }
 
-    /// Power the video engine instance `inst` (0 or 1) and its JPEG block.
+    /// Power video engine instance `inst` (0 or 1) up or down. Argument
+    /// `inst << 16`, as the Linux driver sends (`smu_v14_0_set_vcn_enable`).
     pub fn vcn_power(&mut self, m: &mut impl Mmio, d: &mut impl Delay, inst: u32, on: bool) -> Result<(), Error> {
-        let (vcn, jpeg) = match (inst, on) {
-            (0, true) => (Msg::PowerUpVcn0, Msg::PowerUpJpeg0),
-            (0, false) => (Msg::PowerDownVcn0, Msg::PowerDownJpeg0),
-            (1, true) => (Msg::PowerUpVcn1, Msg::PowerUpJpeg1),
-            (1, false) => (Msg::PowerDownVcn1, Msg::PowerDownJpeg1),
+        let msg = match (inst, on) {
+            (0, true) => Msg::PowerUpVcn0,
+            (0, false) => Msg::PowerDownVcn0,
+            (1, true) => Msg::PowerUpVcn1,
+            (1, false) => Msg::PowerDownVcn1,
             _ => return Err(Error::BadArgument),
         };
-        self.send(m, d, vcn, 0)?;
-        self.send(m, d, jpeg, 0).map(|_| ())
+        self.send(m, d, msg, inst << 16).map(|_| ())
+    }
+
+    /// Power JPEG instance `inst` up or down (instance 1 exists on SMU 14.0.1,
+    /// Strix Halo). Argument `inst << 16` (`smu_v14_0_set_jpeg_enable`).
+    pub fn jpeg_power(&mut self, m: &mut impl Mmio, d: &mut impl Delay, inst: u32, on: bool) -> Result<(), Error> {
+        let msg = match (inst, on) {
+            (0, true) => Msg::PowerUpJpeg0,
+            (0, false) => Msg::PowerDownJpeg0,
+            (1, true) => Msg::PowerUpJpeg1,
+            (1, false) => Msg::PowerDownJpeg1,
+            _ => return Err(Error::BadArgument),
+        };
+        self.send(m, d, msg, inst << 16).map(|_| ())
     }
 
     /// Tell PMFW where the driver table lives (GPU address), for clock and

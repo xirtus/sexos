@@ -44,6 +44,7 @@ copied. Firmware layouts were checked against the real linux-firmware files.
 | TMR: size from LOAD_TOC, 1 MiB aligned | `psp_tmr_init`, `PSP_TMR_ALIGNMENT` | `tmr_aligned` |
 | Frame/write pointer: wptr in dwords, frame = 16 dwords, wraps at ring size | `psp_ring_cmd_submit` | `Psp::submit` |
 | PMFW: pre-poll (skipped for the first message), clear resp, write arg, write msg, poll; 2 s at 1 us; BUSY not retried; an unknown answer marks PMFW hung | `smu_msg_v1_send_msg`, `default_timeout = usec_timeout * 20` | `Smu::send` |
+| GFX clock range: SetSoftMinGfxclk then SetSoftMaxGfxClk (hard min would override soft max); VCN/JPEG power with argument `inst << 16` | `smu_v14_0_0_set_soft_freq_limited_range`, `smu_v14_0_set_vcn_enable`, `smu_v14_0_set_jpeg_enable` | `Smu::gfx_clock_range`, `vcn_power`, `jpeg_power` |
 | APU: PMFW EnableGfxImu(1) after PSP has loaded firmware | `smu_set_gfx_imu_enable`, `smu_v14_0_set_gfx_power_up_by_imu` | `Smu::power_up_gfx_by_imu` |
 | Firmware load order = `AMDGPU_UCODE_ID` order; F32 MEC split into image + jump table; IMU from IFWI when the file is missing (address 0, 66304 bytes) | `psp_load_non_psp_fw`, `amdgpu_ucode_init_single_fw`, `imu_v11_0_init_microcode` | `firmware::gfx11_apu` |
 | RLC bootload done: CP_STAT == 0 and RLC_RLCS_BOOTLOAD_STATUS (GC seg 1, 0x4e7e) bit 31, polled 100 000 x 1 us | `gfx_v11_0_wait_for_rlc_autoload_complete` | `gfx::wait_autoload` |
