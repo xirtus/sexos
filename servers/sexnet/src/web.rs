@@ -11,6 +11,35 @@ use sex_tls::Failure;
 
 extern crate alloc;
 use alloc::vec::Vec;
+
+// Standalone helpers brought over from the megawave branch. Nothing in the
+// live service calls them yet; each is covered by its own host tests
+// (`rustc --edition=2021 --test servers/sexnet/src/<name>.rs`).
+#[allow(dead_code)]
+#[path = "dns_cache.rs"]
+pub mod dns_cache;
+#[allow(dead_code)]
+#[path = "loopback.rs"]
+pub mod loopback;
+#[allow(dead_code)]
+#[path = "tcp_autotune.rs"]
+pub mod tcp_autotune;
+#[allow(dead_code)]
+#[path = "portal.rs"]
+pub mod portal;
+#[allow(dead_code)]
+#[path = "vpn_policy.rs"]
+pub mod vpn_policy;
+#[allow(dead_code)]
+#[path = "x9_mux.rs"]
+pub mod x9_mux;
+#[allow(dead_code)]
+#[path = "doh_doq.rs"]
+pub mod doh_doq;
+#[allow(dead_code)]
+#[path = "qos_shaper.rs"]
+pub mod qos_shaper;
+
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];
 static mut DNS_TX: [u8; 1024] = [0; 1024];
