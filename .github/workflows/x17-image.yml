@@ -1,0 +1,49 @@
+name: x17 test image
+
+# Builds only the SexOS image for an x17 test branch (test/x17-*), the same way the
+# full CI's `image` job does, and uploads it as `sexos-image`. Test branches carry
+# PRs that each run the full suite as their merge gate; building a test image does
+# not need those ~27 jobs again, so this keeps the shared runner queue short.
+
+on:
+  push:
+    branches: [ 'test/x17-*' ]
+  workflow_dispatch:
+
+concurrency:
+  group: x17-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  image:
+    name: Build and boot the x17 test image
+    runs-on: ubuntu-latest
+    # An uncached Splicy Studio build alone takes ~18 min.
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: true
+    - uses: ./.github/actions/setup
+    - name: Build and boot via single entrypoint
+      run: GATE_DIR="$RUNNER_TEMP/sexos-runtime" bash scripts/master_runtime_gate.sh --probe 60 --keep-log
+    - name: Pack the image
+      run: |
+        mkdir -p "$RUNNER_TEMP/sexos-image"
+        bash scripts/ci_image_pack.sh "$RUNNER_TEMP/sexos-image/image.tar.zst"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: sexos-image
+        path: ${{ runner.temp }}/sexos-image
+        compression-level: 0
+        retention-days: 3
+    - name: Keep the entrypoint gate's evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-entrypoint-proof
+        path: ${{ runner.temp }}/sexos-runtime
+        if-no-files-found: ignore
