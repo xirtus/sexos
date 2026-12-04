@@ -344,13 +344,37 @@ struct PendingVariant {
 
 /// Resolve a relative URI against a manifest base URL.
 pub fn resolve_uri(base: &str, relative: &str) -> String {
-    if relative.starts_with("http://")
-        || relative.starts_with("https://")
-        || relative.starts_with('/')
-    {
+    if relative.starts_with("http://") || relative.starts_with("https://") {
         return String::from(relative);
     }
-    let clean_base = base.split('?').next().unwrap_or(base);
+    let clean_base = base.split(['?', '#']).next().unwrap_or(base);
+    let scheme_end = clean_base.find("://");
+    if let Some(rest) = relative.strip_prefix("//") {
+        // Scheme-relative: keep the base's scheme.
+        return match scheme_end {
+            Some(i) => {
+                let mut out = String::from(&clean_base[..i + 1]);
+                out.push_str("//");
+                out.push_str(rest);
+                out
+            }
+            None => String::from(relative),
+        };
+    }
+    if relative.starts_with('/') {
+        // Root-relative: keep the base's scheme and authority.
+        return match scheme_end {
+            Some(i) => {
+                let authority_end = clean_base[i + 3..]
+                    .find('/')
+                    .map_or(clean_base.len(), |j| i + 3 + j);
+                let mut out = String::from(&clean_base[..authority_end]);
+                out.push_str(relative);
+                out
+            }
+            None => String::from(relative),
+        };
+    }
     match clean_base.rfind('/') {
         Some(idx) => {
             let mut out = String::with_capacity(idx + 1 + relative.len());
@@ -1486,6 +1510,16 @@ seg1.m4s
   </Period>
 </MPD>
 ";
+
+    #[test]
+    fn resolve_uri_handles_root_and_scheme_relative_references() {
+        let base = "https://cdn.example/live/master.m3u8?token=1";
+        assert_eq!(resolve_uri(base, "seg.ts"), "https://cdn.example/live/seg.ts");
+        assert_eq!(resolve_uri(base, "/video/seg.ts"), "https://cdn.example/video/seg.ts");
+        assert_eq!(resolve_uri(base, "//other.example/seg.ts"), "https://other.example/seg.ts");
+        assert_eq!(resolve_uri(base, "http://x.example/a.ts"), "http://x.example/a.ts");
+        assert_eq!(resolve_uri("https://cdn.example", "/a.ts"), "https://cdn.example/a.ts");
+    }
 
     #[test]
     fn test_hls_master_parsing() {

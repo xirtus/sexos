@@ -5,6 +5,15 @@ extern crate alloc;
 
 use libfuzzer_sys::fuzz_target;
 
+/// The longest prefix of `s` that is at most `max` bytes and ends on a character boundary.
+fn prefix(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 #[allow(dead_code)]
 #[path = "../../apps/brootlite/src/addon_sandbox.rs"]
 mod addon_sandbox;
@@ -193,7 +202,7 @@ fn fuzz_addon_sandbox(raw: &[u8], cur: &mut ByteCursor<'_>) {
     let _ = gate.check_request(
         "org.sexos.fuzz.addon",
         pick_resource_kind(cur.next_u8()),
-        &text[..text.len().min(256)],
+        prefix(&text, 256),
         cur.next_u32(),
     );
     let _ = gate.check_response_size("org.sexos.fuzz.addon", cur.next_u32() as usize);
@@ -207,7 +216,7 @@ fn fuzz_addon_sandbox(raw: &[u8], cur: &mut ByteCursor<'_>) {
             1 => router.record_failure("org.sexos.fuzz.addon", now_ms),
             2 => {
                 let suffix = if cur.next_bool() {
-                    text[..text.len().min(64)].to_string()
+                    prefix(&text, 64).to_string()
                 } else {
                     format!("stream/movie/{}.json", cur.next_ascii(8))
                 };
@@ -307,8 +316,8 @@ fn fuzz_swarm_sched(cur: &mut ByteCursor<'_>) {
 fn fuzz_smart_subs(raw: &[u8], cur: &mut ByteCursor<'_>) {
     let text = String::from_utf8_lossy(raw);
     let _ = detect_format(&text);
-    let _ = strip_style_tags(&text[..text.len().min(512)]);
-    let _ = parse_timestamp_ms(&text[..text.len().min(64)]);
+    let _ = strip_style_tags(prefix(&text, 512));
+    let _ = parse_timestamp_ms(prefix(&text, 64));
     let _ = parse_srt(&text);
     let _ = parse_vtt(&text);
     let _ = parse_ass(&text);
@@ -435,8 +444,8 @@ fn fuzz_cinema_pipeline(raw: &[u8], cur: &mut ByteCursor<'_>) {
 
 fn fuzz_qupid_hls_dash(raw: &[u8], cur: &mut ByteCursor<'_>) {
     let text = String::from_utf8_lossy(raw);
-    let _ = parse_iso8601_duration_ms(&text[..text.len().min(64)]);
-    let _ = resolve_uri("https://cdn.sexos.org/live/master.m3u8", &text[..text.len().min(128)]);
+    let _ = parse_iso8601_duration_ms(prefix(&text, 64));
+    let _ = resolve_uri("https://cdn.sexos.org/live/master.m3u8", prefix(&text, 128));
 
     if let Ok(playlist) = parse_hls(&text) {
         match playlist {

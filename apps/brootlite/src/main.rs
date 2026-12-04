@@ -27,7 +27,6 @@ mod smart_subs;
 mod stremio;
 mod swarm;
 mod swarm_sched;
-pub mod theater_handoff;
 mod watchlist;
 
 use alloc::format;
