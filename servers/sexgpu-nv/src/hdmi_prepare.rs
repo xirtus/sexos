@@ -172,6 +172,9 @@ fn run_once(
         head, window, present_heads: heads.present,
         present_windows: display.window_mask, boot_report: report,
         live_vram: &[], image_handle: 0xfb00_0000, sync_handle: 0xf000_0000,
+        instance_override: if cfg!(feature = "diagnostic-hdmi-instance-oracle") {
+            Some(0x1_f262_0000)
+        } else { None },
     };
     let mut scratch = [0u8; 4096];
     // SAFETY: fresh exclusive GPU/host VRAM epoch qualified above, and both
@@ -330,18 +333,43 @@ fn run_once(
                 if let Some(instance) = owner.instance() {
                     let base = instance.address();
                     let owned = base..base + sex_gpu_nv::display_vram::INSTANCE_SIZE;
+                    // The v4 R535 startup capture installed these 19 slots
+                    // before the first owner UPDATE. Read the GPU-visible
+                    // image only after this timed-out channel has drained.
+                    const SLOTS: [usize; 19] = [
+                        0x303, 0x302, 0x343, 0x342, 0x383, 0x382,
+                        0x3c3, 0x3c2, 0x203, 0x202, 0x243, 0x242,
+                        0x283, 0x282, 0x2c3, 0x2c2, 0x103, 0x102, 0x3f3,
+                    ];
                     let binding = (|| {
-                        // Handle f0000000 hashes to slot 0x303 in the first
-                        // RAMHT. Inspect the GPU-visible entry and descriptor.
-                        unsafe { pramin::read_page(bar0, owned.clone(), base + 0x1000, &mut scratch) }?;
-                        let entry = [0x818usize, 0x81c].map(|at| u32::from_le_bytes(
-                            scratch[at..at + 4].try_into().unwrap()));
+                        let mut entries = [[0u32; 2]; 19];
+                        for page in 0..2usize {
+                            unsafe { pramin::read_page(bar0, owned.clone(), base + (page * 4096) as u64, &mut scratch) }?;
+                            for (index, slot) in SLOTS.iter().copied().enumerate() {
+                                let byte = slot * 8;
+                                if byte / 4096 != page { continue; }
+                                let at = byte % 4096;
+                                entries[index] = [0usize, 4].map(|word| u32::from_le_bytes(
+                                    scratch[at + word..at + word + 4].try_into().unwrap()));
+                            }
+                        }
                         unsafe { pramin::read_page(bar0, owned, base + 0x2000, &mut scratch) }?;
-                        let descriptor = [0usize, 4, 8, 12, 16].map(|at| u32::from_le_bytes(
-                            scratch[at..at + 4].try_into().unwrap()));
-                        Ok::<_, Error>((entry, descriptor))
+                        let descriptors = core::array::from_fn::<_, 19, _>(|index| {
+                            let at = index * 32;
+                            [0usize, 4, 8, 12, 16].map(|word| u32::from_le_bytes(
+                                scratch[at + word..at + word + 4].try_into().unwrap()))
+                        });
+                        Ok::<_, Error>((entries, descriptors))
                     })();
-                    log!("{} phase=publish_core_binding readback={:08x?}", LABEL, binding);
+                    match binding {
+                        Ok((entries, descriptors)) => {
+                            for index in 0..SLOTS.len() {
+                                log!("{} phase=publish_r535_binding index={} slot={:#x} entry={:08x?} descriptor={:08x?}",
+                                    LABEL, index, SLOTS[index], entries[index], descriptors[index]);
+                            }
+                        }
+                        Err(e) => log!("{} phase=publish_r535_binding readback_error={:?}", LABEL, e),
+                    }
                 }
             }
             let window_base = 0x690000 + u32::from(window) * 0x1000;

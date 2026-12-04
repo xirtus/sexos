@@ -354,6 +354,33 @@ impl DisplayVram {
         }))
     }
 
+    /// Reserve an exact, source-observed placement for one diagnostic epoch.
+    /// The address is accepted only inside a host-eligible GSP FB region and
+    /// outside every known live/service allocation. This does not claim that
+    /// the address is generally preferred or permanently available.
+    pub fn reserve_instance_at(
+        &mut self, info: &StaticInfo, firmware_start: u64,
+        live: Option<&[Range]>, address: u64,
+    ) -> Result<&DisplayInstance, Error> {
+        let live = live.ok_or(Error::Gsp("unknown live VRAM allocations"))?;
+        let end = address.checked_add(INSTANCE_SIZE)
+            .ok_or(Error::Gsp("invalid exact display instance extent"))?;
+        let limit = firmware_start.min(info.fb_length).min(1 << 37);
+        if self.instance.is_some() || address % INSTANCE_SIZE != 0 || end > limit
+            || !info.regions().iter().any(|r| r.display_heap_eligible()
+                && address >= r.base && end - 1 <= r.limit)
+            || live.iter().any(|r| r.size == 0 || r.addr.checked_add(r.size).is_none())
+            || live.iter().copied().chain(self.reservations().into_iter().flatten())
+                .any(|r| r.addr < end && address < r.end())
+        {
+            return Err(Error::Gsp("exact display instance placement unavailable"));
+        }
+        Ok(self.instance.insert(DisplayInstance {
+            address, ramht_attempted: false, channels_reserved: false, tmds_attempted: false,
+            registration: crate::display::CommonStage::Reserved,
+        }))
+    }
+
     /// Reserve eight contiguous 4 KiB pages in the same host heap as display.
     /// The owner keeps the complete batch occupied through any later failure.
     /// Supply the first firmware-owned byte and complete GPU-local inventory
@@ -638,6 +665,43 @@ mod gr_context_tests {
         raw[848 + 29] = 1; // ISO
         raw[1752..1760].copy_from_slice(&0x0040_0000u64.to_le_bytes());
         StaticInfo::parse(&raw).unwrap()
+    }
+
+    #[test]
+    fn exact_display_instance_requires_owned_eligible_placement() {
+        let info = host_region();
+        let mut owner = DisplayVram::default();
+        assert!(owner.reserve_instance_at(&info, info.fb_length, None, 0x3f0000).is_err());
+        assert!(owner.reserve_instance_at(&info, info.fb_length, Some(&[]), 0x3f1000).is_err());
+        assert!(owner.reserve_instance_at(&info, info.fb_length, Some(&[]), 0x400000).is_err());
+        assert!(owner.reserve_instance_at(&info, info.fb_length, Some(&[]), u64::MAX - 0xffff).is_err());
+        assert!(owner.reserve_instance_at(&info, info.fb_length,
+            Some(&[Range { addr: 0x3f0000, size: 0x10000 }]), 0x3f0000).is_err());
+        assert_eq!(owner.reserve_instance_at(&info, info.fb_length, Some(&[]), 0x3f0000)
+            .unwrap().extent(), Range { addr: 0x3f0000, size: 0x10000 });
+        assert!(owner.reserve_instance_at(&info, info.fb_length, Some(&[]), 0x3e0000).is_err());
+    }
+
+    #[test]
+    fn high_instance_keeps_scanout_and_sync_at_v231_extents() {
+        let mut raw = [0u8; crate::rm::STATIC_INFO_SIZE];
+        raw[840..844].copy_from_slice(&1u32.to_le_bytes());
+        raw[848..856].copy_from_slice(&0x208_0000u64.to_le_bytes());
+        raw[856..864].copy_from_slice(&0x1f28d_ffffu64.to_le_bytes());
+        raw[848 + 28] = 1;
+        raw[848 + 29] = 1;
+        raw[1752..1760].copy_from_slice(&0x2_0000_0000u64.to_le_bytes());
+        let info = StaticInfo::parse(&raw).unwrap();
+        let low_guard = [Range { addr: 0x208_0000, size: 0x1_0000 }];
+        let mut owner = DisplayVram::default();
+        assert_eq!(owner.reserve_instance_at(&info, info.fb_length, Some(&low_guard),
+            0x1_f262_0000).unwrap().extent(),
+            Range { addr: 0x1_f262_0000, size: 0x1_0000 });
+        assert_eq!(owner.reserve_linear_scanout(&info, info.fb_length, Some(&low_guard),
+            1920, 1080).unwrap().extent(),
+            Range { addr: 0x209_0000, size: 0x7f_0000 });
+        assert_eq!(owner.reserve_sync_page(&info, info.fb_length, Some(&low_guard))
+            .unwrap().extent(), Range { addr: 0x288_0000, size: 0x1000 });
     }
 
     #[test]

@@ -3293,6 +3293,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 display_id: 8, head: 1, window: 2, present_heads: 0xf,
                 present_windows: 4, boot_report: report,
                 live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
+                instance_override: None,
             };
             let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
             let mut scratch = [0; 4096];

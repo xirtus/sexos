@@ -12,7 +12,7 @@ use crate::{
     dcb::{DigitalPath, DigitalTopology},
     display::{ConfiguredHdmi, Connector, DfpInfo, OutputResource, TmdsAssignment},
     display_dma::{ChannelStage, DisplayChannels},
-    display_vram::{DisplayVram, FirmwareVramExclusions},
+    display_vram::{qualify_boot_copy_pool, DisplayVram, FirmwareVramExclusions},
     hdmi::SinkCaps,
     head_state::HeadModes,
     layout::Range,
@@ -181,6 +181,8 @@ pub struct HdmiDiagnostic<'a> {
     pub live_vram: &'a [Range],
     pub image_handle: u32,
     pub sync_handle: u32,
+    /// One exact Linux-oracle instance placement for an opt-in diagnostic.
+    pub instance_override: Option<u64>,
 }
 
 /// Verified image and RAMHT bindings, with reserved C67D/C67E DMA pages.
@@ -575,13 +577,31 @@ impl HdmiDiagnostic<'_> {
         let firmware = FirmwareVramExclusions::from_reports(info, self.boot_report)?;
         let mut exclusions = Vec::new();
         exclusions
-            .try_reserve_exact(self.live_vram.len().saturating_add(1))
+            .try_reserve_exact(self.live_vram.len().saturating_add(2))
             .map_err(|_| Error::Gsp("cannot retain HDMI VRAM exclusions"))?;
         exclusions.extend_from_slice(self.live_vram);
         exclusions.push(firmware.bar1_root);
+        if self.instance_override.is_some() {
+            // Preserve v231's scanout/sync placement while testing only the
+            // instance address. The low page was v231's instance allocation.
+            if info.fb_length != 0x2_0000_0000 || firmware.ceiling != 0x1_f5a0_0000
+                || !self.live_vram.is_empty()
+                || qualify_boot_copy_pool(info, self.boot_report)?
+                    != (Range { addr: 0x208_0000, size: 0x1f086_0000 })
+                || firmware.bar1_root.addr != 0x1_f44a_6000
+                || info.bar2_pde_base != 0x1_f599_3000
+            {
+                return Err(Error::Gsp("exact x17 instance comparator unavailable"));
+            }
+            exclusions.push(Range { addr: 0x208_0000, size: 0x1_0000 });
+        }
         let live = Some(exclusions.as_slice());
         let limit = firmware.ceiling.min(info.fb_length).min(1 << 37);
-        owner.reserve_instance(info, limit, live)?;
+        if let Some(address) = self.instance_override {
+            owner.reserve_instance_at(info, limit, live, address)?;
+        } else {
+            owner.reserve_instance(info, limit, live)?;
+        }
         unsafe { owner.register_and_open_common(session, m, c, info) }?;
 
         if session.supported_display_mask(m, c)? & self.display_id == 0 {
@@ -593,16 +613,22 @@ impl HdmiDiagnostic<'_> {
         let edid = current_hdmi_edid(session, m, c, self.display_id)?
             .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
         let timing = scanout::select_hdmi_mode(&edid)?.timing();
-        owner.reserve_linear_scanout(
+        let scanout_extent = owner.reserve_linear_scanout(
             info,
             limit,
             live,
             timing.hdisplay,
             timing.vdisplay,
-        )?;
+        )?.extent();
         let sync_extent = owner
             .reserve_sync_page(info, limit, live)?
             .extent();
+        if self.instance_override.is_some()
+            && (scanout_extent != (Range { addr: 0x209_0000, size: 0x7f_0000 })
+                || sync_extent != (Range { addr: 0x288_0000, size: 0x1000 }))
+        {
+            return Err(Error::Gsp("x17 instance comparator changed scanout placement"));
+        }
 
         unsafe { owner.stage_scanout_test_pattern(m, scratch) }?;
         let image = unsafe {
