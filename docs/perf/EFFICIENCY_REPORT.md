@@ -4,14 +4,14 @@
 > Audits live server decomposition, kernel line budget & zero-copy adoption, and duplicated static font/asset bloat across `apps/`.
 
 - **Overall Status:** **GREEN**
-- **Git / Generated:** `next-wave/integrated` @ `eed58d1ea` (`2026-12-04T00:08:48Z`)
+- **Git / Generated:** `next-wave/integrated` @ `2ad9d5417` (`2026-12-04T00:27:16Z`)
 
 ## Executive Summary
 
 | Audit Pillar | Status | Headline Finding |
 | :--- | :---: | :--- |
-| 1. Server Monolith Decomposition | **GREEN** | All 8 core servers decomposed (0 files > 5,000 lines across 306 modules) |
-| 2. Kernel Budget & Zero-Copy Adoption | **GREEN** | Within budget: 23,455 / 24,700 lines (1,245 remaining, 94.96%); core servers adopt 84 #![no_std], 35 zero-heap/zero-copy, 7 SIMD/SWAR, and 8 cache/pool modules |
+| 1. Server Monolith Decomposition | **GREEN** | All 8 core servers decomposed (0 files > 5,000 lines across 308 modules) |
+| 2. Kernel Budget & Zero-Copy Adoption | **GREEN** | Within budget: 23,455 / 24,700 lines (1,245 remaining, 94.96%); core servers adopt 86 #![no_std], 35 zero-heap/zero-copy, 7 SIMD/SWAR, and 8 cache/pool modules |
 | 3. Duplicated Static Font & Asset Audit | **GREEN** | 0 direct app font embeds, 0 bundled-font Cargo flags across 97 apps; 28 app(s) migrated to SharedFontPool (default-features = false, ~244.9 MiB saved) |
 
 ## 1. Server Monolith Decomposition Tracker
@@ -20,32 +20,32 @@ Thresholds: monolith alert `> 10,000` lines, decomposition watchlist `> 5,000` l
 
 | Server | `main.rs` Lines | `.rs` Modules | Total Lines | Largest File (Lines) | Status |
 | :--- | ---: | ---: | ---: | :--- | :---: |
-| `silk-shell` | 4,056 | 104 | 65,295 | `src/main.rs` (4,056) | **GREEN** |
-| `sexdisplay` | 4,525 | 67 | 37,054 | `src/main.rs` (4,525) | **GREEN** |
+| `silk-shell` | 4,056 | 105 | 66,777 | `src/main.rs` (4,056) | **GREEN** |
+| `sexdisplay` | 4,525 | 68 | 38,528 | `src/main.rs` (4,525) | **GREEN** |
 | `sexnet` | 1,598 | 33 | 21,982 | `src/diag_proof.rs` (1,736) | **GREEN** |
 | `sexfiles` | 114 | 70 | 38,643 | `src/proof.rs` (3,757) | **GREEN** |
 | `sexdrive` | 0 | 1 | 52 | `src/driver.rs` (52) | **GREEN** |
 | `sexbell` | 1,559 | 15 | 9,279 | `src/main.rs` (1,559) | **GREEN** |
 | `sexinput` | 1,470 | 6 | 6,377 | `src/chord_engine.rs` (1,655) | **GREEN** |
 | `collar` | 380 | 10 | 6,265 | `src/service.rs` (1,374) | **GREEN** |
-| **Total (8/8 present)** | — | **306** | **184,947** | **0 monolith / 0 watch** | **GREEN** |
+| **Total (8/8 present)** | — | **308** | **187,903** | **0 monolith / 0 watch** | **GREEN** |
 
 ## 2. Kernel Budget & Zero-Copy Adoption Inventory
 
 - **Kernel Line Budget (`kernel/src/`):** **23,455** / `24,700` non-blank Rust lines (`94.96%`, **1,245** lines headroom across `135` files; budget source: `scripts/tests/test_kernel_design_guardrails.py`)
-- **Core Server Efficiency Modules:** `84` `#![no_std]`, `35` zero-heap/zero-copy, `7` SIMD/SWAR, `8` bounded cache/pool/ring modules (across `306` `.rs` files)
+- **Core Server Efficiency Modules:** `86` `#![no_std]`, `35` zero-heap/zero-copy, `7` SIMD/SWAR, `8` bounded cache/pool/ring modules (across `308` `.rs` files)
 
 | Server | `.rs` Modules | `#![no_std]` | Zero-Heap / Zero-Copy | SIMD / SWAR | Cache / Pool / Ring |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `silk-shell` | 104 | 23 | 13 | 1 | 1 |
-| `sexdisplay` | 67 | 20 | 9 | 3 | 2 |
+| `silk-shell` | 105 | 24 | 13 | 1 | 1 |
+| `sexdisplay` | 68 | 21 | 9 | 3 | 2 |
 | `sexnet` | 33 | 10 | 3 | 0 | 1 |
 | `sexfiles` | 70 | 15 | 4 | 3 | 3 |
 | `sexdrive` | 1 | 1 | 0 | 0 | 0 |
 | `sexbell` | 15 | 5 | 5 | 0 | 0 |
 | `sexinput` | 6 | 2 | 1 | 0 | 0 |
 | `collar` | 10 | 8 | 0 | 0 | 1 |
-| **Total** | **306** | **84** | **35** | **7** | **8** |
+| **Total** | **308** | **86** | **35** | **7** | **8** |
 
 ## 3. Duplicated Static Font & Asset Audit (`SharedFontPool` Migration Guide)
 
