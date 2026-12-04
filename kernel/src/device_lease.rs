@@ -92,16 +92,32 @@ pub fn force_power(dev: &PciDevice) -> u32 {
     dev.read_u32(0xc8)
 }
 
-fn pm_cap(dev: &PciDevice) -> Option<u8> {
+fn pm_cap(dev: &PciDevice) -> Option<u8> { capability(dev, 0x01) }
+
+/// The config-space offset of the standard capability `cap_id`, if listed.
+fn capability(dev: &PciDevice, cap_id: u32) -> Option<u8> {
     if dev.read_u32(0x04) >> 16 & 0x10 == 0 { return None; }
     let mut at = (dev.read_u32(0x34) & 0xfc) as u8;
     for _ in 0..48 {
         if at < 0x40 { return None; }
         let head = dev.read_u32(at);
-        if head & 0xff == 0x01 { return Some(at); }
+        if head & 0xff == cap_id { return Some(at); }
         at = (head >> 8 & 0xfc) as u8;
     }
     None
+}
+
+/// AMD HD Audio (Radeon HDMI/DP audio, Ryzen platform audio) may mark its DMA "no
+/// snoop", which skips the CPU caches, while Bell's rings sit in ordinary cached
+/// memory. Clearing Enable No Snoop (PCIe Device Control bit 11) keeps every
+/// transfer coherent. Returns whether the bit was set.
+pub fn snoop_always(dev: &PciDevice) -> bool {
+    let Some(at) = capability(dev, 0x10).and_then(|at| at.checked_add(8)) else { return false };
+    let control = dev.read_u32(at);
+    if control & 1 << 11 == 0 { return false; }
+    // Device Status (upper half) is write-one-to-clear: write zeros there.
+    dev.write_u32(at, control & 0xffff & !(1 << 11));
+    true
 }
 
 /// Raw lower 16 bits of PMCSR, if the function advertises PCI Power Management.
@@ -120,7 +136,9 @@ pub fn wake_d0(dev: &PciDevice) -> bool {
 
 /// HD Audio that only feeds a monitor: function 1+ of a graphics card (AMD and
 /// NVIDIA put it beside the GPU) or Intel's Haswell/Broadwell HDMI controller.
-/// Analog sound lives on the chipset's own controller.
+/// Analog sound lives on the chipset's own controller. BOOT leases these after
+/// every other device, so they never take the sound slot from analog sound; only
+/// AMD's (Radeon 1002:xxxx) are leased so far, see [`display_audio_driven`].
 pub fn display_audio(dev: &PciDevice) -> bool {
     if dev.vendor_id == 0x8086 && matches!(dev.device_id, 0x0a0c | 0x0c0c | 0x0d0c | 0x160c) { return true; }
     if dev.func == 0 { return false; }
@@ -129,3 +147,9 @@ pub fn display_audio(dev: &PciDevice) -> bool {
     let class = function0.read_u32(0x08) >> 24;
     class == 0x03
 }
+
+/// Display audio Bell drives: Radeon HDMI/DP audio. On Ryzen laptops whose sound is
+/// the Audio Coprocessor (the ASUS TUF A14) it is the only HD Audio controller, so
+/// it holds the sound slot; beside a chipset controller it takes an extra slot.
+/// NVIDIA's stays unleased until its GPU driver powers it.
+pub fn display_audio_driven(dev: &PciDevice) -> bool { dev.vendor_id == 0x1002 }

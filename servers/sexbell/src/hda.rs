@@ -156,6 +156,10 @@ pub struct Hda {
     armed: u32,
     /// Period ends seen by `ack`.
     pub completions: u64,
+    /// The controller may read and write the rings without snooping the CPU caches
+    /// (AMD HD Audio): every ring write is flushed out of the cache, and every
+    /// ring read drops stale lines first.
+    flush: bool,
 }
 
 /// Widgets one pin's path search visits at most. Paths are at most 6 widgets with
@@ -213,6 +217,24 @@ impl Hda {
         (self.dma_va + at) as *mut T
     }
 
+    /// For a controller that skips the caches: writes `bytes` of the pool at `at` back
+    /// to memory and drops them from the cache, so the controller reads what Bell
+    /// wrote and Bell next reads what the controller wrote.
+    fn sync(&self, at: usize, bytes: usize) {
+        if !self.flush || bytes == 0 { return; }
+        assert!(at + bytes <= POOL_NEEDS, "HDA_DMA_OUTSIDE_POOL");
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        #[cfg(all(target_arch = "x86_64", not(device_model)))]
+        {
+            let mut line = (self.dma_va + at) & !63;
+            while line < self.dma_va + at + bytes {
+                unsafe { core::arch::x86_64::_mm_clflush(line as *const u8) };
+                line += 64;
+            }
+            unsafe { core::arch::x86_64::_mm_mfence() };
+        }
+    }
+
     fn wait(&self, mut done: impl FnMut(&Self) -> bool) -> bool {
         for i in 0..SPIN {
             if done(self) { return true; }
@@ -242,6 +264,7 @@ impl Hda {
 
     fn rings(&mut self) -> Result<(), &'static str> {
         unsafe { core::ptr::write_bytes(self.dma::<u8>(0), 0, RING_AT) };
+        self.sync(0, RING_AT);
         let corb = self.dma_pa + CORB_AT as u64;
         let rirb = self.dma_pa + RIRB_AT as u64;
         self.w32(CORBLBASE, corb as u32);
@@ -280,6 +303,7 @@ impl Hda {
         let wp = (self.corb_wp + 1) & 0xff;
         unsafe { self.dma::<u32>(CORB_AT + wp as usize * 4).write_volatile(word) };
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.sync(CORB_AT + wp as usize * 4, 4);
         self.corb_wp = wp;
         self.w16(CORBWP, wp);
         // A codec may queue unsolicited responses (jack events) ahead of the
@@ -288,6 +312,7 @@ impl Hda {
             if !self.wait(|h| h.r16(RIRBWP) & 0xff != h.rirb_rp) { return None; }
             self.rirb_rp = (self.rirb_rp + 1) & 0xff;
             let at = RIRB_AT + self.rirb_rp as usize * 8;
+            self.sync(at, 8);
             let (answer, extra) = unsafe { (self.dma::<u32>(at).read_volatile(), self.dma::<u32>(at + 4).read_volatile()) };
             // Clear the response count so the controller keeps sending commands.
             self.w8(RIRBSTS, 0x05);
@@ -480,6 +505,8 @@ impl Hda {
         } else {
             sex_pdx::serial_record!("[bell.hdmi.monitor] codec={} pin={} present={} eld_valid=0", route.codec, pin, (sense & d::SENSE_PRESENT != 0) as u8);
         }
+        // AMD display codecs take no DIP verbs: the GPU builds the InfoFrame itself.
+        if !d::takes_dip(self.param(0, P_VENDOR)) { return; }
         let frame = d::audio_infoframe(channels);
         let _ = self.verb(pin, d::SET_HDMI_DIP_INDEX, 0);
         for b in frame { let _ = self.verb(pin, d::SET_HDMI_DIP_DATA, b as u32); }
@@ -505,8 +532,9 @@ impl Hda {
     }
 
     /// Bring up the controller, a codec, an output route and the running stream.
-    /// `irq`: the lease has a vector, so periods end with an interrupt.
-    pub fn open(view: m::RegionView, dma: m::RegionView, irq: bool) -> Result<Hda, &'static str> {
+    /// `irq`: the lease has a vector, so periods end with an interrupt. `pci_vendor`:
+    /// the controller's PCI vendor (AMD's may skip the caches, see `flush`).
+    pub fn open(view: m::RegionView, dma: m::RegionView, irq: bool, pci_vendor: u16) -> Result<Hda, &'static str> {
         let dma_pa = dma.dma_address.ok_or("no_dma_address")?;
         if (dma.length as usize) < POOL_NEEDS { return Err("dma_small"); }
         let mut h = Hda { mmio: view.virtual_address as usize, length: view.length as usize,
@@ -514,7 +542,7 @@ impl Hda {
             tail: 0, head: 1, queued: [false; PERIODS], pending: 0, vendor: 0, dac: 0, pins: 0,
             routes: [None; MAX_OUTPUTS], outputs: 0, on: 0, home: 0, auto: true,
             mics: [None; MAX_MICS], mic_count: 0, mic_sd: 0, mic_on: None, mic_tail: 0, walk: 0,
-            irq, armed: 0, completions: 0 };
+            irq, armed: 0, completions: 0, flush: crate::hdmi::uncached_dma(pci_vendor) };
         if h.length < 0x180 { return Err("short_view"); }
         h.w32(INTCTL, 0);
         let codecs = h.reset()?;
@@ -705,6 +733,8 @@ impl Hda {
             }
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.sync(ring_at, PERIOD_BYTES * periods);
+        self.sync(bdl_at, periods * 16);
         let bdl = self.dma_pa + bdl_at as u64;
         self.w32(sd + SD_BDPL, bdl as u32);
         self.w32(sd + SD_BDPU, (bdl >> 32) as u32);
@@ -801,6 +831,7 @@ impl Hda {
         if self.mic_tail == self.mic_position() { return false; }
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         let at = MIC_RING_AT + self.mic_tail * PERIOD_BYTES;
+        self.sync(at, PERIOD_BYTES);
         unsafe { core::ptr::copy_nonoverlapping(self.dma::<u8>(at), out.as_mut_ptr(), PERIOD_BYTES) };
         self.mic_tail = (self.mic_tail + 1) % MIC_PERIODS;
         true
@@ -816,6 +847,7 @@ impl Hda {
         while self.tail != now {
             let t = self.tail;
             unsafe { core::ptr::write_bytes(self.dma::<u8>(RING_AT + t * PERIOD_BYTES), 0, PERIOD_BYTES) };
+            self.sync(RING_AT + t * PERIOD_BYTES, PERIOD_BYTES);
             if self.queued[t] { self.queued[t] = false; self.pending -= 1; }
             self.tail = (t + 1) % PERIODS;
         }
@@ -833,6 +865,7 @@ impl Hda {
         let slot = self.head;
         unsafe { core::ptr::copy_nonoverlapping(period.as_ptr(), self.dma::<u8>(RING_AT + slot * PERIOD_BYTES), PERIOD_BYTES) };
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.sync(RING_AT + slot * PERIOD_BYTES, PERIOD_BYTES);
         self.queued[slot] = true;
         self.pending += 1;
         self.head = (slot + 1) % PERIODS;
