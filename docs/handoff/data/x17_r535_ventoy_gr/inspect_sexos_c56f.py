@@ -19,6 +19,10 @@ from pathlib import Path
 FRAME_BYTES = 392
 HEADER_BYTES = 32
 PARAM_BYTES = 360
+FRESH_CLIENT = 0xC1D00002
+DEVICE = 0xDE1D0000
+GOLDEN_CHANNEL = 0xF1F00000
+C56F_CLASS = 0xC56F
 ALLOWED_REPLY_OUTPUTS = {0x84, 0xF0}  # R535 cid and internal group handle
 META = re.compile(r"phase=golden_channel_raw side=(request|reply) bytes=(\d+) .*complete=(\d)")
 ROW = re.compile(
@@ -112,13 +116,22 @@ def inspect(text: str, reference: bytes | None = None) -> dict:
     request, reply = pair["request"], pair["reply"]
     differences = word_differences(request, reply)
     correlated = request[:16] == reply[:16]
+    request_fields, reply_fields = fields(request), fields(reply)
     accepted = (
-        correlated and fields(reply)["status"] == 0
-        and fields(reply)["param_bytes"] == PARAM_BYTES
-        and fields(request)["param_bytes"] == PARAM_BYTES
+        correlated and request_fields["client"] == FRESH_CLIENT
+        and request_fields["parent"] == DEVICE
+        and request_fields["object"] == GOLDEN_CHANNEL
+        and request_fields["class"] == C56F_CLASS
+        and request_fields["status"] == 0
+        and request_fields["param_bytes"] == PARAM_BYTES
+        and request_fields["gpfifo_entries"] == 512
+        and request_fields["flags"] == ((1 << 5) | (1 << 21))
+        and request_fields["engine_type"] == 1
+        and reply_fields["status"] == 0
+        and reply_fields["param_bytes"] == PARAM_BYTES
         and all(change["rm_output_field"] for change in differences if change["offset"] >= HEADER_BYTES)
     )
-    result = {"request": fields(request), "reply": fields(reply),
+    result = {"request": request_fields, "reply": reply_fields,
               "request_reply_word_differences": differences,
               "correlated": correlated, "accepted_backing": accepted}
     if reference is not None:
