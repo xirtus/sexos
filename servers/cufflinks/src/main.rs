@@ -297,6 +297,9 @@ fn push_input(ring: &Shared, input: HidInput) {
 /// advertise from a new private address each time), otherwise the one it used.
 fn canon(h: &Host, addr: Addr) -> Addr { h.bonds.le_for(&addr).map(|b| b.addr).unwrap_or(addr) }
 
+/// Longest a reconnect page may stay unanswered before it counts as failed (ms).
+const RECONNECT_PAGE_MS: u64 = 15_000;
+
 /// Map a Bluetooth panel device kind to a `reconnect::DeviceClass`.
 fn reconnect_class(kind: u8) -> reconnect::DeviceClass {
     match kind {
@@ -337,6 +340,9 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
     let mut buttons = remote::Remote::new();
     let mut mic = voice::Voice::new();
     let mut reconnect = reconnect::ReconnectManager::new();
+    // The classic page a reconnect started, and when; it ends in Connected or
+    // ConnectFailed, or in a refused CREATE_CONNECTION, or times out.
+    let mut reconnect_paging: Option<([u8; 6], u64)> = None;
     ring.set_sco_wanted(0);
     // Whether the headset applies the master volume itself, as last told to Bell.
     let mut headset_volume = false;
@@ -439,10 +445,8 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                         let cls = desk.snap.find(&b.addr.0).map_or(reconnect::DeviceClass::Other, |d| reconnect_class(d.kind));
                         reconnect.register_paired(b.addr.0, cls, false, now);
                     }
-                    for b in h.bonds.le.iter() {
-                        let cls = desk.snap.find(&b.addr.0).map_or(reconnect::DeviceClass::Other, |d| reconnect_class(d.kind));
-                        reconnect.register_paired(b.addr.0, cls, false, now);
-                    }
+                    // LE bonds are not listed: the host connects them back itself when
+                    // their advert is seen (sex_bt::host `found`), which needs no page.
                     let armed = reconnect.on_wake(now);
                     if armed > 0 { log!("[cufflinks.reconnect.wake] armed={}", armed); }
                     h.scan(8);
@@ -498,12 +502,14 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     if desk.snap.find(&listed.0).is_none() { desk.put(listed.0, u::OTHER, None, None, le); }
                     desk.set(&listed.0, u::CONNECTED, true);
                     reconnect.on_connected(listed.0, now);
+                    if reconnect_paging.is_some_and(|p| p.0 == listed.0) { reconnect_paging = None; }
                 }
                 Note::ConnectFailed { addr, status } => {
                     log!("[cufflinks.connect.failed] addr={} status={:#04x}", addr, status);
                     let listed = canon(&h, addr);
                     desk.set(&listed.0, u::PAIRING, false);
                     reconnect.on_connect_failed(listed.0, now);
+                    if reconnect_paging.is_some_and(|p| p.0 == listed.0) { reconnect_paging = None; }
                     if requests.done(&listed.0) { desk.outcome(listed.0, false, status); }
                 }
                 Note::Disconnected { handle, reason } => {
@@ -571,7 +577,13 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     desk.outcome(listed.0, false, reason);
                 }
                 Note::Encrypted { handle } => log!("[cufflinks.encrypted] handle={:#06x}", handle),
-                Note::Refused { opcode, status } => log!("[cufflinks.refused] opcode={:#06x} status={:#04x}", opcode, status),
+                Note::Refused { opcode, status } => {
+                    log!("[cufflinks.refused] opcode={:#06x} status={:#04x}", opcode, status);
+                    // The controller refused the page outright: no ConnectFailed follows.
+                    if opcode == hci::op::CREATE_CONNECTION {
+                        if let Some((addr, _)) = reconnect_paging.take() { reconnect.on_connect_failed(addr, now); }
+                    }
+                }
                 Note::Failed(e) => { log!("[cufflinks.failed] step=bringup reason={:?}", e); return End::Gone; }
                 Note::BondsChanged => { store::save(&h.bonds); sync_bonds(&h, desk); }
                 Note::HidReady { handle, addr, le, keyboard, pointer, boot } => {
@@ -671,23 +683,32 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
         }
         desk.pump(now);
         // Priority auto-reconnect for bonded devices (audio & HID first, exponential backoff).
-        if h.ready() && stopping.is_none() {
+        // Classic only, one page at a time; LE bonds reconnect from their adverts.
+        if let Some((addr, since)) = reconnect_paging {
+            // Pages time out in about 5 s; a page that never reports (the host
+            // skipped it, or a note was lost) must not hold the device forever.
+            if now.saturating_sub(since) > RECONNECT_PAGE_MS {
+                log!("[cufflinks.reconnect.timeout] addr={}", Addr(addr));
+                reconnect_paging = None;
+                reconnect.on_connect_failed(addr, now);
+            }
+        }
+        if h.ready() && stopping.is_none() && reconnect_paging.is_none() {
             if let Some(cand) = reconnect.next_due(now) {
                 moved = true;
                 let found = h.devices().iter().find(|f| f.addr.0 == cand.addr || canon(&h, f.addr).0 == cand.addr).cloned();
-                if let Some(f) = found {
-                    log!("[cufflinks.reconnect] addr={} class={} attempt={}", f.addr, cand.class.as_str(), cand.failed_attempts);
-                    if cand.class == reconnect::DeviceClass::AudioHeadphones && f.transport == Transport::Classic {
-                        h.connect_audio(&f);
-                    } else if Host::is_hid(&f) {
-                        h.connect_hid(&f);
-                    } else if Host::is_audio(&f) && f.transport == Transport::Classic {
-                        h.connect_audio(&f);
-                    } else {
-                        reconnect.on_connect_failed(cand.addr, now);
+                match found {
+                    Some(f) if f.transport == Transport::Le => { reconnect.remove(&cand.addr); }
+                    Some(f) if Host::is_hid(&f) || Host::is_audio(&f) => {
+                        log!("[cufflinks.reconnect] addr={} class={} attempt={}", f.addr, cand.class.as_str(), cand.failed_attempts);
+                        reconnect_paging = Some((cand.addr, now));
+                        if Host::is_hid(&f) && !(cand.class == reconnect::DeviceClass::AudioHeadphones && Host::is_audio(&f)) {
+                            h.connect_hid(&f);
+                        } else {
+                            h.connect_audio(&f);
+                        }
                     }
-                } else {
-                    reconnect.on_connect_failed(cand.addr, now);
+                    _ => { reconnect.on_connect_failed(cand.addr, now); }
                 }
             }
         }
