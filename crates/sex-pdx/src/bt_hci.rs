@@ -94,6 +94,11 @@ pub enum HidInput {
     Pointer { device: u8, buttons: u8, dx: i16, dy: i16, wheel: i8 },
     /// The device went away: release whatever it held.
     Gone { device: u8 },
+    /// A game controller said which it is (`sex_gamepad::Kind` as `kind`, its USB ids).
+    PadConnected { device: u8, kind: u8, vendor: u16, product: u16 },
+    /// A game controller's input (`app_pad` layout; triggers carry 8 bits here, all a
+    /// Bluetooth controller reports). `battery` as in `app_pad::Pad::State`.
+    Pad { device: u8, buttons: u32, sticks: [i16; 4], triggers: [u8; 2], battery: u8 },
 }
 
 impl HidInput {
@@ -106,6 +111,17 @@ impl HidInput {
                 r[8..10].copy_from_slice(&dx.to_le_bytes()); r[10..12].copy_from_slice(&dy.to_le_bytes()); r[12] = wheel as u8;
             }
             HidInput::Gone { device } => { r[0] = 3; r[1] = device; }
+            HidInput::PadConnected { device, kind, vendor, product } => {
+                r[0] = 4; r[1] = device; r[2] = kind;
+                r[4..6].copy_from_slice(&vendor.to_le_bytes()); r[6..8].copy_from_slice(&product.to_le_bytes());
+            }
+            HidInput::Pad { device, buttons, sticks, triggers, battery } => {
+                r[0] = 5; r[1] = device;
+                r[2..5].copy_from_slice(&buttons.to_le_bytes()[..3]);
+                r[5] = battery;
+                for (n, v) in sticks.iter().enumerate() { r[6 + 2 * n..8 + 2 * n].copy_from_slice(&v.to_le_bytes()); }
+                r[14] = triggers[0]; r[15] = triggers[1];
+            }
         }
         r
     }
@@ -115,6 +131,11 @@ impl HidInput {
             1 => Some(HidInput::Keys { device: r[1], modifiers: r[2], keys: u64::from_le_bytes(r[8..16].try_into().ok()?) & 0xffff_ffff_ffff }),
             2 => Some(HidInput::Pointer { device: r[1], buttons: r[2], dx: le16(8), dy: le16(10), wheel: r[12] as i8 }),
             3 => Some(HidInput::Gone { device: r[1] }),
+            4 => Some(HidInput::PadConnected { device: r[1], kind: r[2], vendor: u16::from_le_bytes([r[4], r[5]]), product: u16::from_le_bytes([r[6], r[7]]) }),
+            5 => Some(HidInput::Pad {
+                device: r[1], buttons: u32::from_le_bytes([r[2], r[3], r[4], 0]), battery: r[5],
+                sticks: [le16(6), le16(8), le16(10), le16(12)], triggers: [r[14], r[15]],
+            }),
             _ => None,
         }
     }
@@ -273,6 +294,10 @@ mod tests {
         for n in 0..HID_SLOTS { assert!(s.hid_push(HidInput::Gone { device: n as u8 })); }
         assert!(!s.hid_push(k));
         for n in 0..HID_SLOTS { assert_eq!(s.hid_pop(), Some(HidInput::Gone { device: n as u8 })); }
+        let c = HidInput::PadConnected { device: 4, kind: 3, vendor: 0x054C, product: 0x0CE6 };
+        let pad = HidInput::Pad { device: 4, buttons: 0x1F_FFFF, sticks: [-32768, 32767, -1, 128], triggers: [255, 0], battery: 0x80 | 55 };
+        assert!(s.hid_push(c) && s.hid_push(pad));
+        assert_eq!((s.hid_pop(), s.hid_pop()), (Some(c), Some(pad)));
         s.set_link(Some((1, 2)));
         s.set_hid_links(1);
         assert!(s.hid_active());

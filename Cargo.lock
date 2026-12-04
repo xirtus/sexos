@@ -1967,6 +1967,7 @@ version = "0.1.0"
 dependencies = [
  "linked_list_allocator",
  "sex-bt",
+ "sex-gamepad",
  "sex-pdx",
 ]
 
@@ -7489,6 +7490,7 @@ version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
  "p256",
+ "sex-gamepad",
 ]
 
 [[package]]

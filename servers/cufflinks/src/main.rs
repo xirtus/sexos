@@ -554,6 +554,25 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     desk.set(&listed.0, u::PAIRING, false);
                     desk.set(&listed.0, u::CONNECTED | u::IN_USE, true);
                 }
+                Note::PadReady { handle, addr, kind } => {
+                    let device = hid.add(handle).unwrap_or(0);
+                    ring.set_hid_links(hid.count());
+                    let product = match kind { sex_gamepad::Kind::DualSense => 0x0CE6, sex_gamepad::Kind::DualShock4 => 0x09CC, _ => 0 };
+                    log!("[cufflinks.pad] addr={} handle={:#06x} device={} kind={}", addr, handle, device, kind as u8);
+                    if device != 0 { push_input(ring, HidInput::PadConnected { device, kind: kind as u8, vendor: sex_gamepad::identify::SONY, product }); }
+                    let listed = canon(&h, addr);
+                    requests.done(&listed.0);
+                    desk.set(&listed.0, u::PAIRING, false);
+                    desk.set(&listed.0, u::CONNECTED | u::IN_USE, true);
+                }
+                Note::Pad { handle, state, battery } => {
+                    let Some(device) = hid.id(handle) else { continue };
+                    let battery = battery.map_or(sex_pdx::app_pad::NO_BATTERY, |b| b.percent.min(100) | if b.charging { sex_pdx::app_pad::CHARGING } else { 0 });
+                    let t = |v: i16| (v.max(0) >> 7) as u8;
+                    // States come fast and each one is whole: a full mailbox drops this one.
+                    let _ = ring.hid_push(HidInput::Pad { device, buttons: state.buttons & sex_pdx::app_pad::BUTTONS, battery,
+                        sticks: [state.left_x, state.left_y, state.right_x, state.right_y], triggers: [t(state.left_trigger), t(state.right_trigger)] });
+                }
                 Note::HidFailed { handle, code } => {
                     log!("[cufflinks.hid.failed] handle={:#06x} code={:#04x}", handle, code);
                     if let Some(a) = links.iter().find(|l| l.0 == handle).map(|l| l.1) {

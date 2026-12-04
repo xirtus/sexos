@@ -2,8 +2,8 @@
 //! Sony controllers: DualSense (PS5) and DualShock 4 (PS4), over USB and Bluetooth.
 //!
 //! Over USB both send input report 0x01. Over Bluetooth they first send a short
-//! report 0x01 (sticks, buttons, triggers only); after the host reads a feature report
-//! (DualSense 0x05, DualShock 4 0x02) they send the full report, 0x31 or 0x11, with
+//! report 0x01 (sticks, buttons, triggers only); after the host reads feature report
+//! 0x05 they send the full report, 0x31 or 0x11, with
 //! the USB layout one or two bytes further on. Bluetooth output reports end with a
 //! CRC-32 over a 0xA2 prefix and the report.
 //!
@@ -12,9 +12,9 @@
 
 use crate::{axis_u8, button::*, crc::crc32, hat, trigger_u8, Battery, Out, State};
 
-/// Feature reports that turn on full Bluetooth input (calibration data).
-pub const DUALSENSE_FEATURE_CALIBRATION: u8 = 0x05;
-pub const DUALSHOCK4_FEATURE_CALIBRATION: u8 = 0x02;
+/// The feature report that turns on full Bluetooth input (calibration data): 0x05 on
+/// both controllers over Bluetooth (the DualShock 4 numbers it 0x02 over USB).
+pub const BLUETOOTH_FEATURE_CALIBRATION: u8 = 0x05;
 
 /// Sticks, the face buttons and d-pad (`b0`), the shoulders and options (`b1`), PS and
 /// touchpad (`b2`): the part both controllers and every report share. `sticks` are

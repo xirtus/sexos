@@ -4,6 +4,9 @@
 //! each change goes to Input as `sex_pdx::app_pad` words, and from there through
 //! Shell to the focused program (SDL's joystick and game controller API reads it).
 //!
+//! Bluetooth controllers come decoded from Cufflinks (`bt_hci::HidInput::Pad*`) and
+//! join the same numbers.
+//!
 //! Up to `app_pad::MAX_PADS` controllers at once. A controller keeps its number until
 //! it is unplugged. Words wait in an outbox when Input is busy: arrivals and
 //! departures in order, and only the newest state of each controller.
@@ -16,7 +19,7 @@ use super::{trb, Role, Usb, IN_FLIGHT, REPORT};
 /// One controller being driven.
 #[derive(Clone, Copy)]
 pub(super) struct PadDev {
-    /// Device index + 1.
+    /// Device index + 1, or `BT | Cufflinks's device number` for a Bluetooth controller.
     dev: u8,
     /// Its interrupt IN endpoint, and its interrupt OUT endpoint (`NO_OUT`: none).
     k: u8,
@@ -27,6 +30,8 @@ pub(super) struct PadDev {
     last: (State, u8),
 }
 const NO_OUT: u8 = 0xFF;
+/// `PadDev::dev` bit: a Bluetooth controller (USB device indexes stay below it).
+const BT: u8 = 0x80;
 /// OUT transfers queued and not yet finished, at most (the OUT ring has 31 positions).
 const OUT_IN_FLIGHT: u32 = 16;
 
@@ -161,6 +166,41 @@ impl Usb {
                 self.pads.devs[n] = None;
                 self.pads.outbox.push(Pad::Gone { pad: n as u8 });
                 log!("[sexusb.pad.gone] pad={}", n);
+            }
+        }
+    }
+
+    /// A Bluetooth controller arrived (Cufflinks's device `device`).
+    pub(super) fn pad_bt_connected(&mut self, device: u8, kind: u8, vendor: u16, product: u16) {
+        self.pads_bt_gone(device);
+        let Some(n) = self.pads.devs.iter().position(|d| d.is_none()) else { log!("[sexusb.pad.skip] bt={} reason=max_pads", device); return };
+        let proto = match kind { 3 => Protocol::DualSense, 4 => Protocol::DualShock4, 1 => Protocol::X360, 2 => Protocol::Gip, _ => Protocol::Hid };
+        self.pads.devs[n] = Some(PadDev { dev: BT | (device & 0x7F), k: 0, out: NO_OUT, proto, layout: Layout::default(),
+            gip: GipPad::new(), last: (State::default(), app_pad::NO_BATTERY) });
+        self.pads.outbox.push(Pad::Connected { pad: n as u8, kind, vendor, product, bluetooth: true });
+        log!("[sexusb.pad.bind] pad={} bt={} vendor={:#06x} product={:#06x} kind={}", n, device, vendor, product, kind);
+    }
+
+    /// A Bluetooth controller's input.
+    pub(super) fn pad_bt_state(&mut self, device: u8, buttons: u32, sticks: [i16; 4], triggers: [u8; 2], battery: u8) {
+        let Some(n) = self.pads.devs.iter().position(|d| d.is_some_and(|d| d.dev == BT | (device & 0x7F))) else { return };
+        let mut d = self.pads.devs[n].unwrap();
+        let state = State { buttons: buttons & app_pad::BUTTONS, left_x: sticks[0], left_y: sticks[1], right_x: sticks[2], right_y: sticks[3],
+            left_trigger: sex_gamepad::trigger_u8(triggers[0]), right_trigger: sex_gamepad::trigger_u8(triggers[1]) };
+        if (state, battery) == d.last { return; }
+        if state.buttons != d.last.0.buttons { log!("[sexusb.pad.buttons] pad={} buttons={:#x}", n, state.buttons); }
+        d.last = (state, battery);
+        self.pads.devs[n] = Some(d);
+        self.pads.outbox.push(Pad::State { pad: n as u8, input: input(state), battery });
+    }
+
+    /// Cufflinks's device `device` went away.
+    pub(super) fn pads_bt_gone(&mut self, device: u8) {
+        for n in 0..self.pads.devs.len() {
+            if self.pads.devs[n].is_some_and(|d| d.dev == BT | (device & 0x7F)) {
+                self.pads.devs[n] = None;
+                self.pads.outbox.push(Pad::Gone { pad: n as u8 });
+                log!("[sexusb.pad.gone] pad={} bt={}", n, device);
             }
         }
     }
