@@ -104,10 +104,10 @@ jobs:
         echo "Driver fuzz smoke: seed=$DRIVER_FUZZ_SEED (replay: DRIVER_FUZZ_SEED=$DRIVER_FUZZ_SEED ./run.sh)" | tee -a "$GITHUB_STEP_SUMMARY"
         ./run.sh | tee "$RUNNER_TEMP/driver-fuzz.txt"
     - name: Summary
-      if: always()
+      if: ${{ !cancelled() }}
       run: grep -E '^\[driver_fuzz' "$RUNNER_TEMP/driver-fuzz.txt" >> "$GITHUB_STEP_SUMMARY" || true
     - name: Preserve failing inputs
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: driver-fuzz-smoke-${{ github.run_id }}
@@ -175,7 +175,7 @@ jobs:
       working-directory: fuzz/drivers
       run: STRICT=1 ./run_libfuzzer.sh $(( ${{ inputs.minutes || '20' }} * 60 )) ${{ matrix.target }} | tee -a "$GITHUB_STEP_SUMMARY"
     - name: Minimise and keep the corpus
-      if: always()
+      if: ${{ !cancelled() }}
       working-directory: fuzz/drivers
       run: |
         mkdir -p "corpus/${{ matrix.target }}.min"
@@ -183,12 +183,12 @@ jobs:
           "corpus/${{ matrix.target }}.min" "corpus/${{ matrix.target }}" -- -merge=1 >/dev/null 2>&1 \
           && rm -rf "corpus/${{ matrix.target }}" && mv "corpus/${{ matrix.target }}.min" "corpus/${{ matrix.target }}" || true
     - uses: actions/cache/save@v4
-      if: always()
+      if: ${{ !cancelled() }}
       with:
         path: fuzz/drivers/corpus/${{ matrix.target }}
         key: driver-corpus-${{ matrix.target }}-${{ github.run_id }}
     - name: Preserve crashes
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: driver-fuzz-${{ matrix.target }}-${{ github.run_id }}

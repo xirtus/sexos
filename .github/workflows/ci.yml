@@ -308,7 +308,7 @@ jobs:
         git -C "$RUNNER_TEMP/quickjs-parser-source" fetch --depth 1 origin 3c9afc9943323ee9c7dbd123c0cd991448f4b6c2
         python3 scripts/quickjs_parser_continuations_gate.py --quickjs "$RUNNER_TEMP/quickjs-parser-source" --out "$RUNNER_TEMP/quickjs-parser-proof"
     - name: Preserve paired parser proof
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: quickjs-parser-proof
@@ -374,7 +374,7 @@ jobs:
     - name: Host kernel-model regressions
       run: python3 scripts/check_architectural_truth.py --run-host --shard ${{ matrix.shard }}/3 --evidence-dir "$RUNNER_TEMP/sexos-truth"
     - name: Preserve evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-truth-${{ matrix.shard }}
@@ -412,7 +412,7 @@ jobs:
       if: github.ref == 'refs/heads/master'
       uses: ./.github/actions/save-target
     - name: Preserve the entrypoint gate's evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-entrypoint-proof
@@ -443,7 +443,7 @@ jobs:
     - name: Boot the Rust-built image
       run: GATE_DIR="$RUNNER_TEMP/sexbuild-runtime" bash scripts/master_runtime_gate.sh --skip-build --probe 60 --keep-log
     - name: Preserve sexbuild runtime evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexbuild-parity-proof
@@ -577,7 +577,7 @@ jobs:
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-1"
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-4"
     - name: Preserve runtime evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-runtime-proof
@@ -586,7 +586,7 @@ jobs:
           ${{ runner.temp }}/sexos-usb
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   web:
@@ -655,14 +655,14 @@ jobs:
     - name: Browser site suite (encyclopedia, news, links, GitHub, webmail sign-in)
       run: python3 scripts/browser_sites_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-daily.img" --out "$RUNNER_TEMP/sexos-runtime/web-sites"
     - name: Preserve browser evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-browser-proof
         path: ${{ runner.temp }}/sexos-runtime/web-*
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   devices:
@@ -736,7 +736,7 @@ jobs:
         truncate -s 1G "$RUNNER_TEMP/drag-source.img"
         python3 scripts/drag_gate.py --accel tcg --require-guest --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/drag-source.img" --out "$RUNNER_TEMP/sexos-drag"
     - name: Preserve evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-devices-proof
@@ -757,7 +757,7 @@ jobs:
           ${{ runner.temp }}/sexos-drag
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   media:
@@ -812,7 +812,7 @@ jobs:
         truncate -s 1G "$RUNNER_TEMP/hda-mic-source.img"
         python3 scripts/sound_listen_gate.py --card hda --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/hda-mic-source.img" --out "$RUNNER_TEMP/sexos-hda-mic"
     - name: Preserve media evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-media-proof
@@ -827,7 +827,7 @@ jobs:
           ${{ runner.temp }}/sexos-hda-sound
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   editor:
@@ -847,7 +847,7 @@ jobs:
         truncate -s 256M "$RUNNER_TEMP/editor-source.img"
         python3 scripts/program_quil_editor_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/editor-source.img" --out "$RUNNER_TEMP/sexos-editor"
     - name: Preserve editor evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-editor-proof
@@ -856,7 +856,7 @@ jobs:
           ${{ runner.temp }}/sexos-editor
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   profiles:
@@ -910,7 +910,7 @@ jobs:
         truncate -s 1G "$RUNNER_TEMP/drivers-source.img"
         python3 scripts/driver_restart_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/drivers-source.img" --out "$RUNNER_TEMP/sexos-proof/driver-restart"
     - name: Preserve evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-proof-${{ matrix.gate }}
@@ -951,7 +951,7 @@ jobs:
     - name: Cap-scoped peer epochs across same-task service restart
       run: SEXOS_GATE_CORES=4 python3 scripts/service_peer_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/crash-source.img" --out "$RUNNER_TEMP/sexos-proof/service-peer"
     - name: Preserve evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-proof-crash
@@ -987,7 +987,7 @@ jobs:
         if [ ! -w /dev/kvm ]; then echo '[denim.double] 12 GiB proof requires KVM on this runner'; exit 1; fi
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_MEMORY=12G python3 -u scripts/denim_double_gate.py --minutes 300 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-12g"
     - name: Preserve evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-proof-denim-double
@@ -1085,13 +1085,13 @@ jobs:
     - name: Programs run programs (std::process, posix_spawn, waitpid, kill, system)
       run: python3 scripts/process_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/process"
     - name: Preserve program evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-programs-proof
         path: ${{ runner.temp }}/sexos-runtime
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
   reading:
     name: Reading programs
@@ -1112,7 +1112,7 @@ jobs:
     - name: Gossip imports OPML, lists a feed's items and keeps one read across a restart
       run: python3 scripts/program_gossip_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-reading.img" --out "$RUNNER_TEMP/sexos-reading/gossip"
     - name: Preserve reading evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-reading-proof
@@ -1123,7 +1123,7 @@ jobs:
 
   # Single required check: keeps the old "build" check name for branch rules.
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
   places:
     name: Phone link and maps
@@ -1144,7 +1144,7 @@ jobs:
     - name: Rendezvous draws a vector tile, finds places, draws a route and works offline
       run: python3 scripts/program_rendezvous_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-places.img" --out "$RUNNER_TEMP/sexos-places/rendezvous"
     - name: Preserve places evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-places
@@ -1153,7 +1153,7 @@ jobs:
           ${{ runner.temp }}/places-build.log
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   desktop:
@@ -1272,14 +1272,14 @@ jobs:
         truncate -s 256M "$RUNNER_TEMP/clip-source.img"
         python3 scripts/program_clipboard_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/clip-source.img" --out "$RUNNER_TEMP/sexos-desktop/clip"
     - name: Preserve desktop evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-desktop-proof
         path: ${{ runner.temp }}/sexos-desktop
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   latency:
@@ -1304,7 +1304,7 @@ jobs:
         truncate -s 256M "$RUNNER_TEMP/busy-latency-source.img"
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/latency_gate.py --keys 80 --max-p99-ms 200 --max-over-idle-ms 20 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/busy-latency-source.img" --out "$RUNNER_TEMP/sexos-latency/busy-4c"
     - name: Preserve latency evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-latency-proof
@@ -1387,7 +1387,7 @@ jobs:
         print(json.dumps(manifest, indent=2, sort_keys=True))
         PY
     - name: Preserve LLVM build evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-llvm-cross-build
@@ -1438,7 +1438,7 @@ jobs:
           --out "$RUNNER_TEMP/sexos-wild-runtime/native-wild" \
           --version
     - name: Preserve wild linker evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-wild-linker-proof
@@ -1446,7 +1446,7 @@ jobs:
         if-no-files-found: ignore
 
   build:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
     runs-on: ubuntu-latest
     steps:
@@ -1488,7 +1488,7 @@ jobs:
         bash scripts/build_web_jit.sh "$RUNNER_TEMP/web-jit"
         python3 scripts/program_web_jit_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-jit.img" --program "$RUNNER_TEMP/web-jit" --out "$RUNNER_TEMP/js-jit/browser"
     - name: Retain exact boot media with the opt-in program (one core)
-      if: always() && matrix.cores == 1
+      if: ${{ !cancelled() && matrix.cores == 1 }}
       run: |
         if [ -f sexos-v1.0.0.iso ]; then
           mkdir -p "$RUNNER_TEMP/js-jit"
@@ -1497,7 +1497,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/web-jit" ]; then sha256sum "$RUNNER_TEMP/web-jit" >> "$RUNNER_TEMP/js-jit/inputs.sha256"; fi
         fi
     - name: Preserve candidate and evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-js-jit-${{ matrix.cores }}cores
@@ -1507,7 +1507,7 @@ jobs:
           ${{ runner.temp }}/web-jit
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   recording:
@@ -1584,7 +1584,7 @@ jobs:
       with:
         target-cache: recording
     - name: Preserve encoder evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-lossless-encoder
@@ -1620,7 +1620,7 @@ jobs:
         python3 scripts/batik_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-productivity.img" --out "$RUNNER_TEMP/sexos-productivity/batik"
         python3 scripts/burlesque_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-productivity.img" --out "$RUNNER_TEMP/sexos-productivity/burlesque"
     - name: Preserve productivity evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-productivity-proof
@@ -1629,7 +1629,7 @@ jobs:
           ${{ runner.temp }}/sexos-productivity
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   terminal-editor:
@@ -1655,7 +1655,7 @@ jobs:
     - name: Jot brings unsaved work back after a crash, keeps CRLF, previews Markdown, wraps
       run: python3 scripts/program_jot_restore_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-term.img" --out "$RUNNER_TEMP/sexos-term/jot-restore"
     - name: Preserve terminal and editor evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-terminal-editor-proof
@@ -1664,7 +1664,7 @@ jobs:
           ${{ runner.temp }}/sexos-term
         if-no-files-found: ignore
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
   documents-pictures:
@@ -1692,7 +1692,7 @@ jobs:
         truncate -s 256M "$RUNNER_TEMP/blank-view.img"
         python3 scripts/program_view_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-view.img" --out "$RUNNER_TEMP/sexos-productivity/view"
     - name: Preserve document and picture evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-documents-proof
@@ -1703,7 +1703,7 @@ jobs:
 
   # Deliberately unsafe fixture-only image; every other job builds normal flags.
     - name: Kernel user-memory accesses found by SMAP audit (informational)
-      if: always()
+      if: ${{ !cancelled() }}
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
   input-payload-proof:
     name: Diagnostic keyboard payload proof (UNSAFE)
@@ -1758,7 +1758,7 @@ jobs:
         python3 "$runner/connected_desktop_gate.py" --iso "$iso" --binding "$binding" --source-disk "$RUNNER_TEMP/input-proof-seed.img" --out "$evidence/connected-desktop"
         python3 "$runner/browser_reserve_gate.py" --iso "$iso" --binding "$binding" --source-disk "$RUNNER_TEMP/input-proof-seed.img" --out "$evidence/browser-reserve"
     - name: Preserve labeled diagnostic and normal evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: UNSAFE-keyboard-payload-proof-never-private-input
@@ -1785,11 +1785,11 @@ jobs:
         truncate -s 1G "$RUNNER_TEMP/leak-source.img"
         python3 scripts/leak_gate.py --services --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/leak-source.img" --out "$RUNNER_TEMP/sexos-leak"
     - name: Leak report
-      if: always()
+      if: ${{ !cancelled() }}
       run: |
         [ -f "$RUNNER_TEMP/sexos-leak/leak.json" ] && python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print('ok', r.get('ok'), 'leaks', r.get('leaks'), 'why', r.get('why')); [print(k, n, v['growth']) for k in ('programs','services') for n, v in r.get(k, {}).items()]" "$RUNNER_TEMP/sexos-leak/leak.json" | tee -a "$GITHUB_STEP_SUMMARY" || true
     - name: Preserve leak evidence
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: sexos-leak-proof
