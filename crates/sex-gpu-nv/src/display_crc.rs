@@ -75,7 +75,19 @@ pub fn enable_methods(head: u8, context: u32, source: Source) -> Result<[Method;
 /// state; clear both masks before this core-only publication.
 pub fn append_core_probe(out: &mut [u8], prior_put: u32, head: u8,
     context: u32, source: Source) -> Result<u32, Error> {
-    let methods = enable_methods(head, context, source)?;
+    append_crc_methods(out, prior_put, enable_methods(head, context, source)?)
+}
+
+/// Nouveau v6.13 crcc57d_set_src(NONE) clears CONTROL before CONTEXT_DMA_CRC.
+/// Follow with an un-interlocked core UPDATE, retaining the old context until
+/// its hardware header reports completion.
+pub(crate) fn append_stop(out: &mut [u8], prior_put: u32, head: u8) -> Result<u32, Error> {
+    if head >= 4 { return Err(Error::Gsp("invalid CRC stop head")); }
+    let offset = u32::from(head) * 0x400;
+    append_crc_methods(out, prior_put, [Method(0x2184 + offset, 0), Method(0x2180 + offset, 0)])
+}
+
+fn append_crc_methods(out: &mut [u8], prior_put: u32, methods: [Method; 2]) -> Result<u32, Error> {
     let start = (prior_put as usize).checked_mul(4)
         .ok_or(Error::Gsp("CRC core cursor overflow"))?;
     let end = start.checked_add(40).ok_or(Error::Gsp("CRC core cursor overflow"))?;

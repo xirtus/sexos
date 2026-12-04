@@ -542,6 +542,9 @@ fn run_once(
                 LABEL, second_snapshot.0, second_snapshot.1, address, put, baseline, post.latest);
             #[cfg(feature = "diagnostic-hdmi-desktop-continuous")]
             {
+                let stop_put = unsafe { prepared.channels.stop_crc_probe(bar0, &mut clock, crc, source.head) }?;
+                check_events(session, bar0, &mut clock)?;
+                log!("{} phase=desktop_crc_stop put={} finished=true overflow=false", LABEL, stop_put);
                 let mut front = address;
                 let mut completed = 2u64;
                 loop {

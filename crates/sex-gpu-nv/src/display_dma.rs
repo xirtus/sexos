@@ -785,6 +785,42 @@ impl DisplayChannels {
         self.stage = ChannelStage::Completed;
         Ok(next)
     }
+
+    /// Stop a qualified CRC probe before waiting for more desktop damage.
+    /// # Safety
+    /// Retain the same exclusive epoch, core pushbuffer and CRC allocation
+    /// through a successful stop or a parked fault.
+    pub unsafe fn stop_crc_probe(&mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        page: &crate::display_crc::CrcPage, head: u8) -> Result<u32, Error> {
+        if self.stage != ChannelStage::Completed || self.crc_probe_trace.is_none() {
+            return Err(Error::Gsp("CRC stop requires an active probe"));
+        }
+        let prior = self.completed_core_put.ok_or(Error::Gsp("missing CRC stop cursor"))?;
+        if user_cursor(m.read(CORE_USER)) != prior || !crc_fe_clear(core_exception(m))
+            || unsafe { page.status_word(m) }? & 0x7f != 0 {
+            return Err(Error::Gsp("CRC stop precondition failed"));
+        }
+        wait_get(m, c, CORE_USER, prior)?;
+        let next = crate::display_crc::append_stop(self.pages[0].cpu, prior, head)?;
+        self.stage = ChannelStage::CommitUnconfirmed;
+        advance(m, CORE_USER, prior, next)?;
+        wait_get(m, c, CORE_USER, next)?;
+        // nv50_crc_wait_ctx_finished allows 50 ms for the detached context.
+        for _ in 0..500 {
+            let header = unsafe { page.status_word(m) }?;
+            if header & 0x7e != 0 || !crc_fe_clear(core_exception(m)) {
+                return Err(Error::Gsp("CRC stop overflow or core exception"));
+            }
+            if header & 1 != 0 {
+                self.completed_core_put = Some(next);
+                self.stage = ChannelStage::Completed;
+                return Ok(next);
+            }
+            c.delay_us(100);
+        }
+        Err(Error::Gsp("CRC stop notifier timeout"))
+    }
+
 }
 
 /// GA102 dev_display_withoffset: EXCEPT bits 11:0 are the last method offset,
@@ -897,6 +933,9 @@ mod return_flip_tests {
         put: u32,
         writes: u32,
         selector: u32,
+        core_put: u32,
+        crc_status: u32,
+        crc_on_stop: u32,
         record: u32,
         notifier: u32,
         next_status: u32,
@@ -906,6 +945,8 @@ mod return_flip_tests {
         fn read(&mut self, addr: u32) -> u32 {
             match addr {
                 0x690000 | 0x690004 => self.put << 2,
+                0x680000 | 0x680004 => self.core_put << 2,
+                0x700000 => self.crc_status,
                 0x1700 => self.selector,
                 address if address == self.record => self.notifier,
                 _ => 0,
@@ -913,6 +954,10 @@ mod return_flip_tests {
         }
         fn write(&mut self, addr: u32, value: u32) {
             match addr {
+                CORE_USER => {
+                    self.core_put = user_cursor(value);
+                    self.crc_status = self.crc_on_stop;
+                }
                 WINDOW_USER => {
                     self.put = user_cursor(value);
                     self.writes += 1;
@@ -948,6 +993,7 @@ mod return_flip_tests {
                 isolated_init_idle: None, isolated_fe_trace: None, owner_fe_trace: None,
             };
             let mut mmio = FlipMmio { put: 62, writes: 0, selector: 0,
+                core_put: 124, crc_status: 0, crc_on_stop: 0,
                 record: 0x700060, notifier: 1 << 30, next_status: notify };
             let publish = |ch: &mut DisplayChannels, m: &mut FlipMmio| unsafe {
                 ch.return_to_first_window(m, &mut TestClock, &sync, &plan, 0xf000_0000)
@@ -987,6 +1033,30 @@ mod return_flip_tests {
                     }
                 }
                 assert_eq!(wraps, 2);
+                let mut page = crate::display_crc::CrcPage::new(Range { addr: 0x2000000, size: 65536 });
+                page.mark_staged();
+                for header in [0, 5, 1] {
+                    channels.stage = ChannelStage::Completed;
+                    channels.crc_probe_trace = Some(CrcProbeTrace { context: 1, control: 1,
+                        cursor_before: [0; 2], cursor_after: [0; 2],
+                        exception_before: [0; 3], exception_after: [0; 3] });
+                    mmio.core_put = 124;
+                    mmio.crc_status = 0;
+                    mmio.crc_on_stop = header;
+                    let result = unsafe { channels.stop_crc_probe(&mut mmio, &mut TestClock, &page, 0) };
+                    assert_eq!(mmio.core_put, 134);
+                    let words: [u32; 10] = core::array::from_fn(|index|
+                        crate::rd32(channels.pages[0].cpu, (124 + index) * 4).unwrap());
+                    assert_eq!(words, [0x42184, 0, 0x42180, 0, 0x40218, 0, 0x4021c, 0, 0x40200, 1]);
+                    if header == 1 {
+                        assert_eq!(result, Ok(134));
+                    } else {
+                        assert!(result.is_err());
+                        assert_eq!(channels.stage, ChannelStage::CommitUnconfirmed);
+                        assert!(unsafe { channels.flip_desktop(&mut mmio, &mut TestClock,
+                            &sync, &plan, 0xf0000000, 0x2200000) }.is_err());
+                    }
+                }
             }
         }
     }
