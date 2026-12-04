@@ -74,7 +74,7 @@ receipt and synthetic joins establish host readiness only.
 3. Save the initial and final 4 KiB pages, exact workload fence witness and
    both phase manifests with zero recorder loss. Check the control retains
    its sentinel and the one dispatch changes only the intended output
-   (`0xa5a55a59 → 0xa5a55a5a`). The capture verifier checks the
+   (`0xdecafbad → 0xa5a55a5a` with input `0xa5a55a59`). The capture verifier checks the
    producer/EXEC/ring join and dispatch structure. The workload supplies
    fence wait and readback, and the verifier alone does not supply them.
    [Compute verifier](data/x17_r535_ventoy_gr/verify_compute_capture.py)
@@ -84,6 +84,37 @@ no-dispatch control and this complete paired shader receipt. Compare
 captured and emitted bytes with explicit handle/VA relocation, then require
 the exact fence, output, unchanged canaries and clean fault window on the
 owned SexOS mappings.
+
+## Next gate after the physical shader-free results
+
+The [v206 receipt](X17_GA104_GOLDEN_ROOT_FREE_V206_2026_12_03.md)
+establishes golden-client retirement after C797 control. The v8 Linux
+capture establishes startup promotion and VAS RPC shapes. Its workload
+phases contain no shader dispatch. The [native x86 build and loader
+receipts](GA104_NVK_NATIVE_X86_BUILD_2026_12_03.md) and [compiled QMD
+comparison](X17_GA104_QMD_NVK_ALIGNMENT_2026_12_03.md) establish host
+readiness. A physical paired C7C0 receipt is still required.
+
+Run the existing [compute pair](data/x17_r535_ventoy_gr/README.md#paired-c7c0-control-and-dispatch-witness)
+on the pinned x17 Linux boot. Preserve both phase directories and the
+independent boot, loaded-module, firmware and fault/IRQ receipts. The pair
+must join a single direct dispatch's push, launcher, full QMD, program and
+root bytes to the same EXEC/GPFIFO descriptor, recorded VM_BINDs and
+fenced staging readback. Control must retain output `0xdecafbad`;
+dispatch must produce `0xa5a55a5a`; all other page bytes must match.
+
+The first SexOS shader submission should keep the fresh GR owner's
+verified channel, USERD, GPFIFO and token path. Treat the captured SM86
+program, compiler metadata, root set-0 schema and storage descriptor as
+a unit. The draft [SexOS root](../../crates/sex-gpu-nv/src/compute_owned.rs)
+uses its own two-descriptor layout, while the NVK verifier traces a root
+set-0 pointer to a storage-buffer descriptor for both words. Relocate
+the captured code entry, QMD/CBUF and storage addresses into owned mappings
+and compare all remaining bytes before publishing. Check any captured
+scratch requirements against the available owned range. Require a
+private exact fence, unchanged guard and the full expected output page
+through the fault observation window. Reuse the proven retirement
+sequence after completion.
 
 ## Fresh C7C0 USERD and CHRAM observation
 

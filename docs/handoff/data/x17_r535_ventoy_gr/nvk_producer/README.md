@@ -124,6 +124,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror workloads/compute_add_one.c \
   $(pkg-config --cflags --libs vulkan) -o compute_add_one
 sha256sum compute_add_one workloads/compute_add_one.spv
 VK_DRIVER_FILES=/absolute/path/to/nouveau_icd.json \
+  NVK_ORACLE_MODULE_PATH=/absolute/path/to/nouveau.ko \
+  NVK_ORACLE_GSP_PATH=/absolute/path/to/gsp-535.113.01.bin \
   NVK_ORACLE_WORKLOAD=compute \
   NVK_ORACLE_MANIFEST_PATH=/absolute/path/to/nouveau_icd.json \
   NVK_ORACLE_ICD_PATH=/absolute/path/to/libvulkan_nouveau.so \
@@ -132,6 +134,11 @@ VK_DRIVER_FILES=/absolute/path/to/nouveau_icd.json \
     /absolute/path/to/compute_add_one.spv
 # Repeat in a distinct directory with the final --no-dispatch argument.
 ```
+
+For the compute pair, the runner requires an explicit executable path and a
+single `VK_DRIVER_FILES` manifest. Set its `ICD.library_path` to the absolute
+path of the same library as `NVK_ORACLE_ICD_PATH`. Capture the loaded module
+and firmware identity separately with the boot receipt.
 
 `VK_DRIVER_FILES` selects a Vulkan driver manifest as documented by the
 [Khronos loader](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md#overriding-the-default-driver-discovery).

@@ -25,7 +25,37 @@ case "${NVK_ORACLE_WORKLOAD:-generic}" in
             [ -n "${NVK_ORACLE_GSP_PATH:-}" ] || {
                 echo 'compute capture requires ICD, manifest, Nouveau module and GSP paths' >&2
                 exit 2
-            } ;;
+            }
+        case "$1" in
+            */*) ;;
+            *) echo 'compute capture requires an explicit executable file path' >&2; exit 2 ;;
+        esac
+        [ -f "$1" ] && [ -x "$1" ] || {
+            echo 'compute capture requires an explicit executable file path' >&2; exit 2;
+        }
+        # Compare the driver the loader is asked to use with the files we hash.
+        python3 - "$NVK_ORACLE_MANIFEST_PATH" "$NVK_ORACLE_ICD_PATH" <<'PYTHON'
+import json
+import os
+from pathlib import Path
+import sys
+
+manifest = Path(sys.argv[1])
+icd = Path(sys.argv[2])
+try:
+    if not manifest.is_absolute() or not icd.is_absolute():
+        raise ValueError("manifest and ICD paths must be absolute")
+    if os.environ.get("VK_DRIVER_FILES") != str(manifest):
+        raise ValueError("VK_DRIVER_FILES must select the single pinned manifest")
+    library = Path(json.loads(manifest.read_text())["ICD"]["library_path"])
+    if not library.is_absolute() or library.resolve(strict=True) != icd.resolve(strict=True):
+        raise ValueError("manifest must select the pinned ICD by absolute path")
+    if not icd.is_file():
+        raise ValueError("ICD must be a file")
+except (KeyError, OSError, TypeError, ValueError) as err:
+    sys.exit(f"invalid compute capture driver selection: {err}")
+PYTHON
+        ;;
     graphics)
         [ -n "${NVK_ORACLE_VERTEX_SHADER:-}" ] &&
             [ -n "${NVK_ORACLE_FRAGMENT_SHADER:-}" ] || {
