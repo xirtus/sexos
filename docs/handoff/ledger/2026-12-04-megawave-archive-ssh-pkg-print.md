@@ -37,6 +37,19 @@ Changed on the way:
 - The megawave fuzz target included sex-pkg sources through `#[path]` and did not
   build (`sha2` missing); it now depends on `sex-pkg` directly.
 
+Review fixes (Codex review on the PR):
+- Security: `validate_safe_symlink_target` (used by both the tar and zip
+  readers and writers) counted `..` against the link's own depth, so `a -> .`
+  plus `b -> a/..` resolved above the extraction root and a later `b/file` could
+  write outside it. Any `..` component in a link target is now refused; tests
+  cover the chained case in tar and zip.
+- `control_mux`: closing a channel before its open confirmation dropped it, so
+  the late confirmation left the server's channel open. The channel now stays
+  as Closing and the confirmation sends `CHANNEL_CLOSE`; test added.
+- `registry_mirror`: a cyclic selection ended resolution with `CycleDetected`
+  even when an older version had no cycle. The cycle check now runs inside the
+  search and backtracks; test added.
+
 Left out:
 - The sex-vt half of `fuzz_pkg_ssh_archive_vt` (`kitty_graphics`,
   `osc_hyperlinks` are not on master; they belong to the toolkit lane).

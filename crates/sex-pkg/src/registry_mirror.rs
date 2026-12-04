@@ -957,10 +957,6 @@ impl RegistryIndex {
         let mut best_error: Option<ResolveError> = None;
 
         if self.solve_recursive(&mut selected, &mut constraints, &mut best_error) {
-            if let Some(cycle) = detect_cycle(&selected) {
-                return Err(ResolveError::CycleDetected { cycle });
-            }
-
             let mut locked = Vec::with_capacity(selected.len());
             for manifest in selected.values() {
                 let mut resolved_deps = Vec::with_capacity(manifest.dependencies.len());
@@ -1000,7 +996,13 @@ impl RegistryIndex {
             .cloned();
 
         let Some(pkg_name) = next_pkg else {
-            // Every constrained package has a consistent selection.
+            // Every constrained package has a consistent selection. A cyclic
+            // selection is a dead end, not a final answer: backtrack so another
+            // candidate (an older version without the cycle) can be tried.
+            if let Some(cycle) = detect_cycle(selected) {
+                record_error(best_error, ResolveError::CycleDetected { cycle });
+                return false;
+            }
             return true;
         };
 
@@ -1834,6 +1836,27 @@ mod tests {
             }
             other => panic!("expected DiamondConflict, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cyclic_selection_backtracks_to_an_acyclic_version() {
+        // a@2 -> b -> a is a cycle, but a@1 has no dependencies and satisfies
+        // the root, so resolution must fall back to it.
+        let mut idx = RegistryIndex::new();
+        idx.publish(PackageManifest::new("a", SemVer::new(1, 0, 0), sha256(b"a-1")));
+        idx.publish(
+            PackageManifest::new("a", SemVer::new(2, 0, 0), sha256(b"a-2"))
+                .with_dep(DependencySpec::parse("b", "^1.0.0").unwrap()),
+        );
+        idx.publish(
+            PackageManifest::new("b", SemVer::new(1, 0, 0), sha256(b"b-1"))
+                .with_dep(DependencySpec::parse("a", ">=1.0.0").unwrap()),
+        );
+        let lock = idx
+            .resolve(&[DependencySpec::parse("a", ">=1.0.0").unwrap()])
+            .unwrap();
+        assert_eq!(lock.get("a").unwrap().version, SemVer::new(1, 0, 0));
+        assert!(lock.get("b").is_none());
     }
 
     #[test]

@@ -154,7 +154,10 @@ pub fn validate_safe_archive_path(raw: &str) -> Result<String, TarError> {
 /// cannot escape the extraction root.
 ///
 /// Rejects empty targets, NUL bytes, leading `/` or `\`, Windows drive prefixes,
-/// and any `..` traversal that climbs above the archive root.
+/// and any `..` component. Parent traversal is refused outright rather than
+/// counted against the link's depth: other links in the same archive can change
+/// what a path resolves to (`a -> .` then `b -> a/..` lands above the root), so
+/// a per-link depth check cannot prove `..` safe.
 pub fn validate_safe_symlink_target(entry_path: &str, target: &str) -> Result<(), TarError> {
     let err = || TarError::EscapingSymlink {
         path: entry_path.to_string(),
@@ -175,23 +178,10 @@ pub fn validate_safe_symlink_target(entry_path: &str, target: &str) -> Result<()
         return Err(err());
     }
 
-    // Parent directory depth of `entry_path` relative to archive root.
-    let safe_entry = validate_safe_archive_path(entry_path).map_err(|_| err())?;
-    let entry_components = safe_entry.split('/').count();
-    let mut depth: usize = entry_components.saturating_sub(1);
+    validate_safe_archive_path(entry_path).map_err(|_| err())?;
 
-    for comp in target.split(['/', '\\']) {
-        if comp.is_empty() || comp == "." {
-            continue;
-        }
-        if comp == ".." {
-            if depth == 0 {
-                return Err(err());
-            }
-            depth -= 1;
-        } else {
-            depth = depth.saturating_add(1);
-        }
+    if target.split(['/', '\\']).any(|comp| comp == "..") {
+        return Err(err());
     }
 
     Ok(())
@@ -895,7 +885,7 @@ mod tests {
             .add_file(&long_path, b"pax payload bytes", 0o600, 1_700_000_003)
             .unwrap();
         builder
-            .add_symlink("docs/sub/link.txt", "../hello.txt", 0o777, 1_700_000_004)
+            .add_symlink("docs/sub/link.txt", "inner/hello.txt", 0o777, 1_700_000_004)
             .unwrap();
 
         let archive = builder.finish();
@@ -915,7 +905,7 @@ mod tests {
 
         assert_eq!(entries[3].path, "docs/sub/link.txt");
         assert_eq!(entries[3].kind, TarEntryKind::Symlink);
-        assert_eq!(entries[3].link_target.as_deref(), Some("../hello.txt"));
+        assert_eq!(entries[3].link_target.as_deref(), Some("inner/hello.txt"));
     }
 
     #[test]
@@ -975,6 +965,25 @@ mod tests {
             TarReader::new(&escape_symlink_tar).read_all(),
             Err(TarError::EscapingSymlink { .. })
         ));
+
+        // `a -> .` is harmless alone, but with `b -> a/..` the pair resolves above
+        // the root, so any `..` in a link target is refused.
+        assert!(validate_safe_symlink_target("a", ".").is_ok());
+        assert!(matches!(
+            validate_safe_symlink_target("b", "a/.."),
+            Err(TarError::EscapingSymlink { .. })
+        ));
+        assert!(matches!(
+            validate_safe_symlink_target("dir/sub/link", "../sibling"),
+            Err(TarError::EscapingSymlink { .. })
+        ));
+        let chained_tar = craft_raw_tar_entry("b", b'2', "a/..", b"");
+        assert!(matches!(
+            TarReader::new(&chained_tar).read_all(),
+            Err(TarError::EscapingSymlink { .. })
+        ));
+        let mut builder = TarBuilder::new();
+        assert!(builder.add_symlink("b", "a/..", 0o777, 0).is_err());
     }
 
     #[test]

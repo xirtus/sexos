@@ -390,7 +390,9 @@ impl ControlMux {
             }
         }
         self.last_activity_secs = now_secs;
-        if already_recv || remote_id.is_none() {
+        // A channel still waiting for its open confirmation has no remote id to
+        // close yet: keep it (as Closing) so the confirmation can send the close.
+        if already_recv {
             self.channels.remove(idx);
             self.events.push_back(MuxEvent::ChannelClosed { local_id });
             self.update_idle_clock(now_secs);
@@ -424,6 +426,19 @@ impl ControlMux {
                     .iter()
                     .position(|c| c.local_id == local_id)
                     .ok_or(MuxError::UnknownChannel(local_id))?;
+
+                if self.channels[idx].close_sent {
+                    // Closed locally before the server confirmed: close the
+                    // server's side now instead of leaving it open, and wait for
+                    // its CHANNEL_CLOSE to drop the channel.
+                    let ch = &mut self.channels[idx];
+                    ch.remote_id = Some(remote_id);
+                    ch.state = MuxChannelState::Closing;
+                    let mut w = Writer::new();
+                    w.byte(SSH_MSG_CHANNEL_CLOSE).u32(remote_id);
+                    self.outbound.push_back(w.finish());
+                    return Ok(());
+                }
 
                 let kind = {
                     let ch = &mut self.channels[idx];
@@ -839,6 +854,43 @@ mod tests {
         mux.receive_packet(&open_confirm(c3, 103, 1024, 512), 5).unwrap();
         let sftp_req = mux.next_outbound_packet().unwrap();
         assert_eq!(sftp_req[0], SSH_MSG_CHANNEL_REQUEST);
+    }
+
+    #[test]
+    fn closing_before_open_confirmation_closes_the_server_channel() {
+        let mut mux = ControlMux::new(MuxConfig::default(), 0);
+        let c = mux.open_channel(MuxChannelKind::SubsystemSftp, 1).unwrap();
+        assert_eq!(mux.drain_outbound_packets().len(), 1);
+
+        // Cancelled while still opening: nothing to send yet, the channel stays.
+        mux.close_channel(c, 2).unwrap();
+        assert!(mux.drain_outbound_packets().is_empty());
+        assert_eq!(mux.active_channel_count(), 1);
+        assert_eq!(mux.channel(c).unwrap().state, MuxChannelState::Closing);
+
+        // The late confirmation sends CHANNEL_CLOSE to the server's id and no
+        // session request.
+        mux.receive_packet(&open_confirm(c, 77, 1024, 512), 3).unwrap();
+        let out = mux.drain_outbound_packets();
+        assert_eq!(out.len(), 1);
+        let mut expected = Writer::new();
+        expected.byte(SSH_MSG_CHANNEL_CLOSE).u32(77);
+        assert_eq!(out[0], expected.finish());
+        while let Some(ev) = mux.next_event() {
+            assert!(!matches!(ev, MuxEvent::ChannelOpen { .. }));
+        }
+
+        // The server's close finishes it without a second CHANNEL_CLOSE.
+        let mut close_pkt = Writer::new();
+        close_pkt.byte(SSH_MSG_CHANNEL_CLOSE).u32(c);
+        mux.receive_packet(&close_pkt.finish(), 4).unwrap();
+        assert!(mux.drain_outbound_packets().is_empty());
+        assert_eq!(mux.active_channel_count(), 0);
+        let mut closed = false;
+        while let Some(ev) = mux.next_event() {
+            closed |= ev == MuxEvent::ChannelClosed { local_id: c };
+        }
+        assert!(closed);
     }
 
     #[test]

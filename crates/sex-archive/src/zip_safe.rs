@@ -703,7 +703,7 @@ mod tests {
             .add_file("assets/story.txt", &repeated, ZipCompression::Deflate)
             .unwrap();
         writer
-            .add_symlink("assets/sub/link.txt", "../readme.txt")
+            .add_symlink("assets/sub/link.txt", "inner/readme.txt")
             .unwrap();
 
         let bytes = writer.finish();
@@ -715,7 +715,7 @@ mod tests {
 
         assert_eq!(reader.extract(1).unwrap(), b"Hello Safe Zip!");
         assert_eq!(reader.extract(2).unwrap(), repeated);
-        assert_eq!(reader.extract(3).unwrap(), b"../readme.txt");
+        assert_eq!(reader.extract(3).unwrap(), b"inner/readme.txt");
 
         // Flip a byte in the stored payload to verify CRC32 mismatch detection.
         let mut corrupted = bytes.clone();
@@ -761,6 +761,15 @@ mod tests {
             link_attrs,
         );
         let reader = ZipReader::open(&escape_symlink_zip).unwrap();
+        assert!(matches!(
+            reader.extract(0),
+            Err(ZipError::EscapingSymlink { .. })
+        ));
+
+        // A `..` that stays inside the root on its own can still escape through
+        // another link (`a -> .`, `b -> a/..`), so it is refused too.
+        let chained_zip = craft_raw_zip("b", b"a/..", ZipCompression::Stored, link_attrs);
+        let reader = ZipReader::open(&chained_zip).unwrap();
         assert!(matches!(
             reader.extract(0),
             Err(ZipError::EscapingSymlink { .. })
