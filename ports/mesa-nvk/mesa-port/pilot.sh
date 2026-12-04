@@ -71,6 +71,18 @@ std_source=$(python3 "$repo/scripts/sex_std_source.py" "$out/std-src")
     --workspace --manifest-path "$out/Cargo.toml" --target-dir "$out/rust-build") \
     2>&1 | tee "$out/bitview.log"
 
+# Exercise vararg forwarding and error publication on the build machine.
+cc -std=c11 -D_GNU_SOURCE -Dasprintf=pilot_asprintf -Dvasprintf=pilot_vasprintf \
+    -c "$here/asprintf.c" -o "$out/test-asprintf.o"
+cc -std=c11 "$here/test-asprintf.c" "$out/test-asprintf.o" -o "$out/test-asprintf"
+"$out/test-asprintf"
+
+# The SDK already declares asprintf under BSD feature visibility. Supply
+# just its variadic C entry, forwarding allocation and formatting to sex-libc.
+clang --target=x86_64-unknown-none-elf --sysroot="$sdk" -isystem "$sdk/include-c" \
+    -mno-red-zone -fPIC -O2 -c "$here/asprintf.c" -o "$out/asprintf.o"
+llvm-ar rcs "$out/rust-build/x86_64-sex-std/release/libsexos_mesa_crt.a" "$out/asprintf.o"
+
 # Link ordinary C main against real _start, libc and __udivti3. This path
 # must succeed before allowing Meson to interpret any feature-link tests.
 python3 "$here/cc.py" "$(command -v clang)" \
@@ -114,7 +126,7 @@ def args(values):
     return '[' + ', '.join(q(s) for s in values) + ']'
 cc = program('clang')
 triple = '--target=x86_64-unknown-none-elf'
-common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC', '-D_POSIX_C_SOURCE=200809L']
+common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC', '-D_POSIX_C_SOURCE=200809L', '-D_BSD_SOURCE=1']
 cxx = ['-nostdinc++', '-isystem', sdk/'libcxx/include/c++/v1']
 target_deps = out/'rust-build/x86_64-sex-std/release/deps'
 host_deps = out/'rust-build/release/deps'
@@ -161,7 +173,7 @@ unset PKG_CONFIG_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLU
 BINDGEN_EXTRA_CLANG_ARGS=$(python3 - "$sdk" <<'PYFLAGS'
 import shlex, sys
 print(shlex.join(['--target=x86_64-unknown-none-elf', '--sysroot=' + sys.argv[1],
-                  '-isystem', sys.argv[1] + '/include-c', '-D_POSIX_C_SOURCE=200809L']))
+                  '-isystem', sys.argv[1] + '/include-c', '-D_POSIX_C_SOURCE=200809L', '-D_BSD_SOURCE=1']))
 PYFLAGS
 )
 export BINDGEN_EXTRA_CLANG_ARGS
