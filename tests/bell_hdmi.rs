@@ -49,3 +49,11 @@ fn eld() -> Vec<u8> {
     assert!(is_intel_display_codec(0x8086_2812));
     assert!(!is_intel_display_codec(0x10ec_0295));
 }
+
+#[test] fn amd_display_codecs_take_no_dip_and_amd_rings_are_flushed() {
+    // Radeon HDMI/DP audio codec (ATI R6xx HDMI 1002:aa01) and an Intel display codec.
+    assert!(is_amd_display_codec(0x1002_aa01) && !takes_dip(0x1002_aa01));
+    assert!(takes_dip(0x8086_2812) && takes_dip(0x10ec_0294) && !is_amd_display_codec(0x8086_2812));
+    // Radeon HDMI audio 1002:1640 and Ryzen HD Audio 1022:15e3 skip the caches; Intel snoops.
+    assert!(uncached_dma(0x1002) && uncached_dma(0x1022) && !uncached_dma(0x8086) && !uncached_dma(0x10de));
+}
