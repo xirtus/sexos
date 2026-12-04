@@ -5,6 +5,7 @@
 
 use core::ops::Range;
 use sex_gpu_nv::{
+    compute_owned::{ComputePages, ExternalAddOne, ScratchPages},
     display_vram::GrVramReservation,
     gr_vm::{ExecutionResource, MappedExtent},
     pte::{Access, Aperture},
@@ -188,10 +189,17 @@ impl Execution<'_> {
     }
 }
 
+pub(super) struct PrimaryPage<'a> {
+    token: u64,
+    binding: Binding,
+    pub(super) shader: ExternalAddOne<'a>,
+}
+
 pub(super) struct BoundLaunch<'a> {
     pub(super) execution: Execution<'a>,
     pub(super) binding: Binding,
     pub(super) submission: s::Submission,
+    pub(super) shader: &'a ExternalAddOne<'a>,
 }
 
 impl BoundLaunch<'_> {
@@ -273,6 +281,72 @@ impl<'a> Engine<'a> {
         }
     }
 
+    pub(super) fn stage_primary(
+        &self,
+        handle: u64,
+        pages: &mut ComputePages<'_>,
+        scratch: &ScratchPages<'_>,
+        classes: &[u32],
+        input: u32,
+        fence: u32,
+    ) -> Result<PrimaryPage<'a>, Error> {
+        if self.state != State::Ready {
+            return Err(Error::Busy);
+        }
+        let binding = self.primary_binding(handle)?;
+        let offset = binding.backing.offset;
+        let shader = pages
+            .stage_external_add_one_gr_vram(
+                classes,
+                input,
+                fence,
+                scratch,
+                self.arenas.local,
+                offset..offset + r::PAGE,
+            )
+            .map_err(|_| Error::Invalid)?;
+        Ok(PrimaryPage {
+            token: self.token(),
+            binding,
+            shader,
+        })
+    }
+
+    pub(super) fn check_primary(&self, primary: &PrimaryPage<'_>) -> Result<(), Error> {
+        if primary.token != self.token()
+            || self.primary_binding(primary.binding.handle)? != primary.binding
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    fn primary_binding(&self, handle: u64) -> Result<Binding, Error> {
+        let metadata = self
+            .context
+            .bound_resource(self.owner, self.epoch, self.token(), handle)?;
+        if metadata.va != r::VA_START
+            || metadata.bytes != r::PAGE
+            || metadata.placement != Placement::Local
+        {
+            return Err(Error::Unsupported);
+        }
+        let binding = self
+            .objects
+            .iter()
+            .flatten()
+            .find(|obj| obj.handle == handle)
+            .and_then(|object| object.binding())
+            .ok_or(Error::Lost)?;
+        if binding.va != metadata.va
+            || binding.backing.bytes != metadata.bytes
+            || binding.backing.placement != metadata.placement
+        {
+            return Err(Error::Lost);
+        }
+        Ok(binding)
+    }
+
     pub(super) fn submit_bound(
         &mut self,
         queue: &mut s::Queue,
@@ -280,10 +354,12 @@ impl<'a> Engine<'a> {
         epoch: u32,
         wire: s::Wire,
         staging: &[u8; s::MAX_RECORD_BYTES],
+        primary: &PrimaryPage<'_>,
         native_spans: &[MappedExtent],
         publish: impl FnOnce(&BoundLaunch<'_>) -> Result<(), Error>,
     ) -> Result<(u64, Option<ExecutionTicket>), Error> {
         self.authenticate(owner, epoch)?;
+        self.check_primary(primary)?;
         let mut started = None;
         let token = self.token();
         let point = queue.submit(&self.context, owner, epoch, wire, staging, |submission| {
@@ -297,16 +373,15 @@ impl<'a> Engine<'a> {
                 self.execution_sequence,
                 native_spans,
             )?;
-            let binding = execution
-                .bindings()
-                .find(|item| {
-                    let physical = item.backing.physical.bytes();
-                    item.handle == submission.binding.handle
-                        && item.va == submission.binding.va
-                        && physical.end - physical.start == submission.binding.bytes
-                        && item.backing.placement == submission.binding.placement
-                })
-                .ok_or(Error::Lost)?;
+            let binding = primary.binding;
+            if submission.binding.handle != binding.handle
+                || submission.binding.va != binding.va
+                || submission.binding.bytes != binding.backing.bytes
+                || submission.binding.placement != binding.backing.placement
+                || !execution.bindings().any(|current| current == binding)
+            {
+                return Err(Error::Stale);
+            }
             let ticket = execution.ticket;
             self.execution_sequence = ticket.sequence;
             self.state = State::Pending(ticket);
@@ -314,6 +389,7 @@ impl<'a> Engine<'a> {
                 execution,
                 binding,
                 submission,
+                shader: &primary.shader,
             });
             match result {
                 Ok(()) => started = Some(ticket),

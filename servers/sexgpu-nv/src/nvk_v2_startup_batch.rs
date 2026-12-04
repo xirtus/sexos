@@ -3,11 +3,17 @@
 //! Staged words are local bookkeeping. They are never PDX acknowledgements.
 
 use super::{
-    nvk_resource_v2::{Arenas, Engine, Execution, ExecutionOutcome, HardwareOp},
+    nvk_resource_v2::{Arenas, Engine, Execution, ExecutionOutcome, HardwareOp, PrimaryPage},
     nvk_resource_v2_inbox::{Adapter, Backend, BoundBackend, Scope},
-    nvk_v2_r535::RootReceipt,
+    nvk_v2_r535::{Fixture, RootReceipt},
 };
-use sex_gpu_nv::gr_vm::MappedExtent;
+use sex_gpu_nv::{
+    compute_owned::{ComputePages, ExternalAddOne, ScratchPages},
+    display_vram::GrVramReservation,
+    gr_channel_context::ChannelPlan,
+    gr_vm::{MappedExtent, R535LocalImage},
+    Dma,
+};
 use sex_pdx::nvidia_gpu::resource_v2::{self as r, Error, Method, Placement, Wire};
 
 const RETAINED_KIB: [u64; 5] = [4, 32, 128, 4, 64];
@@ -207,7 +213,27 @@ impl<'a> StartupBatch<'a> {
     /// Provision staging against the verified VAS and transfer ownership to
     /// the live adapter. The first-launch layout is sealed until a later
     /// implementation provides a verified PTE update and invalidation path.
-    pub(super) fn activate<B: Backend>(&mut self, mut backend: B) -> Result<Adapter<'a, B>, Error> {
+    pub(super) fn activate<B: Backend>(&mut self, backend: B) -> Result<Adapter<'a, B>, Error> {
+        self.activate_with_queue(backend, None)
+    }
+
+    fn activate_bound<B: Backend>(
+        &mut self,
+        backend: B,
+        primary: &PrimaryPage<'a>,
+    ) -> Result<Adapter<'a, B>, Error> {
+        let engine = self.engine()?;
+        engine.check_primary(primary)?;
+        let (owner, epoch) = engine.owner_epoch();
+        let queue = sex_pdx::nvidia_gpu::submit_v2::Queue::new(engine.protocol(), owner, epoch)?;
+        self.activate_with_queue(backend, Some(queue))
+    }
+
+    fn activate_with_queue<B: Backend>(
+        &mut self,
+        mut backend: B,
+        queue: Option<sex_pdx::nvidia_gpu::submit_v2::Queue>,
+    ) -> Result<Adapter<'a, B>, Error> {
         let scope = match self.state {
             State::Published(scope) => scope,
             State::Activated | State::Lost => return Err(Error::Lost),
@@ -229,7 +255,7 @@ impl<'a> StartupBatch<'a> {
         let engine = self.engine.take().ok_or(Error::Lost)?;
         self.state = State::Activated;
         // SAFETY: exact same-epoch root readback and staging grant succeeded.
-        Ok(unsafe { Adapter::from_published_batch(engine, scope, backend) })
+        Ok(unsafe { Adapter::from_published_batch(engine, scope, backend, queue) })
     }
 }
 
@@ -240,6 +266,7 @@ pub(super) struct StartupProducer<'a> {
     token: u64,
     handles: [u64; r::SLOTS],
     count: usize,
+    published_primary: Option<PrimaryPage<'a>>,
 }
 
 pub(super) struct ActivatedStartup<'a, B> {
@@ -293,32 +320,95 @@ impl<'a> StartupProducer<'a> {
             token,
             handles,
             count,
+            published_primary: None,
         })
     }
 
+    pub(super) fn stage_primary(
+        &mut self,
+        pages: &mut ComputePages<'_>,
+        scratch: &ScratchPages<'_>,
+        classes: &[u32],
+        input: u32,
+        fence: u32,
+    ) -> Result<PrimaryPage<'a>, Error> {
+        if self.batch.state != State::Collecting {
+            return Err(Error::Busy);
+        }
+        let handle = self.handles[0];
+        self.batch
+            .engine()?
+            .stage_primary(handle, pages, scratch, classes, input, fence)
+    }
+
+    /// Build the shared root using the exact staged command ABI and all BOs.
+    ///
     /// # Safety
     /// The callback must obey StartupBatch::publish's unpublished-root and
-    /// failure-custody contract.
+    /// failure-custody contract. It must initialize this exact shader page
+    /// and verify the published image and attached root before returning.
+    #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn publish(
         &mut self,
-        native_spans: &[MappedExtent],
-        publish: impl FnOnce(&Execution<'_>) -> Result<RootReceipt, Error>,
+        primary: PrimaryPage<'a>,
+        command: &Dma<'_>,
+        scratch: &ScratchPages<'_>,
+        context: &ChannelPlan,
+        tables: &GrVramReservation,
+        bytes: &mut [u8],
+        publish: impl FnOnce(
+            super::nvk_resource_v2::ExecutionTicket,
+            &ExternalAddOne<'_>,
+            &R535LocalImage<'_>,
+        ) -> Result<RootReceipt, Error>,
     ) -> Result<Scope, Error> {
-        unsafe { self.batch.publish(native_spans, publish) }
+        self.batch.engine()?.check_primary(&primary)?;
+        let plan = primary.shader.plan();
+        let native: [MappedExtent; 17] = core::array::from_fn(|index| match index {
+            0..8 => plan.spans()[index].clone(),
+            8..16 => context.spans[index - 8].clone(),
+            _ => scratch.extent(),
+        });
+        let fixture = Fixture {
+            plan,
+            command,
+            scratch,
+            context,
+        };
+        let result = unsafe {
+            self.batch.publish(&native, |execution| {
+                fixture
+                    .with_image(execution, tables, bytes, |ticket, image| {
+                        Ok(publish(ticket, &primary.shader, image))
+                    })
+                    .map_err(|_| Error::Invalid)?
+            })
+        }?;
+        self.published_primary = Some(primary);
+        Ok(result)
     }
 
     pub(super) fn activate<B: BoundBackend>(
         &mut self,
         backend: B,
     ) -> Result<ActivatedStartup<'a, B>, Error> {
-        let mut adapter = self.batch.activate(backend)?;
-        adapter.enable_bound_submit()?;
-        Ok(ActivatedStartup {
-            adapter,
-            token: self.token,
-            handles: self.handles,
-            count: self.count,
-        })
+        let primary = self.published_primary.take().ok_or(Error::Busy)?;
+        let result = self.batch.activate_bound(backend, &primary);
+        match result {
+            Ok(mut adapter) => {
+                adapter.install_primary(primary);
+                Ok(ActivatedStartup {
+                    adapter,
+                    token: self.token,
+                    handles: self.handles,
+                    count: self.count,
+                })
+            }
+            Err(error) => {
+                self.published_primary = Some(primary);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -365,6 +455,10 @@ mod tests {
             assert_eq!(scope, self.scope);
             assert_eq!(token >> 32, u64::from(scope.epoch()));
             self.grants.set(self.grants.get() + 1);
+            Ok(())
+        }
+
+        fn revoke_staging(&mut self, _: Scope, _: (u32, u32)) -> Result<(), Error> {
             Ok(())
         }
 
@@ -604,16 +698,19 @@ mod tests {
     #[test]
     fn produced_startup_routes_one_exact_bound_launch_and_retries_its_reply() {
         use crate::nvk_resource_v2::{tests::fixture_with_arenas, BoundLaunch, Region};
+        use crate::nvk_v2_r535::{RetireTarget, RetiredChannel};
         use sex_pdx::nvidia_gpu::submit_v2 as submit;
 
         struct BoundFake<'a> {
             scope: Scope,
             grant: &'a Cell<usize>,
+            revokes: &'a Cell<usize>,
             staging: &'a Cell<[u8; submit::MAX_RECORD_BYTES]>,
             snapshots: &'a Cell<usize>,
             launched: &'a Cell<usize>,
             pending: &'a Cell<bool>,
             refuse: &'a Cell<bool>,
+            launched_ticket: &'a Cell<Option<ExecutionTicket>>,
         }
 
         // SAFETY: the host fake has no hardware side effects.
@@ -625,6 +722,12 @@ mod tests {
             fn open(&mut self, scope: Scope, owner: (u32, u32), _: u64) -> Result<(), Error> {
                 assert_eq!((scope, owner), (self.scope, (8, 9)));
                 self.grant.set(self.grant.get() + 1);
+                Ok(())
+            }
+
+            fn revoke_staging(&mut self, scope: Scope, owner: (u32, u32)) -> Result<(), Error> {
+                assert_eq!((scope, owner), (self.scope, (8, 9)));
+                self.revokes.set(self.revokes.get() + 1);
                 Ok(())
             }
 
@@ -664,7 +767,7 @@ mod tests {
                 &mut self,
                 scope: Scope,
                 launch: &BoundLaunch<'_>,
-            ) -> Result<(), Error> {
+            ) -> Result<RetireTarget, Error> {
                 assert_eq!(scope, self.scope);
                 assert_eq!(launch.submission.point, submit::POINT);
                 assert_eq!(launch.binding.va, r::VA_START);
@@ -678,8 +781,20 @@ mod tests {
                 if self.refuse.get() {
                     return Err(Error::Busy);
                 }
+                assert_eq!(launch.shader.plan().input_word(), 19);
                 self.launched.set(self.launched.get() + 1);
-                Ok(())
+                let ticket = launch.execution.ticket;
+                self.launched_ticket.set(Some(ticket));
+                Ok(RetireTarget::modeled(scope, ticket))
+            }
+
+            fn retire_bound(
+                &mut self,
+                target: &RetireTarget,
+            ) -> Result<Option<RetiredChannel>, Error> {
+                let ticket = self.launched_ticket.get().unwrap();
+                assert!(target.matches(self.scope, ticket));
+                Ok((!self.pending.get()).then(|| RetiredChannel::modeled(self.scope, ticket)))
             }
         }
 
@@ -716,7 +831,8 @@ mod tests {
             let owner = (8, 9);
             let epoch = 3;
             let scope = scope(epoch, tables);
-            let native = context().spans;
+            let context = context();
+            let native = context.spans.clone();
             let mut producer = StartupProducer::new(
                 owner,
                 epoch,
@@ -726,36 +842,89 @@ mod tests {
                 arenas,
             )
             .unwrap();
-            // SAFETY: the model derives a receipt for exactly this snapshot.
+            #[repr(align(8))]
+            struct Command([u8; COMMAND_BYTES]);
+            let mut command_bytes = Command([0; COMMAND_BYTES]);
+            let mut scratch_bytes = [0; SLM_TPC_STRIDE];
+            let scratch =
+                ScratchPages::new(Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1)
+                    .unwrap();
+            let mut pages =
+                ComputePages::new(Dma::new(&mut command_bytes.0, 0x5100_0000), 0x0060_0000)
+                    .unwrap();
+            let primary = producer
+                .stage_primary(&mut pages, &scratch, &[0xc56f, 0xc7c0], 19, 1)
+                .unwrap();
+            let command = pages.into_dma().unwrap();
+            let mut cpu = std::vec![0; TABLE_PAGES * r::PAGE as usize];
+            // SAFETY: the model stages CPU memory and derives a receipt for exactly this snapshot.
             unsafe {
-                producer.publish(&native, |execution| {
-                    assert_eq!(execution.bindings().count(), r::SLOTS);
-                    Ok(RootReceipt::modeled(scope, execution.ticket))
-                })
+                producer.publish(
+                    primary,
+                    &command,
+                    &scratch,
+                    &context,
+                    tables,
+                    &mut cpu,
+                    |ticket, shader, image| {
+                        assert_eq!(image.levels()[0].physical, scope.vas_identity().2);
+                        assert_eq!(shader.plan().input_word(), 19);
+                        let slot15 = 15 * r::PAGE as usize;
+                        assert_ne!(&image.bytes()[slot15..slot15 + 8], &[0; 8]);
+                        Ok(RootReceipt::modeled(scope, ticket))
+                    },
+                )
             }
             .unwrap();
 
             let grant = Cell::new(0);
+            let revokes = Cell::new(0);
             let staging = Cell::new([0; submit::MAX_RECORD_BYTES]);
             let snapshots = Cell::new(0);
             let launched = Cell::new(0);
             let pending = Cell::new(true);
             let refuse = Cell::new(false);
+            let launched_ticket = Cell::new(None);
             let mut active = producer
                 .activate(BoundFake {
                     scope,
                     grant: &grant,
+                    revokes: &revokes,
                     staging: &staging,
                     snapshots: &snapshots,
                     launched: &launched,
                     pending: &pending,
                     refuse: &refuse,
+                    launched_ticket: &launched_ticket,
                 })
                 .unwrap();
             assert_eq!(grant.get(), 1);
             let token = active.token;
             let first = active.handles()[0];
             let wrong_object = active.handles()[3];
+            for method in [Method::Upload, Method::Download] {
+                let bad = r::Transfer {
+                    object_offset: 0,
+                    staging_offset: 0,
+                    bytes: 1,
+                };
+                let wire = Wire::new(method, first, bad.word());
+                let payload = PdxMessage {
+                    type_id: wire.opcode,
+                    arg0: wire.args[0],
+                    arg1: wire.args[1],
+                    arg2: wire.args[2],
+                    caller_pd: owner.0,
+                    caller_task: owner.1,
+                };
+                assert!(matches!(
+                    active.adapter.route_bound(payload, &native, |_, word| {
+                        assert_eq!(word, Error::Invalid as u64);
+                        true
+                    }),
+                    Route::Handled
+                ));
+            }
             let submit_wire = submit::Wire::new(submit::Method::Submit, token, submit::POINT);
             let poll = submit::Wire::new(submit::Method::Poll, token, submit::POINT);
             let record = |object| {
@@ -821,6 +990,23 @@ mod tests {
                 submit::POINT
             );
             assert_eq!(launched.get(), 1);
+            let close = Wire::new(Method::Close, token, 0);
+            let close = PdxMessage {
+                type_id: close.opcode,
+                arg0: close.args[0],
+                arg1: close.args[1],
+                arg2: close.args[2],
+                caller_pd: owner.0,
+                caller_task: owner.1,
+            };
+            assert!(matches!(
+                active.adapter.route_bound(close, &native, |_, word| {
+                    assert_eq!(word, Error::Busy as u64);
+                    true
+                }),
+                Route::Handled
+            ));
+            assert_eq!(revokes.get(), 0);
             assert_eq!(active.adapter.advance_bound_retirement(), Ok(false));
             pending.set(false);
             assert_eq!(active.adapter.advance_bound_retirement(), Ok(true));
@@ -833,6 +1019,18 @@ mod tests {
                 submit::POINT
             );
             assert_eq!(launched.get(), 1);
+            assert!(matches!(
+                active.adapter.route_bound(close, &native, |_, word| {
+                    assert_eq!(word, 0);
+                    true
+                }),
+                Route::Handled
+            ));
+            assert_eq!(revokes.get(), 1);
+            assert_eq!(
+                call_bound(&mut active.adapter, poll, owner.1, &native),
+                Error::Lost as u64
+            );
         });
     }
 
