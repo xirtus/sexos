@@ -30,7 +30,7 @@ pub const MAX_DIAGNOSTIC_SLM_BYTES: usize = 16 * 1024 * 1024;
 const SET0_OFFSET: usize = PAGE + 0x800;
 const INPUT_OFFSET: usize = PAGE + 0x300;
 const OUTPUT_OFFSET: usize = 4 * PAGE;
-const MESA_INPUT_OFFSET: usize = 4 * PAGE;
+pub(crate) const MESA_INPUT_OFFSET: usize = 4 * PAGE;
 const MESA_OUTPUT_OFFSET: usize = MESA_INPUT_OFFSET + 4;
 pub(crate) const PUSH_OFFSET: usize = 5 * PAGE;
 pub(crate) const FENCE_OFFSET: usize = 6 * PAGE;
@@ -194,11 +194,17 @@ impl<'a> ComputePages<'a> {
         token: u32,
         scratch: &ScratchPages<'_>,
     ) -> Result<PreparedPlan, Error> {
+        self.prepare_mesa_input(R535_ORACLE_INPUT, token, scratch)
+    }
+
+    fn prepare_mesa_input(&mut self, input: u32, token: u32, scratch: &ScratchPages<'_>) -> Result<PreparedPlan, Error> {
         let mut plan = self.prepare_r535_oracle_with_scratch(token, scratch)?;
+        plan.input = input;
+        plan.expected = input.wrapping_add(1);
         self.dma.cpu[MESA_INPUT_OFFSET..MESA_INPUT_OFFSET + 4]
-            .copy_from_slice(&R535_ORACLE_INPUT.to_le_bytes());
+            .copy_from_slice(&input.to_le_bytes());
         self.dma.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
-            .copy_from_slice(&OUTPUT_SENTINEL.to_le_bytes());
+            .copy_from_slice(&mesa_sentinel(input).to_le_bytes());
         plan.input_va = self.base_va + MESA_INPUT_OFFSET as u64;
         fence(Ordering::Release);
         Ok(plan)
@@ -259,6 +265,23 @@ impl<'a> ComputePages<'a> {
         Ok(())
     }
 
+    /// Stage a scalar kernel from the pinned Mesa module in the caller's command lease.
+    /// Supply actual device classes and the owned per-TPC scratch mapping.
+    /// Transfer the eight spans and DMA to the fresh channel owner before submission.
+    pub fn stage_add_one(&mut self, classes: &[u32], input: u32, token: u32,
+        scratch: &ScratchPages<'_>) -> Result<PreparedPlan, Error> {
+        let plan = self.prepare_mesa_input(input, token, scratch)?;
+        let set0 = self.base_va + SET0_OFFSET as u64;
+        let draft = crate::compute_probe::draft_mesa_fixture(classes, plan.windows(),
+            crate::compute_probe::Grid {
+                registers: 19, local_size: [1; 3], groups: [1; 3], shared_bytes: 0,
+                barriers: 0, root_bytes: 2048, scratch_per_tpc: SLM_TPC_STRIDE as u64,
+                tpc_count: scratch.tpc_count(), fence_token: token,
+            }, set0..set0 + 16).map_err(|_| Error::Gsp("unsupported native add-one layout"))?;
+        self.stage_mesa_fixture(&draft)?;
+        Ok(plan)
+    }
+
     /// Transfer the prepared, pinned pages to the existing GR child owner.
     /// The plan alone is never a GPU capability and does not retire DMA.
     pub fn into_dma(self) -> Result<Dma<'a>, Error> {
@@ -283,6 +306,12 @@ pub struct PreparedPlan {
 }
 
 impl PreparedPlan {
+    pub(crate) fn matches_mesa_command(&self, dma: &Dma<'_>) -> bool {
+        dma.bus == self.bus && dma.len() == COMMAND_BYTES
+            && dma.cpu.as_ptr() as usize == self.cpu_address
+            && self.input_va == self.windows.output.start
+    }
+
     pub fn windows(&self) -> &Windows {
         &self.windows
     }
@@ -312,6 +341,9 @@ impl PreparedPlan {
     /// fence is insufficient without the exact output word. Any mismatch or
     /// timeout leaves all channel and DMA ownership with the caller.
     pub fn observe(&self, dma: &Dma<'_>) -> Result<Observation, Error> {
+        if self.input_va == self.windows.output.start {
+            return Err(Error::Gsp("Mesa releases no semaphore; sample its shader launch"));
+        }
         if dma.bus != self.bus
             || dma.len() != COMMAND_BYTES
             || dma.cpu.as_ptr() as usize != self.cpu_address
@@ -401,6 +433,7 @@ pub enum Observation {
 pub struct ShaderLaunch<'a> {
     command: Dma<'a>,
     userd: CopyUserd<'a>,
+    input: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,6 +458,7 @@ impl<'a> ShaderLaunch<'a> {
         command: &'a mut Dma<'_>,
         userd: CopyUserd<'a>,
         base: u64,
+        input: u32,
     ) -> Result<Self, Error> {
         if base != 0x0060_0000 || command.len() != COMMAND_BYTES
             || command.cpu.as_ptr().align_offset(8) != 0
@@ -433,8 +467,8 @@ impl<'a> ShaderLaunch<'a> {
             || command.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()] != MESA_SET0[..]
             || command.cpu[2 * PAGE..2 * PAGE + MESA_QMD.len()] != MESA_QMD[..]
             || read_owned_word(command, FENCE_OFFSET) != 0
-            || read_owned_word(command, MESA_INPUT_OFFSET) != R535_ORACLE_INPUT
-            || read_owned_word(command, MESA_OUTPUT_OFFSET) != OUTPUT_SENTINEL
+            || read_owned_word(command, MESA_INPUT_OFFSET) != input
+            || read_owned_word(command, MESA_OUTPUT_OFFSET) != mesa_sentinel(input)
         {
             return Err(Error::Gsp("compute shader fixture changed before publication"));
         }
@@ -447,7 +481,7 @@ impl<'a> ShaderLaunch<'a> {
         let command = Dma::new(command.cpu, command.bus);
         let mut userd = userd;
         unsafe { userd.publish_and_notify(mmio, 1)? };
-        Ok(Self { command, userd })
+        Ok(Self { command, userd, input })
     }
 
     pub fn sample(&self, mmio: &mut impl Mmio) -> Result<ShaderLaunchSample, Error> {
@@ -455,12 +489,13 @@ impl<'a> ShaderLaunch<'a> {
         let input = read_owned_word(&self.command, MESA_INPUT_OFFSET);
         let output = read_owned_word(&self.command, MESA_OUTPUT_OFFSET);
         let fence_word = read_owned_word(&self.command, FENCE_OFFSET);
-        if input != R535_ORACLE_INPUT || fence_word != 0
-            || !matches!(output, OUTPUT_SENTINEL | R535_ORACLE_OUTPUT)
+        let expected = self.input.wrapping_add(1);
+        if input != self.input || fence_word != 0
+            || (output != mesa_sentinel(input) && output != expected)
         {
             return Err(Error::Gsp("unexpected compute shader readback"));
         }
-        let completed = gp_get == gp_put && output == R535_ORACLE_OUTPUT;
+        let completed = gp_get == gp_put && output == expected;
         if completed { fence(Ordering::Acquire); }
         Ok(ShaderLaunchSample { gp_get, gp_put, input, output,
             fence: fence_word, completed })
@@ -469,6 +504,10 @@ impl<'a> ShaderLaunch<'a> {
     pub fn completed(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
         Ok(self.sample(mmio)?.completed)
     }
+}
+
+fn mesa_sentinel(input: u32) -> u32 {
+    if input.wrapping_add(1) == OUTPUT_SENTINEL { !OUTPUT_SENTINEL } else { OUTPUT_SENTINEL }
 }
 
 fn read_owned_word(command: &Dma<'_>, offset: usize) -> u32 {
@@ -687,7 +726,7 @@ mod tests {
         ) }.unwrap();
         let mut io = Io::default();
         let mut launch = unsafe { ShaderLaunch::publish(
-            &mut io, &mut dma, userd, 0x0060_0000,
+            &mut io, &mut dma, userd, 0x0060_0000, R535_ORACLE_INPUT,
         ) }.unwrap();
         assert!(!launch.completed(&mut io).unwrap());
         launch.command.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
@@ -696,6 +735,38 @@ mod tests {
         let sample = launch.sample(&mut io).unwrap();
         assert!(sample.completed);
         assert_eq!(sample.fence, 0);
+    }
+
+    #[test]
+    fn native_add_one_maps_input_and_requires_both_output_and_queue_consumption() {
+        #[repr(align(8))]
+        struct Aligned([u8; COMMAND_BYTES + SLM_TPC_STRIDE + 8]);
+        let mut memory = Aligned([0x55; COMMAND_BYTES + SLM_TPC_STRIDE + 8]);
+        for input in [u32::MAX, OUTPUT_SENTINEL - 1, 7] {
+            let (mut buffer, tail) = crate::native_compute::AddOneBuffer::allocate(
+                Dma::new(&mut memory.0, 0x5100_0000), 1,
+            ).unwrap();
+            assert_eq!(tail.cpu, &[0x55; 8]);
+            *buffer.map_input() = input.to_le_bytes();
+            let mut staged = buffer.stage(&[0xc56f, 0xc7c0], 7).unwrap();
+            assert!(staged.plan.matches_mesa_command(&staged.command));
+            assert!(staged.plan.retains_scratch(&staged.scratch));
+            assert_eq!(staged.plan.expected_word(), input.wrapping_add(1));
+            let mut userd_bytes = [0u8; PAGE];
+            let mut userd_dma = Dma::new(&mut userd_bytes, 0x5300_0000);
+            let userd = unsafe { CopyUserd::borrow_coherent(
+                &mut userd_dma, 8, 0x0001_0008,
+            ) }.unwrap();
+            let mut io = Io::default();
+            let mut launch = unsafe { ShaderLaunch::publish(
+                &mut io, &mut staged.command, userd, 0x0060_0000, input,
+            ) }.unwrap();
+            launch.userd.simulate_coherent_get(1);
+            assert!(!launch.completed(&mut io).unwrap());
+            launch.command.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
+                .copy_from_slice(&input.wrapping_add(1).to_le_bytes());
+            assert!(launch.completed(&mut io).unwrap());
+        }
     }
 
     #[test]
