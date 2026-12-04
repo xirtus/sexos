@@ -266,6 +266,7 @@ impl Card {
     /// an MSI/MSI-X vector), so Bell may sleep until then instead of every tick.
     fn irq(&self) -> bool { matches!(self, Card::Hda(h) if h.interrupts()) }
     fn arm(&mut self, on: bool) { if let Card::Hda(h) = self { h.arm(on) } }
+    fn silence(&mut self) { if let Card::Hda(h) = self { h.silence_playback() } }
     fn ack(&mut self) -> u32 { match self { Card::Hda(h) => h.ack(), _ => 0 } }
     /// Whether a period can go to the chip now, checked before mixing one.
     fn room(&mut self) -> bool {
@@ -436,7 +437,11 @@ impl Player {
     fn select_outputs(&mut self, mask: u64) -> bool {
         if mask == mixer::AUTO {
             self.primary_on = true;
-            if let Some(route) = display_route() { route.wanted = false; }
+            if let Some(route) = display_route() {
+                route.hda.silence_playback();
+                route.wanted = false;
+                route.hda.arm(false);
+            }
             return self.card.select(mask);
         }
         let primary_count = mixer::outputs_count(self.card.outputs()) as usize;
@@ -451,13 +456,23 @@ impl Player {
         if want_hdmi && display_route().is_none() { return false; }
         let primary = mask & (hdmi_bit - 1);
         if primary != 0 && !self.card.select(primary) { return false; }
+        if primary == 0 { self.card.silence(); }
         self.primary_on = primary != 0;
-        if let Some(route) = display_route() { route.wanted = want_hdmi; route.hda.arm(want_hdmi); }
+        if let Some(route) = display_route() {
+            if !want_hdmi { route.hda.silence_playback(); }
+            route.wanted = want_hdmi;
+            route.hda.arm(want_hdmi);
+        }
         true
     }
 
     /// A paused stream doesn't count: Bell rests until the program kicks it again.
     fn streaming(&self) -> bool { self.streams.iter().flatten().any(|st| st.active && !crate::restricted::denied(st.pd) && st.ring.load(ring::PAUSED) == 0) }
+
+    fn silence_outputs(&mut self) {
+        self.card.silence();
+        if let Some(route) = display_route() { route.hda.silence_playback(); }
+    }
 
     /// Mixes the next period of notes, direct PCM, and streams into `period`, noting
     /// how many frames each stream gave in `took[slot]`. False when there is nothing to play.
@@ -1292,8 +1307,15 @@ pub fn push_pcm(words: [u64; 3]) -> bool {
     take == frames.len()
 }
 
-/// Notes still to play, direct PCM queued, streams playing, or periods still with the device.
-pub fn busy() -> bool { player().is_some_and(|p| p.len > 0 || p.pcm_len > 0 || p.flying > 0 || p.streaming() || p.hearing || p.asked > 0) }
+/// Notes, streams, or either HDA ring still holding sound. Reap HDMI even
+/// after the primary card's last token has completed, so an idle Bell clears
+/// its cyclic BDL before disarming interrupts.
+pub fn busy() -> bool {
+    let display_pending = display_route().filter(|r| r.wanted)
+        .is_some_and(|r| r.hda.playback_pending());
+    display_pending || player().is_some_and(|p| p.len > 0 || p.pcm_len > 0
+        || p.flying > 0 || p.streaming() || p.hearing || p.asked > 0)
+}
 
 /// A program row says its ring has sound: play it from where Bell last took.
 /// False when there's no card or the caller has no ring.
@@ -1470,11 +1492,20 @@ pub fn mixer_request(action: u64, a: u64, b: u64, write: bool) -> u64 {
         mixer::INPUTS => player().map_or(mixer::inputs(0, 0, m.input), |p| p.inputs),
         mixer::STREAMING => mixer::STREAMING_TAG | player().is_some_and(|p| p.streaming()) as u64,
         _ if !write => return mixer::REFUSED,
-        mixer::SET_MASTER if a <= 100 => { m.master = a as u8; state(m) }
-        mixer::MUTE_MASTER if a <= 2 => { m.muted = if a == 2 { !m.muted } else { a == 1 }; state(m) }
+        mixer::SET_MASTER if a <= 100 => {
+            m.master = a as u8;
+            if m.master == 0 { if let Some(p) = player() { p.silence_outputs(); } }
+            state(m)
+        }
+        mixer::MUTE_MASTER if a <= 2 => {
+            m.muted = if a == 2 { !m.muted } else { a == 1 };
+            if m.muted { if let Some(p) = player() { p.silence_outputs(); } }
+            state(m)
+        }
         mixer::STEP_MASTER => {
             m.master = (m.master as i64 + a as i64).clamp(0, 100) as u8;
             m.muted = false;
+            if m.master == 0 { if let Some(p) = player() { p.silence_outputs(); } }
             state(m)
         }
         mixer::MUTE_MIC if a <= 2 => { m.mic_muted = if a == 2 { !m.mic_muted } else { a == 1 }; state(m) }
