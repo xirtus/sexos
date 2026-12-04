@@ -29,19 +29,20 @@ EXPECTED_SUITE_IDS = (
     "web-origin-isolation",
     "wasm-guard-elision",
     "w24-w28-invariants",
+    "kaleidoscope-conquest",
 )
 
 
 class TestFormalSuiteRegistry(unittest.TestCase):
-    def test_registers_all_nine_suites(self) -> None:
-        self.assertEqual(len(fp.FORMAL_SUITES), 9)
+    def test_registers_all_ten_suites(self) -> None:
+        self.assertEqual(len(fp.FORMAL_SUITES), 10)
         ids = tuple(s.suite_id for s in fp.FORMAL_SUITES)
         self.assertEqual(len(ids), len(set(ids)), "Suite IDs must be unique")
         self.assertEqual(ids, EXPECTED_SUITE_IDS)
 
         rustc_suites = [s for s in fp.FORMAL_SUITES if s.runner == "rustc"]
         cargo_suites = [s for s in fp.FORMAL_SUITES if s.runner == "cargo"]
-        self.assertEqual(len(rustc_suites), 6)
+        self.assertEqual(len(rustc_suites), 7)
         self.assertEqual(len(cargo_suites), 3)
 
     def test_w24_w28_invariants_suite_metadata(self) -> None:
@@ -56,12 +57,26 @@ class TestFormalSuiteRegistry(unittest.TestCase):
         for token in ("sex-archive", "sex-wasm", "sexfiles", "collar", "pdf_redact"):
             self.assertIn(token, suite.description)
 
-    def test_existing_wave22_suite_sources_present_on_disk(self) -> None:
-        # tests/formal_w24_w28_invariants.rs is merged from W29-L5 after this branch,
-        # so only assert disk presence for the 8 pre-existing suites.
+    def test_kaleidoscope_conquest_suite_metadata(self) -> None:
+        suite = next(s for s in fp.FORMAL_SUITES if s.suite_id == "kaleidoscope-conquest")
+        self.assertEqual(suite.source_path, "tests/formal_kaleidoscope_conquest.rs")
+        self.assertEqual(suite.runner, "rustc")
+        self.assertEqual(suite.cargo_args, ())
+        self.assertEqual(
+            suite.command_display(),
+            "rustc --edition=2021 --test tests/formal_kaleidoscope_conquest.rs",
+        )
+        for token in (
+            "webcrypto_subtle",
+            "editing_forms",
+            "web_security_policy",
+            "tls13_trust_hsts",
+            "oopif_isolation",
+        ):
+            self.assertIn(token, suite.description)
+
+    def test_all_registered_suite_sources_present_on_disk(self) -> None:
         for suite in fp.FORMAL_SUITES:
-            if suite.suite_id == "w24-w28-invariants":
-                continue
             self.assertTrue(
                 (ROOT / suite.source_path).is_file(),
                 f"Expected formal suite source to exist: {suite.source_path}",
@@ -69,20 +84,20 @@ class TestFormalSuiteRegistry(unittest.TestCase):
 
 
 class TestCliListAndFiltering(unittest.TestCase):
-    def test_list_flag_outputs_all_nine_suites(self) -> None:
+    def test_list_flag_outputs_all_ten_suites(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
             rc = fp.main(["--list"])
         self.assertEqual(rc, 0)
         lines = [line for line in buf.getvalue().splitlines() if line.strip()]
-        self.assertEqual(len(lines), 9)
+        self.assertEqual(len(lines), 10)
         output = buf.getvalue()
         for suite in fp.FORMAL_SUITES:
             self.assertIn(suite.suite_id, output)
             self.assertIn(suite.source_path, output)
-        self.assertIn("w24-w28-invariants", output)
+        self.assertIn("kaleidoscope-conquest", output)
         self.assertIn("[rustc]", output)
-        self.assertIn("tests/formal_w24_w28_invariants.rs", output)
+        self.assertIn("tests/formal_kaleidoscope_conquest.rs", output)
 
     def test_unknown_suite_returns_exit_code_2(self) -> None:
         stderr = io.StringIO()
@@ -92,6 +107,7 @@ class TestCliListAndFiltering(unittest.TestCase):
         err_text = stderr.getvalue()
         self.assertIn("unknown suite id(s): nonexistent-suite", err_text)
         self.assertIn("w24-w28-invariants", err_text)
+        self.assertIn("kaleidoscope-conquest", err_text)
 
     def test_duplicate_suite_flags_are_deduplicated(self) -> None:
         executed: list[str] = []
@@ -258,53 +274,53 @@ class TestReporting(unittest.TestCase):
             )
         return results
 
-    def test_render_markdown_all_pass_nine_suites(self) -> None:
+    def test_render_markdown_all_pass_ten_suites(self) -> None:
         results = self._sample_results(fail_last=False)
         md = fp.render_markdown(
             results=results,
-            total_duration_s=2.25,
-            branch="next-wave/w29-l6-formal-proof-runner",
+            total_duration_s=2.50,
+            branch="next-wave/w34-l6-formal-kaleidoscope-proofs",
             commit="abc1234",
             generated_at="2026-12-03T00:00:00Z",
         )
         self.assertIn("- **Overall Gate:** **PASS**", md)
-        self.assertIn("- **Suites:** `9` / `9` passed (`0` failed)", md)
-        self.assertIn("- **Proofs:** `90` passed, `0` failed, `0` ignored", md)
-        self.assertIn("| `w24-w28-invariants` | `rustc --edition=2021 --test` | `tests/formal_w24_w28_invariants.rs` | **PASS** | 10 | 0 | 0 | 0.25 |", md)
+        self.assertIn("- **Suites:** `10` / `10` passed (`0` failed)", md)
+        self.assertIn("- **Proofs:** `100` passed, `0` failed, `0` ignored", md)
+        self.assertIn("| `kaleidoscope-conquest` | `rustc --edition=2021 --test` | `tests/formal_kaleidoscope_conquest.rs` | **PASS** | 10 | 0 | 0 | 0.25 |", md)
         self.assertNotIn("## Failures", md)
 
     def test_render_markdown_with_failure_section(self) -> None:
         results = self._sample_results(fail_last=True)
         md = fp.render_markdown(
             results=results,
-            total_duration_s=2.25,
+            total_duration_s=2.50,
             branch="main",
             commit="deadbee",
             generated_at="2026-12-03T00:00:00Z",
         )
         self.assertIn("- **Overall Gate:** **FAIL**", md)
-        self.assertIn("- **Suites:** `8` / `9` passed (`1` failed)", md)
+        self.assertIn("- **Suites:** `9` / `10` passed (`1` failed)", md)
         self.assertIn("## Failures", md)
-        self.assertIn("### `w24-w28-invariants` — 1 proof(s) failed", md)
+        self.assertIn("### `kaleidoscope-conquest` — 1 proof(s) failed", md)
         self.assertIn("thread 'test_x' panicked", md)
 
     def test_build_json_payload_and_cli_report_files(self) -> None:
         results = self._sample_results(fail_last=False)
         payload = fp.build_json_payload(
             results=results,
-            total_duration_s=2.25,
+            total_duration_s=2.50,
             branch="main",
             commit="1234567",
             generated_at="2026-12-03T00:00:00Z",
         )
         self.assertEqual(payload["schema_version"], fp.SCHEMA_VERSION)
         self.assertEqual(payload["overall_status"], "PASS")
-        self.assertEqual(payload["suites_total"], 9)
-        self.assertEqual(payload["suites_passed"], 9)
+        self.assertEqual(payload["suites_total"], 10)
+        self.assertEqual(payload["suites_passed"], 10)
         self.assertEqual(payload["suites_failed"], 0)
-        self.assertEqual(payload["proofs_passed"], 90)
-        self.assertEqual(len(payload["suites"]), 9)
-        self.assertEqual(payload["suites"][-1]["suite_id"], "w24-w28-invariants")
+        self.assertEqual(payload["proofs_passed"], 100)
+        self.assertEqual(len(payload["suites"]), 10)
+        self.assertEqual(payload["suites"][-1]["suite_id"], "kaleidoscope-conquest")
 
         with tempfile.TemporaryDirectory() as tmp:
             md_out = Path(tmp) / "out" / "report.md"
@@ -344,10 +360,10 @@ class TestReporting(unittest.TestCase):
             self.assertTrue(md_out.is_file())
             self.assertTrue(json_out.is_file())
             md_text = md_out.read_text(encoding="utf-8")
-            self.assertIn("`9` / `9` passed", md_text)
-            self.assertIn("`w24-w28-invariants`", md_text)
+            self.assertIn("`10` / `10` passed", md_text)
+            self.assertIn("`kaleidoscope-conquest`", md_text)
             json_data = json.loads(json_out.read_text(encoding="utf-8"))
-            self.assertEqual(json_data["suites_total"], 9)
+            self.assertEqual(json_data["suites_total"], 10)
             self.assertEqual(json_data["overall_status"], "PASS")
 
 
