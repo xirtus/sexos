@@ -1022,6 +1022,13 @@ impl Hda {
 
     pub fn room(&mut self) -> bool { self.advance(); self.pending + 2 < PERIODS && self.head != self.tail }
 
+    /// Reap periods after the producer has gone idle. A separate HDMI output
+    /// has no primary-card tokens, so Bell must observe its ring directly.
+    pub fn playback_pending(&mut self) -> bool {
+        self.advance();
+        self.pending != 0
+    }
+
     /// Queue one period; the token names it for `done`. None when the ring is full.
     pub fn submit(&mut self, period: &[u8; PERIOD_BYTES]) -> Option<u16> {
         self.advance();
