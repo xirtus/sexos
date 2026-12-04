@@ -6,6 +6,13 @@ pub(crate) struct Video {
     pub node: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Request {
+    pub id: u32,
+    pub entering: bool,
+    pub deadline: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rect {
     pub x: i32,

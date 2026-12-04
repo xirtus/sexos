@@ -217,7 +217,8 @@ struct PageScript { source: String, name: String, module: bool, node: Option<usi
 
 struct Browser {
     fullscreen_video: Option<fullscreen::Video>,
-    fullscreen_pending_until: Option<u64>,
+    fullscreen_pending: Option<fullscreen::Request>,
+    fullscreen_gesture: bool,
     fullscreen_active: bool,
     fullscreen_clicks: fullscreen::Clicks,
     fullscreen_f_down: bool,
@@ -497,17 +498,31 @@ impl Browser {
         Some((image, rect))
     }
 
+    fn report_video_fullscreen(&mut self, request: u32, video: Option<fullscreen::Video>, success: bool) {
+        let node = video.map_or_else(String::new, |video| video.node.to_string());
+        if let Some(script) = self.doc.script() {
+            let _ = script.dispatch(&alloc::format!("video-fullscreen\t{request}\t{node}\t{}", success as u8));
+            self.timers_changed();
+        }
+    }
+
     fn sync_fullscreen(&mut self) {
         let active = self.window.fullscreen();
         if let Some(video) = self.fullscreen_video {
             let doc = self.doc.get_ref();
             if doc.owner() != video.owner || !doc.dom.contains(sex_html::dom::Dom::ROOT, video.node) {
-                self.exit_video_fullscreen();
-            } else if active {
-                self.fullscreen_pending_until = None;
-            } else if self.fullscreen_active || self.fullscreen_pending_until.is_some_and(|t| t <= sex_pdx::get_ticks()) {
+                self.abandon_video_fullscreen();
+            } else if let Some(request) = self.fullscreen_pending {
+                let deadline = request.deadline <= sex_pdx::get_ticks();
+                if active == request.entering || deadline {
+                    self.fullscreen_pending = None;
+                    if !active { self.fullscreen_video = None; }
+                    if deadline && !active && request.entering { let _ = self.window.request_fullscreen(false); }
+                    self.report_video_fullscreen(request.id, self.fullscreen_video, active == request.entering);
+                }
+            } else if self.fullscreen_active && !active {
                 self.fullscreen_video = None;
-                self.fullscreen_pending_until = None;
+                self.report_video_fullscreen(0, None, true);
             }
         }
         if self.fullscreen_active != active {
@@ -518,26 +533,41 @@ impl Browser {
         }
     }
 
-    fn exit_video_fullscreen(&mut self) {
-        if self.fullscreen_video.take().is_some() {
-            self.fullscreen_pending_until = None;
+    fn abandon_video_fullscreen(&mut self) {
+        if let Some(video) = self.fullscreen_video.take() {
+            let pending = self.fullscreen_pending.take();
             self.fullscreen_clicks.cancel();
             let _ = self.window.request_fullscreen(false);
+            if video.owner == self.doc.get_ref().owner() {
+                self.report_video_fullscreen(pending.map_or(0, |r| r.id), None, false);
+            }
             self.frame_dirty = true;
         }
     }
 
-    fn toggle_video_fullscreen(&mut self, video: fullscreen::Video) {
-        if self.visiting || self.in_frame.is_some() || video.owner != self.doc.get_ref().owner() {
+    fn request_video_fullscreen(&mut self, video: fullscreen::Video, entering: bool, id: u32) {
+        let doc = self.doc.get_ref();
+        let valid = !self.visiting && self.in_frame.is_none() && video.owner == doc.owner()
+            && doc.dom.tag(video.node) == Some("video") && doc.dom.contains(sex_html::dom::Dom::ROOT, video.node);
+        let current = self.fullscreen_video.filter(|_| self.window.fullscreen());
+        let allowed = if entering {
+            (id == 0 || self.fullscreen_gesture) && current.is_none_or(|shown| shown == video)
+        } else {
+            current == Some(video)
+        };
+        if !valid || !allowed || self.fullscreen_pending.is_some() || !self.window.request_fullscreen(entering) {
+            if id != 0 { self.report_video_fullscreen(id, current, false); }
             return;
         }
-        if self.fullscreen_video == Some(video) && self.window.fullscreen() {
-            self.exit_video_fullscreen();
-        } else if self.fullscreen_video.is_none() && self.window.request_fullscreen(true) {
-            self.fullscreen_video = Some(video);
-            self.fullscreen_pending_until = Some(sex_pdx::get_ticks().saturating_add(1000));
-            self.frame_dirty = true;
-        }
+        self.fullscreen_video = Some(video);
+        self.fullscreen_pending = Some(fullscreen::Request {
+            id, entering, deadline: sex_pdx::get_ticks().saturating_add(1000),
+        });
+        self.frame_dirty = true;
+    }
+
+    fn toggle_video_fullscreen(&mut self, video: fullscreen::Video) {
+        self.request_video_fullscreen(video, !self.window.fullscreen() || self.fullscreen_video != Some(video), 0);
     }
 
     fn video_fullscreen_target(&self, x: i32, y: i32, exclusive: bool) -> Option<fullscreen::Target> {
@@ -1380,7 +1410,7 @@ impl Browser {
             sex_pdx::serial_record!("[web.jit.departure] enabled={} compiled={} executed={} considered={} non_scalar={} cache_full={} unsupported={} hottest={} captured={} execution_ns={} url={}", self.jit_enabled as u8, s.compiled, s.executed, s.considered, s.non_scalar, s.cache_full, s.unsupported, s.hottest, s.compiled_captured, script.execution_ns(), self.url);
         }
         if self.in_frame.is_none() && !self.visiting {
-            self.exit_video_fullscreen();
+            self.abandon_video_fullscreen();
             self.fullscreen_clicks.cancel();
         }
         if self.in_frame.is_none() { self.status = Some("Loading…"); }
@@ -1692,6 +1722,9 @@ impl Browser {
                 return;
             }
         };
+        if self.in_frame.is_none() {
+            let _ = script.dispatch("video-fullscreen-support");
+        }
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(self.jit_enabled);
         sex_pdx::serial_record!("[web.script] engine_ticks={} memory={}", sex_pdx::get_ticks() - started, script.memory_bytes());
@@ -2149,6 +2182,15 @@ impl Browser {
         let appends = core::mem::take(&mut self.doc.get().media_bytes);
         if asked.is_empty() && appends.is_empty() { return; }
         for (node, verb, arg) in asked {
+            if matches!(verb.as_str(), "fullscreen-enter" | "fullscreen-exit") {
+                if let Ok(id) = arg.parse::<u32>() {
+                    if id != 0 {
+                        let video = fullscreen::Video { owner: self.doc.get_ref().owner(), node };
+                        self.request_video_fullscreen(video, verb == "fullscreen-enter", id);
+                    }
+                }
+                continue;
+            }
             let dom = &self.doc.get().dom;
             let i = match self.media.iter().position(|m| m.node == node) {
                 Some(i) => i,
@@ -2263,7 +2305,9 @@ impl Browser {
     /// K plays or pauses the page's first video or audio, J and L go back and forward
     /// 5 s. True if there was one.
     fn media_key(&mut self, code: u8) -> bool {
-        let Some(i) = self.media.iter().position(|m| m.state == media::State::Ready) else { return false };
+        let selected = self.fullscreen_video.filter(|_| self.fullscreen_active);
+        let Some(i) = self.media.iter().position(|m| m.state == media::State::Ready
+            && selected.is_none_or(|video| video.node == m.node)) else { return false };
         if code == 0x25 && self.media[i].stopped() { self.hush_media(i); }
         let dom = &self.doc.get().dom;
         let m = &mut self.media[i];
@@ -2773,6 +2817,9 @@ impl Browser {
         let Some(script) = self.doc.script() else { return false };
         let kept = script.dispatch(&alloc::format!("key\tkeydown\t{}\t\t{}", name, control)).map_or(false, |r| r == 1);
         let _ = script.dispatch(&alloc::format!("key\tkeyup\t{}\t\t{}", name, control));
+        self.fullscreen_gesture = true;
+        self.media_requests();
+        self.fullscreen_gesture = false;
         self.after_script(true);
         self.timers_changed();
         kept
@@ -3050,6 +3097,9 @@ impl Browser {
             };
             let script = self.doc.script().unwrap();
             kept = script.dispatch(&alloc::format!("mouse\t{kind}\t{node}\t{x}\t{y}\t{button}\t{}\t{steps}", p.buttons)).map_or(false, |r| r == 1);
+            self.fullscreen_gesture = p.mods == 0 && matches!(p.kind, Kind::Down { button: 0 } | Kind::Up { button: 0 });
+            self.media_requests();
+            self.fullscreen_gesture = false;
             if self.doc.get().navigate.is_some() { self.after_script(true); return; }
             self.after_script(true);
             self.timers_changed();
@@ -3112,8 +3162,12 @@ impl Browser {
         let f = key.code == 0x21 && !key.control && !key.alt;
         let fresh_f = f && !core::mem::replace(&mut self.fullscreen_f_down, true);
         if self.fullscreen_active && self.fullscreen_video.is_some() {
-            if key.code == 0x01 || fresh_f { self.exit_video_fullscreen(); }
-            else { self.page_key(key); }
+            if key.code == 0x01 || fresh_f {
+                if let Some(video) = self.fullscreen_video { self.request_video_fullscreen(video, false, 0); }
+            }
+            else if !self.page_key(key) && !key.control && !key.alt {
+                self.media_key(key.code);
+            }
             return;
         }
         // Escape dismisses an open context menu first.
@@ -3260,7 +3314,7 @@ pub extern "C" fn _start() -> ! {
     let view = surface.document(BAR);
     let page = sex_html::render("", view.0, view.1, &fonts as &dyn Host);
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
-    let mut b = Browser { fullscreen_video: None, fullscreen_pending_until: None, fullscreen_active: false,
+    let mut b = Browser { fullscreen_video: None, fullscreen_pending: None, fullscreen_gesture: false, fullscreen_active: false,
         fullscreen_clicks: Default::default(), fullscreen_f_down: false, #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures_asked: Vec::new(), pictures_waiting: Vec::new(), pictures_going: Vec::new(), pictures_scan: false, pictures_tried: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_at: 0, layout_ms: 0, layout_owed: false, in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),

@@ -118,7 +118,7 @@ impl Browser {
     /// Shows tab `i`.
     pub(super) fn show_tab(&mut self, i: usize) {
         if i >= self.tabs.len() || i == self.active || self.in_frame.is_some() { return; }
-        self.exit_video_fullscreen();
+        self.abandon_video_fullscreen();
         self.fullscreen_clicks.cancel();
         // Showing a tab of a folded group unfolds it, as in Chrome.
         if let Some(g) = self.tabs[i].group.filter(|g| self.groups.get(*g).is_some_and(|g| g.folded)) {
