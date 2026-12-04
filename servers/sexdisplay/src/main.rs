@@ -5144,8 +5144,8 @@ pub extern "C" fn _start() -> ! {
     };
     #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
     let mut nvidia_snapshot = {
-        // This main loop is the sole writer of the BOOT mirror frame.
-        let publisher = nvidia_snapshot::SnapshotPublisher::open();
+        // SAFETY: This main loop is the sole writer of the BOOT mirror frame.
+        let publisher = unsafe { nvidia_snapshot::SnapshotPublisher::open() };
         sex_pdx::serial_record!("[display.nvidia.snapshot] cpu_handoff={}", publisher.is_some() as u8);
         publisher
     };

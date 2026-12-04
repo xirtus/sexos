@@ -75,8 +75,10 @@ impl Producer {
         }
     }
 
+    /// # Safety
+    /// PD1 must keep at most one producer of this BOOT frame live.
     #[cfg(target_os = "none")]
-    pub fn open() -> Option<Self> {
+    pub unsafe fn open() -> Option<Self> {
         use crate::memory_region::{QUERY_VIEW, READ, WRITE};
         let data =
             crate::memory_region_full_view(DISPLAY_DATA_SLOT, QUERY_VIEW | READ | WRITE).ok()?;
@@ -144,8 +146,10 @@ impl Consumer {
         }
     }
 
+    /// # Safety
+    /// PD53 must keep at most one consumer of this BOOT frame live.
     #[cfg(target_os = "none")]
-    pub fn open() -> Option<Self> {
+    pub unsafe fn open() -> Option<Self> {
         use crate::memory_region::{QUERY_VIEW, READ, WRITE};
         let data = crate::memory_region_full_view(GPU_DATA_SLOT, QUERY_VIEW | READ).ok()?;
         let ack = crate::memory_region_full_view(GPU_ACK_SLOT, QUERY_VIEW | READ | WRITE).ok()?;

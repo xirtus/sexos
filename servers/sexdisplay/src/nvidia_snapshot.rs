@@ -41,9 +41,11 @@ pub struct SnapshotPublisher {
 }
 
 impl SnapshotPublisher {
+    /// # Safety
+    /// Call once from the sole display loop that publishes the BOOT frame.
     #[cfg(target_os = "none")]
-    pub fn open() -> Option<Self> {
-        Some(Self::new(Producer::open()?))
+    pub unsafe fn open() -> Option<Self> {
+        Some(Self::new(unsafe { Producer::open() }?))
     }
 
     fn new(bank: Producer) -> Self {

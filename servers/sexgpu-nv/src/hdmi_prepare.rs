@@ -915,7 +915,9 @@ fn stage_desktop_snapshot(
     if mode != sex_gpu_nv::scanout::HdmiMode::P1080p60 {
         return Err(Error::Gsp("desktop snapshot requires 1080p60"));
     }
-    let mut bank = Consumer::open().ok_or(Error::Gsp("desktop snapshot CPU grants unavailable"))?;
+    // SAFETY: Desktop staging runs sequentially on the exclusive HDMI
+    // service thread and drops its consumer before the next request.
+    let mut bank = unsafe { Consumer::open() }.ok_or(Error::Gsp("desktop snapshot CPU grants unavailable"))?;
     let refresh = completed != 0;
     let requested_at = sex_pdx::get_ticks();
     let request = bank.request_after(completed).ok_or(Error::Gsp("desktop request unavailable"))?;
