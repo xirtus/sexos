@@ -220,11 +220,15 @@ pub enum SleepError {
     /// Operation is invalid in the current [`PowerState`].
     InvalidState(PowerState),
     /// Quiesce aborted because device `failed_device_id` returned an error;
-    /// all `rolled_back` previously quiesced devices were resumed in reverse order.
+    /// `rolled_back` previously quiesced devices were resumed in reverse order.
+    /// When `rollback_failed > 0`, that many devices refused to resume: they stay
+    /// on the quiesced stack, the machine stays in [`PowerState::Aborting`], and
+    /// [`PowerStateMachine::retry_rollback`] must bring them back.
     QuiesceAborted {
         target: SleepTarget,
         failed_device_id: u16,
         rolled_back: usize,
+        rollback_failed: usize,
     },
     /// Wake source was masked out by the active [`WakeSourceMask`].
     WakeSourceMasked(WakeSource),
@@ -265,6 +269,7 @@ pub struct SleepTelemetry {
     pub successful_resumes: u64,
     pub quiesce_aborts: u64,
     pub rollback_resumes: u64,
+    pub rollback_failures: u64,
     pub watchdog_timeouts: u64,
     pub watchdog_recoveries: u64,
     pub masked_wakes_ignored: u64,
@@ -328,6 +333,7 @@ impl PowerStateMachine {
                 successful_resumes: 0,
                 quiesce_aborts: 0,
                 rollback_resumes: 0,
+                rollback_failures: 0,
                 watchdog_timeouts: 0,
                 watchdog_recoveries: 0,
                 masked_wakes_ignored: 0,
@@ -393,8 +399,55 @@ impl PowerStateMachine {
     ///
     /// If `on_quiesce` returns `Err(())` for any device, the state machine
     /// enters `Aborting(target)`, calls `on_resume` on every already-quiesced
-    /// device in strict reverse order, returns to `Working`, and returns
+    /// device in strict reverse order, returns to `Working` (or stays in
+    /// `Aborting` if a device refuses to resume), and returns
     /// [`SleepError::QuiesceAborted`].
+    /// Resumes every device on the quiesced stack in reverse order. Devices that
+    /// refuse stay on the stack (keeping their order) and the machine stays in
+    /// `Aborting`; once the stack is empty it returns to `Working`.
+    /// Returns `(resumed, still_failed)`.
+    fn rollback_quiesced<R>(&mut self, target: SleepTarget, on_resume: &mut R) -> (usize, usize)
+    where
+        R: FnMut(SleepDevice, SleepTarget) -> Result<(), ()>,
+    {
+        let mut kept = [0usize; MAX_SLEEP_DEVICES];
+        let mut kept_len = 0;
+        let mut resumed = 0;
+        while self.quiesced_len > 0 {
+            self.quiesced_len -= 1;
+            let rb_idx = self.quiesced_stack[self.quiesced_len];
+            let Some(rb_dev) = self.devices[rb_idx] else { continue };
+            if on_resume(rb_dev, target).is_ok() {
+                resumed += 1;
+                self.telemetry.rollback_resumes = self.telemetry.rollback_resumes.saturating_add(1);
+            } else {
+                self.telemetry.rollback_failures = self.telemetry.rollback_failures.saturating_add(1);
+                self.telemetry.last_failed_device_id = Some(rb_dev.id);
+                kept[kept_len] = rb_idx;
+                kept_len += 1;
+            }
+        }
+        // `kept` is in resume order; store it back in quiesce order.
+        for i in 0..kept_len {
+            self.quiesced_stack[i] = kept[kept_len - 1 - i];
+        }
+        self.quiesced_len = kept_len;
+        self.state = if kept_len == 0 { PowerState::Working } else { PowerState::Aborting(target) };
+        (resumed, kept_len)
+    }
+
+    /// Retries resuming the devices a failed rollback left suspended.
+    /// Returns how many still refuse (0 means the machine is `Working` again).
+    pub fn retry_rollback<R>(&mut self, mut on_resume: R) -> Result<usize, SleepError>
+    where
+        R: FnMut(SleepDevice, SleepTarget) -> Result<(), ()>,
+    {
+        let PowerState::Aborting(target) = self.state else {
+            return Err(SleepError::InvalidState(self.state));
+        };
+        Ok(self.rollback_quiesced(target, &mut on_resume).1)
+    }
+
     pub fn enter_sleep<Q, R>(
         &mut self,
         target: SleepTarget,
@@ -436,22 +489,13 @@ impl PowerStateMachine {
                             self.telemetry.quiesce_aborts.saturating_add(1);
                         self.telemetry.last_failed_device_id = Some(dev.id);
 
-                        let rolled_back = self.quiesced_len;
-                        while self.quiesced_len > 0 {
-                            self.quiesced_len -= 1;
-                            let rb_idx = self.quiesced_stack[self.quiesced_len];
-                            if let Some(rb_dev) = self.devices[rb_idx] {
-                                let _ = on_resume(rb_dev, target);
-                                self.telemetry.rollback_resumes =
-                                    self.telemetry.rollback_resumes.saturating_add(1);
-                            }
-                        }
-
-                        self.state = PowerState::Working;
+                        let (rolled_back, rollback_failed) =
+                            self.rollback_quiesced(target, &mut on_resume);
                         return Err(SleepError::QuiesceAborted {
                             target,
                             failed_device_id: dev.id,
                             rolled_back,
+                            rollback_failed,
                         });
                     }
                 }
@@ -836,6 +880,7 @@ mod tests {
                 target: SleepTarget::S3,
                 failed_device_id: 30,
                 rolled_back: 3,
+                rollback_failed: 0,
             })
         );
         assert_eq!(sm.state(), PowerState::Working);
@@ -848,6 +893,44 @@ mod tests {
         assert_eq!(tel.quiesce_aborts, 1);
         assert_eq!(tel.rollback_resumes, 3);
         assert_eq!(tel.last_failed_device_id, Some(30));
+    }
+
+    #[test]
+    fn failed_rollback_keeps_device_suspended_until_retried() {
+        let mut sm = sample_machine();
+        // Device 30 refuses to quiesce; during rollback device 20 refuses to resume.
+        let err = sm.enter_sleep(
+            SleepTarget::S3,
+            10_000,
+            |dev, _| if dev.id == 30 { Err(()) } else { Ok(()) },
+            |dev, _| if dev.id == 20 { Err(()) } else { Ok(()) },
+        );
+        assert_eq!(
+            err,
+            Err(SleepError::QuiesceAborted {
+                target: SleepTarget::S3,
+                failed_device_id: 30,
+                rolled_back: 2,
+                rollback_failed: 1,
+            })
+        );
+        assert_eq!(sm.state(), PowerState::Aborting(SleepTarget::S3));
+        let tel = sm.telemetry();
+        assert_eq!((tel.rollback_resumes, tel.rollback_failures), (2, 1));
+        assert_eq!(tel.last_failed_device_id, Some(20));
+        // No new sleep while a device is still suspended.
+        assert!(matches!(
+            sm.enter_sleep(SleepTarget::S3, 11_000, |_, _| Ok(()), |_, _| Ok(())),
+            Err(SleepError::InvalidState(PowerState::Aborting(SleepTarget::S3)))
+        ));
+        // A retry that still fails keeps it; one that succeeds returns to Working.
+        let mut seen = [0u16; 4];
+        let mut n = 0;
+        assert_eq!(sm.retry_rollback(|dev, _| { seen[n] = dev.id; n += 1; Err(()) }), Ok(1));
+        assert_eq!(&seen[..n], &[20]);
+        assert_eq!(sm.retry_rollback(|_, _| Ok(())), Ok(0));
+        assert_eq!(sm.state(), PowerState::Working);
+        assert_eq!(sm.retry_rollback(|_, _| Ok(())), Err(SleepError::InvalidState(PowerState::Working)));
     }
 
     #[test]

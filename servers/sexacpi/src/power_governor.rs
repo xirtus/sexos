@@ -301,6 +301,9 @@ pub enum GovernorAction {
         reason: SleepReason,
         failed_device_id: u16,
         rolled_back: usize,
+        /// Devices that refused to resume; the sleep machine stays in `Aborting`
+        /// until `retry_rollback` brings them back.
+        rollback_failed: usize,
     },
     /// Resumed cleanly to `Working` from a sleep state.
     Resumed(ResumeReport),
@@ -758,11 +761,13 @@ impl AcpiPowerGovernor {
                 target,
                 failed_device_id,
                 rolled_back,
+                rollback_failed,
             }) => GovernorAction::SleepAborted {
                 target,
                 reason,
                 failed_device_id,
                 rolled_back,
+                rollback_failed,
             },
             Err(_) => GovernorAction::None,
         }
@@ -1221,6 +1226,7 @@ mod tests {
                 reason: SleepReason::IdleTimeout,
                 failed_device_id: 30,
                 rolled_back: 2,
+                rollback_failed: 0,
             }
         );
         assert_eq!(rolled_back_ids, [20, 10]);
