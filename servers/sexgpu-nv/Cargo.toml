@@ -23,6 +23,7 @@ diagnostic-hdmi-prepare = ["diagnostic-hdmi-rm-inventory", "diagnostic-ga104-flu
 diagnostic-hdmi-scanout = ["diagnostic-hdmi-prepare"]
 diagnostic-hdmi-r535-owner-packing = ["diagnostic-hdmi-owner-fe-trace", "sex-gpu-nv/diag-r535-owner-packing"]
 diagnostic-hdmi-r535-owner-exact-cursor = ["diagnostic-hdmi-r535-owner-packing", "sex-gpu-nv/diag-r535-owner-exact-cursor"]
+diagnostic-hdmi-r535-second-stage-parity = ["diagnostic-hdmi-r535-owner-packing", "sex-gpu-nv/diag-r535-second-stage-parity"]
 diagnostic-hdmi-raw-push = ["diagnostic-hdmi-scanout"]
 diagnostic-hdmi-owner-fe-trace = ["diagnostic-hdmi-scanout"]
 diagnostic-hdmi-instance-oracle = ["diagnostic-hdmi-owner-fe-trace"]

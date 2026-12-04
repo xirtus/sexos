@@ -11,6 +11,7 @@ path = "src/lib.rs"
 [features]
 diag-r535-owner-packing = []
 diag-r535-owner-exact-cursor = ["diag-r535-owner-packing"]
+diag-r535-second-stage-parity = ["diag-r535-owner-packing"]
 
 [dependencies]
 sex-kms = { path = "../sex-kms" }
