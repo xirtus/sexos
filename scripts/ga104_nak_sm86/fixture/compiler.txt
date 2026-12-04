@@ -1,0 +1,14 @@
+architecture: aarch64
+gcc	4:14.2.0-1
+g++	4:14.2.0-1
+rustc	1.85.1+dfsg1-1+deb13u1
+bindgen	0.71.1-6
+cbindgen	0.27.0-1+b4
+meson	1.7.0-1
+ninja-build	1.12.1-1+b1
+libdrm-dev:arm64	2.4.124-2
+spirv-tools	2025.1~rc1-1
+glslc	2025.2-1
+787M	mesa-25.0.3
+a027de78902281e952ac4bf69844b56d23b4e65b8f324b6958ea630694383d27  libvulkan_nouveau.so
+e56090b829a79e7d06c0b6da84efc6381ac8cb3b591c90faf724671f297793f4  export
