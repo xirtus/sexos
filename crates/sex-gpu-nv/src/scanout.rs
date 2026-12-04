@@ -450,9 +450,9 @@ mod tests {
         if second_stage {
             let mut golden_window = *include_bytes!("../tests/fixtures/r535_onn_window_first.bin");
             let golden_final = include_bytes!("../tests/fixtures/r535_onn_core_final.bin");
-            // Linux's image context covers a wider FB range and uses local
-            // offset 0x2200000; SexOS binds its image handle directly to the
-            // owned scanout extent, so the equivalent offset is zero.
+            // Normalize the Linux image offset to zero only for comparing
+            // the remaining packet bytes in this fixture. The live R535
+            // path passes the absolute owned VRAM address separately.
             golden_window[13 * 4..14 * 4].copy_from_slice(&0u32.to_le_bytes());
             assert_eq!(&window[..golden_window.len()], &golden_window);
             assert_eq!(&core[owner_put * 4..final_put * 4], golden_final);
@@ -465,18 +465,18 @@ mod tests {
 
     #[cfg(feature = "diag-r535-second-stage-parity")]
     #[test]
-    fn second_stage_uses_owned_handles_and_relative_scanout_offset() {
+    fn second_stage_uses_owned_handles_and_absolute_scanout_offset() {
         let route = crate::display::ConfiguredHdmi {
             head: 0, display: 0x1000, mode: HdmiMode::P1080p60,
             core: [Method(0x2020, 0x1000), Method(0x0300, 0x0101)],
         };
         let image_handle = 0xfa00_0000;
         let sync_handle = 0xf100_0000;
-        let image_offset = 0x1_0000;
+        let image_offset = 0x209_0000;
         let plan = plan_mode(HdmiMode::P1080p60, 0, 0, 0xf, 0xff, LinearImage {
             context: image_handle,
             offset: image_offset,
-            allocation_bytes: 1920 * 1080 * 4 + image_offset,
+            allocation_bytes: 0x7f_0000,
             pitch_bytes: 1920 * 4,
         }).unwrap();
         let mut core = [0; 512];

@@ -181,6 +181,10 @@ fn reserves_and_binds_scanout_without_overlapping_copy_or_inherited_buffers() {
             let image = surface.image(0xbeef);
             assert_eq!((image.context, image.offset, image.pitch_bytes), (0xbeef, 0, 7680));
             assert_eq!(image.allocation_bytes, 0x7f0000);
+            let r535 = surface.r535_absolute_image(0xbeef);
+            assert_eq!((r535.context, r535.offset, r535.pitch_bytes),
+                       (0xbeef, extent.addr, 7680));
+            assert_eq!(r535.allocation_bytes, extent.size);
             let binding = linear_window_binding(&[[0; 2]; SLOTS], 2, 0xbeef, 1, 0x2000, extent, info.fb_length).unwrap();
             assert_eq!(binding.descriptor[1], (extent.addr >> 8) as u32);
             assert_eq!(binding.descriptor[3], ((extent.end() - 1) >> 8) as u32);

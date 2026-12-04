@@ -75,6 +75,18 @@ impl LinearScanout {
             pitch_bytes: self.pitch_bytes,
         }
     }
+
+    /// R535 C67E SET_OFFSET uses the absolute VRAM address in 256-byte units.
+    /// Keep the context DMA descriptor bounded to this owned extent, but use
+    /// the same absolute address convention as Nouveau's R535 display path.
+    pub fn r535_absolute_image(&self, context: u32) -> crate::scanout::LinearImage {
+        crate::scanout::LinearImage {
+            context,
+            offset: self.extent.addr,
+            allocation_bytes: self.extent.size,
+            pitch_bytes: self.pitch_bytes,
+        }
+    }
 }
 
 /// The retained range for one qualified headless copy batch.
@@ -666,7 +678,7 @@ impl DisplayVram {
             surface.extent(), sync.extent(), fb_bytes,
         )?;
         unsafe { self.stage_ramht_bindings(m, scratch, &bindings) }?;
-        Ok(self.scanout.as_ref().unwrap().image(image_handle))
+        Ok(self.scanout.as_ref().unwrap().r535_absolute_image(image_handle))
     }
 
     unsafe fn stage_ramht_bindings(&mut self, m: &mut impl crate::Mmio,
