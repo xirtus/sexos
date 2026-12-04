@@ -16,6 +16,8 @@ Extractor SHA-256: `564c334f040da6c04fbee0d5d87eb1f8e70d3a058e254d42e31acb0f08e2
 
 The same extractor also produced [powered-on v3 display map](analysis/v3_on_display_map.json), 88,683 bytes, SHA-256 `f7ea60db1a5b55ed6f9a0af727a2a90da4e641e2a9350e505fdf26701a42f540`, from boot `ccbf448d-a57b-407e-b5a8-594738796c16`. All seven corresponding push payloads compare byte-for-byte equal between that v3 boot and v4; their enclosing timestamps and FE samples differ. V3 remains a false-negative *worker receipt* because its flip gate demanded C67D, while v4 has the direct successful probe log.
 
+For the fresh-state SexOS v224 comparison, use the [startup first-owner FE/notifier join](STARTUP_FIRST_OWNER_V4_2026_12_04.md) with the C67D 42→96 and 96→110 pushes. The user first-modeset below starts from an already configured display.
+
 ## Working order relevant to SexOS v224
 
 Startup records contain 19 RAMHT insertions and 19 DMA descriptors, each with GPU-visible readback words. For C67D channel 0, RAMHT slot `0x303` binds handle `0xf0000000` to context `0x00400001`; slot `0x302` binds `0xf0000001` to `0x00404001`. Both share table address `0x00000001f2620000` and have matching readback words (startup byte offsets 636 and 776). The adjacent descriptor records at offsets 560 and 700 contain the corresponding five raw descriptor words. The full set is in the JSON so channel, handle, slot and descriptor order can be compared rather than assuming one slot is enough.
