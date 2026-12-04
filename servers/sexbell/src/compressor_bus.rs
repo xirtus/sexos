@@ -274,35 +274,32 @@ impl CrossoverChannelState {
         }
     }
 
+    /// `coeff_q15` is the 1-pole `alpha` for `OnePole` and the TPT gain
+    /// `G = g / (1 + g)` (see [`crossover_tpt_gain_q15`]) for `LinkwitzRiley2`.
     #[inline]
-    fn split(&mut self, sample: i32, alpha_q15: i64, mode: CrossoverMode) -> (i32, i32) {
+    fn split(&mut self, sample: i32, coeff_q15: i64, mode: CrossoverMode) -> (i32, i32) {
         let x_q15 = (sample as i64) << Q15_SHIFT;
-        // Stage 1 lowpass: y1 += alpha * (x - y1)
-        let d1 = x_q15 - self.lp1_q15;
-        self.lp1_q15 = self.lp1_q15.saturating_add(mul_q15(d1, alpha_q15));
-
         match mode {
             CrossoverMode::OnePole => {
+                // y1 += alpha * (x - y1)
+                let d1 = x_q15 - self.lp1_q15;
+                self.lp1_q15 = self.lp1_q15.saturating_add(mul_q15(d1, coeff_q15));
                 let low = round_shift_q15(self.lp1_q15);
                 let high = (sample as i64) - low;
                 (clamp_mix_i32(low), clamp_mix_i32(high))
             }
             CrossoverMode::LinkwitzRiley2 => {
-                // Stage 2 lowpass: cascade 1-pole -> 12 dB/oct LR2 lowpass.
-                let d2 = self.lp1_q15 - self.lp2_q15;
-                self.lp2_q15 = self.lp2_q15.saturating_add(mul_q15(d2, alpha_q15));
-
-                // Stage 1 highpass = x - lp1, then cascade a second 1-pole highpass
-                // via `hp1 - lp(hp1)` for 12 dB/oct LR2 highpass.
-                let hp1_q15 = x_q15 - self.lp1_q15;
-                let dh = hp1_q15 - self.hp_lp_q15;
-                self.hp_lp_q15 = self.hp_lp_q15.saturating_add(mul_q15(dh, alpha_q15));
-                let hp2_q15 = hp1_q15 - self.hp_lp_q15;
-
-                // Invert highpass polarity (`-hp2`) so `low + high == lp2 - hp2`
-                // forms an exact all-pass unity-magnitude sum.
-                let low = round_shift_q15(self.lp2_q15);
-                let high = round_shift_q15(-hp2_q15);
+                // Bilinear (TPT) 1-pole lowpass P and its complement 1 - P. With
+                // LP2 = P^2 and HP2 = (1 - P)^2, LP2 - HP2 = 2P - 1, which is an
+                // all-pass for a bilinear P, so the bands sum back at unit
+                // magnitude at every frequency.
+                let lp1 = tpt_lowpass(&mut self.lp1_q15, x_q15, coeff_q15);
+                let hp1 = x_q15 - lp1;
+                let lp2 = tpt_lowpass(&mut self.lp2_q15, lp1, coeff_q15);
+                let hp2 = hp1 - tpt_lowpass(&mut self.hp_lp_q15, hp1, coeff_q15);
+                // Invert highpass polarity so `low + high == LP2 - HP2`.
+                let low = round_shift_q15(lp2);
+                let high = round_shift_q15(-hp2);
                 (clamp_mix_i32(low), clamp_mix_i32(high))
             }
         }
@@ -392,6 +389,7 @@ impl EnvelopeFollower {
 pub struct MasterBusCompressor {
     config: MasterBusConfig,
     crossover_alpha_q15: i64,
+    crossover_tpt_g_q15: i64,
     xover_l: CrossoverChannelState,
     xover_r: CrossoverChannelState,
     low_env: EnvelopeFollower,
@@ -427,6 +425,7 @@ impl MasterBusCompressor {
         Self {
             config: cfg,
             crossover_alpha_q15: xover_alpha,
+            crossover_tpt_g_q15: crossover_tpt_gain_q15(cfg.crossover_hz, cfg.sample_rate_hz),
             xover_l: CrossoverChannelState::new(),
             xover_r: CrossoverChannelState::new(),
             low_env,
@@ -443,6 +442,7 @@ impl MasterBusCompressor {
         let cfg = config.sanitized();
         self.config = cfg;
         self.crossover_alpha_q15 = crossover_alpha_q15(cfg.crossover_hz, cfg.sample_rate_hz);
+        self.crossover_tpt_g_q15 = crossover_tpt_gain_q15(cfg.crossover_hz, cfg.sample_rate_hz);
         self.low_env.attack_alpha_q15 =
             time_ms_to_alpha_q15(cfg.low.attack_ms, cfg.sample_rate_hz);
         self.low_env.release_alpha_q15 =
@@ -517,8 +517,11 @@ impl MasterBusCompressor {
             return;
         }
 
-        let xover_alpha = self.crossover_alpha_q15;
         let xover_mode = self.config.crossover_mode;
+        let xover_alpha = match xover_mode {
+            CrossoverMode::OnePole => self.crossover_alpha_q15,
+            CrossoverMode::LinkwitzRiley2 => self.crossover_tpt_g_q15,
+        };
         let low_cfg = self.config.low;
         let high_cfg = self.config.high;
         let sc_cfg = self.config.sidechain;
@@ -808,6 +811,43 @@ const fn time_ms_to_alpha_q15(time_ms: u16, fs_hz: u32) -> u64 {
     }
 }
 
+/// One step of a zero-delay-feedback (TPT) 1-pole lowpass with state `s`:
+/// `v = G (x - s); y = v + s; s = y + v`.
+#[inline]
+fn tpt_lowpass(state: &mut i64, x: i64, g_q15: i64) -> i64 {
+    let v = mul_q15(x.saturating_sub(*state), g_q15);
+    let y = v.saturating_add(*state);
+    *state = y.saturating_add(v);
+    y
+}
+
+/// TPT 1-pole gain `G = g / (1 + g)` in Q15, with `g = tan(pi * fc / fs)`.
+/// `fc <= fs / 4` after sanitizing, so `pi * fc / fs <= pi / 4` and a Taylor
+/// series in Q30 is accurate to well under 0.1 %.
+const fn crossover_tpt_gain_q15(fc_hz: u32, fs_hz: u32) -> i64 {
+    if fs_hz == 0 {
+        return Q15_ONE as i64 / 2;
+    }
+    const PI_Q30: u64 = 3_373_259_426;
+    const ONE_Q30: u64 = 1 << 30;
+    let x = PI_Q30 * fc_hz as u64 / fs_hz as u64;
+    let x2 = (x * x) >> 30;
+    // tan x = x (1 + x^2/3 + 2x^4/15 + 17x^6/315 + 62x^8/2835 + 1382x^10/155925)
+    let x4 = (x2 * x2) >> 30;
+    let x6 = (x4 * x2) >> 30;
+    let x8 = (x4 * x4) >> 30;
+    let x10 = (x8 * x2) >> 30;
+    let series = ONE_Q30 + x2 / 3 + 2 * x4 / 15 + 17 * x6 / 315 + 62 * x8 / 2_835
+        + 1_382 * x10 / 155_925;
+    let g = (x * series) >> 30;
+    let gq = ((g << 15) + (ONE_Q30 + g) / 2) / (ONE_Q30 + g);
+    if gq == 0 {
+        1
+    } else {
+        gq as i64
+    }
+}
+
 #[inline]
 const fn mul_q15(a: i64, b_q15: i64) -> i64 {
     round_shift_q15(a.saturating_mul(b_q15))
@@ -1090,5 +1130,46 @@ mod tests {
         comp.process_i32_stereo(&mut nyq);
         assert!(comp.high_gain_reduction_db_q8() > db_q8(6));
         assert_eq!(comp.low_gain_reduction_db_q8(), 0);
+    }
+
+    /// RMS of `low + high` over RMS of the input, over the last half of a sine
+    /// run through the LR2 split.
+    fn lr2_sum_gain(freq_hz: u32, fc_hz: u32, fs_hz: u32, amp: f64) -> f64 {
+        let g = crossover_tpt_gain_q15(fc_hz, fs_hz);
+        let mut st = CrossoverChannelState::new();
+        // The measured half (4800 samples) holds whole cycles of every test tone.
+        let n = 9_600;
+        let (mut sum_in, mut sum_out) = (0f64, 0f64);
+        for i in 0..n {
+            let ph = 2.0 * core::f64::consts::PI * freq_hz as f64 * i as f64 / fs_hz as f64;
+            let x = (amp * ph.sin()) as i32;
+            let (lo, hi) = st.split(x, g, CrossoverMode::LinkwitzRiley2);
+            if i >= n / 2 {
+                sum_in += (x as f64) * (x as f64);
+                sum_out += ((lo + hi) as f64) * ((lo + hi) as f64);
+            }
+        }
+        (sum_out / sum_in).sqrt()
+    }
+
+    #[test]
+    fn lr2_bands_sum_to_unit_magnitude() {
+        for &fc in &[300u32, 1_000, 12_000] {
+            for &f in &[50u32, 300, 1_000, 3_000, 8_000, 12_000, 18_000] {
+                let gain = lr2_sum_gain(f, fc, 48_000, 16_000.0);
+                // Within about 0.1 dB of unity.
+                assert!((gain - 1.0).abs() < 0.012, "fc={fc} f={f}: sum gain {gain}");
+            }
+        }
+    }
+
+    #[test]
+    fn tpt_gain_matches_tan_formula() {
+        for &(fc, fs) in &[(20u32, 48_000u32), (300, 48_000), (12_000, 48_000), (2_000, 8_000)] {
+            let t = (core::f64::consts::PI * fc as f64 / fs as f64).tan();
+            let want = t / (1.0 + t) * 32_768.0;
+            let got = crossover_tpt_gain_q15(fc, fs) as f64;
+            assert!((got - want).abs() <= 2.0, "fc={fc} fs={fs}: {got} vs {want}");
+        }
     }
 }

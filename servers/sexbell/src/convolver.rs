@@ -76,6 +76,8 @@ pub struct FirConvolver<const TAPS: usize, const BLOCK: usize = DEFAULT_BLOCK_SI
     current_wet_q15: i32,
     /// Crossfade duration in samples for bypass / wet-dry transitions.
     crossfade_samples: u16,
+    /// The overlap tail holds audio from an earlier block (cleared on settled bypass).
+    tail_dirty: bool,
 }
 
 impl<const TAPS: usize, const BLOCK: usize> FirConvolver<TAPS, BLOCK> {
@@ -98,6 +100,7 @@ impl<const TAPS: usize, const BLOCK: usize> FirConvolver<TAPS, BLOCK> {
             bypass: false,
             current_wet_q15: Q15_ONE,
             crossfade_samples: DEFAULT_CROSSFADE_SAMPLES,
+            tail_dirty: false,
         }
     }
 
@@ -109,6 +112,7 @@ impl<const TAPS: usize, const BLOCK: usize> FirConvolver<TAPS, BLOCK> {
         for slot in &mut self.overlap_r {
             *slot = 0;
         }
+        self.tail_dirty = false;
     }
 
     /// Return the currently active impulse length in samples.
@@ -301,8 +305,12 @@ impl<const TAPS: usize, const BLOCK: usize> FirConvolver<TAPS, BLOCK> {
             return;
         }
         let target_wet = if self.bypass { 0 } else { self.wet_q15 as i32 };
-        // True zero-cost bypass fast-path once crossfade has settled at 0.
+        // Bypass fast-path once crossfade has settled at 0. The overlap tail is
+        // dropped so re-enabling does not replay audio from before the bypass.
         if target_wet == 0 && self.current_wet_q15 == 0 {
+            if self.tail_dirty {
+                self.reset_state();
+            }
             return;
         }
 
@@ -321,6 +329,9 @@ impl<const TAPS: usize, const BLOCK: usize> FirConvolver<TAPS, BLOCK> {
         }
         let target_wet = if self.bypass { 0 } else { self.wet_q15 as i32 };
         if target_wet == 0 && self.current_wet_q15 == 0 {
+            if self.tail_dirty {
+                self.reset_state();
+            }
             return;
         }
 
@@ -345,6 +356,7 @@ impl<const TAPS: usize, const BLOCK: usize> FirConvolver<TAPS, BLOCK> {
     /// Core fixed-block overlap-add step for `n <= BLOCK` stereo frames.
     fn process_block_i32(&mut self, block: &mut [[i32; 2]], target_wet: i32) {
         let n = block.len();
+        self.tail_dirty = true;
         debug_assert!(n <= BLOCK);
 
         let mut acc_l = [0i64; BLOCK];
@@ -775,6 +787,35 @@ mod tests {
         for &[l, r] in &extreme {
             assert!(l > 0, "positive i32 mix must never wrap negative: {l}");
             assert!(r < 0, "negative i32 mix must never wrap positive: {r}");
+        }
+    }
+
+    #[test]
+    fn settled_bypass_drops_overlap_tail_before_reenable() {
+        // A 40-sample delay leaves the impulse in the overlap tail after block 0;
+        // a 1-sample crossfade lets bypass settle before the tail drains.
+        let mut conv: FirConvolver<64, 8> = FirConvolver::new();
+        conv.set_crossfade_samples(1);
+        conv.load_delay(40);
+        let mut buf = [[0i32; 2]; 8];
+        buf[0] = [12_345, -12_345];
+        conv.process_i32_stereo(&mut buf);
+
+        // Bypass and let the crossfade settle, then one settled-bypass call.
+        conv.set_bypass(true);
+        for _ in 0..64 {
+            let mut silence = [[0i32; 2]; 8];
+            conv.process_i32_stereo(&mut silence);
+        }
+        let mut i16_silence = [[0i16; 2]; 8];
+        conv.process_i16_stereo(&mut i16_silence);
+
+        // Re-enable: silence in must give silence out (no stale tail replayed).
+        conv.set_bypass(false);
+        for _ in 0..64 {
+            let mut silence = [[0i32; 2]; 8];
+            conv.process_i32_stereo(&mut silence);
+            assert_eq!(silence, [[0i32; 2]; 8]);
         }
     }
 }

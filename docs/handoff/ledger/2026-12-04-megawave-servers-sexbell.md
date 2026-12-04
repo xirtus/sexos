@@ -33,6 +33,19 @@ Reworded: "Glitchless", "Hardware Collar Mic Shutter" and "physical" lock
 wording. The shutter is a software gate driven by Collar, so the comments now
 say "Collar mic shutter". Type names are unchanged.
 
+Review fixes (Codex, on the PR):
+- `ZcAudioStream::write_zero_copy`/`push_frames` took `&self` on a `Sync`
+  type, so two callers could build overlapping `&mut` slices of the ring.
+  Both now take `&mut self`; the `Sync` safety note says why that is enough.
+- `FirConvolver`: a settled bypass froze the overlap tail and replayed it on
+  re-enable. The tail is now cleared on the settled-bypass path (both entry
+  points). Test added.
+- `compressor_bus` `LinkwitzRiley2`: backward-Euler 1-poles with a
+  complementary highpass did not sum flat (about -7.6 dB at 12 kHz with a
+  12 kHz crossover at 48 kHz). The LR2 path now uses bilinear (TPT) 1-poles,
+  whose `LP^2 - HP^2` is an all-pass; tests check the band sum stays within
+  0.1 dB from 50 Hz to 18 kHz and the TPT gain against `tan`.
+
 Left out: fuzz target `fuzz_sexnet_display_bell_files_pipe` (also pulls in
 sexnet, sexdisplay and sexfiles sources outside this slice).
 

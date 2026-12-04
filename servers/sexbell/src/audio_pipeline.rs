@@ -158,9 +158,10 @@ pub struct ZcAudioStream<const N: usize = DEFAULT_RING_FRAMES> {
     buf: UnsafeCell<[[i16; 2]; N]>,
 }
 
-// SAFETY: Single-producer (push/write_zero_copy) and single-consumer
-// (consume_mix_into) synchronize exclusively via Acquire/Release operations
-// on cache-line-separated `head` and `tail`. Control flags use atomics.
+// SAFETY: every method that touches `buf` (`write_zero_copy`, `push_frames`,
+// `consume_mix_into`, `reset`) takes `&mut self`, so no two of them can run at
+// once and the slices they build never overlap. Through `&self` only the
+// atomics (counters, flags, gain) are reachable.
 unsafe impl<const N: usize> Sync for ZcAudioStream<N> {}
 
 impl<const N: usize> ZcAudioStream<N> {
@@ -294,7 +295,7 @@ impl<const N: usize> ZcAudioStream<N> {
     /// The closure receives mutable slices directly aliasing the free ring
     /// slots and returns the number of frames written (`<= first.len() + second.len()`).
     /// Returns the committed frame count.
-    pub fn write_zero_copy<F>(&self, f: F) -> usize
+    pub fn write_zero_copy<F>(&mut self, f: F) -> usize
     where
         F: FnOnce(&mut [[i16; 2]], &mut [[i16; 2]]) -> usize,
     {
@@ -328,7 +329,7 @@ impl<const N: usize> ZcAudioStream<N> {
     ///
     /// Returns the number of frames written; increments `overruns` by any
     /// frames that could not fit.
-    pub fn push_frames(&self, frames: &[[i16; 2]]) -> usize {
+    pub fn push_frames(&mut self, frames: &[[i16; 2]]) -> usize {
         if frames.is_empty() {
             return 0;
         }
@@ -1062,7 +1063,7 @@ mod tests {
             .unwrap();
 
         // Write directly into s0 via zero-copy slice closure.
-        let w0 = pipe.stream(s0).unwrap().write_zero_copy(|first, _second| {
+        let w0 = pipe.stream_mut(s0).unwrap().write_zero_copy(|first, _second| {
             for i in 0..64 {
                 first[i] = [4_000, -2_000];
             }
@@ -1072,7 +1073,7 @@ mod tests {
 
         // Push into s1 at 0.5x Q15 gain.
         let src1 = [[6_000i16, 4_000i16]; 64];
-        assert_eq!(pipe.stream(s1).unwrap().push_frames(&src1), 64);
+        assert_eq!(pipe.stream_mut(s1).unwrap().push_frames(&src1), 64);
 
         let mut out = [[0i16; 2]; 64];
         pipe.process_frames(&mut out);
@@ -1115,7 +1116,7 @@ mod tests {
 
         // Phase 1: Media alone -> un-ducked at 8000.
         let media_blk = [[8_000i16, 8_000i16]; 64];
-        assert_eq!(pipe.stream(media).unwrap().push_frames(&media_blk), 64);
+        assert_eq!(pipe.stream_mut(media).unwrap().push_frames(&media_blk), 64);
         let mut out1 = [[0i16; 2]; 64];
         pipe.process_frames(&mut out1);
         assert_eq!(out1[63], [8_000, 8_000]);
@@ -1125,8 +1126,8 @@ mod tests {
         // so we can observe ducked L independently of notification R).
         let media_l = [[8_000i16, 0i16]; 64];
         let notif_r = [[0i16, 2_000i16]; 64];
-        assert_eq!(pipe.stream(media).unwrap().push_frames(&media_l), 64);
-        assert_eq!(pipe.stream(notif).unwrap().push_frames(&notif_r), 64);
+        assert_eq!(pipe.stream_mut(media).unwrap().push_frames(&media_l), 64);
+        assert_eq!(pipe.stream_mut(notif).unwrap().push_frames(&notif_r), 64);
         let mut out2 = [[0i16; 2]; 64];
         pipe.process_frames(&mut out2);
 
@@ -1150,7 +1151,7 @@ mod tests {
         // 64-sample release, Media recovers smoothly back to 8000.
         let mut out3 = [[0i16; 2]; 192];
         for _ in 0..3 {
-            assert_eq!(pipe.stream(media).unwrap().push_frames(&media_l), 64);
+            assert_eq!(pipe.stream_mut(media).unwrap().push_frames(&media_l), 64);
         }
         pipe.process_frames(&mut out3);
         assert_eq!(out3[191][0], 8_000);
@@ -1176,8 +1177,8 @@ mod tests {
         let s0 = pipe.open_stream(StreamPriority::Media, Q15_ONE as u16).unwrap();
         let s1 = pipe.open_stream(StreamPriority::Voice, Q15_ONE as u16).unwrap();
         let hot_pos = [[30_000i16, -30_000i16]; 128];
-        assert_eq!(pipe.stream(s0).unwrap().push_frames(&hot_pos), 128);
-        assert_eq!(pipe.stream(s1).unwrap().push_frames(&hot_pos), 128);
+        assert_eq!(pipe.stream_mut(s0).unwrap().push_frames(&hot_pos), 128);
+        assert_eq!(pipe.stream_mut(s1).unwrap().push_frames(&hot_pos), 128);
 
         let mut out = [[0i16; 2]; 128];
         pipe.process_frames(&mut out);
@@ -1225,7 +1226,7 @@ mod tests {
 
         let s0 = pipe.open_stream(StreamPriority::Media, Q15_ONE as u16).unwrap();
         let tone = [[10_000i16, 10_000i16]; 64];
-        assert_eq!(pipe.stream(s0).unwrap().push_frames(&tone), 64);
+        assert_eq!(pipe.stream_mut(s0).unwrap().push_frames(&tone), 64);
 
         // First block after BT connect fades smoothly from ~0 up to 10000 (100% volume).
         let mut out_bt = [[0i16; 2]; 64];
@@ -1246,7 +1247,7 @@ mod tests {
         assert_eq!(pipe.stats().failover_count, 2);
         assert_eq!(pipe.stats().active_output, Some(AudioOutput::InternalSpeakers));
 
-        assert_eq!(pipe.stream(s0).unwrap().push_frames(&tone), 64);
+        assert_eq!(pipe.stream_mut(s0).unwrap().push_frames(&tone), 64);
         let mut out_spk = [[0i16; 2]; 64];
         pipe.process_frames(&mut out_spk);
         assert!(out_spk[0][0] < 300, "expected fade-in start near zero on failover");
@@ -1285,7 +1286,7 @@ mod tests {
                     let v = ((produced + i) as i16).wrapping_mul(7);
                     src[i] = [v, -v];
                 }
-                let pushed = pipe.stream(s0).unwrap().push_frames(&src[..to_push]);
+                let pushed = pipe.stream_mut(s0).unwrap().push_frames(&src[..to_push]);
                 assert_eq!(pushed, to_push);
                 produced += pushed;
             }
@@ -1326,7 +1327,7 @@ mod tests {
 
         // Push 40 frames into 32-frame ring -> 32 accepted, 8 overruns.
         let src = [[1_234i16, -5_678i16]; 40];
-        assert_eq!(pipe.stream(s0).unwrap().push_frames(&src), 32);
+        assert_eq!(pipe.stream_mut(s0).unwrap().push_frames(&src), 32);
         assert_eq!(pipe.stats().total_overruns, 8);
 
         // Drain 32 frames as S16LE bytes (128 bytes).
@@ -1337,7 +1338,7 @@ mod tests {
         assert_eq!(pipe.stats().total_underruns, 0);
 
         // Push only 10 frames and ask for 32 -> 1 mid-period underrun with de-click fade.
-        assert_eq!(pipe.stream(s0).unwrap().push_frames(&src[..10]), 10);
+        assert_eq!(pipe.stream_mut(s0).unwrap().push_frames(&src[..10]), 10);
         let mut out = [[0i16; 2]; 32];
         pipe.process_frames(&mut out);
         assert_eq!(pipe.stats().total_underruns, 1);
