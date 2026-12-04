@@ -8,6 +8,18 @@ pub const PWC_EV2EF_B14: u32 = 1 << 14;
 pub const PWC_EV2EF_B15: u32 = 1 << 15;
 
 pub const SYS_PW_CTRL: u32 = 0x0004;
+
+/// Efuse autoload status, read as 16 bits: AUTOLOAD_SUS set once the chip
+/// loaded its efuse at power-up.
+pub const SYS_WL_EFUSE_CTRL: u32 = 0x000a;
+pub const AUTOLOAD_SUS: u16 = 1 << 5;
+
+/// Direct ("DDV") efuse read: address in 26:16, the chip sets EF_RDY when the
+/// byte is in the low bits.
+pub const EFUSE_CTRL: u32 = 0x0030;
+pub const EF_RDY: u32 = 1 << 29;
+pub const EF_ADDR_SHIFT: u32 = 16;
+pub const EF_ADDR_MASK: u32 = 0x7ff << EF_ADDR_SHIFT;
 pub const APFN_ONMAC: u32 = 1 << 8;
 pub const APFM_SWLPS: u32 = 1 << 10;
 pub const AFSM_WLSUS_EN: u32 = 1 << 11;
@@ -66,6 +78,7 @@ pub const XTAL_SI_CMD_POLL: u32 = 1 << 31;
 pub const XTAL_SI_MODE_SHIFT: u32 = 24; // 0 = write, 1 = read
 pub const XTAL_SI_MASK_SHIFT: u32 = 16;
 pub const XTAL_SI_DATA_SHIFT: u32 = 8;
+pub const XTAL_SI_MODE_READ: u32 = 1;
 
 pub const LED1_FUNC_SEL: u32 = 0x02dc;
 pub const PINMUX_EESK_FUNC_SEL_SHIFT: u32 = 24;
@@ -106,6 +119,14 @@ pub mod xtal {
     pub const SRAM2RFC: u8 = 1 << 7;
     pub const LDO_LPS: u8 = 0x70;
     pub const LPS_CAP: u8 = 0x0f;
+    /// The second ("DAV") efuse behind the analog block: low address byte,
+    /// control (mode select 7:6, ready 5, high address 2:0), read value.
+    pub const EF_LOW_ADDR: u8 = 0x62;
+    pub const EF_CTRL: u8 = 0x63;
+    pub const EF_MODE_SEL: u8 = 0xc0;
+    pub const EF_RDY: u8 = 1 << 5;
+    pub const EF_HIGH_ADDR: u8 = 0x07;
+    pub const EF_READ_VAL: u8 = 0x7a;
 }
 
 /// Indirect window into the chip's own address space: write the address to

@@ -4,7 +4,9 @@
 //!
 //! This crate is the chip-specific half of the driver: chip identification,
 //! the firmware file format, the power-on sequence, the PCIe host interface
-//! and DMA rings, and the firmware-command channel. It is `no_std`, never allocates, and every piece
+//! and DMA rings, the firmware-command channel, the firmware download, and
+//! the efuse (MAC address, RF front-end type, crystal and TSSI/gain
+//! calibration, factory trims; read once the firmware is up). It is `no_std`, never allocates, and every piece
 //! is driven one bounded step at a time against a register trait, so the host
 //! tests run it against a simulated chip (`tests/sim`). The 802.11 frames,
 //! CCMP, SAE, EAPOL and RSN handshakes are chip-neutral and come from
@@ -17,6 +19,7 @@
 #![no_std]
 
 pub mod devices;
+pub mod efuse;
 pub mod fw;
 pub mod h2c;
 pub mod mac;

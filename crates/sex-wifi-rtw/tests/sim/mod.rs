@@ -59,6 +59,40 @@ pub struct SimChip {
     pub rom: Rom,
     /// Require HCI_FUNC_EN for DMA (true once a test goes through the full boot).
     pub rom_strict: bool,
+    pub efuse: Efuse,
+}
+
+/// The two efuses. The main one ("DDV", 2048 cells behind EFUSE_CTRL's 11
+/// address bits) answers only while the efuse power cut is open (EV2EF B14
+/// and B15 set, EB2CORE clear); the DAV one sits behind the analog block's
+/// registers 0x62/0x63/0x7a.
+pub struct Efuse {
+    pub ddv: Vec<u8>,
+    pub dav: Vec<u8>,
+    /// SYS_WL_EFUSE_CTRL reports the autoload done.
+    pub autoload: bool,
+    /// EFUSE_CTRL reads before a byte is ready.
+    pub ddv_reads: u32,
+    /// The next this many DDV requests never complete.
+    pub ddv_drop: u32,
+    /// DDV requests made, and those made with the power cut closed.
+    pub ddv_requests: u32,
+    pub ddv_unpowered: u32,
+    ddv_pending: Option<(u32, u32)>,
+    /// Ready-bit polls (reads of register 0x63) before a DAV byte is ready.
+    pub dav_reads: u32,
+    /// The next this many DAV requests never complete.
+    pub dav_drop: u32,
+    pub dav_requests: u32,
+    dav_pending: Option<(u32, u32)>,
+}
+
+impl Efuse {
+    fn new() -> Self {
+        Self { ddv: vec![0xff; 2048], dav: vec![0xff; 2048], autoload: true, ddv_reads: 1, ddv_drop: 0,
+            ddv_requests: 0, ddv_unpowered: 0, ddv_pending: None, dav_reads: 2, dav_drop: 0, dav_requests: 0,
+            dav_pending: None }
+    }
 }
 
 /// The boot ROM's side of the firmware download.
@@ -91,10 +125,43 @@ impl SimChip {
         Self { regs, xtal: [0; 256], writes: Vec::new(), rail_ok: true, onmac_reads: 2, onmac_left: None,
             xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false,
             busy: BTreeMap::new(), ch12_budget: None,
-            cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false }
+            cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new() }
     }
 
     pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
+
+    /// The efuse power cut is open (what the DDV read path sets up).
+    pub fn efuse_powered(&self) -> bool {
+        let iso = self.reg(r::SYS_ISO_CTRL);
+        iso & (r::PWC_EV2EF_B14 | r::PWC_EV2EF_B15) == r::PWC_EV2EF_B14 | r::PWC_EV2EF_B15 && iso & r::ISO_EB2CORE == 0
+    }
+
+    /// A DAV read starts when the mode select of register 0x63 drops from 1 to 0.
+    fn dav_write(&mut self, offset: u8, before: u8, mask: u8) {
+        use sex_wifi_rtw::regs::xtal;
+        if offset != xtal::EF_CTRL || mask & xtal::EF_MODE_SEL == 0 { return; }
+        let now = self.xtal[offset as usize];
+        if before & xtal::EF_MODE_SEL == 0x40 && now & xtal::EF_MODE_SEL == 0 {
+            let addr = ((now & xtal::EF_HIGH_ADDR) as u32) << 8 | self.xtal[xtal::EF_LOW_ADDR as usize] as u32;
+            self.efuse.dav_requests += 1;
+            let left = if self.efuse.dav_drop > 0 { self.efuse.dav_drop -= 1; u32::MAX } else { self.efuse.dav_reads };
+            self.efuse.dav_pending = Some((addr, left));
+        }
+    }
+
+    fn dav_poll(&mut self, offset: u8) {
+        use sex_wifi_rtw::regs::xtal;
+        if offset != xtal::EF_CTRL { return; }
+        if let Some((addr, left)) = self.efuse.dav_pending {
+            if left == 0 {
+                self.xtal[xtal::EF_CTRL as usize] |= xtal::EF_RDY;
+                self.xtal[xtal::EF_READ_VAL as usize] = self.efuse.dav[addr as usize];
+                self.efuse.dav_pending = None;
+            } else if left != u32::MAX {
+                self.efuse.dav_pending = Some((addr, left - 1));
+            }
+        }
+    }
 
     fn hci_running(&self) -> bool {
         let c = self.reg(pcie::HAXI_INIT_CFG1);
@@ -224,8 +291,18 @@ impl SimChip {
             }
             r::WLAN_XTAL_SI_CTRL if value & r::XTAL_SI_CMD_POLL != 0 => {
                 let (offset, data, mask) = (value as u8, (value >> 8) as u8, (value >> 16) as u8);
-                if (value >> r::XTAL_SI_MODE_SHIFT) & 3 == 0 {
-                    self.xtal[offset as usize] = (self.xtal[offset as usize] & !mask) | (data & mask);
+                let mut value = value;
+                match (value >> r::XTAL_SI_MODE_SHIFT) & 3 {
+                    0 => {
+                        let before = self.xtal[offset as usize];
+                        self.xtal[offset as usize] = (before & !mask) | (data & mask);
+                        self.dav_write(offset, before, mask);
+                    }
+                    1 => {
+                        self.dav_poll(offset);
+                        value = (value & !0xff00) | (self.xtal[offset as usize] as u32) << 8;
+                    }
+                    _ => {}
                 }
                 match self.xtal_reads {
                     Some(n) => self.xtal_left = n,
@@ -276,6 +353,22 @@ impl SimChip {
                 }
             }
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.insert(a, value); }
+            r::EFUSE_CTRL => {
+                assert_eq!(value & !r::EF_ADDR_MASK, 0, "a DDV request carries only the address");
+                let addr = (value & r::EF_ADDR_MASK) >> r::EF_ADDR_SHIFT;
+                self.efuse.ddv_requests += 1;
+                let left = if !self.efuse_powered() {
+                    self.efuse.ddv_unpowered += 1;
+                    u32::MAX
+                } else if self.efuse.ddv_drop > 0 {
+                    self.efuse.ddv_drop -= 1;
+                    u32::MAX
+                } else {
+                    self.efuse.ddv_reads
+                };
+                self.efuse.ddv_pending = Some((addr, left));
+                self.regs.insert(off, value);
+            }
             _ => { self.regs.insert(off, value); }
         }
     }
@@ -311,6 +404,23 @@ impl Mmio for SimChip {
             pcie::HAXI_DMA_BUSY1 if self.dma_stuck => pcie::STOP_TX_ALL1,
             o if self.busy.contains_key(&o) => self.busy[&o],
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
+            r::EFUSE_CTRL => {
+                if let Some((addr, left)) = self.efuse.ddv_pending {
+                    if left == 0 {
+                        let v = (self.reg(off) & !0xffff) | r::EF_RDY | self.efuse.ddv[addr as usize] as u32;
+                        self.regs.insert(off, v);
+                        self.efuse.ddv_pending = None;
+                    } else if left != u32::MAX {
+                        self.efuse.ddv_pending = Some((addr, left - 1));
+                    }
+                }
+                self.reg(off)
+            }
+            // SYS_WL_EFUSE_CTRL is the upper half of this word.
+            r::SYS_CLK_CTRL => {
+                let auto = if self.efuse.autoload { (r::AUTOLOAD_SUS as u32) << 16 } else { 0 };
+                self.reg(off) | auto
+            }
             r::WDE_INI_STATUS | r::PLE_INI_STATUS => {
                 let f = self.reg(r::DMAC_FUNC_EN);
                 let c = self.reg(r::DMAC_CLK_EN);

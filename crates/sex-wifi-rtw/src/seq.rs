@@ -198,3 +198,9 @@ pub const fn xtal_write(offset: u8, value: u8, mask: u8) -> u32 {
     r::XTAL_SI_CMD_POLL | (0 << r::XTAL_SI_MODE_SHIFT) | ((mask as u32) << r::XTAL_SI_MASK_SHIFT)
         | ((value as u32) << r::XTAL_SI_DATA_SHIFT) | offset as u32
 }
+
+/// The XTAL SI control word for a read; the byte comes back in the data field
+/// once the poll bit clears.
+pub const fn xtal_read(offset: u8) -> u32 {
+    r::XTAL_SI_CMD_POLL | (r::XTAL_SI_MODE_READ << r::XTAL_SI_MODE_SHIFT) | offset as u32
+}

@@ -2,7 +2,9 @@
 # Realtek RTL8852CE Wi-Fi driver core (crates/sex-wifi-rtw) on the host: chip
 # table, the firmware file format (synthetic containers, plus the real
 # linux-firmware rtw8852c images when they can be fetched), and the PCIe
-# power-on sequence against a simulated chip, including its timeouts.
+# power-on sequence against a simulated chip, including its timeouts, the
+# firmware download, and the efuse read (main and DAV maps, logical unpacking,
+# MAC/RFE/crystal/TSSI/gain parse, phycap trims) against simulated efuses.
 # No radio here: the chip itself is only proven on the ASUS TUF A14.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
