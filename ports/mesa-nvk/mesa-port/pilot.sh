@@ -27,6 +27,11 @@ patch -d "$src" -p1 < "$here/sexos-memory-info.patch"
 patch -d "$src" -p1 < "$here/sexos-process-name.patch"
 patch -d "$src" -p1 < "$here/nak-compiler-bindings.patch"
 patch -d "$src" -p1 < "$here/sexos-fourcc.patch"
+patch -d "$src" -p1 < "$here/sexos-instance.patch"
+cp "$here"/sexos-{enumerate.c,enumerate.h,probe-main.c,build-id.ld} "$src/src/nouveau/vulkan/"
+mkdir "$src/src/nouveau/vulkan/sexos-pdx"
+cp "$here"/../*.h "$src/src/nouveau/vulkan/sexos-pdx/"
+make -C "$repo/ports/mesa-nvk" TARGET_CC="clang -fPIC" OUT="$out/discovery" "$out/discovery/libsexos_nvk_discovery.a"
 
 # Mesa verifies source_hash in each wrap. An optional pre-fetched cache
 # lets nodownload builds resolve the NAK host proc-macro dependencies.
@@ -162,6 +167,7 @@ endian = 'little'
 [properties]
 needs_exe_wrapper = true
 sys_root = {q(sdk)}
+sexos_discovery_archive = {q(out/'discovery/libsexos_nvk_discovery.a')}
 pkg_config_libdir = {args([sdk/'lib/pkgconfig', sdk/'share/pkgconfig'])}
 
 [built-in options]
@@ -205,4 +211,4 @@ python3 "$here/cc.py" "$(command -v clang)" \
     -isystem "$sdk/include-c" -mno-red-zone -fPIC "$here/memory-info-smoke.c" \
     "$out/mesa-build/$misc_object" -o "$out/memory-info-smoke"
 ninja -C "$out/mesa-build" -j4 src/nouveau/compiler/libnak_rs.a 2>&1 | tee "$out/nak.log"
-meson compile -C "$out/mesa-build" -j 4 vulkan_nouveau 2>&1 | tee "$out/build.log"
+meson compile -C "$out/mesa-build" -j 4 nvk_sexos_probe 2>&1 | tee "$out/build.log"

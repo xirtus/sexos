@@ -1,6 +1,6 @@
 # Mesa 25.0.3 native NVK build pilot
 
-The pilot links ordinary C and Rust programs for the SexOS x86-64 runtime, then configures Mesa's headless nouveau Vulkan driver for the same host. The C program uses constructors, allocation, and compiler-generated 128-bit division. The Rust program uses the upstream NAK bit-extraction library. Both produced static PIEs with a nonzero entry and no ELF interpreter. Verification covered compilation and linkage on the build host.
+The pilot links ordinary C and Rust programs for the SexOS x86-64 runtime, then links Mesa’s NVK instance and Vulkan enumeration path into a direct-linked SexOS discovery probe. The C program uses constructors, allocation, and compiler-generated 128-bit division. The Rust program uses the upstream NAK bit-extraction library. Both produced static PIEs with a nonzero entry and no ELF interpreter. Verification covered compilation and linkage on the build host.
 
 ## Replay offline
 
@@ -28,9 +28,9 @@ The previously failing Mesa 25.0.3 atomic expression and 64-bit atomic check bot
 
 Mesa next looked for `dlopen` and required `-ldl`. The release's `src/util/u_dl.c` already supports platforms without dynamic loading. The one target-specific Meson change skips the libdl probe for the direct-linked SexOS program. It leaves dynamic loading unavailable and preserves all other platforms' checks.
 
-## First remaining build failure
+## Target runtime adaptations
 
-Meson generated the nouveau ICD build graph (195 project targets). Ninja produced Mesa compiler C objects, generated NIR headers, and Rust bindings. For libclang, the pilot supplies the x86-64 freestanding triple and target headers through `BINDGEN_EXTRA_CLANG_ARGS`. Meson's automatically forwarded Rust target is a JSON filename, which libclang cannot parse as a triple. The SDK's C headers use POSIX.1-2008 feature visibility for declarations such as `nanosleep` and `clock_gettime`.
+Meson generates the Vulkan runtime and compiler build graph. Ninja produced Mesa compiler C objects, generated NIR headers, and Rust bindings. For libclang, the pilot supplies the x86-64 freestanding triple and target headers through `BINDGEN_EXTRA_CLANG_ARGS`. Meson's automatically forwarded Rust target is a JSON filename, which libclang cannot parse as a triple. The SDK's C headers use POSIX.1-2008 feature visibility for declarations such as `nanosleep` and `clock_gettime`.
 
 The port supplies the variadic `asprintf` entry through SexOS `vasprintf` and enables BSD prototype visibility in the SDK headers. The host test checks formatting, empty output and a formatter failure. The target executable links both symbols and the target `anon_file.c` object compiles. Shared-file semantics for Mesa consumers remain a separate runtime dependency.
 
@@ -46,15 +46,25 @@ NAK’s production bindgen input is `nak_private.h`, the compiler header include
 
 ## Native NAK compiler archive
 
-The pilot builds `src/nouveau/compiler/libnak_rs.a` before the ICD and records the compiler build in `nak.log`. Meson’s native file pins the absolute Rust compiler path used by the cross file. Proc macros execute on the build machine and must carry metadata from the same rustc revision as their consuming crates. With an unpinned native executable, Meson detected the repository nightly during configuration, but Ninja’s external working directory selected the system’s Rust 1.96.0 through rustup. The resulting error reported an unrecognized `.dylib` filename. Rebuilding with native and target rustc at `0e29c21d9` preserves the standard macOS proc-macro filenames and produces the SexOS target archive.
+The pilot builds `src/nouveau/compiler/libnak_rs.a` before the discovery probe and records the compiler build in `nak.log`. Meson’s native file pins the absolute Rust compiler path used by the cross file. Proc macros execute on the build machine and must carry metadata from the same rustc revision as their consuming crates. With an unpinned native executable, Meson detected the repository nightly during configuration, but Ninja’s external working directory selected the system’s Rust 1.96.0 through rustup. The resulting error reported an unrecognized `.dylib` filename. Rebuilding with native and target rustc at `0e29c21d9` preserves the standard macOS proc-macro filenames and produces the SexOS target archive.
 
 The archive contains x86-64 ELF compiler objects exporting `nak_compiler_create` and `nak_compile_shader`. The archive and generated bindings live under the pilot output directory. The shader compiler has not been executed on SexOS.
 
 ## Headless WSI and the Nouveau winsys
 
-Mesa’s FourCC header uses two unsigned types, 32-bit and 64-bit, to define format codes and modifiers. On SexOS the header obtains those types from `<stdint.h>`. The original Mesa macros produce `DRM_FORMAT_XRGB8888 == 0x34325258`, `DRM_FORMAT_MOD_LINEAR == 0` and `DRM_FORMAT_MOD_INVALID == 0x00ffffffffffffff`. Headless WSI now compiles as an x86-64 object. Its swapchain creation still requests `WSI_IMAGE_TYPE_DRM`, whose implementation in `wsi_common.c` requires `HAVE_LIBDRM`. Headless presentation remains unavailable.
+Mesa’s FourCC header uses two unsigned types, 32-bit and 64-bit, to define format codes and modifiers. On SexOS the header obtains those types from `<stdint.h>`. The original Mesa macros produce `DRM_FORMAT_XRGB8888 == 0x34325258`, `DRM_FORMAT_MOD_LINEAR == 0` and `DRM_FORMAT_MOD_INVALID == 0x00ffffffffffffff`. Headless WSI now compiles as an x86-64 object. Its swapchain creation still requests `WSI_IMAGE_TYPE_DRM`, whose implementation in `wsi_common.c` requires `HAVE_LIBDRM`. Headless presentation remains unavailable. The discovery-only SexOS target omits this WSI interface.
 
-Ninja next enters `src/nouveau/winsys`, where `nouveau_bo.c:3` and `nouveau_context.c:5` include `nouveau_drm.h`. That header includes `drm.h` at line 30. Compilation stops at `drm.h:47` on the missing `sys/ioccom.h`. `nouveau_bo.c` uses GEM allocation and VM binding. `nouveau_context.c` uses NVIF, channel allocation and push-buffer submission. Mesa’s `src/nouveau/vulkan/meson.build` selects both this winsys and its NVKMD backend. A native ICD needs the SexOS NVKMD backend selected there, with owner-scoped memory, VA, context and submit operations.
+In the full GPU-enabled upstream build, Ninja enters `src/nouveau/winsys`, where `nouveau_bo.c:3` and `nouveau_context.c:5` include `nouveau_drm.h`. That header includes `drm.h` at line 30. Compilation stops at `drm.h:47` on the missing `sys/ioccom.h`. `nouveau_bo.c` uses GEM allocation and VM binding. `nouveau_context.c` uses NVIF, channel allocation and push-buffer submission. Mesa’s `src/nouveau/vulkan/meson.build` selects both this winsys and its NVKMD backend. A native ICD needs the SexOS NVKMD backend selected there, with owner-scoped memory, VA, context and submit operations.
+
+## Native instance and zero-device enumeration
+
+The SexOS target `src/nouveau/vulkan/nvk_sexos_probe` links upstream `nvk_CreateInstance`, `vk_common_EnumeratePhysicalDevices` and the PD53 dispatcher into a static PIE. It omits the Nouveau winsys, device entrypoints, DRI config files and WSI registration. Diagnostic logging uses stderr. The linker emits a GNU SHA-1 build ID, and the instance verifies the type, name and minimum 20-byte descriptor length before copying the digest from the image’s mapped note.
+
+A dedicated launcher supplies two decimal arguments, the trusted owner task ID and the granted GPU endpoint slot. In an existing program the owner thread binds its persistent dispatcher and ordinary message pump using `nvk_sexos_set_inbox` before enumeration. The pump must retain or handle unrelated traffic, avoid re-entering the same Vulkan instance, and clear the binding before releasing its storage. Only the dedicated probe treats an unexpected non-GPU message as a terminal error. Empty polls yield the task. A bounded poll or interrupted query leaves the pending route in the dispatcher for a subsequent retry by its owner.
+
+Mesa calls the native enumeration callback under its instance enumeration lock. A completed, epoch-bracketed identity and capability query below the device readiness threshold returns `VK_SUCCESS` with an empty device list. That includes the current zero-capability service. Mesa caches successful enumeration per instance. Missing transport, service loss, mixed epochs or query failure returns `VK_ERROR_INITIALIZATION_FAILED`. Eligibility requires an NVIDIA identity, matching nonzero epoch, copy/graphics/compute engines, timeline synchronization, nonzero VRAM and GART sizes, and at least 4 GiB of VA. An eligible snapshot returns that same initialization error until native NVKMD physical-device creation is available. No physical device is allocated in this profile.
+
+Host dispatcher tests cover zero capabilities, an eligible snapshot, owner rejection, an interrupted query and epoch invalidation. The probe exits zero only when instance creation and enumeration succeed and the count is zero. The next runtime check is running it in a domain with a real owner and endpoint grant. The next GPU-enabled build dependency is a native NVKMD physical-device constructor with service-backed memory, VA, execution and sync.
 
 Replay the focused checks in the output directory:
 
@@ -63,7 +73,8 @@ llvm-nm crt-smoke | rg ' (_start|runtime_entry|__wrap_main|main|calloc|asprintf|
 llvm-nm -u crt-smoke time-smoke memory-info-smoke
 rg '64bit atomics|atomic builtins required|clock_gettime|Build targets in project' configure.log
 llvm-nm --defined-only mesa-build/src/nouveau/compiler/libnak_rs.a | rg ' T nak_(compiler_create|compile_shader)$'
-rg -m 2 'FAILED:|error:' build.log
+llvm-readelf -n mesa-build/src/nouveau/vulkan/nvk_sexos_probe
+llvm-nm mesa-build/src/nouveau/vulkan/nvk_sexos_probe | rg ' [tT] (nvk_CreateInstance|vk_common_EnumeratePhysicalDevices|nvk_sexos_enumerate)$'
 ```
 
-The remaining NVKMD discovery, VAS and execution backend still require actual SexOS implementation. This compile attempt produced no usable ICD or physical-device result.
+The linked probe has not run on x17. Device creation and headless presentation remain unverified.
