@@ -61,8 +61,9 @@
 - v283 reduced full R535 sink identity checks to the first frame and roughly
   once per second, while retaining per-frame HPD and fault checks. Measured
   sink-check work fell from about 300–350 ticks to 9–16 ticks per 60 frames.
-  Moving output still ranged roughly 31–36 fps in its better windows, with
-  larger gaps when the desktop producer had no fresh frame.
+  Receipts ranged roughly 31–36 flips per second in their better windows,
+  but include deliberate idle intervals when the desktop had no damage;
+  they do not establish a sustained moving-video frame rate.
 - v284 restored the GA104 flush-page boot prerequisite in the standalone
   SCDC probe. It recorded `page_zero=0`, `overflows=0`, and no VT-d fault
   window. Each candidate I2C response was eight plus eight all-zero bytes,
