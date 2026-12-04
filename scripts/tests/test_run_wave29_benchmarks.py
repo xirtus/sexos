@@ -83,11 +83,23 @@ running 3 tests
 [bench_boot_dag_dispatch_overhead] max_32_organs:   iters=10000 elapsed=3.400 ms | 0.3400 µs/schedule (340.0 ns/schedule, 2.94 M schedules/s)
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 """,
+    "kaleidoscope-conquest": """
+running 8 tests
+BENCH bench_es2024_parse_component_bundle bytes=18400 iters=120 us_per_parse=312.40 throughput_mb_s=56.18
+BENCH bench_json_parse_and_stringify_api_payload payload_bytes=28500 iters=150 us_per_roundtrip=245.10 throughput_mb_s=215.40
+BENCH bench_webcrypto_aes256_gcm_encrypt_decrypt chunk_bytes=65536 iters=40 us_per_enc_dec=480.50 throughput_mb_s=260.15
+BENCH bench_flexbox_200_item_responsive_layout items=200 lines=25 iters=2000 us_per_frame=42.80 budget_240hz_us=4166.67 pct_budget=1.03%
+BENCH bench_css4_math_calc_and_selector_specificity evals=36000 elapsed_ms=18.20 evals_per_sec=1978022
+BENCH bench_http_gzip_inflate_cdn_asset gz_bytes=16800 raw_bytes=65536 ratio=3.90x iters=200 us_per_inflate=210.30 throughput_mb_s=297.20
+BENCH bench_wgsl_pbr_shader_parse_and_validate shader_bytes=1720 structs=5 bindings=10 iters=2000 us_per_shader=28.45
+BENCH bench_threejs_1000_node_frustum_cull_and_sort nodes=1000 visible_opaque=420 visible_transparent=70 culled=510 iters=500 us_per_frame=68.90 budget_240hz_us=4166.67 pct_budget=1.65%
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+""",
 }
 
 
 class TestWave29BenchmarkAggregator(unittest.TestCase):
-    def test_suite_discovery_all_six_present_and_exist_on_disk(self) -> None:
+    def test_suite_discovery_all_seven_present_and_exist_on_disk(self) -> None:
         expected_ids = [
             "display-and-ipc",
             "kaleidoscope",
@@ -95,10 +107,11 @@ class TestWave29BenchmarkAggregator(unittest.TestCase):
             "studio",
             "ui-layout",
             "boot-dag",
+            "kaleidoscope-conquest",
         ]
         actual_ids = [s.suite_id for s in bench.BENCHMARK_SUITES]
         self.assertEqual(actual_ids, expected_ids)
-        self.assertEqual(len(bench.BENCHMARK_SUITES), 6)
+        self.assertEqual(len(bench.BENCHMARK_SUITES), 7)
 
         for suite in bench.BENCHMARK_SUITES:
             source_path = REPO_ROOT / suite.source_path
@@ -120,7 +133,7 @@ class TestWave29BenchmarkAggregator(unittest.TestCase):
         )
         self.assertEqual((matches2, passed2, failed2, any_failed2), (1, 5, 2, True))
 
-    def test_metric_parser_extracts_all_six_suite_formats_and_generic_bench(self) -> None:
+    def test_metric_parser_extracts_all_seven_suite_formats_and_generic_bench(self) -> None:
         for suite in bench.BENCHMARK_SUITES:
             metrics = bench.parse_benchmark_metrics(suite.suite_id, SAMPLE_OUTPUTS[suite.suite_id])
             self.assertGreaterEqual(
@@ -128,6 +141,22 @@ class TestWave29BenchmarkAggregator(unittest.TestCase):
                 3,
                 f"Expected at least 3 parsed metrics for {suite.suite_id}, got {len(metrics)}",
             )
+
+        # Spot-check kaleidoscope-conquest 8 BENCH key=value lines
+        conquest_metrics = bench.parse_benchmark_metrics(
+            "kaleidoscope-conquest", SAMPLE_OUTPUTS["kaleidoscope-conquest"]
+        )
+        self.assertEqual(len(conquest_metrics), 8)
+        self.assertEqual(conquest_metrics[0].label, "bench_es2024_parse_component_bundle")
+        self.assertAlmostEqual(conquest_metrics[0].value, 312.40)
+        self.assertEqual(conquest_metrics[0].unit, "µs/parse")
+        self.assertIn("56.18 MB/s", conquest_metrics[0].secondary)
+        self.assertEqual(conquest_metrics[4].label, "bench_css4_math_calc_and_selector_specificity")
+        self.assertEqual(conquest_metrics[4].unit, "evals/s")
+        self.assertAlmostEqual(conquest_metrics[4].value, 1978022.0)
+        self.assertEqual(conquest_metrics[7].label, "bench_threejs_1000_node_frustum_cull_and_sort")
+        self.assertEqual(conquest_metrics[7].unit, "µs/frame")
+        self.assertIn("1.65% of 240Hz", conquest_metrics[7].secondary)
 
         # Spot-check boot-dag cold boot speedup parsing
         boot_metrics = bench.parse_benchmark_metrics("boot-dag", SAMPLE_OUTPUTS["boot-dag"])
@@ -161,11 +190,11 @@ class TestWave29BenchmarkAggregator(unittest.TestCase):
             passing_results, root=REPO_ROOT, mode="release", generated_at="2026-12-03T20:00:00Z"
         )
         self.assertEqual(report["overall_status"], "PASS")
-        self.assertEqual(report["summary"]["suites_total"], 6)
-        self.assertEqual(report["summary"]["suites_passed"], 6)
+        self.assertEqual(report["summary"]["suites_total"], 7)
+        self.assertEqual(report["summary"]["suites_passed"], 7)
         self.assertEqual(report["summary"]["suites_failed"], 0)
         self.assertEqual(report["summary"]["tests_failed"], 0)
-        self.assertEqual(report["summary"]["tests_passed"], 22)
+        self.assertEqual(report["summary"]["tests_passed"], 30)
 
         # Inject one failing suite
         failing_results = list(passing_results)
@@ -179,7 +208,7 @@ class TestWave29BenchmarkAggregator(unittest.TestCase):
             failing_results, root=REPO_ROOT, mode="release", generated_at="2026-12-03T20:00:00Z"
         )
         self.assertEqual(failed_report["overall_status"], "FAIL")
-        self.assertEqual(failed_report["summary"]["suites_passed"], 5)
+        self.assertEqual(failed_report["summary"]["suites_passed"], 6)
         self.assertEqual(failed_report["summary"]["suites_failed"], 1)
         self.assertEqual(failed_report["summary"]["tests_failed"], 1)
 
@@ -204,7 +233,7 @@ class TestWave29BenchmarkAggregator(unittest.TestCase):
             self.assertEqual(rc, 0)
             dry_data = json.loads(dry_json.read_text(encoding="utf-8"))
             self.assertEqual(dry_data["overall_status"], "DRY_RUN")
-            self.assertEqual(dry_data["summary"]["suites_total"], 6)
+            self.assertEqual(dry_data["summary"]["suites_total"], 7)
 
             # 2. Parse-only mode from JSON fixture
             fixture_json = tmp_path / "captured.json"
@@ -227,8 +256,8 @@ class TestWave29BenchmarkAggregator(unittest.TestCase):
 
             parsed = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertEqual(parsed["overall_status"], "PASS")
-            self.assertEqual(parsed["summary"]["suites_passed"], 6)
-            self.assertGreater(parsed["summary"]["metrics_parsed"], 25)
+            self.assertEqual(parsed["summary"]["suites_passed"], 7)
+            self.assertGreater(parsed["summary"]["metrics_parsed"], 33)
 
             md_text = out_md.read_text(encoding="utf-8")
             self.assertIn("# SexOS Wave 29 Unified Performance Benchmark Report", md_text)

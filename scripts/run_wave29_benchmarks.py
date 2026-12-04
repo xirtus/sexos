@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Wave 29 Unified Performance Benchmark Aggregator for SexOS.
+"""Wave 29/39 Unified Performance Benchmark Aggregator for SexOS.
 
-Compiles and runs all 6 release/optimized benchmark suites (`--nocapture`):
-1. `display-and-ipc`  (`tests/bench_display_and_ipc.rs` via `rustc -O --edition=2021 --test`)
-2. `kaleidoscope`     (`crates/sex-web/tests/bench_kaleidoscope.rs` via `cargo test --release`)
-3. `storage-and-net`  (`tests/bench_storage_and_net.rs` via `rustc -O --edition=2021 --test`)
-4. `studio`           (`apps/splicy/tests/bench_studio.rs` via `cargo test --release`)
-5. `ui-layout`        (`crates/weft/tests/bench_ui_layout.rs` via `cargo test --release`)
-6. `boot-dag`         (`tests/bench_boot_dag.rs` via `rustc -O --edition=2021 --test`)
+Compiles and runs all 7 release/optimized benchmark suites (`--nocapture`):
+1. `display-and-ipc`       (`tests/bench_display_and_ipc.rs` via `rustc -O --edition=2021 --test`)
+2. `kaleidoscope`          (`crates/sex-web/tests/bench_kaleidoscope.rs` via `cargo test --release`)
+3. `storage-and-net`       (`tests/bench_storage_and_net.rs` via `rustc -O --edition=2021 --test`)
+4. `studio`                (`apps/splicy/tests/bench_studio.rs` via `cargo test --release`)
+5. `ui-layout`             (`crates/weft/tests/bench_ui_layout.rs` via `cargo test --release`)
+6. `boot-dag`              (`tests/bench_boot_dag.rs` via `rustc -O --edition=2021 --test`)
+7. `kaleidoscope-conquest` (`tests/bench_kaleidoscope_conquest.rs` via `rustc -O --edition=2021 --test`)
 
 Captures stdout/stderr and per-suite timing, parses reported benchmark metric
 lines (including `[bench_...]`, `[proof_...]`, `[BENCH ...]`, and `BENCH ...`
-formats) plus Rust libtest pass/fail counts, checks overall pass status (6/6
+formats) plus Rust libtest pass/fail counts, checks overall pass status (7/7
 suites PASS, 0 failures), and emits machine-readable JSON and executive
 Markdown reports.
 """
@@ -80,7 +81,7 @@ BUDGET_PCT_RE = re.compile(
 
 @dataclasses.dataclass(frozen=True)
 class BenchmarkSuite:
-    """Declarative specification for one Wave 29 benchmark suite."""
+    """Declarative specification for one SexOS benchmark suite."""
 
     suite_id: str
     name: str
@@ -88,6 +89,7 @@ class BenchmarkSuite:
     source_path: str
     runner: str  # "rustc" or "cargo"
     cargo_args: Tuple[str, ...] = ()
+    rustc_root_exports: Tuple[str, ...] = ()
     description: str = ""
 
     def command_display(self) -> str:
@@ -106,6 +108,11 @@ BENCHMARK_SUITES: Tuple[BenchmarkSuite, ...] = (
         category="display-ipc-audio",
         source_path="tests/bench_display_and_ipc.rs",
         runner="rustc",
+        rustc_root_exports=(
+            "live_compositor::damage_regions",
+            "live_compositor::liquid_glass",
+            "live_compositor::wallpaper_accent",
+        ),
         description="1080p LiveCompositor fast paths, ZcChannel 16-batch throughput, and SexBell 4-stream Q15 DSP pipeline latency.",
     ),
     BenchmarkSuite(
@@ -181,6 +188,14 @@ BENCHMARK_SUITES: Tuple[BenchmarkSuite, ...] = (
         source_path="tests/bench_boot_dag.rs",
         runner="rustc",
         description="SexOS parallel service boot DAG (<1,500 ms budget, wave speedup), cycle/degraded recovery proofs, and DAG dispatch overhead.",
+    ),
+    BenchmarkSuite(
+        suite_id="kaleidoscope-conquest",
+        name="Kaleidoscope Conquest (ES2024, JSON, WebCrypto, Flexbox, CSS4, GZIP, WGSL, Three.js)",
+        category="web-engine-conquest",
+        source_path="tests/bench_kaleidoscope_conquest.rs",
+        runner="rustc",
+        description="ES2024 component bundle parse, RFC 8259 JSON round-trip, AES-256-GCM WebCrypto, 200-item Flexbox, CSS4 math/selectors, RFC 1952 GZIP inflate, WGSL PBR shader parse, and 1,000-node Three.js frustum cull & sort.",
     ),
 )
 
@@ -320,6 +335,63 @@ def _extract_primary_measurement(body: str) -> Optional[Tuple[float, str, str]]:
     return None
 
 
+def _extract_kv_bench_measurement(body: str) -> Optional[Tuple[str, float, str, str]]:
+    """Parse `BENCH <name> key=value ...` lines (e.g. bench_kaleidoscope_conquest.rs)."""
+    tokens = body.split()
+    if len(tokens) < 2 or "=" in tokens[0]:
+        return None
+    label = tokens[0]
+    kv: Dict[str, str] = {}
+    for tok in tokens[1:]:
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            kv[k.strip()] = v.strip()
+    if not kv:
+        return None
+
+    # 1. Microsecond latency metrics (`us_per_<unit>`)
+    for key, raw_val in kv.items():
+        if key.startswith("us_per_"):
+            suffix = key[len("us_per_"):]
+            try:
+                val = float(raw_val)
+            except ValueError:
+                continue
+            extras: List[str] = []
+            if "throughput_mb_s" in kv:
+                extras.append(f"{kv['throughput_mb_s']} MB/s")
+            if "pct_budget" in kv and "budget_240hz_us" in kv:
+                extras.append(f"{kv['pct_budget']} of 240Hz {kv['budget_240hz_us']} µs budget")
+            elif "pct_budget" in kv:
+                extras.append(f"{kv['pct_budget']} of budget")
+            if "ratio" in kv:
+                extras.append(f"{kv['ratio']} ratio")
+            if "structs" in kv and "bindings" in kv:
+                extras.append(f"{kv['structs']} structs, {kv['bindings']} bindings")
+            return label, val, f"µs/{suffix}", "; ".join(extras)
+
+    # 2. Throughput in evals/sec (`evals_per_sec`)
+    if "evals_per_sec" in kv:
+        try:
+            val = float(kv["evals_per_sec"])
+        except ValueError:
+            return None
+        extras = []
+        if "evals" in kv and "elapsed_ms" in kv:
+            extras.append(f"{kv['evals']} evals in {kv['elapsed_ms']} ms")
+        return label, val, "evals/s", "; ".join(extras)
+
+    # 3. Throughput in MB/s (`throughput_mb_s`)
+    if "throughput_mb_s" in kv:
+        try:
+            val = float(kv["throughput_mb_s"])
+        except ValueError:
+            return None
+        return label, val, "MB/s", ""
+
+    return None
+
+
 def parse_benchmark_metrics(suite_id: str, output: str) -> List[BenchmarkMetric]:
     """Parse structured benchmark metrics from a suite's `--nocapture` stdout."""
     metrics: List[BenchmarkMetric] = []
@@ -445,7 +517,7 @@ def parse_benchmark_metrics(suite_id: str, output: str) -> List[BenchmarkMetric]
                 )
             continue
 
-        # Generic `BENCH ...` lines
+        # Generic `BENCH ...` lines (colon-delimited or `BENCH <name> k=v ...`)
         m_gen = GENERIC_BENCH_RE.match(line)
         if m_gen:
             body = m_gen.group(1).strip()
@@ -455,7 +527,22 @@ def parse_benchmark_metrics(suite_id: str, output: str) -> List[BenchmarkMetric]
                 prefix, rest = body.split(":", 1)
                 label = " ".join(prefix.split())
                 body_for_parse = rest.strip()
-            extracted = _extract_primary_measurement(body_for_parse)
+                extracted = _extract_primary_measurement(body_for_parse)
+            else:
+                kv_parsed = _extract_kv_bench_measurement(body)
+                if kv_parsed is not None:
+                    label, val, unit, secondary = kv_parsed
+                    metrics.append(
+                        BenchmarkMetric(
+                            label=label,
+                            value=val,
+                            unit=unit,
+                            secondary=secondary,
+                            raw_line=line,
+                        )
+                    )
+                    continue
+                extracted = _extract_primary_measurement(body_for_parse)
             if extracted is not None:
                 val, unit, secondary = extracted
                 metrics.append(
@@ -561,6 +648,19 @@ def _run_rustc_suite(
 
     with tempfile.TemporaryDirectory(prefix=f"sexos_w29_{suite.suite_id}_") as tmpdir:
         out_bin = Path(tmpdir) / f"bench_{suite.suite_id.replace('-', '_')}"
+        compile_target = suite.source_path
+        if suite.rustc_root_exports:
+            source_abs = (root / suite.source_path).resolve()
+            harness_lines = [
+                "extern crate alloc;",
+                f'#[path = "{source_abs.as_posix()}"]',
+                "mod bench_suite;",
+            ]
+            for export in suite.rustc_root_exports:
+                harness_lines.append(f"pub use bench_suite::{export};")
+            harness_path = Path(tmpdir) / f"harness_{suite.suite_id.replace('-', '_')}.rs"
+            harness_path.write_text("\n".join(harness_lines) + "\n", encoding="utf-8")
+            compile_target = str(harness_path)
         compile_cmd = [
             "rustc",
             "-O",
@@ -568,7 +668,7 @@ def _run_rustc_suite(
             "--test",
             "-D",
             "warnings",
-            suite.source_path,
+            compile_target,
             "-o",
             str(out_bin),
         ]
@@ -1003,7 +1103,7 @@ def select_suites(suite_filters: Optional[Sequence[str]]) -> List[BenchmarkSuite
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run and aggregate all 6 SexOS Wave 29 release benchmark suites."
+        description="Run and aggregate all 7 SexOS release benchmark suites."
     )
     parser.add_argument(
         "--root",

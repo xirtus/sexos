@@ -1,0 +1,484 @@
+{
+  "schema_version": 1,
+  "wave": "W29",
+  "mode": "release",
+  "overall_status": "PASS",
+  "generated_at": "2026-12-04T01:22:52Z",
+  "git_branch": "next-wave/w39-l4-ga-benchmarks-refresh",
+  "git_commit": "292ce660d",
+  "summary": {
+    "suites_total": 7,
+    "suites_passed": 7,
+    "suites_failed": 0,
+    "suites_dry_run": 0,
+    "tests_passed": 363,
+    "tests_failed": 0,
+    "tests_ignored": 0,
+    "metrics_parsed": 44,
+    "total_duration_s": 20.3575
+  },
+  "suites": [
+    {
+      "suite_id": "display-and-ipc",
+      "name": "SexDisplay Compositor, Silk ZC IPC & SexBell DSP",
+      "category": "display-ipc-audio",
+      "source_path": "tests/bench_display_and_ipc.rs",
+      "runner": "rustc",
+      "command": "rustc -O --edition=2021 --test -D warnings tests/bench_display_and_ipc.rs && <bin> --nocapture",
+      "status": "PASS",
+      "passed": 107,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0,
+      "duration_s": 1.7356,
+      "compile_s": 1.6096,
+      "exec_s": 0.1247,
+      "returncode": 0,
+      "headline": "bench_zc_channel_16_batch_throughput: 228.83 M msgs/s (4.37 ns/msg); bench_sexbell_q15_pipeline_latency: 14.74 \u00b5s/block (1.11% of 1333.3 \u00b5s budget); 1080p idle: 0.0160 \u00b5s/frame",
+      "error": "",
+      "metrics": [
+        {
+          "label": "bench_zc_channel_16_batch_throughput",
+          "value": 228.83,
+          "unit": "M msgs/s",
+          "secondary": "4.37 ns/msg",
+          "raw_line": "[bench_zc_channel_16_batch_throughput] 100000 frames (6250 x 16-batches) in 437.00 \u00b5s => 228.83 M msgs/s (4.37 ns/msg)"
+        },
+        {
+          "label": "bench_sexbell_q15_pipeline_latency",
+          "value": 14.738,
+          "unit": "\u00b5s/block",
+          "secondary": "1.11% of 1333.3 \u00b5s budget",
+          "raw_line": "[bench_sexbell_q15_pipeline_latency] 1000 x 64-sample blocks (4 streams + ducking + 64-tap Q15 FIR + 2-band comp): 14.738 \u00b5s/block | 1.11% of 1333.3 \u00b5s RT budget | duck_q15=8192 | low_gr_q8=0 high_gr_q8=271"
+        },
+        {
+          "label": "bench_live_compositor_fast_paths / 1080p idle",
+          "value": 0.016,
+          "unit": "\u00b5s/frame",
+          "secondary": "",
+          "raw_line": "[bench_live_compositor_fast_paths] 1080p idle:           0.016 \u00b5s/frame | pixels_skipped_pct=100% (100.00%) | px=0"
+        },
+        {
+          "label": "bench_live_compositor_fast_paths / 1080p cursor-only",
+          "value": 2.039,
+          "unit": "\u00b5s/frame",
+          "secondary": "",
+          "raw_line": "[bench_live_compositor_fast_paths] 1080p cursor-only:    2.039 \u00b5s/frame | pixels_skipped_pct=100% (99.90%) | px=2048"
+        },
+        {
+          "label": "bench_live_compositor_fast_paths / 1080p partial-damage",
+          "value": 34.631,
+          "unit": "\u00b5s/frame",
+          "secondary": "",
+          "raw_line": "[bench_live_compositor_fast_paths] 1080p partial-damage: 34.631 \u00b5s/frame | pixels_skipped_pct=85% (85.19%) | px=307200 | occluders=2"
+        }
+      ]
+    },
+    {
+      "suite_id": "kaleidoscope",
+      "name": "Kaleidoscope Web Engine",
+      "category": "web-engine",
+      "source_path": "crates/sex-web/tests/bench_kaleidoscope.rs",
+      "runner": "cargo",
+      "command": "cargo test --release --locked -p sex-web --test bench_kaleidoscope -- --nocapture",
+      "status": "PASS",
+      "passed": 6,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0,
+      "duration_s": 0.7523,
+      "compile_s": 0.0,
+      "exec_s": 0.7523,
+      "returncode": 0,
+      "headline": "bench_frame_scheduler_240hz: 0.2791 \u00b5s/frame (3582.41 k frames/s); bench_html_shadow_dom_event_dispatch: 0.9970 \u00b5s/dispatch (1003.00 k dispatches/s); DomainBlocker: 0.1605 \u00b5s/req (6.23 M req/s)",
+      "error": "",
+      "metrics": [
+        {
+          "label": "bench_frame_scheduler_240hz",
+          "value": 0.2791,
+          "unit": "\u00b5s/frame",
+          "secondary": "3582.41 k frames/s",
+          "raw_line": "[bench_frame_scheduler_240hz] 10000 frames in 2.791 ms | 0.2791 us/frame (279.1 ns/frame) | 3582.41 k frames/s | raf_coalesced=30000 input_preemptions=2500 janky=0"
+        },
+        {
+          "label": "bench_html_shadow_dom_event_dispatch",
+          "value": 0.997,
+          "unit": "\u00b5s/dispatch",
+          "secondary": "1003.00 k dispatches/s",
+          "raw_line": "[bench_html_shadow_dom_event_dispatch] 20000 composed dispatches across nested Open+Closed ShadowDom in 19.940 ms | 0.9970 us/dispatch | 1003.00 k dispatches/s"
+        },
+        {
+          "label": "bench_privacy_shields_and_blocker / DomainBlocker",
+          "value": 0.1605,
+          "unit": "\u00b5s/req",
+          "secondary": "6.23 M req/s",
+          "raw_line": "[bench_privacy_shields_and_blocker] DomainBlocker: 50000 reqs in 8.023 ms | 0.1605 us/req (160.5 ns/req) | 6.23 M req/s (blocked=15000)"
+        },
+        {
+          "label": "bench_privacy_shields_and_blocker / PrivacyShields+CNAME",
+          "value": 0.4842,
+          "unit": "\u00b5s/req",
+          "secondary": "2.07 M req/s",
+          "raw_line": "[bench_privacy_shields_and_blocker] PrivacyShields+CNAME: 50000 reqs in 24.208 ms | 0.4842 us/req (484.2 ns/req) | 2.07 M req/s (blocked=25000, cname=5000)"
+        },
+        {
+          "label": "bench_fetch_streams_and_websocket / ReadableStream backpressure pipe",
+          "value": 6975.78,
+          "unit": "MB/s",
+          "secondary": "",
+          "raw_line": "[bench_fetch_streams_and_websocket] ReadableStream backpressure pipe: 50000 x 512B in 3.500 ms | 6975.78 MB/s | 14286.40 k chunks/s"
+        },
+        {
+          "label": "bench_fetch_streams_and_websocket / WsClient RFC 6455 masked encode+decode",
+          "value": 1306.08,
+          "unit": "MB/s",
+          "secondary": "",
+          "raw_line": "[bench_fetch_streams_and_websocket] WsClient RFC 6455 masked encode+decode: 50000 round-trips (100000 frames, 512B) in 37.385 ms | 1306.08 MB/s | 2674.85 k frames/s"
+        },
+        {
+          "label": "bench_js_fast_vm_ic_and_regexp_antiredos / FastVm IC loop",
+          "value": 251.58,
+          "unit": "M inst/s",
+          "secondary": "",
+          "raw_line": "[bench_js_fast_vm_ic_and_regexp_antiredos] FastVm IC loop: 800011 insts (299997 IC hits, 99.998% hit rate) in 3.180 ms | 251.58 M inst/s"
+        },
+        {
+          "label": "bench_js_fast_vm_ic_and_regexp_antiredos / RegExp anti-ReDoS `(a+)+b` vs 1000x'a'+'c'",
+          "value": 157.85,
+          "unit": "\u00b5s/match",
+          "secondary": "",
+          "raw_line": "[bench_js_fast_vm_ic_and_regexp_antiredos] RegExp anti-ReDoS `(a+)+b` vs 1000x'a'+'c': 500 runs in 78.927 ms | 157.85 us/match"
+        },
+        {
+          "label": "bench_cinema_handoff_sxch_codec",
+          "value": 2.0573,
+          "unit": "\u00b5s/op",
+          "secondary": "486.07 k ops/s",
+          "raw_line": "[bench_cinema_handoff_sxch_codec] 50000 SXCH v1 round-trips (415B packet) in 102.866 ms | 2.0573 us/op (2057.3 ns/op) | 486.07 k ops/s"
+        }
+      ]
+    },
+    {
+      "suite_id": "storage-and-net",
+      "name": "SexFiles Storage, SexNet WireGuard & X9 Fabric",
+      "category": "storage-net-fabric",
+      "source_path": "tests/bench_storage_and_net.rs",
+      "runner": "rustc",
+      "command": "rustc -O --edition=2021 --test -D warnings tests/bench_storage_and_net.rs && <bin> --nocapture",
+      "status": "PASS",
+      "passed": 123,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0,
+      "duration_s": 2.666,
+      "compile_s": 2.5586,
+      "exec_s": 0.107,
+      "returncode": 0,
+      "headline": "SexFilesIoPipeline: Write (LZ4 + ...: 1660.79 MB/s; SexFilesIoPipeline: Read (B+Tree ...: 3705.81 MB/s; SexFilesIoPipeline: Compression r...: 19.56 x compression",
+      "error": "",
+      "metrics": [
+        {
+          "label": "SexFilesIoPipeline: Write (LZ4 + ChaCha20-Poly1305 + B+Tree)",
+          "value": 1660.79,
+          "unit": "MB/s",
+          "secondary": "",
+          "raw_line": "Write (LZ4 + ChaCha20-Poly1305 + B+Tree): 1660.79 MB/s (1583.86 MiB/s) in 4.933 ms"
+        },
+        {
+          "label": "SexFilesIoPipeline: Read (B+Tree + AEAD open + LZ4 decomp)",
+          "value": 3705.81,
+          "unit": "MB/s",
+          "secondary": "",
+          "raw_line": "Read  (B+Tree + AEAD open + LZ4 decomp):  3705.81 MB/s (3534.13 MiB/s) in 2.211 ms"
+        },
+        {
+          "label": "SexFilesIoPipeline: Compression ratio",
+          "value": 19.56,
+          "unit": "x compression",
+          "secondary": "",
+          "raw_line": "Compression ratio: 19.56x (8192000 logical -> 418713 stored bytes, saved 7805287 bytes)"
+        },
+        {
+          "label": "SexNetPipeline: Throughput",
+          "value": 5.785,
+          "unit": "M pkts/s",
+          "secondary": "172.9 ns/pkt",
+          "raw_line": "Throughput: 5.785 M pkts/s (172.9 ns/pkt) in 17.287 ms"
+        },
+        {
+          "label": "X9FabricSession: Latency",
+          "value": 69.79,
+          "unit": "\u00b5s/frame",
+          "secondary": "",
+          "raw_line": "Latency: 69.79 us/frame (14328.1 fps equivalent) in 34.896 ms"
+        },
+        {
+          "label": "X9FabricSession: Combined bandwidth compression",
+          "value": 319.95,
+          "unit": "x compression",
+          "secondary": "",
+          "raw_line": "Combined bandwidth compression: 319.95x (462400000 raw -> 1445210 wire bytes)"
+        }
+      ]
+    },
+    {
+      "suite_id": "studio",
+      "name": "Creative Studio (Splicy Timeline, Optical Flow & Delivery)",
+      "category": "creative-studio",
+      "source_path": "apps/splicy/tests/bench_studio.rs",
+      "runner": "cargo",
+      "command": "cargo test --release --locked --no-default-features -p splicy --test bench_studio -- --nocapture",
+      "status": "PASS",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0,
+      "duration_s": 3.0422,
+      "compile_s": 0.0,
+      "exec_s": 3.0422,
+      "returncode": 0,
+      "headline": "Splicy magnetic ripple/roll edits: 0.2710 \u00b5s/edit; Splicy Bezier keyframe evals: 28.53 M evals/s; bench_splicy_full_studio_delivery: 181.96 \u00b5s/project",
+      "error": "",
+      "metrics": [
+        {
+          "label": "Splicy magnetic ripple/roll edits",
+          "value": 0.271,
+          "unit": "\u00b5s/edit",
+          "secondary": "",
+          "raw_line": "[bench_splicy_timeline_and_keyframes] edits=10000 total=2.709 ms (0.271 \u00b5s/edit) | bezier_evals=100000 total=3.505 ms (28.527 M evals/s)"
+        },
+        {
+          "label": "Splicy Bezier keyframe evals",
+          "value": 28.527,
+          "unit": "M evals/s",
+          "secondary": "",
+          "raw_line": "[bench_splicy_timeline_and_keyframes] edits=10000 total=2.709 ms (0.271 \u00b5s/edit) | bezier_evals=100000 total=3.505 ms (28.527 M evals/s)"
+        },
+        {
+          "label": "bench_splicy_full_studio_delivery",
+          "value": 181.96,
+          "unit": "\u00b5s/project",
+          "secondary": "",
+          "raw_line": "[bench_splicy_full_studio_delivery] iterations=500 total=90.980 ms (181.96 \u00b5s/project) | total_planned_frames=450000"
+        },
+        {
+          "label": "Splicy optical retime",
+          "value": 11.528,
+          "unit": "ms/frame",
+          "secondary": "",
+          "raw_line": "[bench_splicy_optical_retime_and_motion_track] frames=200 (128x96) | optical_retime=11.528 ms/frame | planar_track=0.083 ms/frame (locked=200/200, max_err=0.626 px) | combined=11.610 ms/frame"
+        },
+        {
+          "label": "Splicy planar track",
+          "value": 0.083,
+          "unit": "ms/frame",
+          "secondary": "",
+          "raw_line": "[bench_splicy_optical_retime_and_motion_track] frames=200 (128x96) | optical_retime=11.528 ms/frame | planar_track=0.083 ms/frame (locked=200/200, max_err=0.626 px) | combined=11.610 ms/frame"
+        },
+        {
+          "label": "Splicy combined",
+          "value": 11.61,
+          "unit": "ms/frame",
+          "secondary": "",
+          "raw_line": "[bench_splicy_optical_retime_and_motion_track] frames=200 (128x96) | optical_retime=11.528 ms/frame | planar_track=0.083 ms/frame (locked=200/200, max_err=0.626 px) | combined=11.610 ms/frame"
+        }
+      ]
+    },
+    {
+      "suite_id": "ui-layout",
+      "name": "Weft 240 Hz UI Layout, Springs, Editor & WCAG",
+      "category": "ui-toolkit",
+      "source_path": "crates/weft/tests/bench_ui_layout.rs",
+      "runner": "cargo",
+      "command": "cargo test --release --locked -p weft --test bench_ui_layout -- --nocapture",
+      "status": "PASS",
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0,
+      "duration_s": 0.7237,
+      "compile_s": 0.0,
+      "exec_s": 0.7237,
+      "returncode": 0,
+      "headline": "bench_spring_animator_throughput: 161.74 M steps/s (6.2 ns/step); 10-cursor batch edits: 29.50 \u00b5s/op; Rust tokenize (2000 lines, 84275 ...: 137.93 \u00b5s/op (611.02 MB/s)",
+      "error": "",
+      "metrics": [
+        {
+          "label": "bench_spring_animator_throughput",
+          "value": 161.74,
+          "unit": "M steps/s",
+          "secondary": "6.2 ns/step",
+          "raw_line": "[bench_spring_animator_throughput] steps=1000000 elapsed=6.18 ms | 161.74 M steps/s (6.2 ns/step)"
+        },
+        {
+          "label": "bench_code_editor_multicursor_and_tokenize / 10-cursor batch edits",
+          "value": 29.5,
+          "unit": "\u00b5s/op",
+          "secondary": "",
+          "raw_line": "[bench_code_editor_multicursor_and_tokenize] 10-cursor batch edits: ops=500 | 29.50 \u00b5s/op"
+        },
+        {
+          "label": "bench_code_editor_multicursor_and_tokenize / Rust tokenize (2000 lines, 84275 bytes, 20330 tokens/pass)",
+          "value": 137.93,
+          "unit": "\u00b5s/op",
+          "secondary": "611.02 MB/s",
+          "raw_line": "[bench_code_editor_multicursor_and_tokenize] Rust tokenize (2000 lines, 84275 bytes, 20330 tokens/pass): 137.93 \u00b5s/op | 611.02 MB/s"
+        },
+        {
+          "label": "bench_code_editor_multicursor_and_tokenize / JS tokenize (2000 lines, 82919 bytes, 19324 tokens/pass)",
+          "value": 176.78,
+          "unit": "\u00b5s/op",
+          "secondary": "469.05 MB/s",
+          "raw_line": "[bench_code_editor_multicursor_and_tokenize] JS tokenize   (2000 lines, 82919 bytes, 19324 tokens/pass): 176.78 \u00b5s/op | 469.05 MB/s"
+        },
+        {
+          "label": "bench_layout_arena_1000_nodes_240hz",
+          "value": 26.86,
+          "unit": "\u00b5s/frame",
+          "secondary": "0.64% of 4166.67 \u00b5s budget",
+          "raw_line": "[bench_layout_arena_1000_nodes_240hz] frames=2000 nodes/frame=1000 elapsed=53.73 ms | 26.86 \u00b5s/frame (0.64% of 240Hz 4166.67 \u00b5s budget) | zero-realloc=OK (cap=1000/1000)"
+        },
+        {
+          "label": "bench_wcag_design_tokens_audit",
+          "value": 12.27,
+          "unit": "\u00b5s/full-5-preset-audit",
+          "secondary": "92.9 ns/pair",
+          "raw_line": "[bench_wcag_design_tokens_audit] presets=5 (all AA PASS, HighContrast AAA PASS) | iters=10000 elapsed=122.66 ms | 12.27 \u00b5s/full-5-preset-audit (2.04 \u00b5s/preset, 92.9 ns/pair)"
+        }
+      ]
+    },
+    {
+      "suite_id": "boot-dag",
+      "name": "Parallel Boot DAG & Cold-Boot Budget",
+      "category": "boot-system",
+      "source_path": "tests/bench_boot_dag.rs",
+      "runner": "rustc",
+      "command": "rustc -O --edition=2021 --test -D warnings tests/bench_boot_dag.rs && <bin> --nocapture",
+      "status": "PASS",
+      "passed": 10,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0,
+      "duration_s": 0.3328,
+      "compile_s": 0.2689,
+      "exec_s": 0.0613,
+      "returncode": 0,
+      "headline": "bench_cold_boot_under_1500ms: 850.00 ms critical path (56.96% / 2.32x speedup, serial 1975 ms, headroom 650 ms); proof_boot_dag_cycle_and_degraded...: 1.000 PASS (cycles=3/3_rejected self_dep=rejected missing_dep=rejected cap_guard=rejected | degraded_non_cri); sexos_13_organs: 0.0403 \u00b5s/schedule (24.83 M schedules/s)",
+      "error": "",
+      "metrics": [
+        {
+          "label": "bench_cold_boot_under_1500ms",
+          "value": 850.0,
+          "unit": "ms critical path",
+          "secondary": "56.96% / 2.32x speedup, serial 1975 ms, headroom 650 ms",
+          "raw_line": "[bench_cold_boot_under_1500ms] organs=12 waves=5 max_parallelism=7 | serial=1975 ms | critical_path=850 ms | wave_barrier=920 ms | speedup=56% (56.96%, 2.32x; barrier 53.42%) | budget=<1500 ms (headroom=650 ms) | profile=bare_metal_modern legacy_flash_frames=0 settle_delay=0 ms"
+        },
+        {
+          "label": "proof_boot_dag_cycle_and_degraded_recovery",
+          "value": 1.0,
+          "unit": "PASS",
+          "secondary": "cycles=3/3_rejected self_dep=rejected missing_dep=rejected cap_guard=rejected | degraded_non_cri",
+          "raw_line": "[proof_boot_dag_cycle_and_degraded_recovery] cycles=3/3_rejected self_dep=rejected missing_dep=rejected cap_guard=rejected | degraded_non_critical=(cufflinks+sexprint timeout -> print-spooler skipped, started=11/14, desktop_reached=true at 850 ms, critical_failure=false) | critical_fault=(sexdisplay fail -> desktop_reached=false, critical_failure=true)"
+        },
+        {
+          "label": "bench_boot_dag_dispatch_overhead / sexos_13_organs",
+          "value": 0.0403,
+          "unit": "\u00b5s/schedule",
+          "secondary": "24.83 M schedules/s",
+          "raw_line": "[bench_boot_dag_dispatch_overhead] sexos_13_organs: iters=10000 elapsed=0.403 ms | 0.0403 \u00b5s/schedule (40.3 ns/schedule, 24.83 M schedules/s)"
+        },
+        {
+          "label": "bench_boot_dag_dispatch_overhead / max_32_organs",
+          "value": 0.0816,
+          "unit": "\u00b5s/schedule",
+          "secondary": "12.26 M schedules/s",
+          "raw_line": "[bench_boot_dag_dispatch_overhead] max_32_organs:   iters=10000 elapsed=0.816 ms | 0.0816 \u00b5s/schedule (81.6 ns/schedule, 12.26 M schedules/s)"
+        }
+      ]
+    },
+    {
+      "suite_id": "kaleidoscope-conquest",
+      "name": "Kaleidoscope Conquest (ES2024, JSON, WebCrypto, Flexbox, CSS4, GZIP, WGSL, Three.js)",
+      "category": "web-engine-conquest",
+      "source_path": "tests/bench_kaleidoscope_conquest.rs",
+      "runner": "rustc",
+      "command": "rustc -O --edition=2021 --test -D warnings tests/bench_kaleidoscope_conquest.rs && <bin> --nocapture",
+      "status": "PASS",
+      "passed": 110,
+      "failed": 0,
+      "ignored": 0,
+      "measured": 0,
+      "filtered_out": 0,
+      "duration_s": 11.1049,
+      "compile_s": 9.7886,
+      "exec_s": 1.3162,
+      "returncode": 0,
+      "headline": "bench_css4_math_calc_and_selector...: 1123894.00 evals/s (36000 evals in 32.03 ms); bench_flexbox_200_item_responsive...: 16.04 \u00b5s/frame (0.38% of 240Hz 4166.67 \u00b5s budget); bench_threejs_1000_node_frustum_c...: 84.89 \u00b5s/frame (2.04% of 240Hz 4166.67 \u00b5s budget)",
+      "error": "",
+      "metrics": [
+        {
+          "label": "bench_css4_math_calc_and_selector_specificity",
+          "value": 1123894.0,
+          "unit": "evals/s",
+          "secondary": "36000 evals in 32.03 ms",
+          "raw_line": "BENCH bench_css4_math_calc_and_selector_specificity evals=36000 elapsed_ms=32.03 evals_per_sec=1123894"
+        },
+        {
+          "label": "bench_flexbox_200_item_responsive_layout",
+          "value": 16.04,
+          "unit": "\u00b5s/frame",
+          "secondary": "0.38% of 240Hz 4166.67 \u00b5s budget",
+          "raw_line": "BENCH bench_flexbox_200_item_responsive_layout items=200 lines=42 iters=2000 us_per_frame=16.04 budget_240hz_us=4166.67 pct_budget=0.38%"
+        },
+        {
+          "label": "bench_threejs_1000_node_frustum_cull_and_sort",
+          "value": 84.89,
+          "unit": "\u00b5s/frame",
+          "secondary": "2.04% of 240Hz 4166.67 \u00b5s budget",
+          "raw_line": "BENCH bench_threejs_1000_node_frustum_cull_and_sort nodes=1000 visible_opaque=594 visible_transparent=112 culled=294 iters=500 us_per_frame=84.89 budget_240hz_us=4166.67 pct_budget=2.04%"
+        },
+        {
+          "label": "bench_wgsl_pbr_shader_parse_and_validate",
+          "value": 21.95,
+          "unit": "\u00b5s/shader",
+          "secondary": "5 structs, 10 bindings",
+          "raw_line": "BENCH bench_wgsl_pbr_shader_parse_and_validate shader_bytes=2171 structs=5 bindings=10 iters=2000 us_per_shader=21.95"
+        },
+        {
+          "label": "bench_es2024_parse_component_bundle",
+          "value": 564.83,
+          "unit": "\u00b5s/parse",
+          "secondary": "38.04 MB/s",
+          "raw_line": "BENCH bench_es2024_parse_component_bundle bytes=22529 iters=120 us_per_parse=564.83 throughput_mb_s=38.04"
+        },
+        {
+          "label": "bench_webcrypto_aes256_gcm_encrypt_decrypt",
+          "value": 3141.03,
+          "unit": "\u00b5s/enc_dec",
+          "secondary": "39.80 MB/s",
+          "raw_line": "BENCH bench_webcrypto_aes256_gcm_encrypt_decrypt chunk_bytes=65536 iters=40 us_per_enc_dec=3141.03 throughput_mb_s=39.80"
+        },
+        {
+          "label": "bench_http_gzip_inflate_cdn_asset",
+          "value": 906.21,
+          "unit": "\u00b5s/inflate",
+          "secondary": "68.97 MB/s; 3.60x ratio",
+          "raw_line": "BENCH bench_http_gzip_inflate_cdn_asset gz_bytes=18228 raw_bytes=65536 ratio=3.60x iters=200 us_per_inflate=906.21 throughput_mb_s=68.97"
+        },
+        {
+          "label": "bench_json_parse_and_stringify_api_payload",
+          "value": 7999.12,
+          "unit": "\u00b5s/roundtrip",
+          "secondary": "5.77 MB/s",
+          "raw_line": "BENCH bench_json_parse_and_stringify_api_payload payload_bytes=24183 iters=150 us_per_roundtrip=7999.12 throughput_mb_s=5.77"
+        }
+      ]
+    }
+  ]
+}
