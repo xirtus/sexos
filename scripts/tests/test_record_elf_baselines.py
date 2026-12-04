@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Sequence, Tuple
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = ROOT / "scripts"
@@ -431,6 +432,156 @@ class BudgetEvaluationAndReportTests(unittest.TestCase):
             self.assertGreater(row["text_bytes"], 0, f"{name}: expected non-zero .text")
             self.assertGreater(row["file_size_bytes"], 0, f"{name}: expected non-zero file_size")
             self.assertEqual(row["status"], "PASS", f"{name}: expected PASS")
+
+
+class AllBudgetedModeTests(unittest.TestCase):
+    def test_resolve_all_31_budgeted_targets_and_ordering(self):
+        budgets = json.loads((ROOT / "docs/perf/binary_budgets.json").read_text())
+        specs = reb.resolve_budgeted_build_targets(budgets)
+        self.assertEqual(len(specs), len(budgets["binaries"]))
+        self.assertEqual(len(specs), 31)
+        self.assertEqual({s.name for s in specs}, set(budgets["binaries"].keys()))
+
+        # Kernel must be first, followed by x86_64-sex.json, x86_64-sex-app.json, x86_64-sex-std.json.
+        self.assertEqual(specs[0].name, "sex-kernel")
+        self.assertTrue(specs[0].is_kernel)
+        ranks = [reb._target_sort_key(s)[0] for s in specs]
+        self.assertEqual(ranks, sorted(ranks))
+
+        by_name = {s.name: s for s in specs}
+        self.assertEqual(by_name["collar"].features, ("ring3",))
+        self.assertTrue(by_name["collar"].pass_target_dir)
+        self.assertFalse(by_name["collar"].use_locked)
+        self.assertEqual(by_name["play"].artifact_relpath, "target/x86_64-sex-app/release/qupid")
+        self.assertEqual(by_name["kaleidoscope"].target_json, "x86_64-sex.json")
+        self.assertEqual(by_name["pdf"].target_json, "x86_64-sex-std.json")
+        self.assertEqual(by_name["spreadeagle"].profile, "lean")
+        self.assertEqual(by_name["polyamour"].profile, "lean-fast")
+
+    def test_resolve_synthesizes_fallback_for_unknown_budgeted_binaries(self):
+        synthetic_budgets = {
+            "binaries": {
+                "custom-srv": {
+                    "category": "server",
+                    "paths": ["target/x86_64-sex/release/custom-srv"],
+                },
+                "custom-app": {
+                    "category": "app",
+                    "paths": ["target/x86_64-sex-app/release/custom-app"],
+                },
+                "custom-std": {
+                    "category": "app",
+                    "paths": ["target/x86_64-sex-std/release/custom-std"],
+                },
+            }
+        }
+        specs = {s.name: s for s in reb.resolve_budgeted_build_targets(synthetic_budgets)}
+        self.assertEqual(specs["custom-srv"].target_json, "x86_64-sex.json")
+        self.assertEqual(specs["custom-srv"].manifest_path, "servers/custom-srv/Cargo.toml")
+        self.assertEqual(specs["custom-app"].target_json, "x86_64-sex-app.json")
+        self.assertEqual(specs["custom-app"].manifest_path, "apps/custom-app/Cargo.toml")
+        self.assertEqual(specs["custom-std"].target_json, "x86_64-sex-std.json")
+        self.assertEqual(specs["custom-std"].build_std, "std,panic_abort")
+
+    def test_cli_all_budgeted_non_fatal_summary_and_wave_report(self):
+        budgets = {
+            "schema_version": 1,
+            "categories": {
+                "server": {"default_max_total_bytes": 2_000_000},
+                "app": {"default_max_total_bytes": 4_000_000},
+            },
+            "binaries": {
+                "sexbell": {
+                    "category": "server",
+                    "paths": ["target/x86_64-sex/release/sexbell"],
+                    "max_total_bytes": 1_000_000,
+                },
+                "sexfiles": {
+                    "category": "server",
+                    "paths": ["target/x86_64-sex/release/sexfiles"],
+                    "max_total_bytes": 4_000_000,
+                },
+                "spreadeagle": {
+                    "category": "app",
+                    "paths": ["target/x86_64-sex-std/lean/spreadeagle"],
+                    "max_total_bytes": 16_000_000,
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory(prefix="sexos-w37-all-") as tmp:
+            root = Path(tmp)
+            budgets_path = root / "budgets.json"
+            budgets_path.write_text(json.dumps(budgets))
+            json_out = root / "out/w37.json"
+            md_out = root / "out/W37.md"
+
+            def fake_build(spec, repo_root, *, timeout_sec=None):
+                if spec.name == "sexbell":
+                    out = repo_root / spec.artifact_relpath
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_bytes(
+                        build_synthetic_elf64(
+                            [
+                                (".text", 1, reb.SHF_ALLOC | 0x4, 16384),
+                                (".rodata", 1, reb.SHF_ALLOC, 4096),
+                                (".data", 1, reb.SHF_ALLOC | 0x1, 1024),
+                            ]
+                        )
+                    )
+                    return out, 1.25
+                if spec.name == "sexfiles":
+                    raise RuntimeError("cargo build failed for sexfiles (rc=101):\ncompile error")
+                raise reb.BuildTimeoutError("cargo build timed out for spreadeagle after 30.00s")
+
+            with mock.patch.object(reb, "build_release_target", side_effect=fake_build):
+                rc = reb.main(
+                    [
+                        "--all-budgeted",
+                        "--timeout", "30",
+                        "--wave", "W37-L1",
+                        "--root", str(root),
+                        "--budgets", str(budgets_path),
+                        "--json-out", str(json_out),
+                        "--markdown-out", str(md_out),
+                        "--fail-on-budget",
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            doc = json.loads(json_out.read_text())
+            self.assertEqual(doc["wave"], "W37-L1")
+            self.assertEqual(doc["summary"]["measured_count"], 1)
+            self.assertEqual(doc["summary"]["budgeted_total_count"], 3)
+            self.assertEqual(doc["build_summary"]["attempted_count"], 3)
+            self.assertEqual(doc["build_summary"]["built_count"], 1)
+            self.assertEqual(doc["build_summary"]["failed_count"], 1)
+            self.assertEqual(doc["build_summary"]["timeout_count"], 1)
+            self.assertEqual(doc["build_attempts"]["sexbell"]["status"], "built")
+            self.assertEqual(doc["build_attempts"]["sexfiles"]["status"], "failed")
+            self.assertEqual(doc["build_attempts"]["spreadeagle"]["status"], "timeout")
+
+            md_text = md_out.read_text()
+            self.assertIn("# SexOS Real ELF64 Binary Baselines (Wave 37)", md_text)
+            self.assertIn("## Build Status Summary", md_text)
+            self.assertIn("`sexfiles`", md_text)
+            self.assertIn("`spreadeagle`", md_text)
+
+    def test_live_w37_baselines_artifact_contract(self):
+        json_path = ROOT / "docs/perf/elf_baselines_w37.json"
+        md_path = ROOT / "docs/perf/ELF_BASELINES_W37.md"
+        self.assertTrue(json_path.is_file(), "docs/perf/elf_baselines_w37.json must exist")
+        self.assertTrue(md_path.is_file(), "docs/perf/ELF_BASELINES_W37.md must exist")
+        doc = json.loads(json_path.read_text())
+        self.assertEqual(doc["schema_version"], 1)
+        self.assertEqual(doc["wave"], "W37-L1")
+        self.assertEqual(doc["summary"]["budgeted_total_count"], 31)
+        self.assertGreaterEqual(doc["summary"]["measured_count"], 20)
+        self.assertEqual(doc["build_summary"]["attempted_count"], 31)
+        self.assertIn("sex-kernel", doc["binaries"])
+        self.assertEqual(doc["binaries"]["sex-kernel"]["status"], "PASS")
+        for name, row in doc["binaries"].items():
+            self.assertGreater(row["text_bytes"], 0, f"{name}: expected non-zero .text")
+            self.assertGreater(row["file_size_bytes"], 0, f"{name}: expected non-zero file_size")
 
 
 if __name__ == "__main__":
