@@ -227,6 +227,7 @@ struct App {
     stream: Option<ActiveStream>,
     first_frame_seen: bool,
     inline_playback: Option<PlaybackState>,
+    fullscreen_controls_until: u64,
     last_player_paint: u64,
     playback_ended: bool,
     auxiliary: Option<AuxiliaryRequest>,
@@ -317,6 +318,7 @@ impl App {
             stream: None,
             first_frame_seen: false,
             inline_playback: None,
+            fullscreen_controls_until: 0,
             last_player_paint: 0,
             playback_ended: false,
             auxiliary: None,
@@ -951,7 +953,28 @@ impl App {
     fn fullscreen_state(&mut self, active: bool) {
         if let Some(state) = &mut self.inline_playback {
             state.fullscreen = active;
+            if active {
+                self.fullscreen_controls_until = sex_pdx::get_ticks().saturating_add(5_000);
+            }
         }
+    }
+
+    fn fullscreen_controls_visible(&self) -> bool {
+        self.inline_playback.as_ref().is_some_and(|state| {
+            state.fullscreen
+                && (state.paused
+                    || self.playback_ended
+                    || sex_pdx::get_ticks() < self.fullscreen_controls_until)
+        })
+    }
+
+    fn reveal_fullscreen_controls(&mut self, window: &Window) -> bool {
+        if !window.fullscreen() || self.engine.is_none() {
+            return false;
+        }
+        let was_hidden = !self.fullscreen_controls_visible();
+        self.fullscreen_controls_until = sex_pdx::get_ticks().saturating_add(5_000);
+        was_hidden
     }
 
     fn download(&mut self, window: &mut Window) -> bool {
@@ -2027,10 +2050,14 @@ extern "C" fn run() -> ! {
                 window.close()
             }
             Some(Event::Key(key)) => {
+                app.reveal_fullscreen_controls(&window);
                 app.key(&mut window, &mut ui, key);
                 true
             }
-            Some(Event::Pointer(pointer)) => app.pointer(&mut window, &mut ui, pointer),
+            Some(Event::Pointer(pointer)) => {
+                let revealed = app.reveal_fullscreen_controls(&window);
+                if revealed { true } else { app.pointer(&mut window, &mut ui, pointer) }
+            }
             Some(Event::Resize { .. }) => {
                 app.fullscreen_state(window.fullscreen());
                 true

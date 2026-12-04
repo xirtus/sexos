@@ -1,5 +1,5 @@
 name=streamtube
-version=0.1.5
+version=0.1.6
 summary=Stream Tube for SexOS
 program=streamtube
 grant=network

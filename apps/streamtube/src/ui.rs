@@ -196,9 +196,9 @@ impl Ui {
             .as_ref()
             .filter(|state| state.fullscreen)
         {
-            let controls_h = 48.min(h);
+            let controls_h = if app.fullscreen_controls_visible() { 48.min(h) } else { 0 };
             let layout = InlineLayout {
-                picture: Rect::new(0, 0, w, h - controls_h),
+                picture: Rect::new(0, 0, w, h),
                 controls: Rect::new(0, h - controls_h, w, controls_h),
             };
             self.inline = Some(layout);
@@ -241,6 +241,9 @@ impl Ui {
         let (Some(layout), Some(playback)) = (self.inline, app.inline_playback.as_ref()) else {
             return false;
         };
+        if playback.fullscreen && (layout.controls.h != 0) != app.fullscreen_controls_visible() {
+            return false;
+        }
         if !playback.fullscreen && app.editing && !app.suggestions.is_empty() {
             return false;
         }
