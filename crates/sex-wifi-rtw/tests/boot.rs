@@ -7,7 +7,7 @@ use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::seq::{Failure, Progress};
 use sim::{Memory, SimChip, BUS_BASE};
 
-const REGION: u64 = 4 << 20;
+const REGION: u64 = 8 << 20;
 
 fn image_bytes() -> Vec<u8> {
     let mut v = vec![0u8; 32];
@@ -32,7 +32,7 @@ fn boot(img: &Image<'_>, setup: impl FnOnce(&mut SimChip)) -> (Result<(), Error>
     setup(&mut chip);
     let mut mem = Memory::new(REGION as usize);
     chip.attach(mem.clone());
-    let l = Layout::plan(64, 128, 64, 2048, REGION).unwrap();
+    let l = Layout::standard(REGION).unwrap();
     pcie::post_rx_buffers(&mut mem, &l, BUS_BASE);
     let mut b = Boot::new(img, 2020, l, BUS_BASE, 1);
     let mut now = 0u64;

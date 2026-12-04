@@ -7,7 +7,7 @@ use sex_wifi_rtw::power::{PowerOn, Progress, RTL8852C_PCIE};
 use sex_wifi_rtw::seq::{Failure, Sequence, Step};
 use sim::{Memory, SimChip, BUS_BASE};
 
-const REGION: u64 = 4 << 20;
+const REGION: u64 = 8 << 20;
 
 fn run(chip: &mut SimChip, steps: &'static [Step], cut: u8) -> Result<(), sex_wifi_rtw::seq::Error> {
     let mut p = Sequence::for_cut(steps, cut);
@@ -20,7 +20,7 @@ fn run(chip: &mut SimChip, steps: &'static [Step], cut: u8) -> Result<(), sex_wi
     }
 }
 
-fn layout() -> Layout { Layout::plan(64, 128, 64, 2048, REGION).unwrap() }
+fn layout() -> Layout { Layout::standard(REGION).unwrap() }
 
 /// Power on, set the host interface up and hand the rings to the chip.
 fn bring_up(cut: u8) -> (SimChip, Memory, Layout) {
@@ -47,12 +47,14 @@ fn layout_fits_and_never_overlaps() {
         spans.push((l.rx_ring[q], l.rx_len[q] as u64 * 8));
         spans.push((l.rx_buf[q], l.rx_buffer(q, l.rx_len[q]) - l.rx_buf[q]));
     }
-    spans.push((l.fwcmd_buf, 64 * pcie::FWCMD_BUF_BYTES as u64));
+    spans.push((l.fwcmd_buf, 256 * pcie::FWCMD_BUF_BYTES as u64));
     spans.sort();
     for w in spans.windows(2) { assert!(w[0].0 + w[0].1 <= w[1].0, "{w:?} overlap"); }
     assert!(l.tx_ring.iter().all(|o| o % 256 == 0) && l.rx_buf.iter().all(|o| o % 4096 == 0));
-    assert_eq!(l.tx_len[pcie::CH12], 64);
-    assert!(matches!(Layout::plan(64, 128, 64, 2048, 1 << 20), Err(LayoutError::TooSmall { .. })));
+    assert_eq!(l.tx_len, [256; 13]);
+    assert_eq!(l.rx_len, [256; 2]);
+    assert_eq!(l.rx_buf_bytes, [pcie::RX_BUF_BYTES; 2]);
+    assert!(matches!(Layout::standard(4 << 20), Err(LayoutError::TooSmall { .. })));
     assert_eq!(Layout::plan(0, 128, 64, 2048, REGION), Err(LayoutError::RingLength));
     assert_eq!(Layout::plan(64, 4096, 64, 2048, REGION), Err(LayoutError::RingLength));
 }
@@ -112,14 +114,15 @@ fn stuck_dma_names_its_step() {
 fn firmware_commands_reach_the_chip_in_order() {
     let (mut chip, mut mem, l) = bring_up(1);
     let mut ring = FwCmdRing::new(&l);
-    for i in 0..200u32 {
+    for i in 0..600u32 {
         let payload: Vec<u8> = (0..(i % 50 + 1)).map(|b| (b + i) as u8).collect();
         ring.send(&mut chip, &mut mem, &l, BUS_BASE, &payload, i % 2 == 0).unwrap();
         assert_eq!(chip.fwcmds.last().unwrap().1, payload);
         assert_eq!(chip.fwcmds.last().unwrap().0 >> 24, if i % 2 == 0 { 14 } else { 13 });
     }
-    assert_eq!(chip.fwcmds.len(), 200, "ring of 64 wrapped three times");
-    assert_eq!(ring.sent, 200);
+    
+    assert_eq!(chip.fwcmds.len(), 600, "ring of 256 wrapped twice");
+    assert_eq!(ring.sent, 600);
     assert_eq!(ring.send(&mut chip, &mut mem, &l, BUS_BASE, &[0; 2040], false), Err(TxError::TooLong(2040)));
 }
 
@@ -128,15 +131,15 @@ fn full_ring_is_refused_not_overwritten() {
     let (mut chip, mut mem, l) = bring_up(1);
     chip.regs.insert(pcie::HAXI_DMA_STOP1, chip.reg(pcie::HAXI_DMA_STOP1) | pcie::STOP_CH12);
     let mut ring = FwCmdRing::new(&l);
-    for _ in 0..63 { ring.send(&mut chip, &mut mem, &l, BUS_BASE, &[1, 2, 3], false).unwrap(); }
+    for _ in 0..255 { ring.send(&mut chip, &mut mem, &l, BUS_BASE, &[1, 2, 3], false).unwrap(); }
     assert_eq!(ring.send(&mut chip, &mut mem, &l, BUS_BASE, &[4], false), Err(TxError::Full));
     assert!(chip.fwcmds.is_empty());
     // The chip starts taking commands again: room comes back.
     let v = chip.reg(pcie::HAXI_DMA_STOP1) & !pcie::STOP_CH12;
     sex_wifi_rtw::Mmio::write32(&mut chip, pcie::HAXI_DMA_STOP1, v);
-    assert_eq!(chip.fwcmds.len(), 63);
+    assert_eq!(chip.fwcmds.len(), 255);
     ring.send(&mut chip, &mut mem, &l, BUS_BASE, &[4], false).unwrap();
-    assert_eq!(chip.fwcmds.len(), 64);
+    assert_eq!(chip.fwcmds.len(), 256);
 }
 
 #[test]
@@ -161,7 +164,7 @@ fn rx_queue_reads_and_returns_buffers() {
     // Without draining, the chip stops one short of the host's position.
     let mut taken = 0;
     while chip.deliver(pcie::RXQ, true, true, &[7; 10]) { taken += 1; }
-    assert_eq!(taken, 127);
+    assert_eq!(taken, 255);
     assert_eq!(rxq.drain(&mut chip, &mut mem, &l, &mut scratch, 10, |_, _| {}), 10);
     assert!(chip.deliver(pcie::RXQ, true, true, &[8; 10]));
 }

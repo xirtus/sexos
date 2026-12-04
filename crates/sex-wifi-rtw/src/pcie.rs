@@ -20,7 +20,10 @@ pub const CH12: usize = 12;
 pub const RXQ: usize = 0;
 pub const RPQ: usize = 1;
 pub const BD_BYTES: u64 = 8;
+/// Every TX ring, CH12 included, has 256 BDs and each RX ring 256 buffers of
+/// `RX_BUF_BYTES` (rtw89's RTW89_PCI_TXBD_NUM_MAX / RXBD_NUM_MAX / RX_BUF_SIZE).
 pub const TXBD_NUM: u16 = 256;
+pub const RXBD_NUM: u16 = 256;
 /// Largest frame (A-MSDU) plus the 40-byte long RX descriptor and the 4-byte info word.
 pub const RX_BUF_BYTES: u32 = 11454 + 40 + 4;
 /// The 16-byte descriptor in front of every firmware command.
@@ -170,6 +173,12 @@ pub struct Layout {
 const fn align(v: u64, a: u64) -> u64 { (v + a - 1) & !(a - 1) }
 
 impl Layout {
+    /// The vendor driver's sizes: 256 BDs per ring, 256 full-size buffers per
+    /// RX queue (about 5.9 MiB in all). Use this unless a test needs less.
+    pub fn standard(region_bytes: u64) -> Result<Self, LayoutError> {
+        Self::plan(TXBD_NUM, RXBD_NUM, RXBD_NUM, RX_BUF_BYTES, region_bytes)
+    }
+
     /// Plans the region: 13 TX rings (CH12 with `fwcmd` entries, the rest
     /// `TXBD_NUM`), RXQ with `rxq` buffers of `RX_BUF_BYTES`, RPQ with `rpq`
     /// buffers of `rpq_bytes`, and the firmware-command buffers.
