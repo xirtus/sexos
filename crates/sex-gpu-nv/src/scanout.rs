@@ -203,21 +203,20 @@ impl ScanoutPlan {
         } else {
             (&[], &self.owner_update, &[], &self.core_update)
         };
-        // C67D PUT accepts complete 16-byte DMA blocks. The x17 read back
-        // PUT=12 after writing 14 and fetched only the first six packets;
-        // the UPDATE packet was left behind. NVC67D_DMA_DATA_NOP is zero.
+        // Keep the existing NOP padding for the baseline. The exact-cursor
+        // comparison publishes the two packed ONN ranges without padding.
         let align_put = |bytes: usize| (bytes + 15) & !15;
-        // The ONN producer emitted 42 and 54 payload dwords. Keep the
-        // SexOS PUT alignment and place zero NOPs after each packed range.
+        let exact_cursor = packed && cfg!(feature = "diag-r535-owner-exact-cursor");
+        let first_put = |bytes| if exact_cursor { bytes } else { align_put(bytes) };
         let init_bytes = init_packing.bytes(init);
-        let core_init = align_put(init_bytes);
+        let core_init = first_put(init_bytes);
         // The initial notified commit programs the output route and head
         // timing before the separate window-owner UPDATE, as Nouveau does.
         let head_bytes = if notified { route.len() * METHOD_BYTES + head_packing.bytes(&self.core_setup) } else { 0 };
         let owner_start = core_init + head_bytes;
         let owner_bytes = owner_packing.bytes(owner);
         let owner_data_end = owner_start + owner_bytes;
-        let owner_update = align_put(owner_data_end);
+        let owner_update = first_put(owner_data_end);
         let route_start = if notified { core_init } else { owner_update };
         let route_end = route_start + route.len() * METHOD_BYTES;
         let core_setup = route_end + head_packing.bytes(&self.core_setup);
@@ -369,15 +368,26 @@ mod tests {
         }).unwrap();
         let mut core = [0xff; 512];
         let mut window = [0xff; 256];
-        assert_eq!(plan.encode_notified_hdmi(&mut core[..447], &mut window, &route, 0xf0000000),
-            Err(Error::BufferTooSmall { need: 448, have: 447 }));
+        let (init_put, owner_put, final_put) = if cfg!(feature = "diag-r535-owner-exact-cursor") {
+            (42, 96, 108)
+        } else {
+            (44, 100, 112)
+        };
+        let needed = final_put * 4;
+        assert_eq!(plan.encode_notified_hdmi(&mut core[..needed - 1], &mut window, &route, 0xf0000000),
+            Err(Error::BufferTooSmall { need: needed, have: needed - 1 }));
         assert_eq!(core, [0xff; 512]);
         assert_eq!(window, [0xff; 256]);
         assert_eq!(plan.encode_notified_hdmi(&mut core, &mut window, &route, 0xf0000000),
-            Ok(ScanoutPuts { core_init: 44, owner_update: 100, window_update: 44, core_update: 112 }));
-        assert_eq!(&core[..168], init);
-        assert_eq!(&core[168..176], &[0; 8]);
-        assert_eq!(&core[176..392], owner);
-        assert_eq!(&core[392..400], &[0; 8]);
+            Ok(ScanoutPuts { core_init: init_put as u32, owner_update: owner_put as u32,
+                window_update: 44, core_update: final_put as u32 }));
+        let owner_start = init_put * 4;
+        let owner_end = owner_start + owner.len();
+        assert_eq!(&core[..init.len()], init);
+        assert!(core[init.len()..owner_start].iter().all(|word| *word == 0));
+        assert_eq!(&core[owner_start..owner_end], owner);
+        assert!(core[owner_end..owner_put * 4].iter().all(|word| *word == 0));
+        assert_eq!(&core[needed..], &[0xff; 512][needed..]);
+
     }
 }

@@ -8,6 +8,14 @@ use core::sync::atomic::{fence, Ordering};
 const CORE_USER: u32 = 0x680000;
 const WINDOW_USER: u32 = 0x690000;
 const USER_PAGE_BYTES: u32 = 0x1000;
+// Nouveau 6.13.8 nv50_dmac_kick uses the NV507C PTR field for R535.
+const CURSOR_SHIFT: u32 = 2;
+const CURSOR_DWORDS: u32 = 1024;
+
+/// Decode the C67D/C67E user-aperture PUT or GET register into a dword index.
+pub fn user_cursor(register: u32) -> u32 {
+    (register >> CURSOR_SHIFT) & (CURSOR_DWORDS - 1)
+}
 
 pub const PUSHBUFFER_CONTROL: u32 = 0x2080_0a58;
 pub const DISPLAY_ROOT_CLASS: u32 = 0xc670;
@@ -353,7 +361,7 @@ impl DisplayChannels {
             advance(m, CORE_USER, 0, 4)?;
             let drained = wait_get(m, c, CORE_USER, 4);
             self.isolated_arm = Some(CoreArmReadback {
-                get: m.read(CORE_USER + 4),
+                get: user_cursor(m.read(CORE_USER + 4)),
                 context: m.read(CORE_USER + 0x208),
                 notifier_control: m.read(CORE_USER + 0x20c),
                 fe: m.read(0x610630),
@@ -410,7 +418,7 @@ impl DisplayChannels {
         advance(m, CORE_USER, 0, 52)?;
         let drained = wait_get(m, c, CORE_USER, 52);
         self.isolated_init = Some(CoreInitReadback {
-            get: m.read(CORE_USER + 4),
+            get: user_cursor(m.read(CORE_USER + 4)),
             fe: m.read(0x610630),
             exception: [m.read(0x611020), m.read(0x611024), m.read(0x611028)],
             notifier: unsafe { sync.core_words(m) }?,
@@ -431,7 +439,7 @@ impl DisplayChannels {
                 c.delay_us(100);
             }
             self.isolated_init_idle = Some(CoreInitReadback {
-                get: m.read(CORE_USER + 4),
+                get: user_cursor(m.read(CORE_USER + 4)),
                 fe: m.read(0x610630),
                 exception: [m.read(0x611020), m.read(0x611024), m.read(0x611028)],
                 notifier: unsafe { sync.core_words(m) }?,
@@ -498,7 +506,7 @@ impl DisplayChannels {
             return Err(Error::Gsp("scanout plan does not match a fresh display channel"));
         }
         // R535's r535_chan_user maps C67D at 0x680000 and one C67E page
-        // per window. PUT and GET are dword pointers at offsets 0 and 4.
+        // per window. PUT and GET at offsets 0 and 4 carry the dword index in bits 11:2.
         self.require_fresh(m)?;
         let [core, window] = &mut self.pages;
         let puts = encode(core.cpu, window.cpu)?;
@@ -557,7 +565,7 @@ impl DisplayChannels {
         unsafe { sync.reset(m, Record::Core) }?;
         advance(m, CORE_USER, puts.core_init, puts.owner_update)?;
         let first_fe = if trace_owner { Some(m.read(0x610630)) } else { None };
-        self.owner_kick = Some([m.read(CORE_USER + 4), first_fe.unwrap_or_else(|| m.read(0x610630)),
+        self.owner_kick = Some([user_cursor(m.read(CORE_USER + 4)), first_fe.unwrap_or_else(|| m.read(0x610630)),
                                 m.read(0x611408), m.read(0x611020)]);
         if trace_owner {
             let (result, trace) = unsafe { wait_commit_traced(m, c, sync, first_fe) };
@@ -598,7 +606,7 @@ unsafe fn wait_commit_traced(
         }
         c.delay_us(100);
     }
-    trace.get = m.read(CORE_USER + 4);
+    trace.get = user_cursor(m.read(CORE_USER + 4));
     trace.exception = [m.read(0x611020), m.read(0x611024), m.read(0x611028)];
     trace.event_error = m.read(0x611848);
     (result, trace)
@@ -606,21 +614,25 @@ unsafe fn wait_commit_traced(
 
 fn wait_get(m: &mut impl crate::Mmio, c: &mut impl crate::Clock, base: u32, target: u32) -> Result<(), Error> {
     for _ in 0..20_000 {
-        if m.read(base + 4) == target { return Ok(()); }
+        let get = m.read(base + 4);
+        if get != u32::MAX && user_cursor(get) == target { return Ok(()); }
         c.delay_us(100);
     }
     Err(Error::Gsp("display DMA initialization GET timeout"))
 }
 
 fn advance(m: &mut impl crate::Mmio, base: u32, from: u32, to: u32) -> Result<(), Error> {
-    if to <= from || to >= 1024 || m.read(base) != from {
+    if to <= from || to >= CURSOR_DWORDS || user_cursor(m.read(base)) != from {
         return Err(Error::Gsp("unexpected display DMA PUT before submission"));
     }
     // The registered pushbuffer is coherent sysmem. Finish its CPU writes
     // before publishing its new range to the display channel.
     fence(Ordering::SeqCst);
-    m.write(base, to);
-    if m.read(base) != to { return Err(Error::Gsp("display DMA PUT readback mismatch")); }
+    m.write(base, to << CURSOR_SHIFT);
+    let put = m.read(base);
+    if put == u32::MAX || user_cursor(put) != to {
+        return Err(Error::Gsp("display DMA PUT readback mismatch"));
+    }
     Ok(())
 }
 
