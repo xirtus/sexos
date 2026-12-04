@@ -299,6 +299,40 @@ pub mod runs {
         }
     }
 }
+/// Whole-file replace (`sex_app::files::write`): the new bytes go to `.NAME.saving`
+/// beside the file, then RENAME puts them over it in one commit, so a crash or a full
+/// disk mid-write leaves the old file whole. Files lets a run that was given a file
+/// (not its folder) use that file's saving name too.
+pub mod saving {
+    pub const PREFIX: u8 = b'.';
+    pub const SUFFIX: &[u8] = b".saving";
+    /// The longest name a folder entry holds (sexfs `NAME_MAX`, FAT and ext4 alike).
+    const LEAF_MAX: usize = 255;
+    fn split(path: &[u8]) -> Option<(&[u8], &[u8])> {
+        let at = path.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+        let leaf = &path[at..];
+        (!leaf.is_empty() && leaf != b"." && leaf != b"..").then_some((&path[..at], leaf))
+    }
+    /// `path`'s saving name in `out`: `DIR/.LEAF.saving`. None when `path` ends in `/`,
+    /// already is a saving name, or the result would not fit a name or a RENAME (both
+    /// paths, one NUL, in `super::PATH_BYTES`).
+    pub fn name(path: &[u8], out: &mut [u8; super::PATH_BYTES]) -> Option<usize> {
+        let (dir, leaf) = split(path)?;
+        let n = path.len() + 1 + SUFFIX.len();
+        if leaf.len() + 1 + SUFFIX.len() > LEAF_MAX || path.len() + 1 + n > super::PATH_BYTES || is_saving(leaf) { return None; }
+        out[..dir.len()].copy_from_slice(dir);
+        out[dir.len()] = PREFIX;
+        out[dir.len() + 1..dir.len() + 1 + leaf.len()].copy_from_slice(leaf);
+        out[dir.len() + 1 + leaf.len()..n].copy_from_slice(SUFFIX);
+        Some(n)
+    }
+    fn is_saving(leaf: &[u8]) -> bool { leaf.len() > 1 + SUFFIX.len() && leaf[0] == PREFIX && leaf.ends_with(SUFFIX) }
+    /// Whether `path` is `file`'s saving name.
+    pub fn is_saving_of(path: &[u8], file: &[u8]) -> bool {
+        let mut buf = [0u8; super::PATH_BYTES];
+        name(file, &mut buf).is_some_and(|n| &buf[..n] == path)
+    }
+}
 pub mod stat_cache {
     use core::sync::atomic::{fence, AtomicU64, Ordering};
     pub const ENTRIES: usize = super::CACHE_BYTES / ENTRY;
