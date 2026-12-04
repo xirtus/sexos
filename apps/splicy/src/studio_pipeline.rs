@@ -525,7 +525,8 @@ impl SplicyStudioSession {
                     clip_id: video_clip_id,
                     curve,
                     source_fps,
-                    total_source_frames: (final_clip.source_duration as usize).max(1),
+                    // Sample within the clip's selected source span, not the whole asset.
+                    total_source_frames: (final_clip.duration() as usize).max(1),
                 },
             );
             (true, est_frames.max(1))
@@ -882,7 +883,10 @@ impl SplicyStudioSession {
                 let local_frame = timeline_frame.saturating_sub(clip.timeline_start);
                 if let Some(binding) = self.retime_curves.get(&clip.id) {
                     let sample = binding.sample_at_local_frame(local_frame, timeline_fps);
-                    source_frame = clip.source_in.saturating_add(sample.frame_a as u64);
+                    source_frame = clip
+                        .source_in
+                        .saturating_add(sample.frame_a as u64)
+                        .min(clip.source_out.saturating_sub(1).max(clip.source_in));
                     effect_hashes.push(
                         0x5245_5449_4d45_0000u64 ^ ((sample.alpha.to_bits() as u64) << 16) ^ clip.id,
                     );
@@ -1083,6 +1087,36 @@ mod tests {
                 title: "Moan Stem Mastering & Export".to_string(),
             },
         ]
+    }
+
+    #[test]
+    fn retimed_trimmed_clip_samples_stay_inside_its_source_span() {
+        let mut session = SplicyStudioSession::new("Retime bounds", 30, 1);
+        let ingest = session.ingest_asset(make_broll_clip("/media/b/B9.mp4"), b"B9-BYTES");
+        let v1 = session.timeline.add_track(EditTrackKind::Video, "V1", true);
+        let placed = session
+            .place_and_trim(PlaceAndTrimRequest {
+                asset_id: ingest.asset_id,
+                video_track: v1,
+                audio_track: None,
+                timeline_start: 0,
+                source_in: 50,
+                source_out: 100,
+                source_duration: 100,
+                trim_in: None,
+                trim_out: None,
+                speed_ramp: Some(SpeedRampCurve::constant(2.0)),
+            })
+            .expect("place_and_trim");
+        let clip = session.timeline.clip(placed.video_clip_id).unwrap().clone();
+        for f in 0..clip.duration() {
+            let d = session.frame_descriptor_at(clip.timeline_start + f, 30.0);
+            assert!(
+                (50..100).contains(&d.source_frame),
+                "local frame {f} mapped to source frame {}",
+                d.source_frame
+            );
+        }
     }
 
     #[test]

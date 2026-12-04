@@ -247,6 +247,31 @@ impl MagneticTimeline {
         source_duration: u64,
         link_group: Option<LinkGroupId>,
     ) -> Result<ClipId, TimelineEditError> {
+        self.insert_clip(
+            track_id,
+            media_id,
+            timeline_start,
+            source_in,
+            source_out,
+            source_duration,
+            link_group,
+            true,
+        )
+    }
+
+    /// Validates and inserts one clip; pushes an undo snapshot first when `record_undo`.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_clip(
+        &mut self,
+        track_id: TrackId,
+        media_id: u32,
+        timeline_start: u64,
+        source_in: u64,
+        source_out: u64,
+        source_duration: u64,
+        link_group: Option<LinkGroupId>,
+        record_undo: bool,
+    ) -> Result<ClipId, TimelineEditError> {
         if source_out <= source_in || source_out > source_duration {
             return Err(TimelineEditError::InvalidRange);
         }
@@ -262,7 +287,9 @@ impl MagneticTimeline {
                 return Err(TimelineEditError::ClipOverlap);
             }
         }
-        self.push_undo();
+        if record_undo {
+            self.push_undo();
+        }
         let id = self.next_clip_id;
         self.next_clip_id = self.next_clip_id.saturating_add(1);
         let clip = TimelineClip {
@@ -294,30 +321,45 @@ impl MagneticTimeline {
         source_out: u64,
         source_duration: u64,
     ) -> Result<(ClipId, ClipId, LinkGroupId), TimelineEditError> {
+        // One undo step for the pair: snapshot before either insert, and put the
+        // timeline back to it if the audio half fails.
+        let before = self.capture_snapshot();
         let group = self.alloc_link_group();
-        let v_id = self.add_clip(
-            video_track,
-            media_id,
-            timeline_start,
-            source_in,
-            source_out,
-            source_duration,
-            Some(group),
-        )?;
-        match self.add_clip(
-            audio_track,
-            media_id,
-            timeline_start,
-            source_in,
-            source_out,
-            source_duration,
-            Some(group),
-        ) {
-            Ok(a_id) => Ok((v_id, a_id, group)),
-            Err(e) => {
-                // Roll back the video clip addition so state stays atomic.
-                let _ = self.undo();
+        let inserted = self
+            .insert_clip(
+                video_track,
+                media_id,
+                timeline_start,
+                source_in,
+                source_out,
+                source_duration,
+                Some(group),
+                false,
+            )
+            .and_then(|v_id| {
+                self.insert_clip(
+                    audio_track,
+                    media_id,
+                    timeline_start,
+                    source_in,
+                    source_out,
+                    source_duration,
+                    Some(group),
+                    false,
+                )
+                .map(|a_id| (v_id, a_id))
+            });
+        match inserted {
+            Ok((v_id, a_id)) => {
+                if self.undo_stack.len() >= self.max_history {
+                    self.undo_stack.remove(0);
+                }
+                self.undo_stack.push(before);
                 self.redo_stack.clear();
+                Ok((v_id, a_id, group))
+            }
+            Err(e) => {
+                self.restore_snapshot(before);
                 Err(e)
             }
         }
@@ -1575,6 +1617,26 @@ mod tests {
         // Clip 2: frames [100..200), source [30..130) out of 200 (30f head handle, 70f tail handle)
         let (v2, a2, _) = tl.add_linked_av_clip(v, a, 2, 100, 30, 130, 200).unwrap();
         (tl, v, a, v1, a1, v2, a2)
+    }
+
+    #[test]
+    fn linked_av_insert_is_one_undo_step() {
+        let mut tl = MagneticTimeline::new(30, 1);
+        let v = tl.add_track(EditTrackKind::Video, "V1", true);
+        let a = tl.add_track(EditTrackKind::Audio, "A1", true);
+        let (v1, a1, _) = tl.add_linked_av_clip(v, a, 1, 0, 20, 120, 200).unwrap();
+        assert_eq!(tl.undo_depth(), 1);
+        assert!(tl.undo());
+        assert!(tl.clip(v1).is_none() && tl.clip(a1).is_none());
+        assert!(tl.redo());
+        assert!(tl.clip(v1).is_some() && tl.clip(a1).is_some());
+
+        // A failed audio half leaves the timeline and the history as they were.
+        tl.tracks[1].locked = true;
+        let depth = tl.undo_depth();
+        assert!(tl.add_linked_av_clip(v, a, 2, 100, 0, 50, 200).is_err());
+        assert_eq!(tl.undo_depth(), depth);
+        assert_eq!(tl.track(v).unwrap().clips.len(), 1);
     }
 
     #[test]

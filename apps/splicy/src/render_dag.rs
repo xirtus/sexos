@@ -412,7 +412,11 @@ impl RenderFrameCache {
 
         for &(timeline_frame, desc) in timeline_frames {
             let key = desc.frame_key();
-            if self.get(key).is_some() || scheduled_keys.contains(&key) {
+            // A cached frame only counts if it was rendered at this output size.
+            let cached = self
+                .get(key)
+                .is_some_and(|f| f.width == width && f.height == height);
+            if cached || scheduled_keys.contains(&key) {
                 cached_frames += 1;
                 dispositions.push(FrameDisposition::Cached {
                     timeline_frame,
@@ -543,6 +547,11 @@ mod tests {
         assert_eq!(plan2.cached_frames, 8);
         assert_eq!(plan2.dirty_frames, 2);
         assert_eq!(plan2.cache_hit_percent(), 80);
+
+        // A different output size must re-render every frame, not reuse 64x32 pixels.
+        let plan3 = cache.plan_timeline_render(&timeline, 128, 64, 4);
+        assert_eq!(plan3.cached_frames, 0);
+        assert_eq!(plan3.dirty_frames, 10);
         assert_eq!(plan2.tiles.len(), 8); // 2 dirty frames * 4 tiles each
         assert!(plan2
             .tiles
