@@ -1,0 +1,119 @@
+{
+  "boot_a": "hdmi-ccbf448d-a57b-407e-b5a8-594738796c16",
+  "boot_b": "hdmi-b3f0ca5c-ea1e-4cbf-9645-937a4f39c162",
+  "all_byte_equal": true,
+  "phases": [
+    {
+      "phase": "startup",
+      "boot_a_pushes": 4,
+      "boot_b_pushes": 4,
+      "pairs": [
+        {
+          "index": 0,
+          "class": "0xc67d",
+          "bytes": 168,
+          "sha256": "82a1a14e53f4ec5932c5aea0e1858af994a63826e27da9a6da2752b0f76e2075",
+          "boot_a_record_offset": 840,
+          "boot_a_payload_start": 888,
+          "boot_a_payload_end_exclusive": 1056,
+          "boot_b_record_offset": 840,
+          "boot_b_payload_start": 888,
+          "boot_b_payload_end_exclusive": 1056,
+          "byte_equal": true
+        },
+        {
+          "index": 1,
+          "class": "0xc67d",
+          "bytes": 216,
+          "sha256": "580d7e69220bc1ab99ea3a26f37954625663463d37a74e2362ab8e04f301e496",
+          "boot_a_record_offset": 8812,
+          "boot_a_payload_start": 8860,
+          "boot_a_payload_end_exclusive": 9076,
+          "boot_b_record_offset": 8812,
+          "boot_b_payload_start": 8860,
+          "boot_b_payload_end_exclusive": 9076,
+          "byte_equal": true
+        },
+        {
+          "index": 2,
+          "class": "0xc67e",
+          "bytes": 148,
+          "sha256": "41b409c770b3844f8827ec4839505aa23971c178736e5d8cae8763c9cc85027e",
+          "boot_a_record_offset": 234952,
+          "boot_a_payload_start": 235000,
+          "boot_a_payload_end_exclusive": 235148,
+          "boot_b_record_offset": 292504,
+          "boot_b_payload_start": 292552,
+          "boot_b_payload_end_exclusive": 292700,
+          "byte_equal": true
+        },
+        {
+          "index": 3,
+          "class": "0xc67d",
+          "bytes": 56,
+          "sha256": "cdcc743cef33b44255cca157f3b560ad4c41c839e61af82b6685a17f7aeba99b",
+          "boot_a_record_offset": 235328,
+          "boot_a_payload_start": 235376,
+          "boot_a_payload_end_exclusive": 235432,
+          "boot_b_record_offset": 292880,
+          "boot_b_payload_start": 292928,
+          "boot_b_payload_end_exclusive": 292984,
+          "byte_equal": true
+        }
+      ]
+    },
+    {
+      "phase": "first-modeset",
+      "boot_a_pushes": 2,
+      "boot_b_pushes": 2,
+      "pairs": [
+        {
+          "index": 0,
+          "class": "0xc67e",
+          "bytes": 116,
+          "sha256": "dd0def827ea3853a095f9cb6e62c287c48aa7ebc29b4fad149247e2985180961",
+          "boot_a_record_offset": 460,
+          "boot_a_payload_start": 508,
+          "boot_a_payload_end_exclusive": 624,
+          "boot_b_record_offset": 460,
+          "boot_b_payload_start": 508,
+          "boot_b_payload_end_exclusive": 624,
+          "byte_equal": true
+        },
+        {
+          "index": 1,
+          "class": "0xc67d",
+          "bytes": 172,
+          "sha256": "76423445c73d56470cf7b6b76cdd2760e297c126b79832118357d56b269c0e19",
+          "boot_a_record_offset": 804,
+          "boot_a_payload_start": 852,
+          "boot_a_payload_end_exclusive": 1024,
+          "boot_b_record_offset": 804,
+          "boot_b_payload_start": 852,
+          "boot_b_payload_end_exclusive": 1024,
+          "byte_equal": true
+        }
+      ]
+    },
+    {
+      "phase": "flip2",
+      "boot_a_pushes": 1,
+      "boot_b_pushes": 1,
+      "pairs": [
+        {
+          "index": 0,
+          "class": "0xc67e",
+          "bytes": 100,
+          "sha256": "15e16c055e6c15a7cdfdd425d80a7d07525cc461a4649087a81a512824832fb7",
+          "boot_a_record_offset": 160,
+          "boot_a_payload_start": 208,
+          "boot_a_payload_end_exclusive": 308,
+          "boot_b_record_offset": 160,
+          "boot_b_payload_start": 208,
+          "boot_b_payload_end_exclusive": 308,
+          "byte_equal": true
+        }
+      ]
+    }
+  ]
+}

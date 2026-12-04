@@ -1,0 +1,59 @@
+card=/dev/dri/card0 pid=1922 start_monotonic_ns=57163610760
+drm_already_master=1 drm_set_master_ret=0 errno=0
+resources_connectors=4 resources_crtcs=4 resources_encoders=10
+connector[0]_id=42 type=10 type_id=6 connection=2 modes=0 encoder=0
+connector[1]_id=45 type=10 type_id=7 connection=2 modes=0 encoder=0
+connector[2]_id=48 type=11 type_id=2 connection=1 modes=42 encoder=49
+connector_id=48 type=11 type_id=2 status=connected encoder_id=49 modes=42
+edid_bytes=256 edid_blob_id=114
+supported_mode[0]=3840x2160 3840x2160 clock_khz=594000 htotal=4400 vtotal=2250 refresh_millihz=60000 flags=0x5 type=0x48
+supported_mode[1]=4096x2160 4096x2160 clock_khz=594000 htotal=4400 vtotal=2250 refresh_millihz=60000 flags=0x5 type=0x40
+supported_mode[2]=4096x2160 4096x2160 clock_khz=593407 htotal=4400 vtotal=2250 refresh_millihz=59940 flags=0x5 type=0x40
+supported_mode[3]=4096x2160 4096x2160 clock_khz=594000 htotal=5280 vtotal=2250 refresh_millihz=50000 flags=0x5 type=0x40
+supported_mode[4]=4096x2160 4096x2160 clock_khz=297000 htotal=4400 vtotal=2250 refresh_millihz=30000 flags=0x5 type=0x40
+supported_mode[5]=4096x2160 4096x2160 clock_khz=296703 htotal=4400 vtotal=2250 refresh_millihz=29970 flags=0x5 type=0x40
+supported_mode[6]=4096x2160 4096x2160 clock_khz=297000 htotal=5280 vtotal=2250 refresh_millihz=25000 flags=0x5 type=0x40
+supported_mode[7]=4096x2160 4096x2160 clock_khz=297000 htotal=5500 vtotal=2250 refresh_millihz=24000 flags=0x5 type=0x40
+supported_mode[8]=4096x2160 4096x2160 clock_khz=296703 htotal=5500 vtotal=2250 refresh_millihz=23976 flags=0x5 type=0x40
+supported_mode[9]=3840x2160 3840x2160 clock_khz=593407 htotal=4400 vtotal=2250 refresh_millihz=59940 flags=0x5 type=0x40
+supported_mode[10]=3840x2160 3840x2160 clock_khz=594000 htotal=5280 vtotal=2250 refresh_millihz=50000 flags=0x5 type=0x40
+supported_mode[11]=3840x2160 3840x2160 clock_khz=297000 htotal=4400 vtotal=2250 refresh_millihz=30000 flags=0x5 type=0x40
+supported_mode[12]=3840x2160 3840x2160 clock_khz=296703 htotal=4400 vtotal=2250 refresh_millihz=29970 flags=0x5 type=0x40
+supported_mode[13]=3840x2160 3840x2160 clock_khz=297000 htotal=5280 vtotal=2250 refresh_millihz=25000 flags=0x5 type=0x40
+supported_mode[14]=3840x2160 3840x2160 clock_khz=297000 htotal=5500 vtotal=2250 refresh_millihz=24000 flags=0x5 type=0x40
+supported_mode[15]=3840x2160 3840x2160 clock_khz=296703 htotal=5500 vtotal=2250 refresh_millihz=23976 flags=0x5 type=0x40
+supported_mode[16]=2560x1440 2560x1440 clock_khz=497750 htotal=2720 vtotal=1525 refresh_millihz=119997 flags=0x5 type=0x40
+supported_mode[17]=1920x1080 1920x1080 clock_khz=297000 htotal=2200 vtotal=1125 refresh_millihz=120000 flags=0x5 type=0x40
+supported_mode[18]=1920x1080 1920x1080 clock_khz=296703 htotal=2200 vtotal=1125 refresh_millihz=119880 flags=0x5 type=0x40
+supported_mode[19]=1920x1080 1920x1080 clock_khz=297000 htotal=2640 vtotal=1125 refresh_millihz=100000 flags=0x5 type=0x40
+supported_mode[20]=1920x1080 1920x1080 clock_khz=148500 htotal=2200 vtotal=1125 refresh_millihz=60000 flags=0xa type=0x40
+supported_mode[21]=1920x1080 1920x1080 clock_khz=148500 htotal=2200 vtotal=1125 refresh_millihz=60000 flags=0x5 type=0x40
+supported_mode[22]=1920x1080 1920x1080 clock_khz=148352 htotal=2200 vtotal=1125 refresh_millihz=59940 flags=0x5 type=0x40
+supported_mode[23]=1920x1080 1920x1080 clock_khz=148500 htotal=2640 vtotal=1125 refresh_millihz=50000 flags=0x5 type=0x40
+supported_mode[24]=1920x1080 1920x1080 clock_khz=74250 htotal=2200 vtotal=1125 refresh_millihz=30000 flags=0x5 type=0x40
+supported_mode[25]=1920x1080 1920x1080 clock_khz=74176 htotal=2200 vtotal=1125 refresh_millihz=29970 flags=0x5 type=0x40
+supported_mode[26]=1920x1080 1920x1080 clock_khz=74250 htotal=2640 vtotal=1125 refresh_millihz=25000 flags=0x5 type=0x40
+supported_mode[27]=1920x1080 1920x1080 clock_khz=74250 htotal=2750 vtotal=1125 refresh_millihz=24000 flags=0x5 type=0x40
+supported_mode[28]=1920x1080 1920x1080 clock_khz=74176 htotal=2750 vtotal=1125 refresh_millihz=23976 flags=0x5 type=0x40
+supported_mode[29]=1280x1024 1280x1024 clock_khz=108000 htotal=1688 vtotal=1066 refresh_millihz=60019 flags=0x5 type=0x40
+supported_mode[30]=1152x864 1152x864 clock_khz=81579 htotal=1520 vtotal=895 refresh_millihz=59966 flags=0x6 type=0x0
+supported_mode[31]=1280x720 1280x720 clock_khz=74250 htotal=1650 vtotal=750 refresh_millihz=60000 flags=0x5 type=0x40
+supported_mode[32]=1280x720 1280x720 clock_khz=74176 htotal=1650 vtotal=750 refresh_millihz=59940 flags=0x5 type=0x40
+supported_mode[33]=1280x720 1280x720 clock_khz=74250 htotal=1980 vtotal=750 refresh_millihz=50000 flags=0x5 type=0x40
+supported_mode[34]=1024x768 1024x768 clock_khz=65000 htotal=1344 vtotal=806 refresh_millihz=60003 flags=0xa type=0x40
+supported_mode[35]=800x600 800x600 clock_khz=40000 htotal=1056 vtotal=628 refresh_millihz=60316 flags=0x5 type=0x40
+supported_mode[36]=720x576 720x576 clock_khz=27000 htotal=864 vtotal=625 refresh_millihz=50000 flags=0xa type=0x40
+supported_mode[37]=720x480 720x480 clock_khz=27027 htotal=858 vtotal=525 refresh_millihz=60000 flags=0xa type=0x40
+supported_mode[38]=720x480 720x480 clock_khz=27000 htotal=858 vtotal=525 refresh_millihz=59940 flags=0xa type=0x40
+supported_mode[39]=640x480 640x480 clock_khz=25200 htotal=800 vtotal=525 refresh_millihz=60000 flags=0xa type=0x40
+supported_mode[40]=640x480 640x480 clock_khz=25175 htotal=800 vtotal=525 refresh_millihz=59940 flags=0xa type=0x40
+supported_mode[41]=720x400 720x400 clock_khz=28320 htotal=900 vtotal=449 refresh_millihz=70081 flags=0x6 type=0x40
+selected_crtc=65 selected_mode=1920x1080 refresh_millihz=60000 clock_khz=148500 htotal=2200 vtotal=1125 flags=0xa
+pattern_a=red_blue_checker pattern_b=green_yellow_checker width=1920 height=1080 pitch_a=7680 pitch_b=7680 fb_a=115 fb_b=116
+pattern_a_fnv64=929319eb67468325 pattern_b_fnv64=98b823b2d16ecf25 pattern_bytes_a=8294400 pattern_bytes_b=8294400
+first_modeset_start_ns=77956894889 first_modeset_end_ns=78038641831 first_modeset_ret=0 errno=0
+first_crtc_fb=115 first_crtc_mode_valid=1 first_crtc_xy=0,0
+flip_start_ns=84489736149 flip_ioctl_end_ns=84489998790 flip_ioctl_ret=0 errno=0
+flip_event=1 flip_end_ns=84499176292
+flip_crtc_fb=116 flip_crtc_mode_valid=1 flip_crtc_xy=0,0
+status=DRM_SEQUENCE_PASS end_monotonic_ns=90713680679 visible_pixels=UNOBSERVED
