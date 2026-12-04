@@ -619,6 +619,14 @@ impl<D: DiarySink> CollarService<D> {
         removed
     }
 
+    /// The PD that holds active grant `grant_id`, if any.
+    pub fn grant_owner(&self, grant_id: u64) -> Option<u32> {
+        self.active_grants
+            .iter()
+            .find(|g| g.grant_id == grant_id)
+            .map(|g| g.caller_pd)
+    }
+
     /// Revoke a single active grant by its unique `grant_id`.
     /// Returns `true` if a matching grant was found and revoked.
     pub fn revoke_grant(&mut self, grant_id: u64, now: u64) -> bool {

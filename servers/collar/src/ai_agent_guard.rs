@@ -28,6 +28,10 @@ pub const DEFAULT_MAX_SESSION_ACTIONS: u32 = 64;
 pub const DEFAULT_MAX_SESSION_WRITES: u32 = 16;
 /// Default maximum `NetworkEgress` actions per session.
 pub const DEFAULT_MAX_SESSION_EGRESS: u32 = 8;
+
+/// Most distinct taint sources one session remembers.
+pub const MAX_TAINT_SOURCES: usize = 32;
+
 /// Default sliding rate-limit window duration in seconds.
 pub const DEFAULT_AGENT_RATE_WINDOW_SECS: u64 = 60;
 /// Default maximum actions allowed within one sliding rate-limit window.
@@ -594,7 +598,12 @@ impl AiAgentGuard {
     ) -> Option<TaintLevel> {
         let session = self.sessions.iter_mut().find(|s| s.session_id == session_id)?;
         session.taint = session.taint.escalate(observed);
-        if !source.is_empty() && !session.taint_sources.iter().any(|s| s == source) {
+        // The source list is bounded (the Ring-3 heap is small); the taint level
+        // itself still escalates once the list is full.
+        if !source.is_empty()
+            && session.taint_sources.len() < MAX_TAINT_SOURCES
+            && !session.taint_sources.iter().any(|s| s == source)
+        {
             session.taint_sources.push(source.to_string());
         }
         Some(session.taint)
@@ -1244,5 +1253,21 @@ mod tests {
         assert_eq!(guard.prune_pd_sessions(123), 1);
         assert_eq!(guard.session(sid), None);
         assert_eq!(guard.undo_journal().pending_for_session(sid), 0);
+    }
+
+    #[test]
+    fn taint_source_history_is_bounded_and_taint_stays_monotonic() {
+        let mut guard = AiAgentGuard::new();
+        let sid = guard.ensure_pd_session(7, 0);
+        for n in 0..(MAX_TAINT_SOURCES as u32 + 100) {
+            let src = alloc::format!("s{}", n);
+            assert!(guard.record_taint(sid, TaintLevel::LocalWorkspace, &src).is_some());
+        }
+        assert_eq!(guard.session(sid).unwrap().taint_sources().len(), MAX_TAINT_SOURCES);
+        assert_eq!(
+            guard.record_taint(sid, TaintLevel::UntrustedExternal, "late"),
+            Some(TaintLevel::UntrustedExternal)
+        );
+        assert_eq!(guard.session_taint(sid), Some(TaintLevel::UntrustedExternal));
     }
 }

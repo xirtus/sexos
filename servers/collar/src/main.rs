@@ -166,7 +166,13 @@ pub extern "C" fn _start() -> ! {
                 let removed = if msg.arg0 != 0 {
                     service.revoke_run(msg.caller_pd, msg.arg0, now)
                 } else if msg.arg1 != 0 {
-                    service.revoke_grant(msg.arg1, now) as usize
+                    // Only the grant's holder, or Silk Shell, may revoke a single grant.
+                    let owner = service.grant_owner(msg.arg1);
+                    if owner == Some(msg.caller_pd) || (owner.is_some() && msg.caller_pd == SILK_SHELL_PD) {
+                        service.revoke_grant(msg.arg1, now) as usize
+                    } else {
+                        0
+                    }
                 } else if msg.caller_pd == SILK_SHELL_PD && msg.arg2 != 0 {
                     service.revoke_requester_pd(msg.arg2 as u32, now)
                 } else {
@@ -260,8 +266,20 @@ pub extern "C" fn _start() -> ! {
                         reason: DenyReason::InvalidTarget,
                     }),
                     Some(level) => {
+                        // A caller may name only a session it owns.
                         let sid = if msg.arg1 != 0 {
-                            msg.arg1
+                            match agent_guard.session(msg.arg1) {
+                                Some(s) if s.agent_pd == msg.caller_pd => msg.arg1,
+                                _ => {
+                                    let _ = pdx_reply(
+                                        msg.caller_pd,
+                                        encode_reply(ReplyStatus::Denied {
+                                            reason: DenyReason::NotFound,
+                                        }),
+                                    );
+                                    continue;
+                                }
+                            }
                         } else {
                             agent_guard.ensure_pd_session(msg.caller_pd, now)
                         };
@@ -285,8 +303,20 @@ pub extern "C" fn _start() -> ! {
                         reason: DenyReason::InvalidRight,
                     }),
                     Some(action) => {
+                        // A caller may name only a session it owns.
                         let sid = if msg.arg1 != 0 {
-                            msg.arg1
+                            match agent_guard.session(msg.arg1) {
+                                Some(s) if s.agent_pd == msg.caller_pd => msg.arg1,
+                                _ => {
+                                    let _ = pdx_reply(
+                                        msg.caller_pd,
+                                        encode_reply(ReplyStatus::Denied {
+                                            reason: DenyReason::NotFound,
+                                        }),
+                                    );
+                                    continue;
+                                }
+                            }
                         } else {
                             agent_guard.ensure_pd_session(msg.caller_pd, now)
                         };
