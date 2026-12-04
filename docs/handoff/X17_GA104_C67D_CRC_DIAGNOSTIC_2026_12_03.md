@@ -20,10 +20,11 @@ that changes after the output resource.
   output source. Its comment says the first CRC is not guaranteed to appear
   on the next vblank.
 
-The host-tested `display_crc` module encodes the two methods and decodes the
-notifier layout. It does not touch hardware.
+The host-tested `display_crc` module encodes the methods and decodes the
+notifier layout. The optional live integration is now on
+`codex/ga104-crc-live`; it has not run on hardware.
 
-## Required live integration
+## Opt-in live integration
 
 1. Before opening the display channels, reserve a separate 64 KiB aligned
    extent inside the verified host VRAM partition. Add it to `DisplayVram`'s
@@ -54,15 +55,20 @@ notifier layout. It does not touch hardware.
    image. Never free the notifier until the channel has been confirmed idle
    or the GPU generation has been reset and retired.
 
-## Why this remains a draft
+The server feature `diagnostic-hdmi-live-crc` is disabled by default. It adds
+a 64 KiB `DisplayVram` reservation, zeroes and verifies its sixteen pages,
+binds a distinct core-user RAMHT context at instance offset `0x2260`, and
+appends a six-dword C67D packet only after the completed same-mode second
+window pass. A bounded C67D GET wait and head exception check precede PRAMIN
+readback of the first four raw entries. Any timeout retains all allocations.
 
-`DisplayChannels::stage_plan` currently requires a fresh channel, and its
-one-shot commit ends in `Completed`. The new same-mode helper appends only to
-the **window** channel. A CRC capture needs an independently validated core
-append API plus a new pinned 64 KiB VRAM allocation and RAMHT binding.
-Writing the CRC methods without those two ownership pieces could let the GPU
-DMA outside an owned range. The pure codec is ready for integration; no live
-CRC command has been sent to the x17.
+This is **not yet hardware validated**. The readback is diagnostic: a zero
+entry can mean no frame written, a valid zero CRC, or a delayed first vblank.
+The notifier header's finished bit may stay clear until the 2,047-entry ring
+fills. Even nonzero entries cannot identify the intended bars without a
+second deliberately different complete surface or same-pattern Linux oracle.
+Concurrent GPU writes can make one eight-word PRAMIN entry snapshot torn.
+Do not describe a CRC read as pixel correctness without these checks.
 
 ## References
 

@@ -1,6 +1,52 @@
 use sex_gpu_nv::{display_crc::{self, Source}, scanout::Method};
 
 #[test]
+fn core_append_is_bounded_and_does_not_touch_prior_commit() {
+    let mut page = [0xa5u8; 512];
+    let original = page;
+    assert!(display_crc::append_core_probe(&mut page[..479], 114, 0,
+        0xf000_0002, Source::Sor0).is_err());
+    assert_eq!(page, original);
+    let next = display_crc::append_core_probe(&mut page, 114, 0,
+        0xf000_0002, Source::Sor0).unwrap();
+    assert_eq!(next, 120);
+    assert_eq!(&page[..456], &original[..456]);
+    let expected = [
+        (1u32 << 18) | 0x2180, 0xf000_0002,
+        (1u32 << 18) | 0x2184, 0x0005_0020,
+        (1u32 << 18) | 0x0200, 1,
+    ];
+    for (index, word) in expected.iter().enumerate() {
+        assert_eq!(&page[456 + index * 4..460 + index * 4], &word.to_le_bytes());
+    }
+    assert_eq!(&page[480..], &original[480..]);
+}
+
+#[test]
+fn crc_ramht_context_is_writable_bounded_and_separate() {
+    use sex_gpu_nv::{display_ramht, layout::Range};
+    let image = Range { addr: 0x220_0000, size: 0x7f_0000 };
+    let sync = Range { addr: 0x209_0000, size: 0x1000 };
+    let crc = Range { addr: 0x2a0_0000, size: 0x1_0000 };
+    let bindings = display_ramht::fresh_r535_bindings_with_crc(0,
+        0xfb00_0000, 0xf000_0000, 0xf000_0002, 0x1000,
+        image, sync, crc, 8 << 30).unwrap();
+    let tail = bindings[19];
+    assert!(bindings[..19].iter().all(|b| b.slot != tail.slot));
+    assert_eq!(tail.entry[0], 0xf000_0002);
+    assert_eq!((tail.entry[1] >> 25) & 0x1f, 0);
+    assert_eq!((tail.entry[1] >> 9) & 0xfff0, 0x2260);
+    assert_eq!(tail.descriptor,
+        [0x45, (crc.addr >> 8) as u32, 0, ((crc.addr + crc.size - 1) >> 8) as u32, 0]);
+    assert!(display_ramht::fresh_r535_bindings_with_crc(0,
+        0xfb00_0000, 0xf000_0000, 0xf000_0001, 0x1000,
+        image, sync, crc, 8 << 30).is_err());
+    assert!(display_ramht::fresh_r535_bindings_with_crc(0,
+        0xfb00_0000, 0xf000_0000, 0xf000_0002, 0x1000,
+        image, sync, Range { addr: 0x220_0000, size: 0x1_0000 }, 8 << 30).is_err());
+}
+
+#[test]
 fn c67d_crc_methods_match_r535_and_reject_bad_context() {
     assert_eq!(display_crc::enable_methods(0, 0xface_0001, Source::Sor0).unwrap(), [
         Method(0x2180, 0xface_0001), Method(0x2184, 0x0005_0020),

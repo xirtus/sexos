@@ -236,3 +236,38 @@ pub fn fresh_r535_bindings(
     add(18, u32::from(window) + 1, image_handle, 0x2240, image_context, 5)?;
     Ok(result.map(|b| b.expect("all 19 R535 bindings filled")))
 }
+
+/// Add a core-user writable CRC notifier to the fresh R535 RAMHT. The CRC
+/// handle and descriptor are distinct from sync, global-FB, and image.
+pub fn fresh_r535_bindings_with_crc(
+    window: u8, image_handle: u32, sync_handle: u32, crc_handle: u32,
+    client: u32, image: Range, sync: Range, crc: Range, fb_bytes: u64,
+) -> Result<[Binding; 20], Error> {
+    let first = fresh_r535_bindings(window, image_handle, sync_handle, client,
+        image, sync, fb_bytes)?;
+    let crc_end = crc.addr.checked_add(crc.size)
+        .ok_or(Error::Gsp("CRC VRAM extent overflow"))?;
+    let image_end = image.addr.checked_add(image.size)
+        .ok_or(Error::Gsp("image VRAM extent overflow"))?;
+    let sync_end = sync.addr.checked_add(sync.size)
+        .ok_or(Error::Gsp("sync VRAM extent overflow"))?;
+    if crc_handle == image_handle || crc_handle == sync_handle
+        || Some(crc_handle) == sync_handle.checked_add(1)
+        || crc.size != crate::display_crc::NOTIFIER_BYTES as u64
+        || crc.addr % 65_536 != 0
+        || (crc.addr < image_end && image.addr < crc_end)
+        || (crc.addr < sync_end && sync.addr < crc_end)
+    {
+        return Err(Error::Gsp("invalid or overlapping CRC RAMHT extent/handle"));
+    }
+    // Existing sync/global contexts may address the whole FB; physical
+    // ownership is checked by DisplayVram before this descriptor is staged.
+    let crc_binding = binding(
+        |slot| first.iter().find(|b| b.slot == slot).map_or([0, 0], |b| b.entry),
+        0, crc_handle, client, 0x2260, crc, fb_bytes, 0x45,
+    )?;
+    let mut result = [crc_binding; 20];
+    result[..19].copy_from_slice(&first);
+    result[19] = crc_binding;
+    Ok(result)
+}

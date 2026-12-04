@@ -117,6 +117,7 @@ pub struct DisplayChannels {
     stage: ChannelStage,
     window: u8,
     notified: Option<(crate::scanout::ScanoutPuts, u8, u32, crate::scanout::HdmiMode)>,
+    completed_core_put: Option<u32>,
     owner_kick: Option<[u32; 4]>,
     isolated_arm: Option<CoreArmReadback>,
     isolated_init: Option<CoreInitReadback>,
@@ -207,6 +208,7 @@ impl DisplayChannels {
             stage: ChannelStage::Reserved,
             window,
             notified: None,
+            completed_core_put: None,
             owner_kick: None,
             isolated_arm: None,
             isolated_init: None,
@@ -581,6 +583,7 @@ impl DisplayChannels {
         advance(m, self.window_user(), 0, puts.window_update)?;
         advance(m, CORE_USER, puts.owner_update, puts.core_update)?;
         unsafe { wait_commit(m, c, sync, Some(window)) }?;
+        self.completed_core_put = Some(puts.core_update);
         self.stage = ChannelStage::Completed;
         Ok(crate::display::CompletedHdmi { head, display, mode })
     }
@@ -637,6 +640,37 @@ impl DisplayChannels {
             c.delay_us(100);
         }
         Err(Error::Gsp("same-mode window alternate notifier timeout"))
+    }
+
+    /// Submit a bounded, opt-in C67D CRC setup after the same-epoch display
+    /// commit. A consumed core GET proves packet fetch, not CRC completion.
+    /// The caller samples retained notifier entries across vblanks.
+    /// # Safety
+    /// Hold the exclusive GPU epoch and all coherent DMA, RAMHT and notifier
+    /// backing through confirmed teardown, including any failed submission.
+    pub unsafe fn commit_crc_probe(&mut self, m: &mut impl crate::Mmio,
+        c: &mut impl crate::Clock, page: &crate::display_crc::CrcPage,
+        head: u8, context: u32, source: crate::display_crc::Source) -> Result<u32, Error> {
+        if self.stage != ChannelStage::Completed || !page.staged() {
+            return Err(Error::Gsp("CRC probe requires completed display and staged notifier"));
+        }
+        let prior = self.completed_core_put.ok_or(Error::Gsp("missing completed core cursor"))?;
+        if user_cursor(m.read(CORE_USER)) != prior {
+            return Err(Error::Gsp("CRC probe core PUT differs from completed commit"));
+        }
+        wait_get(m, c, CORE_USER, prior)?;
+        let next = crate::display_crc::append_core_probe(self.pages[0].cpu,
+            prior, head, context, source)?;
+        self.stage = ChannelStage::CommitUnconfirmed;
+        advance(m, CORE_USER, prior, next)?;
+        wait_get(m, c, CORE_USER, next)?;
+        let exception = [m.read(0x611020), m.read(0x611024), m.read(0x611028)];
+        if exception[0] != 0 || exception[1] != 0 || exception[2] != 0 {
+            return Err(Error::Gsp("CRC core update reported display exception"));
+        }
+        self.completed_core_put = Some(next);
+        self.stage = ChannelStage::Completed;
+        Ok(next)
     }
 }
 

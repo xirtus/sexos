@@ -341,6 +341,7 @@ pub struct DisplayVram {
     scanout: Option<LinearScanout>,
     second_scanout: Option<LinearScanout>,
     sync: Option<crate::display_notifier::SyncPage>,
+    crc: Option<crate::display_crc::CrcPage>,
 }
 
 impl DisplayVram {
@@ -348,13 +349,14 @@ impl DisplayVram {
 
     pub(crate) fn instance_mut(&mut self) -> Option<&mut DisplayInstance> { self.instance.as_mut() }
 
-    fn reservations(&self) -> [Option<Range>; 5 + GR_CONTEXT_SLOTS] {
-        let mut all = [None; 5 + GR_CONTEXT_SLOTS];
-        all[..5].copy_from_slice(&[self.instance().map(DisplayInstance::extent), self.copy_batch,
+    fn reservations(&self) -> [Option<Range>; 6 + GR_CONTEXT_SLOTS] {
+        let mut all = [None; 6 + GR_CONTEXT_SLOTS];
+        all[..6].copy_from_slice(&[self.instance().map(DisplayInstance::extent), self.copy_batch,
             self.scanout.as_ref().map(LinearScanout::extent),
             self.second_scanout.as_ref().map(LinearScanout::extent),
-            self.sync.as_ref().map(|p| p.extent())]);
-        all[5..].copy_from_slice(&self.gr_context);
+            self.sync.as_ref().map(|p| p.extent()),
+            self.crc.as_ref().map(|p| p.extent())]);
+        all[6..].copy_from_slice(&self.gr_context);
         all
     }
 
@@ -713,6 +715,37 @@ impl DisplayVram {
 
     pub fn sync_page(&self) -> Option<&crate::display_notifier::SyncPage> { self.sync.as_ref() }
 
+    pub fn crc_page(&self) -> Option<&crate::display_crc::CrcPage> { self.crc.as_ref() }
+
+    /// Keep a separate 64 KiB writable CRC notifier pinned through teardown.
+    pub fn reserve_crc_page(&mut self, info: &StaticInfo, firmware_start: u64,
+        live: Option<&[Range]>) -> Result<&crate::display_crc::CrcPage, Error> {
+        if self.crc.is_some() { return Err(Error::Gsp("display CRC page already reserved")); }
+        let limit = firmware_start.min(info.fb_length).min(1 << 37);
+        let extent = find_extent(info, limit, live, self.reservations().into_iter().flatten(),
+            crate::display_crc::NOTIFIER_BYTES as u64, 65_536)?;
+        Ok(self.crc.insert(crate::display_crc::CrcPage::new(extent)))
+    }
+
+    /// Zero all sixteen pages before any channel can reference the notifier.
+    /// A partial write leaves the retained allocation unusable for this epoch.
+    /// # Safety
+    /// Hold the exclusive PRAMIN selector and unpublished VRAM allocation.
+    pub unsafe fn stage_crc_page(&mut self, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES]) -> Result<(), Error> {
+        let crc = self.crc.as_mut().ok_or(Error::Gsp("missing CRC page"))?;
+        if crc.attempted() { return Err(Error::Gsp("CRC page already staged")); }
+        crc.mark_attempted();
+        scratch.fill(0);
+        let extent = crc.extent();
+        for offset in (0..crate::display_crc::NOTIFIER_BYTES).step_by(crate::copy_vm::PAGE_BYTES) {
+            unsafe { crate::pramin::stage_page(m, extent.addr..extent.end(),
+                extent.addr + offset as u64, scratch) }?;
+        }
+        crc.mark_staged();
+        Ok(())
+    }
+
     /// The retained, fully staged test image. Used only for bounded readback;
     /// an incomplete or absent image is never exposed as scanout evidence.
     pub fn staged_scanout_layout(&self) -> Option<(Range, u32, u16)> {
@@ -787,6 +820,27 @@ impl DisplayVram {
             window, image_handle, sync_handle, rm::CLIENT,
             surface.extent(), sync.extent(), fb_bytes,
         )?;
+        unsafe { self.stage_ramht_bindings(m, scratch, &bindings) }?;
+        Ok(self.scanout.as_ref().unwrap().r535_absolute_image(image_handle))
+    }
+
+    /// Opt-in initial RAMHT installation with an owned CRC notifier context.
+    /// # Safety
+    /// The same exclusive epoch and unpublished instance conditions as the
+    /// ordinary R535 binding apply. Keep all allocations pinned on failure.
+    pub unsafe fn bind_r535_scanout_sync_crc(&mut self, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], window: u8,
+        image_handle: u32, sync_handle: u32, crc_handle: u32, fb_bytes: u64,
+    ) -> Result<crate::scanout::LinearImage, Error> {
+        use crate::{display_ramht, rm};
+        let surface = self.scanout.as_ref().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        surface.require_bindable()?;
+        let sync = self.sync.as_ref().ok_or(Error::Gsp("missing display sync reservation"))?;
+        let crc = self.crc.as_ref().ok_or(Error::Gsp("missing display CRC reservation"))?;
+        if !crc.staged() { return Err(Error::Gsp("display CRC notifier not fully staged")); }
+        let bindings = display_ramht::fresh_r535_bindings_with_crc(window, image_handle,
+            sync_handle, crc_handle, rm::CLIENT, surface.extent(), sync.extent(),
+            crc.extent(), fb_bytes)?;
         unsafe { self.stage_ramht_bindings(m, scratch, &bindings) }?;
         Ok(self.scanout.as_ref().unwrap().r535_absolute_image(image_handle))
     }

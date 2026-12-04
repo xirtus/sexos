@@ -479,6 +479,32 @@ fn run_once(
                 }
             }
         }
+        #[cfg(feature = "diagnostic-hdmi-live-crc")]
+        {
+            if source.sor != 0 || source.head != 0 {
+                return Err(Error::Gsp("live CRC probe only admits head0 SOR0"));
+            }
+            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
+            let handle = request.sync_handle.checked_add(2)
+                .ok_or(Error::Gsp("CRC handle overflow"))?;
+            let core_put = unsafe { prepared.channels.commit_crc_probe(
+                bar0, &mut clock, crc, source.head, handle,
+                sex_gpu_nv::display_crc::Source::Sor0) }?;
+            check_events(session, bar0, &mut clock)?;
+            // Allow several 60 Hz frames before reading the raw notifier.
+            // An all-zero record remains inconclusive rather than a success.
+            clock.delay_us(100_000);
+            let status = unsafe { crc.status_word(bar0) }?;
+            for index in 0..4 {
+                let words = unsafe { crc.entry_words(bar0, index) }?;
+                log!("{} phase=crc_readback index={} raw={:08x?} status={:08x} core_put={} core_get={}",
+                    LABEL, index, words, status, core_put,
+                    sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
+            }
+            check_events(session, bar0, &mut clock)?;
+        }
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }
     #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]

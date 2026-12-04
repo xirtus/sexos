@@ -671,6 +671,11 @@ impl HdmiDiagnostic<'_> {
             Some(owner.reserve_second_scanout_at(info, limit, live,
                 timing.hdisplay, timing.vdisplay, address)?.extent())
         } else { None };
+        #[cfg(feature = "diag-r535-live-crc")]
+        {
+            owner.reserve_crc_page(info, limit, live)?;
+            unsafe { owner.stage_crc_page(m, scratch) }?;
+        }
         // The oracle image overlaps v250's sync address. The unchanged
         // allocator therefore selects the next safe sync page at 0x2090000;
         // image and sync addresses both change in this comparator.
@@ -700,6 +705,7 @@ impl HdmiDiagnostic<'_> {
             unsafe { owner.stage_second_scanout_test_pattern(m, scratch) }?;
             owner.require_complete_second_scanout()?;
         }
+        #[cfg(not(feature = "diag-r535-live-crc"))]
         let image = unsafe {
             owner.bind_r535_scanout_and_sync(
                 m,
@@ -709,6 +715,13 @@ impl HdmiDiagnostic<'_> {
                 self.sync_handle,
                 info.fb_length,
             )
+        }?;
+        #[cfg(feature = "diag-r535-live-crc")]
+        let image = unsafe {
+            owner.bind_r535_scanout_sync_crc(m, scratch, self.window,
+                self.image_handle, self.sync_handle,
+                self.sync_handle.checked_add(2).ok_or(Error::Gsp("CRC handle overflow"))?,
+                info.fb_length)
         }?;
         let plan = scanout::plan_hdmi(
             &edid,

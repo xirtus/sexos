@@ -7,12 +7,49 @@
 //! methods only after a completed display commit, and retain the context and
 //! notifier through confirmed channel teardown. This module alone cannot
 //! enable a CRC capture or establish visible-pixel proof.
-use crate::{scanout::Method, Error};
+use crate::{layout::Range, scanout::Method, Error, Mmio};
 
 pub const NOTIFIER_BYTES: usize = 65_536;
 pub const MAX_ENTRIES: usize = 2_047;
 pub const ENTRY_BYTES: usize = 32;
 pub const ENTRIES_OFFSET: usize = 32;
+
+/// Pinned writable local-VRAM notifier. `staged` is set only after every
+/// 4 KiB page was zeroed and read back by PRAMIN.
+#[derive(Debug)]
+pub struct CrcPage { extent: Range, attempted: bool, staged: bool }
+
+impl CrcPage {
+    pub(crate) fn new(extent: Range) -> Self { Self { extent, attempted: false, staged: false } }
+    pub fn extent(&self) -> Range { self.extent }
+    pub(crate) fn attempted(&self) -> bool { self.attempted }
+    pub(crate) fn mark_attempted(&mut self) { self.attempted = true; }
+    pub(crate) fn mark_staged(&mut self) { self.staged = true; }
+    pub fn staged(&self) -> bool { self.staged }
+
+    /// Read one 32-byte record from retained VRAM without changing the GPU.
+    /// This is an observation, not a completed-frame guarantee.
+    /// # Safety
+    /// Hold the GPU epoch, the PRAMIN selector, and this VRAM reservation.
+    pub unsafe fn entry_words(&self, m: &mut impl Mmio, index: usize)
+        -> Result<[u32; 8], Error> {
+        if !self.staged || index >= MAX_ENTRIES {
+            return Err(Error::Gsp("invalid live CRC entry index or state"));
+        }
+        let address = self.extent.addr + ENTRIES_OFFSET as u64 + (index * ENTRY_BYTES) as u64;
+        crate::pramin::with_window(m, address, |m, base| {
+            Ok(core::array::from_fn(|word| m.read(base + word as u32 * 4)))
+        })
+    }
+
+    /// Read the header status, whose low bit denotes a completed notifier.
+    /// # Safety
+    /// Same exclusive ownership as `entry_words`.
+    pub unsafe fn status_word(&self, m: &mut impl Mmio) -> Result<u32, Error> {
+        if !self.staged { return Err(Error::Gsp("CRC page was not fully staged")); }
+        crate::pramin::with_window(m, self.extent.addr, |m, base| Ok(m.read(base)))
+    }
+}
 
 /// The RG value is sampled before output routing; SOR0 samples the HDMI
 /// output resource. Capture both in separate, retained notifier contexts if
@@ -31,6 +68,23 @@ pub fn enable_methods(head: u8, context: u32, source: Source) -> Result<[Method;
     let primary = match source { Source::Raster => 0, Source::Sor0 => 0x50 << 12 };
     // C67D CONTROLLING_CHANNEL_CORE=0x20; PRIMARY_CRC_SOR0=0x50.
     Ok([Method(0x2180 + offset, context), Method(0x2184 + offset, 0x20 | primary)])
+}
+
+/// Append two CRC setup methods and one core UPDATE to the retained coherent
+/// C67D page. Capacity and the exact prior cursor are checked before writing.
+pub fn append_core_probe(out: &mut [u8], prior_put: u32, head: u8,
+    context: u32, source: Source) -> Result<u32, Error> {
+    let methods = enable_methods(head, context, source)?;
+    let start = (prior_put as usize).checked_mul(4)
+        .ok_or(Error::Gsp("CRC core cursor overflow"))?;
+    let end = start.checked_add(24).ok_or(Error::Gsp("CRC core cursor overflow"))?;
+    if end > out.len() { return Err(Error::BufferTooSmall { need: end, have: out.len() }); }
+    for (index, method) in [methods[0], methods[1], Method(0x200, 1)].iter().enumerate() {
+        for (word, value) in method.packet().iter().enumerate() {
+            crate::wr32(out, start + index * 8 + word * 4, *value);
+        }
+    }
+    Ok((end / 4) as u32)
 }
 
 /// Read the 32-byte per-frame record in a full CPU-visible notifier snapshot.
