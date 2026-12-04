@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Unified Formal Verification Proof Runner for SexOS.
 
-Executes all 10 formal verification proof suites (7 standalone `rustc`
+Executes all 11 formal verification proof suites (8 standalone `rustc`
 suites compiled into a temporary directory that is always cleaned up afterward,
 plus 3 `cargo test` integration suites), parses exact passed/failed/ignored
 counts and wall-clock durations, and emits optional Markdown and JSON reports.
 
-Exit code is 0 iff every selected suite (10/10 by default) compiles, executes,
+Exit code is 0 iff every selected suite (11/11 by default) compiles, executes,
 reports at least one passing proof, and has zero failures.
 """
 from __future__ import annotations
@@ -162,6 +162,20 @@ FORMAL_SUITES: Tuple[FormalSuite, ...] = (
             "editing_forms HTML XSS sanitizer, web_security_policy CORS/CSP3/COOP/COEP/CHIPS, "
             "tls13_trust_hsts RFC 8446 downgrade & RFC 6125 SAN wildcards, "
             "oopif_isolation PKU SiteInstance & postMessage exact-origin proofs)."
+        ),
+    ),
+    FormalSuite(
+        suite_id="chaos-plumbing-invariants",
+        name="Wave 36-37 Live-Plumbing Chaos & Security Invariants",
+        source_path="tests/formal_chaos_ota_invariants.rs",
+        runner="rustc",
+        description=(
+            "Wave 36-37 live-plumbing security & reliability invariants "
+            "(web_storage_store clear_site_data zero-recovery/AEAD tamper/PersistentStorage, "
+            "webrtc_voice_bridge Hardware Collar mic shutter/Q15 saturation/queue purge, "
+            "kaleidoscope_transport exhaustive SSRF & IPv4-mapped IPv6 blocking, "
+            "webgpu_surface_bridge fence monotonicity/double-present/client quota, "
+            "x9_wireguard_tunnel 64-bit anti-replay & ChaCha20+HMAC-SHA256-128 tamper refusal)."
         ),
     ),
 )
@@ -536,7 +550,7 @@ def build_json_payload(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run all 10 SexOS formal verification proof suites."
+        description="Run all 11 SexOS formal verification proof suites."
     )
     parser.add_argument(
         "--root",
@@ -549,7 +563,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="append",
         dest="suites",
         default=[],
-        help="Run only the specified suite ID (repeatable). Default: all 10 suites.",
+        help="Run only the specified suite ID (repeatable). Default: all 11 suites.",
     )
     parser.add_argument(
         "--markdown-out",
