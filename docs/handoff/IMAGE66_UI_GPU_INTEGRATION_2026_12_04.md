@@ -33,8 +33,9 @@ that same build, because installed copies override the program store.
   tickets, owed replies, and physical alias rejection against native spans.
   An R535 prepublication helper now stages and reads back one shared hierarchy
   for all six resources (62 present leaf PTEs in the measured admission case)
-  and models exact-ticket channel retirement. Live OPEN/BIND still needs a
-  proven activation order or guarded slot-15 update/invalidation path.
+  and models exact-ticket channel retirement. A startup-batch planner now
+  seals five/six private BOs into that one root before activating the adapter;
+  live backend production, staging grants, and same-VAS submit remain open.
   The resource+submit combined feature remains compile-guarded: one shared
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
@@ -46,13 +47,15 @@ that same build, because installed copies override the program store.
   clean replay compiled `anon_file.c`, `os_time.c`, and `os_misc.c`. The port
   now uses SexOS `sysconf` for the 4096-byte page size and reports unknown
   total/available memory through Mesa's documented failure value. The next
-  observed stops are process-name handling in `u_process.c` and libc++ header
-  ordering in `u_qsort.cpp`. See
+  process-name handling, libc++ header order, and the no-loader fallback now
+  compile. The next observed stop is the test-only DRM include in NAK binding
+  generation. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
-  resources and a typed launch/poll seam. Its fake service proves the v2 wire
-  contract (6 codec and 4 client tests); real resource-bound submit, hardware
-  completion, and CUDA binary compatibility remain open.
+  resources and a versioned resource-bound launch/poll wire. Its fake service
+  proves the current contract (10 codec and 4 client tests), including exact
+  duplicate acknowledgement without republishing. Real server submission,
+  hardware completion, and CUDA binary compatibility remain open.
 
 ## Kernel separation
 
