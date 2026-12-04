@@ -25,5 +25,25 @@ Stage S5 groundwork for AMD laptops, written before the ASUS TUF A14 arrives.
 - SoundWire DMA (`sex_acp::dma`, ACP 7.x): a ring per manager port through ATU
   group 2 (page tables in ACP SRAM after the PDM one), FIFO and DMA sizes,
   watermark interrupt, start/stop through the port enable and its status.
+- SDCA (`sex_acp::sdca`): control addresses, 16-bit (MBQ) writes high byte first,
+  function status and init tables from the machine's ACPI DisCo.
+- From a line-by-line study of Linux's SoundWire core: a numbered peripheral now
+  gets the bus core's setup (`Manager::initialize`: SCP clock base/scale for both
+  banks mapped like `sdw_slave_get_scale_index`, AMD's clear-initial-clash/parity
+  quirks, SCP and DP0 interrupt masks); port prepare honours the simplified
+  channel-prepare state machine (RT721 ports never get PREPARECTRL) and full
+  ports wait for PREPARESTATUS "not finished" bits to read 0 (was inverted).
+- RT721 driver: `crates/sex-rt721` ("GPL-2.0-only", no dependencies, bus behind a
+  trait). Every value, sequence, delay and decision comes from Linux's
+  `rt721-sdca*.{c,h}` + `rt-sdw-common.c` (Realtek, GPL-2.0-only), regmap-sdw-mbq,
+  the SoundWire machine code and the UCM profile `ucm2/codecs/rt721/init.conf`:
+  S/U variant from JD_PRODUCT_NUM, software reset, mic/amp/jack presets gated on
+  NEEDS_INITIALIZATION (with both calibration loops), Linux's register cache
+  reproduced (some read-modify-writes hit unreadable registers), UCM boot mixer,
+  DAPM-ordered power up/down per path, rates, Linux's gain formulas, jack and
+  button detection incl. RT721-S impedance sensing, suspend/resume masks.
+  Licence boundary with GPL-3.0-only Bell awaits Andreas's choice (separate
+  program recommended). Still unknown until the A14 boots: S or U part, the
+  firmware's SoundWire clock (12 MHz assumed), DP0 properties.
 - Not yet: the lease (Bell holds the ACP), Bell's mic source, SoundWire. The ASUS
   TUF A14 has no PDM microphones: its mics are on the RT721 over SoundWire.

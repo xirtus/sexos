@@ -63,8 +63,62 @@ pub const SCP_DEVNUMBER: u32 = 0x46;
 pub const SCP_ADDRPAGE1: u32 = 0x48;
 pub const SCP_ADDRPAGE2: u32 = 0x49;
 pub const SCP_DEVID_0: u32 = 0x50;
+pub const DP0_INTMASK: u32 = 0x01;
+pub const DP0_INT: u32 = 0x02;
+pub const DP0_INT_PORT_READY: u8 = 1 << 1;
+pub const DP0_INT_BRA_FAILURE: u8 = 1 << 2;
+pub const DP0_SDCA_CASCADE: u8 = 1 << 3;
+pub const SCP_INT1: u32 = 0x40;
+pub const SCP_INTMASK1: u32 = 0x41;
+pub const SCP_INT1_PARITY: u8 = 1 << 0;
+pub const SCP_INT1_BUS_CLASH: u8 = 1 << 1;
+pub const SCP_INT1_IMPL_DEF: u8 = 1 << 2;
+pub const SCP_BUS_CLOCK_BASE: u32 = 0x4d;
+pub const SCP_SDCA_INT1: u32 = 0x58;
+pub const SCP_SDCA_INT2: u32 = 0x59;
+pub const SCP_SDCA_INTMASK1: u32 = 0x5c;
+pub const SCP_SDCA_INTMASK2: u32 = 0x5d;
+pub const SCP_BUSCLOCK_SCALE_B0: u32 = 0x62;
+pub const SCP_BUSCLOCK_SCALE_B1: u32 = 0x72;
 /// Addresses at or above this need the two address-page registers.
 pub const NO_PAGE_END: u32 = 0x8000;
+
+/// What a peripheral needs from the bus once it is numbered (Linux
+/// `sdw_initialize_slave`). The values come from the codec's driver and the
+/// machine's DisCo properties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeripheralSetup {
+    /// The peripheral has the SoundWire 1.2 clock base/scale registers (every
+    /// SDCA part, i.e. a nonzero class in its id).
+    pub clock_scaling: bool,
+    /// SCP_INTMASK1 bits to turn on (the RT721 driver: bus clash and parity).
+    pub scp_int1_mask: u8,
+    /// The part's parity flag is not valid at start (Linux
+    /// `SDW_SLAVE_QUIRKS_INVALID_INITIAL_PARITY`): don't clear it before unmasking.
+    pub invalid_initial_parity: bool,
+    /// DP0's implementation-defined interrupts, when the part has a DP0 (DisCo
+    /// `mipi-sdw-dp-0-subproperties`); `None` leaves DP0's mask alone.
+    pub dp0_imp_def: Option<u8>,
+}
+
+/// The clock base code and scale index for the SCP clock registers, mapped
+/// exactly as Linux `sdw_slave_get_scale_index` does (SoundWire 1.2 tables 89
+/// and 90). The AMD manager clock is 24 MHz, which lands on the 96 MHz row
+/// (base code 2, 24 MHz); at a 12 MHz bus clock the scale is 2 (index 2).
+pub fn clock_scale(mclk_hz: u32, bus_clock_hz: u32) -> Option<(u8, u8)> {
+    if mclk_hz == 0 || bus_clock_hz == 0 { return None; }
+    let (base_hz, code) = if 19_200_000 % mclk_hz == 0 { (19_200_000, 1) }
+        else if 22_579_200 % mclk_hz == 0 { (22_579_200, 4) }
+        else if 24_576_000 % mclk_hz == 0 { (24_576_000, 3) }
+        else if 32_000_000 % mclk_hz == 0 { (32_000_000, 5) }
+        else if 96_000_000 % mclk_hz == 0 { (24_000_000, 2) }
+        else { return None };
+    if base_hz % bus_clock_hz != 0 { return None; }
+    let scale = base_hz / bus_clock_hz;
+    let index = scale.trailing_zeros();
+    if 1u32 << index != scale || index > 6 { return None; }
+    Some((code, index as u8 + 1))
+}
 
 /// Highest device number; 0 is where every unnumbered peripheral answers.
 pub const MAX_DEVICES: u8 = 11;
@@ -313,6 +367,34 @@ impl Manager {
             n += 1;
         }
         Ok(n)
+    }
+
+    /// Readies a numbered peripheral the way the bus core does on attach (Linux
+    /// `sdw_initialize_slave`, with the AMD manager's quirks
+    /// `CLEAR_INITIAL_CLASH | CLEAR_INITIAL_PARITY`): clock base and scale for
+    /// both banks, stale clash/parity flags cleared, SCP and DP0 interrupts on.
+    pub fn initialize(&self, m: &mut impl Mmio, device: u8, link: &Link, setup: &PeripheralSetup) -> Result<(), Error> {
+        let ok = |r: Reply| match r { Reply::Ack(v) => Ok(v), _ => Err(Error::Nak) };
+        if setup.clock_scaling {
+            let (base, index) = clock_scale(MCLK_HZ, link.max_clock_hz).ok_or(Error::Unsupported(0))?;
+            ok(self.write(m, device, SCP_BUS_CLOCK_BASE, base)?)?;
+            ok(self.write(m, device, SCP_BUSCLOCK_SCALE_B0, index)?)?;
+            ok(self.write(m, device, SCP_BUSCLOCK_SCALE_B1, index)?)?;
+        }
+        if ok(self.read(m, device, SCP_INT1)?)? & SCP_INT1_BUS_CLASH != 0 {
+            ok(self.write(m, device, SCP_INT1, SCP_INT1_BUS_CLASH)?)?;
+        }
+        if !setup.invalid_initial_parity && ok(self.read(m, device, SCP_INT1)?)? & SCP_INT1_PARITY != 0 {
+            ok(self.write(m, device, SCP_INT1, SCP_INT1_PARITY)?)?;
+        }
+        let mask = ok(self.read(m, device, SCP_INTMASK1)?)?;
+        ok(self.write(m, device, SCP_INTMASK1, mask | setup.scp_int1_mask)?)?;
+        if let Some(imp) = setup.dp0_imp_def {
+            let want = imp | DP0_INT_PORT_READY | DP0_INT_BRA_FAILURE;
+            let mask = ok(self.read(m, device, DP0_INTMASK)?)?;
+            ok(self.write(m, device, DP0_INTMASK, mask | want)?)?;
+        }
+        Ok(())
     }
 
     /// Takes and clears this manager's state-change interrupt: (0to7, 8to11).

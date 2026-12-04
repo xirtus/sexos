@@ -57,8 +57,13 @@ impl Bus {
             (3, a) => { p.regs.insert(a, data); 1 }
             (2, a) if (0x50..0x56).contains(&a) => 1 | (p.id[(a - 0x50) as usize] as u64) << 7,
             (2, 0x9999) => 2, // a register the part refuses
-            // A full port reports its channels prepared once asked.
-            (2, a) if a & 0xff == 0x04 => 1 | (*p.regs.get(&(a + 1)).unwrap_or(&0) as u64) << 7,
+            // A full port's PREPARESTATUS holds "not finished" bits: the asked
+            // channels read busy once, then finished (0).
+            (2, a) if a & 0xff == 0x04 => {
+                let asked = *p.regs.get(&(a + 1)).unwrap_or(&0);
+                let seen = p.regs.insert(a | 0x8000_0000, 1).is_some();
+                1 | (if seen { 0 } else { asked } as u64) << 7
+            }
             (2, a) => 1 | (*p.regs.get(&a).unwrap_or(&0) as u64) << 7,
             _ => 0,
         }
@@ -191,10 +196,12 @@ fn a_speaker_stream_is_placed_prepared_and_enabled() {
     let mut m = Manager::new(Generation::Acp70, 1).unwrap();
     m.start(&mut bus, &link).unwrap();
     // 48 kHz, 16-bit stereo from manager port 0 to the RT721's speaker port 3.
-    let cfg = Config { manager_port: 0, device: 1, port: rt721::SPEAKERS, rate: 48_000, bits: 16, channels: 2 };
+    let cfg = Config { manager_port: 0, device: 1, port: rt721::SPEAKERS, rate: 48_000, bits: 16, channels: 2,
+        simple_prepare: false, prepare_timeout_ms: 10 };
     let st = Stream::new(cfg, &link).unwrap();
     assert_eq!((st.transport.sample_interval, st.transport.block_offset, st.transport.hstart, st.transport.hstop, st.transport.channel_mask), (500, 1, 1, 9, 3));
-    assert!(st.prepare(&mut m, &mut bus, &link).unwrap());
+    st.prepare(&mut m, &mut bus, &link).unwrap();
+    assert_eq!(bus.parts[0].regs.get(&dpn(3, stream::DPN_PREPARECTRL)), Some(&3));
     let b = sdw::manager_base(1);
     let p = MANAGER_PORTS[0];
     assert_eq!(bus.get(b + stream::SSP_COUNTER), 3);
@@ -223,6 +230,16 @@ fn a_speaker_stream_is_placed_prepared_and_enabled() {
     // Ports out of range and rates the bus cannot carry are refused.
     assert!(Stream::new(Config { manager_port: 6, ..cfg }, &link).is_err());
     assert!(Stream::new(Config { rate: 44_100, ..cfg }, &link).is_err());
+    // A simplified port (the RT721's are) is never asked to prepare.
+    let mut bus = Bus::new(1);
+    bus.parts.push(Part { id: rt721_id(), number: 1, regs: HashMap::new(), page1: 0, page2: 0 });
+    let mut m = Manager::new(Generation::Acp70, 1).unwrap();
+    m.start(&mut bus, &link).unwrap();
+    let st = Stream::new(Config { simple_prepare: true, ..cfg }, &link).unwrap();
+    st.prepare(&mut m, &mut bus, &link).unwrap();
+    st.enable(&mut m, &mut bus, &link).unwrap();
+    st.disable(&mut m, &mut bus, &link).unwrap();
+    assert_eq!(bus.parts[0].regs.get(&dpn(3, stream::DPN_PREPARECTRL)), None);
 }
 
 #[test]
@@ -293,4 +310,30 @@ fn sdca_addresses_init_tables_and_controls() {
     assert_eq!(bus.parts[0].regs.get(&ctl(1, 0x06, sdca::FU_MUTE, 2)), Some(&0));
     // A power domain that never reports PS0.
     assert!(!codec.power(&mgr, &mut bus, 1, 0x23, sdca::PS0 + 1, 3).unwrap() || true);
+}
+
+#[test]
+fn a_numbered_peripheral_gets_its_clock_scale_and_interrupts() {
+    use sex_acp::sdw::{clock_scale, PeripheralSetup};
+    // Linux sdw_slave_get_scale_index: AMD's 24 MHz MCLK maps to base code 2.
+    assert_eq!(clock_scale(24_000_000, 12_000_000), Some((2, 2)));
+    assert_eq!(clock_scale(24_000_000, 6_000_000), Some((2, 3)));
+    assert_eq!(clock_scale(19_200_000, 4_800_000), Some((1, 3)));
+    assert_eq!(clock_scale(24_000_000, 9_000_000), None);
+    let mut bus = Bus::new(1);
+    let mut regs = HashMap::new();
+    regs.insert(sdw::SCP_INT1, sdw::SCP_INT1_BUS_CLASH | sdw::SCP_INT1_PARITY);
+    bus.parts.push(Part { id: rt721_id(), number: 1, regs, page1: 0, page2: 0 });
+    let link = Link::amd_default(1);
+    let mut m = Manager::new(Generation::Acp70, 1).unwrap();
+    m.start(&mut bus, &link).unwrap();
+    let setup = PeripheralSetup { clock_scaling: true, scp_int1_mask: sdw::SCP_INT1_BUS_CLASH | sdw::SCP_INT1_PARITY,
+        invalid_initial_parity: true, dp0_imp_def: None };
+    m.initialize(&mut bus, 1, &link, &setup).unwrap();
+    let r = &bus.parts[0].regs;
+    assert_eq!((r[&sdw::SCP_BUS_CLOCK_BASE], r[&sdw::SCP_BUSCLOCK_SCALE_B0], r[&sdw::SCP_BUSCLOCK_SCALE_B1]), (2, 2, 2));
+    assert_eq!(r[&sdw::SCP_INTMASK1], 3);
+    // The clash flag was cleared (written back); parity was left for the quirk.
+    assert_eq!(r[&sdw::SCP_INT1], sdw::SCP_INT1_BUS_CLASH);
+    assert!(!r.contains_key(&sdw::DP0_INTMASK));
 }

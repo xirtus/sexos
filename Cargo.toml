@@ -130,6 +130,7 @@ members = [
     "crates/sex-wifi-rtw",
     "crates/sex-sof",
     "crates/sex-acp",
+    "crates/sex-rt721",
     "crates/sex-thunderbolt",
     "crates/sex-bt",
     "crates/sex-http",

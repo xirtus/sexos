@@ -1,0 +1,10 @@
+[package]
+name = "sex-rt721"
+version = "0.1.0"
+edition = "2021"
+# The register values and sequences are taken from Linux's rt721-sdca driver
+# (GPL-2.0-only, Copyright 2024 Realtek). The code is our own.
+license = "GPL-2.0-only"
+description = "Realtek RT721 SDCA codec (speakers, headset jack, built-in mics) over SoundWire"
+
+[dependencies]

@@ -75,6 +75,13 @@ pub struct Config {
     pub rate: u32,
     pub bits: u32,
     pub channels: u32,
+    /// The port uses the simplified channel-prepare state machine (DisCo
+    /// `mipi-sdw-simplified-channelprepare-sm`; Linux `simple_ch_prep_sm`): it is
+    /// never asked through PREPARECTRL and never reports through PREPARESTATUS.
+    pub simple_prepare: bool,
+    /// How long a full port may take to prepare, in ms (DisCo
+    /// `mipi-sdw-port-channelprepare-timeout`; the RT721 driver gives 10).
+    pub prepare_timeout_ms: u32,
 }
 
 /// Where a stream's samples sit in the frame.
@@ -155,19 +162,26 @@ impl Stream {
     }
 
     /// Places the stream in the frame (manager and peripheral, inactive bank), makes
-    /// it live with a bank switch, and prepares the peripheral's port. Returns
-    /// whether the port reported itself prepared (simplified ports never do).
-    pub fn prepare(&self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link) -> Result<bool, Error> {
+    /// it live with a bank switch, and prepares the peripheral's port the way the
+    /// SoundWire bus does (Linux `sdw_prep_deprep_slave_ports`): a simplified port
+    /// needs nothing; a full port is asked through PREPARECTRL and is ready once
+    /// PREPARESTATUS (its "not finished" bits) reads 0 for the channels.
+    pub fn prepare(&self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link) -> Result<(), Error> {
         self.program_manager(mgr, m);
         self.program_peripheral(mgr, m, mgr.bank ^ 1)?;
         Self::bank_switch(mgr, m, link)?;
+        if self.config.simple_prepare { return Ok(()); }
         let (d, n, mask) = (self.config.device, self.config.port, self.transport.channel_mask);
         ack(mgr.write(m, d, dpn(n, DPN_PREPARECTRL), mask)?)?;
-        for _ in 0..100 {
-            if mgr.read(m, d, dpn(n, DPN_PREPARESTATUS))? == Reply::Ack(mask) { return Ok(true); }
-            m.delay_us(10);
+        // Linux polls every SDW_PORT_PREP_POLL_USEC (1 ms) up to the timeout.
+        for _ in 0..=self.config.prepare_timeout_ms {
+            match mgr.read(m, d, dpn(n, DPN_PREPARESTATUS))? {
+                Reply::Ack(v) if v & mask == 0 => return Ok(()),
+                Reply::Ack(_) => m.delay_us(1000),
+                _ => return Err(Error::Nak),
+            }
         }
-        Ok(false)
+        Err(Error::Timeout(dpn(n, DPN_PREPARESTATUS)))
     }
 
     /// Turns the channels on in the inactive bank (with the shape mirrored there)
@@ -192,6 +206,7 @@ impl Stream {
         let (d, n) = (self.config.device, self.config.port);
         ack(mgr.write(m, d, dpn(n, DPN_CHANNELEN + if next == 1 { BANK1 } else { 0 }), 0)?)?;
         Self::bank_switch(mgr, m, link)?;
+        if self.config.simple_prepare { return Ok(()); }
         ack(mgr.write(m, d, dpn(n, DPN_PREPARECTRL), 0)?)
     }
 }
