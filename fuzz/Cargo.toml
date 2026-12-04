@@ -337,3 +337,15 @@ name = "fuzz_patchwork_ota_rollback"
 path = "fuzz_targets/fuzz_patchwork_ota_rollback.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_h2_h3_mux"
+path = "fuzz_targets/fuzz_h2_h3_mux.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_http_cache_cors_csp_tls"
+path = "fuzz_targets/fuzz_http_cache_cors_csp_tls.rs"
+test = false
+doc = false
