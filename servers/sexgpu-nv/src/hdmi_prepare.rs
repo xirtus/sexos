@@ -1346,6 +1346,8 @@ fn stage_desktop_snapshot(
             if completed < 2 && hash_opaque_pixels(HASH_SEED, pixels) != frame.qualification_hash {
                 return Err(Error::Gsp("desktop snapshot hash mismatch"));
             }
+            let mut uploaded_bytes = 0;
+            let mut uploaded_chunks = 0;
             for first_row in (0..MAX_HEIGHT).step_by(MAX_ROWS) {
                 let now = sex_pdx::get_ticks();
                 if now.wrapping_sub(last_health) >= 250 {
@@ -1355,9 +1357,16 @@ fn stage_desktop_snapshot(
                 let rows = (MAX_HEIGHT - first_row).min(MAX_ROWS);
                 let copied = &pixels[first_row * MAX_WIDTH..(first_row + rows) * MAX_WIDTH];
                 let complete = if let Some(upload) = ce2.as_deref_mut() {
+                    // Each successful loop flip retires the image from request N-2.
+                    // The first CE2 pass still writes and reads back every page.
+                    let retained = completed > 2 && frame.retained_strips & (1 << (first_row / MAX_ROWS)) != 0;
+                    if !retained {
+                        uploaded_bytes += core::mem::size_of_val(copied);
+                        uploaded_chunks += 1;
+                    }
                     unsafe { owner.stage_retired_desktop_ce2(upload, bar0, clock,
                         (completed == 2).then_some(&mut *scratch), frame.generation,
-                        first_row as u16, rows as u16, copied) }?
+                        first_row as u16, rows as u16, copied, retained) }?
                 } else if refresh {
                     unsafe { owner.stage_unpublished_second_desktop_strip(bar0, scratch,
                         frame.generation, first_row as u16, rows as u16, copied) }?
@@ -1376,8 +1385,8 @@ fn stage_desktop_snapshot(
             let ready_at = sex_pdx::get_ticks();
             if desktop_receipt_due(request) {
                 if let Some(upload) = ce2.as_deref() {
-                    log!("{} phase=desktop_ce2_upload request={} bytes=8294400 chunks={} fence={} full_readback={} upload_ticks={} first_strip_to_ready_ticks={} request_to_capture_ticks={} capture_ticks={} ready_wait_ticks={} early_fences={}",
-                        LABEL, request, MAX_HEIGHT.div_ceil(MAX_ROWS), upload.terminal_token(), completed == 2,
+                    log!("{} phase=desktop_ce2_upload request={} bytes={} chunks={} fence={} full_readback={} upload_ticks={} first_strip_to_ready_ticks={} request_to_capture_ticks={} capture_ticks={} ready_wait_ticks={} early_fences={}",
+                        LABEL, request, uploaded_bytes, uploaded_chunks, upload.terminal_token(), completed == 2,
                         ready_at.wrapping_sub(start), ready_at.wrapping_sub(start),
                         frame.capture_ticks.wrapping_sub(requested_at),
                         frame.published_ticks.wrapping_sub(frame.capture_ticks),
