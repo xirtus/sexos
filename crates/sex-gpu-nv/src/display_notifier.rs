@@ -64,7 +64,16 @@ impl SyncPage {
     /// # Safety
     /// The caller holds this GPU epoch and the PRAMIN selector.
     pub unsafe fn core_words(&self, m: &mut impl Mmio) -> Result<[u32; 4], Error> {
-        pramin::with_window(m, self.extent.addr, |m, base| {
+        unsafe { self.record_words(m, Record::Core) }
+    }
+
+    /// Read one pinned core or window notifier record through the live VRAM
+    /// aperture after a failed commit, without resetting or retiring it.
+    /// # Safety
+    /// The caller holds this GPU epoch and the PRAMIN selector.
+    pub unsafe fn record_words(&self, m: &mut impl Mmio, record: Record) -> Result<[u32; 4], Error> {
+        let address = self.extent.addr + record.offset()? as u64;
+        pramin::with_window(m, address, |m, base| {
             Ok([0, 4, 8, 12].map(|offset| m.read(base + offset)))
         })
     }

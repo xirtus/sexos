@@ -315,7 +315,20 @@ fn run_once(
                     Ok(words) => log!("{} phase=publish_core_notifier words={:08x?}", LABEL, words),
                     Err(read_error) => log!("{} phase=publish_core_notifier error={:?}", LABEL, read_error),
                 }
+                let record = sex_gpu_nv::display_notifier::Record::Window {
+                    id: window, alternate: false,
+                };
+                match unsafe { sync.record_words(bar0, record) } {
+                    Ok(words) => log!("{} phase=publish_window_notifier window={} words={:08x?}", LABEL, window, words),
+                    Err(read_error) => log!("{} phase=publish_window_notifier window={} error={:?}", LABEL, window, read_error),
+                }
             }
+            let win_fe = 0x610664 + u32::from(window) * 4;
+            let win_except = 0x611020 + (1 + u32::from(window)) * 12;
+            log!("{} phase=publish_window_fe window={} state={:#010x} exception={:08x?}",
+                LABEL, window, bar0.read(win_fe), [
+                    bar0.read(win_except), bar0.read(win_except + 4), bar0.read(win_except + 8),
+                ]);
             // Nouveau gv100_disp_exception decodes chid 0 from these three
             // registers; leave them untouched so GSP-RM retains custody.
             log!("{} phase=publish_exception intr={:#010x} other={:#010x} core_stat={:#010x} core_data={:#010x} core_code={:#010x} ctrl={:#010x}",
