@@ -36,8 +36,21 @@ pub struct Asic {
     pub confirmed: bool,
 }
 
+impl Layout {
+    /// The register layout a DCN version uses, or `None` for a version SexOS has
+    /// not checked (DCN 1.x, DCN 4.x and newer).
+    pub const fn for_dcn(dcn: (u8, u8, u8)) -> Option<Layout> {
+        match dcn {
+            (3, m, _) if m >= 5 => Some(Layout::Dcn35),
+            (3, m, _) if m >= 1 => Some(Layout::Dcn31),
+            (3, 0, _) | (2, _, _) => Some(Layout::Dcn20),
+            _ => None,
+        }
+    }
+}
+
 const fn a(device: u16, name: &'static str, dcn: (u8, u8, u8), otgs: u32, pipes: u32, auxes: u32, apu: bool, confirmed: bool) -> Asic {
-    let layout = if dcn.0 == 3 && dcn.1 >= 5 { Layout::Dcn35 } else if dcn.0 == 3 && dcn.1 >= 1 { Layout::Dcn31 } else { Layout::Dcn20 };
+    let layout = match Layout::for_dcn(dcn) { Some(l) => l, None => Layout::Dcn20 };
     Asic { device, name, dcn, layout, otgs, pipes, auxes, apu, confirmed }
 }
 
@@ -61,6 +74,8 @@ pub const TABLE: &[Asic] = &[
     a(0x164E, "Raphael", (3, 1, 5), 4, 4, 5, true, false),
     a(0x1506, "Mendocino", (3, 1, 6), 4, 4, 5, true, false),
     a(0x150E, "Strix Point", (3, 5, 0), 4, 4, 5, true, false),
+    // Strix Halo (Ryzen AI Max 300/392/388, Radeon 8060S/8050S), DCN 3.5.1, GC 11.5.1.
+    a(0x1586, "Strix Halo", (3, 5, 1), 4, 4, 5, true, false),
     // RDNA1 dGPUs, DCN 2.0: Navi 10 (RX 5700), Navi 14 (RX 5500), Navi 12.
     a(0x731F, "Navi 10", (2, 0, 0), 6, 6, 6, false, true),
     a(0x7340, "Navi 14", (2, 0, 0), 5, 5, 6, false, true),
@@ -77,6 +92,23 @@ pub const TABLE: &[Asic] = &[
     a(0x747E, "Navi 32", (3, 2, 1), 4, 4, 5, false, false),
     a(0x7480, "Navi 33", (3, 2, 1), 4, 4, 5, false, false),
 ];
+
+/// A Radeon the table does not list, described from its IP discovery table:
+/// the DCN version (and so the layout) comes from the chip itself. Pipe and
+/// AUX counts are the DCN 3.x APU ones; a receipt corrects them per chip.
+/// `apu` comes from the caller (the service knows whether the GPU has VRAM).
+pub fn from_discovery(vendor: u16, device: u16, apu: bool, d: &crate::discovery::Discovery) -> Option<Asic> {
+    if vendor != 0x1002 { return None; }
+    if let Some(known) = identify(vendor, device) {
+        // The chip's own table wins over SexOS's guess for its DCN version.
+        let dcn = d.dcn().unwrap_or(known.dcn);
+        let layout = Layout::for_dcn(dcn)?;
+        return Some(Asic { dcn, layout, ..known });
+    }
+    let dcn = d.dcn()?;
+    let layout = Layout::for_dcn(dcn)?;
+    Some(Asic { device, name: "Radeon (IP discovery)", dcn, layout, otgs: 4, pipes: 4, auxes: 5, apu, confirmed: false })
+}
 
 /// The Radeon behind a PCI vendor/device id, if SexOS knows its display engine.
 pub fn identify(vendor: u16, device: u16) -> Option<Asic> {
