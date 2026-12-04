@@ -2,7 +2,11 @@
 
 **Current status:** the [v4 physical run](HARDWARE_RUN_V4_2026_12_04.md) has a complete, zero-loss raw trace and probe log. It reports successful 1080p60 modeset and flip, independently reproduced pattern FNV64 values, and the user confirmed both checker patterns appeared on the powered LG. It is an accepted bounded HDMI behavior and host-command reference for this GA104, sink and mode. GSP-internal state, full saved SOR state, copy/compute and other display modes remain outside the claim. Earlier [v3 runs](HARDWARE_RUN_V3_2026_12_04.md) also captured matching raw pushes and user-visible output but their machine receipts were false negatives from a C67D-only flip gate.
 
+The same v4 ISO also ran against an [ONN TV](HARDWARE_RUN_ONN_2026_12_04.md). The red/blue pattern was visibly displayed and the first DRM modeset succeeded, but the worker stopped before the second flip because startup had already configured 1080p and the first user modeset emitted only a C67E window push. This is a bounded first-modeset and startup-owner comparison, not a complete two-pattern pass.
+
 The [lossless display method map](HDMI_DISPLAY_MAP_V4_2026_12_04.md) supplies the v3/v4 C67D/C67E raw dwords, ordered method/data writes, RAMHT/DMA readbacks and SOR words. The [startup first-owner join](STARTUP_FIRST_OWNER_V4_2026_12_04.md) ties the fresh C67D 42→96 and 96→110 pushes to exact notifier words and FE poll runs for SexOS v224 comparison.
+
+The [startup display-root/channel setup](DISPLAY_CHANNEL_SETUP_V4_2026_12_04.md) decodes the pinned R535 instance-memory and channel-pushbuffer control request/reply bytes for both monitors and distinguishes the internal control client from the display client. Its selective recorder does not observe RM_ALLOC wire replies or PBCLIENT state.
 
 This is a separate, opt-in Artix 6.13.8/Nouveau R535 Ventoy image based on the accepted v8 tree. It does not modify v5–v8 ISOs or captures. The GPU is the x17 GA104 RTX 3070 Laptop (`10de:24dd`) and the pinned GA102 GSP firmware is 535.113.01. The v4 physical result is documented above.
 
