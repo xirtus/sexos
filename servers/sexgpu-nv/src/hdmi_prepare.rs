@@ -418,7 +418,7 @@ fn run_once(
             LABEL, source.display_id, source.head, source.sor, source.mode, source.scanlines);
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
-            &topology, &post_heads, &monitor, path, window, &mut scratch);
+            &topology, &post_heads, &monitor, path, source.head, window, &mut scratch);
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }
     #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
@@ -434,7 +434,8 @@ fn post_commit_health(
     topology: &sex_gpu_nv::dcb::DigitalTopology,
     heads: &sex_gpu_nv::head_state::HeadModes,
     monitor: &sex_gpu_nv::hdmi_diagnostic::HdmiMonitor,
-    path: sex_gpu_nv::dcb::DigitalPath, window: u8, scratch: &mut [u8; 4096],
+    path: sex_gpu_nv::dcb::DigitalPath, head: u8, window: u8,
+    scratch: &mut [u8; 4096],
 ) {
     let hpd = path.hpd_gpio.map(|gpio| gpio.sample_ga104(bar0));
     let sink = session.verify_tmds_snapshot(bar0, clock, monitor.display_id,
@@ -443,25 +444,40 @@ fn post_commit_health(
     log!("{} phase=post_health_sink hpd={:?} connection_edid={:?} route_scanlines={:?} gsp_fault={}",
         LABEL, hpd, sink, route, session.first_fault().is_some());
 
-    // The current qualified GA104 trial uses SOR0/SF0. Do not assume a
-    // different SOR maps to the same SF index without board-specific evidence.
-    // These raw bits show commanded power/AVI delivery, not electrical lock.
+    // SOR power is indexed by SOR. Nouveau's R535/GV100 AVI path indexes SF
+    // by active head, not SOR. These bits do not prove visible pixels.
     let sor = acquired.sor();
     if sor == 0 {
         let sor_power = bar0.read(0x61c004);
-        let avi_status = bar0.read(0x6f0004);
-        log!("{} phase=post_health_hdmi sor=0 sor_power={:#010x} avi_status={:#010x} avi_sent_done={}",
-            LABEL, sor_power, avi_status, avi_status & 1 != 0);
+        log!("{} phase=post_health_sor sor=0 power={:#010x}", LABEL, sor_power);
     } else {
-        log!("{} phase=post_health_hdmi sor={} skipped=unknown_sor_to_sf_mapping", LABEL, sor);
+        log!("{} phase=post_health_sor sor={} skipped=nonzero_sor", LABEL, sor);
+    }
+    if head == 0 {
+        let avi_status = bar0.read(0x6f0004);
+        log!("{} phase=post_health_hdmi head=0 avi_status={:#010x} avi_sent_done={}",
+            LABEL, avi_status, avi_status & 1 != 0);
+        // R535 Nouveau programs SF0 directly after mode set. Distinguish an
+        // accepted RM SET_OD_PACKET reply from an enabled hardware packet.
+        log!("{} phase=post_health_avi_sf0 ctrl={:#010x} status={:#010x} header={:#010x} payload={:08x?} hdmi_ctrl={:#010x}",
+            LABEL, bar0.read(0x6f0000), avi_status, bar0.read(0x6f0008),
+            [bar0.read(0x6f000c), bar0.read(0x6f0010),
+             bar0.read(0x6f0014), bar0.read(0x6f0018)], bar0.read(0x6165c0));
+    } else {
+        log!("{} phase=post_health_hdmi head={} skipped=nonzero_head_sf_index", LABEL, head);
     }
     let window_fe = bar0.read(0x610664 + u32::from(window) * 4);
     let window_base = 0x690000 + u32::from(window) * 0x1000;
+    let window_exception = 0x611020 + (1 + u32::from(window)) * 12;
     log!("{} phase=post_health_hw fe_core={:#010x} fe_window={:#010x} core_cursor={:08x?} window_cursor={:08x?}",
         LABEL,
         bar0.read(0x610630), window_fe,
         [bar0.read(0x680000), bar0.read(0x680004)],
         [bar0.read(window_base), bar0.read(window_base + 4)]);
+    log!("{} phase=post_health_exception core={:08x?} window={} record={:08x?} event_error={:#010x}",
+        LABEL, [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)],
+        window, [bar0.read(window_exception), bar0.read(window_exception + 4),
+                 bar0.read(window_exception + 8)], bar0.read(0x611848));
 
     if let Some(sync) = owner.sync_page() {
         let core = unsafe { sync.core_words(bar0) };
