@@ -33,9 +33,9 @@ const GPA_LIMIT: u64 = 1 << 39;
 const SLICE_TSC: u64 = 4_000_000;
 const CORES: usize = crate::scheduler::task_ownership::MAX_CORES as usize;
 
-/// `extra`: CR2 and KERNEL_GS_BASE, which the VMCB swaps on AMD, and the core the vCPU
-/// last ran on plus one (`svm::enter`).
-struct Vcpu { state: abi::State, event: u32, event_error: u32, running: bool, extra: [u64; 3] }
+/// `extra`: CR2 (kept in the VMCB on AMD; slot 1 unused) and the core the vCPU last ran
+/// on plus one (`svm::enter`). `msrs`: the guest's SYSCALL MSRs and KERNEL_GS_BASE.
+struct Vcpu { state: abi::State, event: u32, event_error: u32, running: bool, extra: [u64; 3], msrs: abi::SyscallMsrs }
 struct Vm { id: u64, pd: u32, root: u64, tables: Vec<u64>, loans: Vec<(u64, u64)>, vcpus: Vec<Vcpu> }
 struct Machines { next: u64, vms: Vec<Vm> }
 static VMS: Mutex<Machines> = Mutex::new(Machines { next: 1, vms: Vec::new() });
@@ -165,7 +165,7 @@ fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c: u6
             let mut m = VMS.lock();
             find(&mut m, pd.id, a).and_then(|vm| {
                 if vm.vcpus.len() >= MAX_VCPUS { return Err(abi::EXHAUSTED); }
-                vm.vcpus.push(Vcpu { state: abi::State::real_mode(0, 0), event: 0, event_error: 0, running: false, extra: [0; 3] });
+                vm.vcpus.push(Vcpu { state: abi::State::real_mode(0, 0), event: 0, event_error: 0, running: false, extra: [0; 3], msrs: abi::SyscallMsrs::default() });
                 Ok(vm.vcpus.len() as u64 - 1)
             })
         }
@@ -179,6 +179,20 @@ fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c: u6
                 if !user_ok || d != 0 { return Err(abi::INVALID); }
                 if v.running { return Err(abi::BUSY); }
                 crate::smap::user(|| unsafe { if get { (c as *mut abi::State).write_unaligned(v.state) } else { v.state = (c as *const abi::State).read_unaligned() } });
+                Ok(0)
+            })
+        }
+        abi::OP_VCPU_MSRS => {
+            let size = core::mem::size_of::<abi::SyscallMsrs>();
+            let user_ok = if d == 0 { crate::syscalls::user_bytes_writable(c, size) } else { crate::syscalls::user_bytes_readable(c, size) };
+            let mut m = VMS.lock();
+            vcpu(&mut m, pd.id, a, b).and_then(|v| {
+                if !user_ok || d > 1 { return Err(abi::INVALID); }
+                if v.running { return Err(abi::BUSY); }
+                if d == 0 { crate::smap::user(|| unsafe { (c as *mut abi::SyscallMsrs).write_unaligned(v.msrs) }); return Ok(0); }
+                let new = crate::smap::user(|| unsafe { (c as *const abi::SyscallMsrs).read_unaligned() });
+                if !new.valid() { return Err(abi::INVALID); }
+                v.msrs = new;
                 Ok(0)
             })
         }
@@ -309,7 +323,7 @@ fn run(caps: &Backend, pd: u32, vm: u64, n: u64, out: u64, flags: u64) -> [u64; 
     if flags & !abi::RUN_LOAD_REGS != 0 || !crate::syscalls::user_bytes_writable(out, size) { return [abi::INVALID, 0, 0]; }
     let core = crate::core_local::CoreLocal::get().core_id as usize;
     if core >= CORES { return [abi::UNAVAILABLE, 0, 0]; }
-    let (mut state, mut extra, eptp, event, error) = {
+    let (mut state, mut extra, mut msrs, eptp, event, error) = {
         let mut m = VMS.lock();
         let Ok(v) = find(&mut m, pd, vm) else { return [abi::DENIED, 0, 0] };
         let eptp = match caps { Backend::Vmx(_) => hw::eptp(v.root), Backend::Svm(_) => v.root };
@@ -319,16 +333,17 @@ fn run(caps: &Backend, pd: u32, vm: u64, n: u64, out: u64, flags: u64) -> [u64; 
         c.running = true;
         let event = (c.event, c.event_error);
         c.event = 0;
-        (c.state, c.extra, eptp, event.0, event.1)
+        (c.state, c.extra, c.msrs, eptp, event.0, event.1)
     };
     let mut exit = abi::Exit::default();
     let result = x86_64::instructions::interrupts::without_interrupts(|| unsafe { match caps {
-        Backend::Vmx(c) => enter(c, core, &mut state, eptp, event, error, &mut exit),
-        Backend::Svm(c) => crate::svm::enter(c, core, vm << 3 | n, &mut state, &mut extra, eptp, event, error, &mut exit),
+        Backend::Vmx(c) => enter(c, core, &mut state, &mut msrs, eptp, event, error, &mut exit),
+        Backend::Svm(c) => crate::svm::enter(c, core, vm << 3 | n, &mut state, &mut extra, &mut msrs, eptp, event, error, &mut exit),
     } });
     if let Ok(c) = vcpu(&mut VMS.lock(), pd, vm, n) {
         c.state = state;
         c.extra = extra;
+        c.msrs = msrs;
         c.running = false;
         // An event the exit cut short is delivered again; one never entered stays queued.
         match result {
@@ -346,8 +361,9 @@ fn run(caps: &Backend, pd: u32, vm: u64, n: u64, out: u64, flags: u64) -> [u64; 
 
 /// One VM entry and exit on this core: VMXON, VMCS from `st`, VMLAUNCH, back, VMXOFF.
 /// Restores what VMX or the guest may change and the host relies on: CR4, GDTR/IDTR
-/// limits, KERNEL_GS_BASE (guest SWAPGS) and PKRU (guest WRPKRU).
-unsafe fn enter(c: &Caps, core: usize, st: &mut abi::State, eptp: u64, event: u32, error: u32, exit: &mut abi::Exit) -> Result<(u32, u32), (u64, u64)> {
+/// limits, the SYSCALL MSRs and KERNEL_GS_BASE (the guest's, loaded just before entry;
+/// its SWAPGS changes KERNEL_GS_BASE without an exit, so that one is read back), PKRU.
+unsafe fn enter(c: &Caps, core: usize, st: &mut abi::State, msrs: &mut abi::SyscallMsrs, eptp: u64, event: u32, error: u32, exit: &mut abi::Exit) -> Result<(u32, u32), (u64, u64)> {
     use x86_64::instructions::tables::{lgdt, lidt, sgdt, sidt};
     use x86_64::registers::control::{Cr0, Cr4};
     let unavailable = (abi::UNAVAILABLE, 0);
@@ -358,6 +374,7 @@ unsafe fn enter(c: &Caps, core: usize, st: &mut abi::State, eptp: u64, event: u3
     if !hw::fixed_ok(cr0, c.cr0.0, c.cr0.1) || !hw::fixed_ok(cr4 | CR4_VMXE, c.cr4.0, c.cr4.1) { return Err(unavailable); }
     let pkru = if cr4 & CR4_PKE != 0 { crate::pku::rdpkru() } else { 0 };
     let kernel_gs = rdmsr(0xC000_0102);
+    let host_syscall = [rdmsr(0xC000_0081), rdmsr(0xC000_0082), rdmsr(0xC000_0083), rdmsr(0xC000_0084)];
     let (gdt, idt) = (sgdt(), sidt());
     Cr4::write_raw(cr4 | CR4_VMXE);
     let mut result = Err(unavailable);
@@ -371,7 +388,12 @@ unsafe fn enter(c: &Caps, core: usize, st: &mut abi::State, eptp: u64, event: u3
             if !load(c, st, eptp, event, error, cr0, cr4 | CR4_VMXE, [gdt.base.as_u64(), idt.base.as_u64(), tr_base]) {
                 return Err((abi::ENTRY_FAILED, vmread(INSTRUCTION_ERROR)));
             }
-            match sexos_vmx_enter(&mut st.regs) {
+            // Interrupts are off; an NMI here is the host's and enters in ring 0 (no SWAPGS).
+            for (n, v) in [(0xC000_0081, msrs.star), (0xC000_0082, msrs.lstar), (0xC000_0083, msrs.cstar),
+                (0xC000_0084, msrs.sfmask), (0xC000_0102, msrs.kernel_gs_base)] { Msr::new(n).write(v); }
+            let entered = sexos_vmx_enter(&mut st.regs);
+            msrs.kernel_gs_base = rdmsr(0xC000_0102);
+            match entered {
                 0 => Ok(save(c, st, exit)),
                 1 => Err(unavailable),
                 _ => Err((abi::ENTRY_FAILED, vmread(INSTRUCTION_ERROR))),
@@ -384,6 +406,7 @@ unsafe fn enter(c: &Caps, core: usize, st: &mut abi::State, eptp: u64, event: u3
     lgdt(&gdt);
     lidt(&idt);
     Msr::new(0xC000_0102).write(kernel_gs);
+    for (i, v) in host_syscall.into_iter().enumerate() { Msr::new(0xC000_0081 + i as u32).write(v); }
     if cr4 & CR4_PKE != 0 { crate::pku::wrpkru(pkru); }
     // An NMI that exited belongs to the host (the stop screen uses them).
     if result.is_ok() && exit.reason == abi::exit::EXCEPTION_NMI && exit.interruption_info & 0x8000_0700 == 0x8000_0200 {

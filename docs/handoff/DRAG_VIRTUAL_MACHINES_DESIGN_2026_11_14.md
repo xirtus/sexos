@@ -102,6 +102,7 @@ in `kernel/` and `crates/sex-pdx` at implementation time.
 | VCPU_SET_REGS | 6 | vm, vcpu, `*const State` | |
 | INJECT | 7 | vm, vcpu, vector \| kind << 8 \| has_error << 11, error code | |
 | DESTROY | 8 | vm | |
+| VCPU_MSRS | 9 | vm, vcpu, `*SyscallMsrs`, 0 get / 1 set | (added 2026-11-29, Crossdress Linux L1: STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE switched per vCPU) |
 
 Statuses: OK 0, INVALID 1, DENIED 2, UNAVAILABLE 3, EXHAUSTED 4, BUSY 5, ENTRY_FAILED 6
 (rsi = VM-instruction error). `Exit` is 192 bytes: basic reason (bit 31 = entry failure),
@@ -231,7 +232,7 @@ What remains for D2 to be "Linux boots to a shell":
    - Interrupt-window exiting: an interrupt that arrives while the guest has IF clear waits
      for the next exit (the kernel's 4M-TSC time slice bounds the delay). Linux runs, but
      timer latency is coarse.
-   - Guest SYSCALL MSRs: STAR/LSTAR/CSTAR/SFMASK/KERNEL_GS_BASE are kept by Drag but not
+   - (Done 2026-11-29 by op 9 `VCPU_MSRS`, Crossdress Linux L1.) Guest SYSCALL MSRs: STAR/LSTAR/CSTAR/SFMASK/KERNEL_GS_BASE were kept by Drag but not
      switched by the kernel (no VM-entry/exit MSR-load lists), so a guest's SYSCALL uses the
      host's values: guest userspace system calls do not work yet, and KERNEL_GS_BASE seen by
      guest SWAPGS is the VMM's own user GS base. Needs MSR load/store areas in the VMCS.
