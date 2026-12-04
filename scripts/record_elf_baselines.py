@@ -57,10 +57,22 @@ class BuildTargetSpec:
     extra_rustflags: str = ""
     artifact_relpath: str = ""
     is_kernel: bool = False
+    build_std: str = "core,compiler_builtins,alloc"
+    build_std_features: str = "compiler-builtins-mem"
+    profile: str = "release"
+    features: Tuple[str, ...] = ()
+    pass_target_dir: bool = False
+    use_locked: bool = True
 
 
-# Representative SexOS release build specifications aligned with sexos_build_spec.toml.
+class BuildTimeoutError(RuntimeError):
+    """Raised when a single cargo release build exceeds its per-binary timeout."""
+
+
+# All 31 budgeted SexOS release build specifications aligned with
+# docs/perf/binary_budgets.json and sexos_build_spec.toml.
 BUILD_TARGETS: Dict[str, BuildTargetSpec] = {
+    # Kernel (1)
     "sex-kernel": BuildTargetSpec(
         name="sex-kernel",
         target_json="x86_64-sex.json",
@@ -69,36 +81,7 @@ BUILD_TARGETS: Dict[str, BuildTargetSpec] = {
         artifact_relpath="target/x86_64-sex/release/sex-kernel",
         is_kernel=True,
     ),
-    "sexbell": BuildTargetSpec(
-        name="sexbell",
-        target_json="x86_64-sex.json",
-        manifest_path="servers/sexbell/Cargo.toml",
-        artifact_relpath="target/x86_64-sex/release/sexbell",
-    ),
-    "sexinput": BuildTargetSpec(
-        name="sexinput",
-        target_json="x86_64-sex.json",
-        manifest_path="servers/sexinput/Cargo.toml",
-        artifact_relpath="target/x86_64-sex/release/sexinput",
-    ),
-    "silkbar": BuildTargetSpec(
-        name="silkbar",
-        target_json="x86_64-sex.json",
-        manifest_path="servers/silkbar/Cargo.toml",
-        artifact_relpath="target/x86_64-sex/release/silkbar",
-    ),
-    "linen": BuildTargetSpec(
-        name="linen",
-        target_json="x86_64-sex.json",
-        manifest_path="servers/linen/Cargo.toml",
-        artifact_relpath="target/x86_64-sex/release/linen",
-    ),
-    "silk-shell": BuildTargetSpec(
-        name="silk-shell",
-        target_json="x86_64-sex.json",
-        manifest_path="servers/silk-shell/Cargo.toml",
-        artifact_relpath="target/x86_64-sex/release/silk-shell",
-    ),
+    # Servers (14)
     "sexdisplay": BuildTargetSpec(
         name="sexdisplay",
         target_json="x86_64-sex.json",
@@ -112,11 +95,24 @@ BUILD_TARGETS: Dict[str, BuildTargetSpec] = {
         extra_rustflags="--cfg aes_force_soft --cfg polyval_force_soft --cfg chacha20_force_soft --cfg poly1305_force_soft",
         artifact_relpath="target/x86_64-sex/release/sexfiles",
     ),
-    "sexdrive": BuildTargetSpec(
-        name="sexdrive",
+    "sexnet": BuildTargetSpec(
+        name="sexnet",
         target_json="x86_64-sex.json",
-        manifest_path="apps/sexdrive/Cargo.toml",
-        artifact_relpath="target/x86_64-sex/release/sexdrive",
+        manifest_path="servers/sexnet/Cargo.toml",
+        extra_rustflags="--cfg aes_force_soft --cfg polyval_force_soft --cfg chacha20_force_soft --cfg poly1305_force_soft",
+        artifact_relpath="target/x86_64-sex/release/sexnet",
+    ),
+    "sexinput": BuildTargetSpec(
+        name="sexinput",
+        target_json="x86_64-sex.json",
+        manifest_path="servers/sexinput/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/sexinput",
+    ),
+    "sexbell": BuildTargetSpec(
+        name="sexbell",
+        target_json="x86_64-sex.json",
+        manifest_path="servers/sexbell/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/sexbell",
     ),
     "sext": BuildTargetSpec(
         name="sext",
@@ -124,17 +120,63 @@ BUILD_TARGETS: Dict[str, BuildTargetSpec] = {
         manifest_path="servers/sext/Cargo.toml",
         artifact_relpath="target/x86_64-sex/release/sext",
     ),
+    "collar": BuildTargetSpec(
+        name="collar",
+        target_json="x86_64-sex.json",
+        manifest_path="servers/collar/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/collar",
+        features=("ring3",),
+        pass_target_dir=True,
+        use_locked=False,
+    ),
+    "silk-shell": BuildTargetSpec(
+        name="silk-shell",
+        target_json="x86_64-sex.json",
+        manifest_path="servers/silk-shell/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/silk-shell",
+    ),
+    "silkbar": BuildTargetSpec(
+        name="silkbar",
+        target_json="x86_64-sex.json",
+        manifest_path="servers/silkbar/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/silkbar",
+    ),
+    "linen": BuildTargetSpec(
+        name="linen",
+        target_json="x86_64-sex.json",
+        manifest_path="servers/linen/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/linen",
+    ),
+    "sexdrive": BuildTargetSpec(
+        name="sexdrive",
+        target_json="x86_64-sex.json",
+        manifest_path="apps/sexdrive/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/sexdrive",
+    ),
     "sexacpi": BuildTargetSpec(
         name="sexacpi",
         target_json="x86_64-sex.json",
         manifest_path="servers/sexacpi/Cargo.toml",
         artifact_relpath="target/x86_64-sex/release/sexacpi",
     ),
+    "sexusb": BuildTargetSpec(
+        name="sexusb",
+        target_json="x86_64-sex.json",
+        manifest_path="servers/sexusb/Cargo.toml",
+        artifact_relpath="target/x86_64-sex/release/sexusb",
+    ),
     "sexstore": BuildTargetSpec(
         name="sexstore",
         target_json="x86_64-sex.json",
         manifest_path="servers/sexstore/Cargo.toml",
         artifact_relpath="target/x86_64-sex/release/sexstore",
+    ),
+    # Apps (16)
+    "term": BuildTargetSpec(
+        name="term",
+        target_json="x86_64-sex-app.json",
+        manifest_path="apps/term/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-app/release/term",
     ),
     "jot": BuildTargetSpec(
         name="jot",
@@ -154,11 +196,68 @@ BUILD_TARGETS: Dict[str, BuildTargetSpec] = {
         manifest_path="apps/settings/Cargo.toml",
         artifact_relpath="target/x86_64-sex-app/release/settings",
     ),
-    "tether": BuildTargetSpec(
-        name="tether",
+    "pdf": BuildTargetSpec(
+        name="pdf",
+        target_json="x86_64-sex-std.json",
+        manifest_path="apps/pdf/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-std/release/pdf",
+        build_std="std,panic_abort",
+        build_std_features="",
+    ),
+    "spreadeagle": BuildTargetSpec(
+        name="spreadeagle",
+        target_json="x86_64-sex-std.json",
+        manifest_path="apps/spreadeagle/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-std/lean/spreadeagle",
+        build_std="std,panic_abort",
+        build_std_features="",
+        profile="lean",
+    ),
+    "bench": BuildTargetSpec(
+        name="bench",
         target_json="x86_64-sex-app.json",
-        manifest_path="apps/tether/Cargo.toml",
-        artifact_relpath="target/x86_64-sex-app/release/tether",
+        manifest_path="apps/bench/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-app/release/bench",
+    ),
+    "climax": BuildTargetSpec(
+        name="climax",
+        target_json="x86_64-sex-app.json",
+        manifest_path="apps/climax/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-app/release/climax",
+    ),
+    "kaleidoscope": BuildTargetSpec(
+        name="kaleidoscope",
+        target_json="x86_64-sex.json",
+        manifest_path="apps/kaleidoscope/Cargo.toml",
+        extra_rustflags="--cfg aes_force_soft --cfg polyval_force_soft",
+        artifact_relpath="target/x86_64-sex/release/kaleidoscope",
+    ),
+    "splicy": BuildTargetSpec(
+        name="splicy",
+        target_json="x86_64-sex-app.json",
+        manifest_path="apps/splicy/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-app/release/splicy",
+    ),
+    "polyamour": BuildTargetSpec(
+        name="polyamour",
+        target_json="x86_64-sex-std.json",
+        manifest_path="apps/polyamour/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-std/lean-fast/polyamour",
+        build_std="std,panic_abort",
+        build_std_features="",
+        profile="lean-fast",
+    ),
+    "moan": BuildTargetSpec(
+        name="moan",
+        target_json="x86_64-sex-app.json",
+        manifest_path="apps/moan/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-app/release/moan",
+    ),
+    "play": BuildTargetSpec(
+        name="play",
+        target_json="x86_64-sex-app.json",
+        manifest_path="apps/play/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-app/release/qupid",
     ),
     "brootlite": BuildTargetSpec(
         name="brootlite",
@@ -166,17 +265,17 @@ BUILD_TARGETS: Dict[str, BuildTargetSpec] = {
         manifest_path="apps/brootlite/Cargo.toml",
         artifact_relpath="target/x86_64-sex-app/release/brootlite",
     ),
+    "tether": BuildTargetSpec(
+        name="tether",
+        target_json="x86_64-sex-app.json",
+        manifest_path="apps/tether/Cargo.toml",
+        artifact_relpath="target/x86_64-sex-app/release/tether",
+    ),
     "store": BuildTargetSpec(
         name="store",
         target_json="x86_64-sex-app.json",
         manifest_path="apps/store/Cargo.toml",
         artifact_relpath="target/x86_64-sex-app/release/store",
-    ),
-    "bench": BuildTargetSpec(
-        name="bench",
-        target_json="x86_64-sex-app.json",
-        manifest_path="apps/bench/Cargo.toml",
-        artifact_relpath="target/x86_64-sex-app/release/bench",
     ),
 }
 
@@ -405,10 +504,84 @@ def is_elf64_file(path: Path) -> bool:
         return False
 
 
-def build_release_target(spec: BuildTargetSpec, root: Path) -> Tuple[Path, float]:
-    """Compile a single SexOS release ELF using cargo build --release."""
-    env = os.environ.copy()
+def _target_sort_key(spec: BuildTargetSpec) -> Tuple[int, str]:
     if spec.is_kernel:
+        return (0, spec.name)
+    if spec.target_json == "x86_64-sex.json":
+        return (1, spec.name)
+    if spec.target_json == "x86_64-sex-app.json":
+        return (2, spec.name)
+    return (3, spec.name)
+
+
+def resolve_budgeted_build_targets(budgets: Mapping[str, Any]) -> List[BuildTargetSpec]:
+    """Map every binary in `binary_budgets.json` to its SexOS `BuildTargetSpec`.
+
+    Orders targets by `(kernel -> x86_64-sex.json -> x86_64-sex-app.json -> x86_64-sex-std.json)`
+    so `cargo` maximizes shared `core`/`alloc` cache reuse per target triple.
+    """
+    specs: List[BuildTargetSpec] = []
+    for name, entry in budgets.get("binaries", {}).items():
+        if name in BUILD_TARGETS:
+            specs.append(BUILD_TARGETS[name])
+            continue
+        cat = entry.get("category", "app")
+        paths = entry.get("paths", ())
+        first_path = paths[0] if paths else ""
+        if cat == "kernel":
+            target_json = "x86_64-sex.json"
+            artifact_relpath = first_path or f"target/x86_64-sex/release/{name}"
+            specs.append(
+                BuildTargetSpec(
+                    name=name,
+                    target_json=target_json,
+                    package=name,
+                    artifact_relpath=artifact_relpath,
+                    is_kernel=True,
+                )
+            )
+        elif "x86_64-sex-std" in first_path:
+            specs.append(
+                BuildTargetSpec(
+                    name=name,
+                    target_json="x86_64-sex-std.json",
+                    manifest_path=f"apps/{name}/Cargo.toml",
+                    artifact_relpath=first_path or f"target/x86_64-sex-std/release/{name}",
+                    build_std="std,panic_abort",
+                    build_std_features="",
+                )
+            )
+        elif cat == "server" or "x86_64-sex/" in first_path:
+            specs.append(
+                BuildTargetSpec(
+                    name=name,
+                    target_json="x86_64-sex.json",
+                    manifest_path=f"servers/{name}/Cargo.toml",
+                    artifact_relpath=first_path or f"target/x86_64-sex/release/{name}",
+                )
+            )
+        else:
+            specs.append(
+                BuildTargetSpec(
+                    name=name,
+                    target_json="x86_64-sex-app.json",
+                    manifest_path=f"apps/{name}/Cargo.toml",
+                    artifact_relpath=first_path or f"target/x86_64-sex-app/release/{name}",
+                )
+            )
+    specs.sort(key=_target_sort_key)
+    return specs
+
+
+def build_release_target(
+    spec: BuildTargetSpec,
+    root: Path,
+    *,
+    timeout_sec: Optional[float] = None,
+) -> Tuple[Path, float]:
+    """Compile a single SexOS release ELF using cargo build."""
+    env = os.environ.copy()
+    if spec.is_kernel or spec.target_json == "x86_64-sex-std.json":
         rustflags = spec.extra_rustflags.strip()
     else:
         base_flags = "-C relocation-model=pic -C link-arg=-pie"
@@ -416,15 +589,14 @@ def build_release_target(spec: BuildTargetSpec, root: Path) -> Tuple[Path, float
     if rustflags:
         env["RUSTFLAGS"] = rustflags
 
-    cmd: List[str] = [
-        "cargo",
-        "build",
-        "--locked",
-        "-Z",
-        "build-std=core,compiler_builtins,alloc",
-        "-Z",
-        "build-std-features=compiler-builtins-mem",
-    ]
+    cmd: List[str] = ["cargo", "build"]
+    if spec.use_locked:
+        cmd.append("--locked")
+    else:
+        cmd.append("--offline")
+    cmd.extend(["-Z", f"build-std={spec.build_std}"])
+    if spec.build_std_features:
+        cmd.extend(["-Z", f"build-std-features={spec.build_std_features}"])
     if spec.package:
         cmd.extend(["--package", spec.package])
     elif spec.manifest_path:
@@ -432,10 +604,35 @@ def build_release_target(spec: BuildTargetSpec, root: Path) -> Tuple[Path, float
     else:
         raise ValueError(f"Build target {spec.name} has neither package nor manifest_path")
 
-    cmd.extend(["--target", str(root / spec.target_json), "--release"])
+    if spec.features:
+        cmd.extend(["--features", ",".join(spec.features)])
+    if spec.pass_target_dir:
+        cmd.extend(["--target-dir", str(root / "target")])
 
+    cmd.extend(["--target", str(root / spec.target_json)])
+    if spec.profile == "release":
+        cmd.append("--release")
+    else:
+        cmd.extend(["--profile", spec.profile])
+
+    effective_timeout = timeout_sec if (timeout_sec is not None and timeout_sec > 0) else None
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=effective_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = round(time.monotonic() - t0, 2)
+        raise BuildTimeoutError(
+            f"cargo build timed out for {spec.name} after {elapsed:.2f}s (limit={effective_timeout}s)"
+        ) from exc
+
     elapsed = round(time.monotonic() - t0, 2)
     if proc.returncode != 0:
         tail = "\n".join((proc.stderr or proc.stdout).splitlines()[-25:])
@@ -499,6 +696,8 @@ def evaluate_baselines(
     measured: Mapping[str, Elf64SectionReport],
     *,
     build_times_sec: Optional[Mapping[str, float]] = None,
+    build_attempts: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    wave: str = "W29-L1",
     root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Compare measured ELF64 binaries against `binary_budgets.json` and check TTF absence."""
@@ -607,9 +806,9 @@ def evaluate_baselines(
     unmeasured = sorted(name for name in budget_bins.keys() if name not in results)
     all_passed = fail_count == 0 and len(results) > 0
 
-    return {
+    report: Dict[str, Any] = {
         "schema_version": 1,
-        "wave": "W29-L1",
+        "wave": wave,
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "summary": {
             "measured_count": len(results),
@@ -626,6 +825,22 @@ def evaluate_baselines(
         "unmeasured_budgeted_binaries": unmeasured,
     }
 
+    if build_attempts:
+        built_n = sum(1 for a in build_attempts.values() if a.get("status") == "built")
+        failed_n = sum(1 for a in build_attempts.values() if a.get("status") == "failed")
+        timeout_n = sum(1 for a in build_attempts.values() if a.get("status") == "timeout")
+        skipped_n = sum(1 for a in build_attempts.values() if a.get("status") == "skipped_total_timeout")
+        report["build_summary"] = {
+            "attempted_count": len(build_attempts),
+            "built_count": built_n,
+            "failed_count": failed_n,
+            "timeout_count": timeout_n,
+            "skipped_count": skipped_n,
+        }
+        report["build_attempts"] = {k: dict(build_attempts[k]) for k in sorted(build_attempts.keys())}
+
+    return report
+
 
 def _fmt_bytes(n: Optional[int]) -> str:
     if n is None:
@@ -637,18 +852,34 @@ def _fmt_bytes(n: Optional[int]) -> str:
     return f"{n} B"
 
 
+def _format_wave_title(wave: str) -> str:
+    if wave.startswith("W"):
+        digits = ""
+        for ch in wave[1:]:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if digits:
+            return f"Wave {digits}"
+    return wave or "Wave 29"
+
+
 def render_markdown_report(report: Mapping[str, Any]) -> str:
-    """Render the W29 real ELF64 baseline report as GitHub-Flavored Markdown."""
+    """Render the real ELF64 baseline report as GitHub-Flavored Markdown."""
     summary = report.get("summary", {})
     binaries = report.get("binaries", {})
     unmeasured = report.get("unmeasured_budgeted_binaries", [])
+    build_summary = report.get("build_summary")
+    build_attempts = report.get("build_attempts", {})
     overall = "PASS" if summary.get("all_passed", False) else "FAIL"
     font_clean = "VERIFIED CLEAN (0 embedded TTF/OTF)" if summary.get("all_font_pool_clean", False) else (
         f"VIOLATION ({summary.get('embedded_ttf_count', 0)} embedded TTF/OTF)"
     )
+    wave_title = _format_wave_title(str(report.get("wave", "W29-L1")))
 
     lines: List[str] = [
-        "# SexOS Real ELF64 Binary Baselines (Wave 29)",
+        f"# SexOS Real ELF64 Binary Baselines ({wave_title})",
         "",
         "> **Machine-generated by [`scripts/record_elf_baselines.py`](../../scripts/record_elf_baselines.py).**",
         "> Measures compiled release ELF64 artifacts using a pure-Python ELF64 section header parser against [`docs/perf/binary_budgets.json`](./binary_budgets.json) and verifies `SharedFontPool` font-embed absence (`0x00010000` / `OTTO` SFNT scan).",
@@ -726,6 +957,43 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
         ]
     )
 
+    if build_summary:
+        lines.extend(
+            [
+                "## Build Status Summary",
+                "",
+                f"- **Attempted:** `{build_summary.get('attempted_count', 0)}` | "
+                f"**Built:** `{build_summary.get('built_count', 0)}` | "
+                f"**Failed:** `{build_summary.get('failed_count', 0)}` | "
+                f"**Timed Out:** `{build_summary.get('timeout_count', 0)}` | "
+                f"**Skipped (Total Timeout):** `{build_summary.get('skipped_count', 0)}`",
+                "",
+            ]
+        )
+        non_built = [
+            (name, info)
+            for name, info in build_attempts.items()
+            if info.get("status") != "built"
+        ]
+        if non_built:
+            lines.extend(
+                [
+                    "| Binary | Target | Status | Elapsed (s) | Detail |",
+                    "| :--- | :---: | :---: | ---: | :--- |",
+                ]
+            )
+            for name, info in non_built:
+                detail = str(info.get("error", "")).splitlines()[0] if info.get("error") else "—"
+                if len(detail) > 120:
+                    detail = detail[:117] + "..."
+                elapsed_val = info.get("elapsed_sec")
+                elapsed_s = f"{elapsed_val:.2f}" if isinstance(elapsed_val, (int, float)) else "—"
+                lines.append(
+                    f"| `{name}` | `{info.get('target', 'unknown')}` | `{info.get('status', 'unknown')}` | "
+                    f"{elapsed_s} | {detail} |"
+                )
+            lines.append("")
+
     if unmeasured:
         lines.extend(
             [
@@ -751,10 +1019,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Compile representative SexOS release ELFs using cargo build --release",
     )
     parser.add_argument(
+        "--all-budgeted",
+        action="store_true",
+        help="Attempt to build all budgeted binaries in binary_budgets.json with per-binary timeout and status reporting",
+    )
+    parser.add_argument(
         "--targets",
         type=str,
         default=",".join(DEFAULT_BUILD_TARGETS),
         help="Comma-separated list of target names to build when --build is specified",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="Per-binary cargo build timeout in seconds (0 disables timeout; default: 120)",
+    )
+    parser.add_argument(
+        "--total-timeout",
+        type=float,
+        default=0.0,
+        help="Optional overall wall-clock build budget in seconds across all binaries (0 disables)",
+    )
+    parser.add_argument(
+        "--wave",
+        type=str,
+        default="W29-L1",
+        help="Wave identifier stamped into JSON and Markdown reports (default: W29-L1)",
     )
     parser.add_argument(
         "--scan-dir",
@@ -779,13 +1070,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--json-out",
         type=Path,
         default=None,
-        help="Output path for JSON baseline report (e.g. docs/perf/elf_baselines_w29.json)",
+        help="Output path for JSON baseline report (e.g. docs/perf/elf_baselines_w37.json)",
     )
     parser.add_argument(
         "--markdown-out",
         type=Path,
         default=None,
-        help="Output path for Markdown baseline report (e.g. docs/perf/ELF_BASELINES_W29.md)",
+        help="Output path for Markdown baseline report (e.g. docs/perf/ELF_BASELINES_W37.md)",
     )
     parser.add_argument(
         "--fail-on-budget",
@@ -797,8 +1088,56 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     budgets = json.loads(args.budgets.read_text()) if args.budgets.exists() else {"binaries": {}}
     explicit_built: Dict[str, Path] = {}
     build_times: Dict[str, float] = {}
+    build_attempts: Dict[str, Dict[str, Any]] = {}
 
-    if args.build:
+    if args.all_budgeted:
+        specs = resolve_budgeted_build_targets(budgets)
+        t_start_all = time.monotonic()
+        for spec in specs:
+            if args.total_timeout > 0 and (time.monotonic() - t_start_all) >= args.total_timeout:
+                build_attempts[spec.name] = {
+                    "target": spec.target_json,
+                    "status": "skipped_total_timeout",
+                    "elapsed_sec": 0.0,
+                    "error": f"skipped after total timeout ({args.total_timeout:.0f}s)",
+                }
+                print(f"[skip] {spec.name} ({spec.target_json}): total timeout reached", flush=True)
+                continue
+
+            per_bin_timeout = args.timeout if args.timeout > 0 else None
+            if args.total_timeout > 0:
+                remaining = max(1.0, args.total_timeout - (time.monotonic() - t_start_all))
+                per_bin_timeout = remaining if per_bin_timeout is None else min(per_bin_timeout, remaining)
+
+            print(f"[build] compiling {spec.name} ({spec.target_json}, profile={spec.profile}) ...", flush=True)
+            try:
+                artifact, elapsed = build_release_target(spec, args.root, timeout_sec=per_bin_timeout)
+                explicit_built[spec.name] = artifact
+                build_times[spec.name] = elapsed
+                build_attempts[spec.name] = {
+                    "target": spec.target_json,
+                    "status": "built",
+                    "elapsed_sec": elapsed,
+                }
+                print(f"[build] {spec.name}: {artifact.stat().st_size:,} B ({elapsed:.2f}s)", flush=True)
+            except BuildTimeoutError as exc:
+                build_attempts[spec.name] = {
+                    "target": spec.target_json,
+                    "status": "timeout",
+                    "elapsed_sec": round(per_bin_timeout or 0.0, 2),
+                    "error": str(exc),
+                }
+                print(f"[timeout] {spec.name}: {exc}", file=sys.stderr, flush=True)
+            except Exception as exc:
+                first_err = str(exc).splitlines()[-1] if str(exc) else repr(exc)
+                build_attempts[spec.name] = {
+                    "target": spec.target_json,
+                    "status": "failed",
+                    "elapsed_sec": None,
+                    "error": str(exc).splitlines()[0] + (f" ({first_err})" if first_err != str(exc).splitlines()[0] else ""),
+                }
+                print(f"[fail] {spec.name}: {build_attempts[spec.name]['error']}", file=sys.stderr, flush=True)
+    elif args.build:
         target_names = [t.strip() for t in args.targets.split(",") if t.strip()]
         for tname in target_names:
             spec = BUILD_TARGETS.get(tname)
@@ -806,7 +1145,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"[ERROR] unknown build target: {tname}", file=sys.stderr)
                 return 2
             print(f"[build] compiling {spec.name} ({spec.target_json}) ...", flush=True)
-            artifact, elapsed = build_release_target(spec, args.root)
+            per_bin_timeout = args.timeout if args.timeout > 0 else None
+            artifact, elapsed = build_release_target(spec, args.root, timeout_sec=per_bin_timeout)
             explicit_built[spec.name] = artifact
             build_times[spec.name] = elapsed
             print(f"[build] {spec.name}: {artifact.stat().st_size:,} B ({elapsed:.2f}s)", flush=True)
@@ -826,6 +1166,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         budgets=budgets,
         measured=measured,
         build_times_sec=build_times,
+        build_attempts=build_attempts if build_attempts else None,
+        wave=args.wave,
         root=args.root,
     )
 
