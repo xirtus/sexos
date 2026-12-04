@@ -36,7 +36,13 @@ that same build, because installed copies override the program store.
   for all six resources (62 present leaf PTEs in the measured admission case)
   and models exact-ticket channel retirement. A startup-batch planner now
   seals five/six private BOs into that one root before activating the adapter;
-  live backend production, staging grants, and same-VAS submit remain open.
+  a server-side producer now deterministically prepares the five/six BO
+  startup layout and exposes handles only after root/grant verification.
+  The authenticated bound-submit adapter snapshots one staging grant,
+  validates the selected LOCAL binding, and advances completion only on
+  verified ticket retirement. Its 25 host tests and separate plan/submit
+  target builds pass. A typed GR-owned launch path, real staging grant, and
+  same-VAS hardware submit remain open.
   The resource+submit combined feature remains compile-guarded: one shared
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
@@ -50,9 +56,11 @@ that same build, because installed copies override the program store.
   total/available memory through Mesa's documented failure value. The next
   process-name handling, libc++ header order, and the no-loader fallback now
   compile. Production NAK binding generation now omits the test-only DRM
-  hardware runner and produces `libnak_bindings.rlib`. The next observed
-  blockers are `sys/ioccom.h` in headless WSI and target rustc rejecting
-  macOS `.dylib` host proc-macro filenames during `libnak_rs.a`. See
+  hardware runner. Pinning Meson's native rustc to the target compiler
+  revision produced a 55 MiB x86-64 `libnak_rs.a` with
+  `nak_compiler_create` and `nak_compile_shader` exports. This archive is a
+  generated build product, not a committed binary. The next observed full
+  build stop is `sys/ioccom.h` in headless WSI. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
   resources and a versioned resource-bound launch/poll wire. Its fake service
