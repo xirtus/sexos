@@ -803,6 +803,14 @@ impl Hda {
         if want != self.armed { self.w32(INTCTL, want); self.armed = want; }
     }
 
+    /// The hardware repeats its BDL when Bell has no new periods to submit.
+    /// Clear old samples immediately when the person mutes or leaves HDMI;
+    /// otherwise the last queued sound can loop even though the mixer is idle.
+    pub fn silence_playback(&mut self) {
+        unsafe { core::ptr::write_bytes(self.dma::<u8>(RING_AT), 0, PERIOD_BYTES * PERIODS) };
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Clears the streams' completion bits, so the next period end interrupts again
     /// (a message-signalled interrupt fires on the edge). Returns how many were set.
     pub fn ack(&mut self) -> u32 {
@@ -1013,6 +1021,13 @@ impl Hda {
     }
 
     pub fn room(&mut self) -> bool { self.advance(); self.pending + 2 < PERIODS && self.head != self.tail }
+
+    /// Reap periods after the producer has gone idle. A separate HDMI output
+    /// has no primary-card tokens, so Bell must observe its ring directly.
+    pub fn playback_pending(&mut self) -> bool {
+        self.advance();
+        self.pending != 0
+    }
 
     /// Queue one period; the token names it for `done`. None when the ring is full.
     pub fn submit(&mut self, period: &[u8; PERIOD_BYTES]) -> Option<u16> {

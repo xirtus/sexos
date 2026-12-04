@@ -1,0 +1,13 @@
+--- a/src/nouveau/compiler/meson.build
++++ b/src/nouveau/compiler/meson.build
+@@ -70 +70,2 @@
+-  input : ['nak_bindings.h'],
++  # Only the Rust hardware test runner uses DRM and Nouveau winsys bindings.
++  input : with_tests ? 'nak_bindings.h' : 'nak_private.h',
+@@ -91,5 +92 @@
+-  dependencies : [
+-    dep_libdrm,
+-    idep_nouveau_ws,
+-    libnak_deps,
+-  ],
++  dependencies : libnak_deps + (with_tests ? [dep_libdrm, idep_nouveau_ws] : []),

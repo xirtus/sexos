@@ -33,13 +33,15 @@ def extract(image, directory):
             for path in directory.rglob("*") if path.is_file()}
 
 
-def verify_elf(path, kernel):
+def verify_elf(path, kernel, *, static_pie=False):
     data = path.read_bytes()
-    require(data[:7] == b"\x7fELF\x02\x01\x01", f"{path.name}: expected ELF64 little endian")
-    kind, machine, _, entry, offset = struct.unpack_from("<HHIQQ", data, 16)
-    size, count = struct.unpack_from("<HH", data, 54)
+    require(len(data) >= 64 and data[:7] == b"\x7fELF\x02\x01\x01",
+            f"{path.name}: expected ELF64 little endian")
+    kind, machine, version, entry, offset = struct.unpack_from("<HHIQQ", data, 16)
+    header_size, size, count = struct.unpack_from("<HHH", data, 52)
     require(machine == 62 and kind == (2 if kernel else 3), f"{path.name}: wrong ELF type")
-    require(size == 56 and offset + count * size <= len(data), f"{path.name}: bad program headers")
+    require(version == 1 and header_size == 64 and offset >= header_size and count > 0
+            and size == 56 and offset + count * size <= len(data), f"{path.name}: bad program headers")
     segments = [struct.unpack_from("<IIQQQQQQ", data, offset + i * size) for i in range(count)]
     loads = [segment for segment in segments if segment[0] == 1]
     require(any(flags & 1 and va <= entry < va + mem
@@ -48,7 +50,28 @@ def verify_elf(path, kernel):
         require(length <= mem and file_offset + length <= len(data), f"{path.name}: invalid load")
         if kernel:
             require(va >= 0xffffffff80000000, f"{path.name}: low kernel load")
-    return {"type": "ET_EXEC" if kernel else "ET_DYN", "entry": hex(entry)}
+    elf = {"type": "ET_EXEC" if kernel else "ET_DYN", "entry": hex(entry)}
+    if static_pie:
+        require(not kernel and all(segment[0] != 3 for segment in segments),
+                f"{path.name}: static PIE must not have PT_INTERP")
+        require(any(flags & 1 and va <= entry < va + length
+                    for _, flags, _, va, _, length, _, _ in loads), f"{path.name}: entry is not file-backed")
+        for _, _, file_offset, va, _, _, mem, align in loads:
+            require(va + mem <= 1 << 64 and (align <= 1 or
+                    (align & (align - 1) == 0 and va % align == file_offset % align)),
+                    f"{path.name}: invalid load address or alignment")
+        for _, _, file_offset, _, _, length, mem, _ in (s for s in segments if s[0] == 2):
+            require(length > 0 and length % 16 == 0 and length <= mem
+                    and file_offset + length <= len(data), f"{path.name}: invalid PT_DYNAMIC")
+            for at in range(file_offset, file_offset + length, 16):
+                tag, _ = struct.unpack_from("<qQ", data, at)
+                require(tag != 1, f"{path.name}: static PIE has a DT_NEEDED dependency")
+                if tag == 0:
+                    break
+            else:
+                raise ValueError(f"{path.name}: missing DT_NULL")
+        elf["load_segments"] = len(loads)
+    return elf
 
 
 def check(base, candidate):
