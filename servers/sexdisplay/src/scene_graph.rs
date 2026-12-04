@@ -382,6 +382,9 @@ pub struct OcclusionStats {
 pub struct SceneGraph {
     nodes: [Option<SceneNode>; MAX_SCENE_NODES],
     len: usize,
+    /// Set when a node leaves the graph (or is replaced): no node is left to
+    /// carry a dirty flag, yet the pixels it covered must be redrawn.
+    structure_dirty: bool,
 }
 
 impl Default for SceneGraph {
@@ -396,6 +399,7 @@ impl SceneGraph {
         Self {
             nodes: [None; MAX_SCENE_NODES],
             len: 0,
+            structure_dirty: false,
         }
     }
 
@@ -417,6 +421,7 @@ impl SceneGraph {
             *slot = None;
         }
         self.len = 0;
+        self.structure_dirty = true;
     }
 
     /// Inserts a new node. Fails with `DuplicateNodeId` if `node.id` is already
@@ -449,6 +454,7 @@ impl SceneGraph {
             match slot {
                 Some(existing) if existing.id == node.id => {
                     *existing = node;
+                    self.structure_dirty = true;
                     return Ok(());
                 }
                 None if free_slot.is_none() => {
@@ -470,6 +476,7 @@ impl SceneGraph {
         for slot in &mut self.nodes {
             if matches!(slot, Some(n) if n.id == id) {
                 self.len -= 1;
+                self.structure_dirty = true;
                 return slot.take();
             }
         }
@@ -556,11 +563,13 @@ impl SceneGraph {
         for node in self.nodes.iter_mut().flatten() {
             node.dirty = false;
         }
+        self.structure_dirty = false;
     }
 
-    /// Returns `true` if any retained node is currently marked dirty.
+    /// Returns `true` if any retained node is marked dirty, or a node was
+    /// removed or replaced since the last `clear_dirty`.
     pub fn any_dirty(&self) -> bool {
-        self.nodes.iter().flatten().any(|n| n.dirty)
+        self.structure_dirty || self.nodes.iter().flatten().any(|n| n.dirty)
     }
 
     /// Compiles the retained scene graph into a minimal back-to-front list of
@@ -1050,6 +1059,24 @@ mod tests {
         assert_eq!(stats.culled_area, 20_000);
         assert_eq!(stats.total_area, 40_000);
         assert_eq!(stats.cull_pct, 50);
+    }
+
+    #[test]
+    fn removing_or_clearing_nodes_marks_the_graph_dirty() {
+        let mut g = SceneGraph::new();
+        g.add_node(SceneNode::new_opaque(1, 1, Rect::new(0, 0, 10, 10), 0)).unwrap();
+        g.add_node(SceneNode::new_opaque(2, 2, Rect::new(5, 5, 10, 10), 1)).unwrap();
+        g.clear_dirty();
+        assert!(!g.any_dirty());
+        assert!(g.remove_node(2).is_some());
+        assert!(g.any_dirty());
+        g.clear_dirty();
+        assert!(g.remove_node(1).is_some());
+        assert!(g.is_empty());
+        assert!(g.any_dirty(), "removing the last node must still force a redraw");
+        g.clear_dirty();
+        g.clear();
+        assert!(g.any_dirty());
     }
 
     #[test]

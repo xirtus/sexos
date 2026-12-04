@@ -79,6 +79,14 @@ pub enum SurfaceBacking<'a> {
     },
 }
 
+impl SurfaceBacking<'_> {
+    /// True when every pixel this backing paints replaces what was beneath it.
+    #[inline]
+    pub const fn is_opaque(&self) -> bool {
+        matches!(self, SurfaceBacking::Solid(_) | SurfaceBacking::OpaqueBuffer { .. })
+    }
+}
+
 /// Resolves a `SceneNode`'s `surface_id` to its pixel backing during compositing.
 pub trait SurfaceResolver<'a> {
     fn resolve(&self, surface_id: u64) -> Option<SurfaceBacking<'a>>;
@@ -448,11 +456,18 @@ impl FramePipeline {
         let glass_quality = self.pacer.quality();
         let effective_blur_radius = self.pacer.effective_blur_radius(self.base_blur_radius);
 
-        // If the visible ops do not cover the entire viewport, clear the backbuffer
-        // once with SIMD solid fill so uncovered areas never leak stale pixels.
+        // Skip the clear only when opaque, resolvable ops tile the whole viewport.
+        // Opaque fragments never overlap (each is cut by the opaque nodes above it),
+        // so their summed area is their coverage. Translucent, glass or unresolved
+        // ops do not count: they would blend over or leave stale pixels.
         let viewport_area = viewport.area();
-        let visible_area = occlusion.total_area.saturating_sub(occlusion.culled_area);
-        if visible_area < viewport_area {
+        let opaque_area: u64 = ops
+            .iter()
+            .filter(|op| op.opacity == 255 && !op.needs_blur)
+            .filter(|op| resolver.resolve(op.surface_id).is_some_and(|b| b.is_opaque()))
+            .map(|op| op.visible_rect.area())
+            .sum();
+        if opaque_area < viewport_area {
             simd_blit::fill_span(&mut self.back_buf, self.clear_color);
         }
 
@@ -571,10 +586,18 @@ impl FramePipeline {
                         break;
                     }
                     let d_off = (ry + row) * fb_w + rx;
-                    simd_blit::src_over_premul_span(
-                        &mut self.back_buf[d_off..d_off + copy_w],
-                        &pixels[s_off..s_off + copy_w],
-                    );
+                    let src = &pixels[s_off..s_off + copy_w];
+                    let dst = &mut self.back_buf[d_off..d_off + copy_w];
+                    if op.opacity == 255 {
+                        simd_blit::src_over_premul_span(dst, src);
+                    } else {
+                        // Node opacity scales every premultiplied channel, alpha included.
+                        let scratch = &mut self.row_scratch[..copy_w];
+                        for (o, &p) in scratch.iter_mut().zip(src) {
+                            *o = scale_premul_argb(p, op.opacity);
+                        }
+                        simd_blit::src_over_premul_span(dst, scratch);
+                    }
                 }
                 return (copy_w as u64) * (copy_h as u64);
             }
@@ -595,10 +618,19 @@ impl FramePipeline {
                         break;
                     }
                     let d_off = (ry + row) * fb_w + rx;
-                    simd_blit::blend_straight_over_xrgb_span(
-                        &mut self.back_buf[d_off..d_off + copy_w],
-                        &pixels[s_off..s_off + copy_w],
-                    );
+                    let src = &pixels[s_off..s_off + copy_w];
+                    let dst = &mut self.back_buf[d_off..d_off + copy_w];
+                    if op.opacity == 255 {
+                        simd_blit::blend_straight_over_xrgb_span(dst, src);
+                    } else {
+                        // Straight alpha: node opacity multiplies the pixel's alpha only.
+                        let scratch = &mut self.row_scratch[..copy_w];
+                        for (o, &p) in scratch.iter_mut().zip(src) {
+                            let a = mul_div255(p >> 24, op.opacity as u32);
+                            *o = (a << 24) | (p & 0x00FF_FFFF);
+                        }
+                        simd_blit::blend_straight_over_xrgb_span(dst, scratch);
+                    }
                 }
                 return (copy_w as u64) * (copy_h as u64);
             }
@@ -866,6 +898,23 @@ fn blend_uniform_src_over_dst(dst: &mut [u32], src: &[u32], alpha: u8) {
         let b = ((s & 0xFF) * a + (d & 0xFF) * inv + 127) / 255;
         dst[i] = (r << 16) | (g << 8) | b;
     }
+}
+
+/// `x * y / 255`, rounded, for 8-bit `x` and `y`.
+#[inline]
+fn mul_div255(x: u32, y: u32) -> u32 {
+    let t = x * y + 128;
+    (t + (t >> 8)) >> 8
+}
+
+/// Scales every channel of a premultiplied ARGB8888 pixel by `opacity`.
+#[inline]
+fn scale_premul_argb(p: u32, opacity: u8) -> u32 {
+    let o = opacity as u32;
+    (mul_div255(p >> 24, o) << 24)
+        | (mul_div255((p >> 16) & 0xFF, o) << 16)
+        | (mul_div255((p >> 8) & 0xFF, o) << 8)
+        | mul_div255(p & 0xFF, o)
 }
 
 // ── Host unit tests (1920x1080 five-window desktop invariants) ──────────────
@@ -1190,6 +1239,45 @@ mod tests {
     /// 1920x1080 five-window desktop through the whole pipeline: checks the
     /// occlusion cull, the row-diff VRAM skip and the final pixels. Frame times
     /// fed to the pacer are a fixed synthetic value, not wall-clock timings.
+    #[test]
+    fn translucent_full_screen_node_is_drawn_over_a_cleared_buffer_each_frame() {
+        let (w, h) = (8usize, 4usize);
+        let mut pipe = FramePipeline::new(w, h, RefreshTarget::Hz60);
+        let s = pipe.scene_mut();
+        let mut node = SceneNode::new_opaque(1, 1, Rect::new(0, 0, w as u32, h as u32), 0);
+        node.opacity = 128;
+        s.add_node(node).unwrap();
+        let res = |_sid: u64| Some(SurfaceBacking::Solid(0x00FF_0000));
+        let mut vram = vec![0u32; w * h];
+        pipe.render_frame(&res, &mut vram, w);
+        let first = vram.clone();
+        pipe.render_frame(&res, &mut vram, w);
+        assert_eq!(vram, first, "a translucent node must not accumulate over the last frame");
+    }
+
+    #[test]
+    fn node_opacity_applies_to_premul_and_straight_alpha_buffers() {
+        let (w, h) = (4usize, 1usize);
+        let red_premul = [0xFFFF_0000u32; 4];
+        for straight in [false, true] {
+            let mut pipe = FramePipeline::new(w, h, RefreshTarget::Hz60);
+            let mut node = SceneNode::new_opaque(1, 1, Rect::new(0, 0, w as u32, h as u32), 0);
+            node.opacity = 128;
+            pipe.scene_mut().add_node(node).unwrap();
+            let res = |_sid: u64| {
+                Some(if straight {
+                    SurfaceBacking::StraightAlphaBuffer { pixels: &red_premul, width: w, height: h, stride: w }
+                } else {
+                    SurfaceBacking::PremulBuffer { pixels: &red_premul, width: w, height: h, stride: w }
+                })
+            };
+            let mut vram = vec![0u32; w * h];
+            pipe.render_frame(&res, &mut vram, w);
+            let red = (pipe.back_buffer()[0] >> 16) & 0xFF;
+            assert!((126..=130).contains(&red), "straight={straight}: half-opacity red over black, got {red}");
+        }
+    }
+
     #[test]
     fn five_window_1080p_desktop_pipeline_invariants() {
         const W: usize = 1920;

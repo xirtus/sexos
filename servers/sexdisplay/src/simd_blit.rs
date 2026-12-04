@@ -45,7 +45,7 @@ pub fn simd_level() -> SimdLevel {
     detected
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 fn detect_simd_level() -> SimdLevel {
     use core::arch::x86_64::{__cpuid, __cpuid_count};
     let l1 = __cpuid(1);
@@ -80,10 +80,14 @@ fn detect_simd_level() -> SimdLevel {
     SimdLevel::Neon
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
 fn detect_simd_level() -> SimdLevel {
     SimdLevel::Scalar
 }
+
+// The x86 vector paths need SSE2 in the build target. SexOS's image target is
+// soft-float (`-sse,-sse2`): there every entry point takes the scalar path, and
+// the kernel is not asked to keep vector state for this task.
 
 // ── Exact /255 integer helper ────────────────────────────────────────────────
 
@@ -200,7 +204,7 @@ pub fn find_changed_span_scalar(a: &[u32], b: &[u32]) -> Option<(usize, usize)> 
 // (matching `apps/avxtest/src/main.rs`) guarantees real hardware 128-bit SSE2
 // and 256-bit AVX2 instructions are emitted in the final ELF binary.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sse2")]
 unsafe fn fill_span_sse2(dst: &mut [u32], color: u32) {
     let mut ptr = dst.as_mut_ptr();
@@ -230,6 +234,8 @@ unsafe fn fill_span_sse2(dst: &mut [u32], color: u32) {
             p = inout(reg) ptr,
             n = inout(reg) rem,
             c = in(reg) color,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
         );
     }
     while rem > 0 {
@@ -239,7 +245,7 @@ unsafe fn fill_span_sse2(dst: &mut [u32], color: u32) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sse2")]
 unsafe fn blit_span_sse2(dst: &mut [u32], src: &[u32]) {
     let mut rem = dst.len().min(src.len());
@@ -275,6 +281,8 @@ unsafe fn blit_span_sse2(dst: &mut [u32], src: &[u32]) {
             d = inout(reg) dptr,
             s = inout(reg) sptr,
             n = inout(reg) rem,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
         );
     }
     while rem > 0 {
@@ -285,7 +293,7 @@ unsafe fn blit_span_sse2(dst: &mut [u32], src: &[u32]) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sse2")]
 unsafe fn blit_span_xrgb_sse2(dst: &mut [u32], src: &[u32]) {
     let mut rem = dst.len().min(src.len());
@@ -311,6 +319,8 @@ unsafe fn blit_span_xrgb_sse2(dst: &mut [u32], src: &[u32]) {
             s = inout(reg) sptr,
             n = inout(reg) rem,
             m = in(reg) mask,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
         );
     }
     while rem > 0 {
@@ -323,7 +333,7 @@ unsafe fn blit_span_xrgb_sse2(dst: &mut [u32], src: &[u32]) {
 
 /// SSE2 premultiplied ARGB8888 `src_over`: 4 pixels per iteration via
 /// `punpcklbw`/`punpckhbw`, `pshuflw`/`pshufhw`, `pmullw`, `paddw`, `psrlw`, `packuswb`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sse2")]
 unsafe fn src_over_premul_span_sse2(dst: &mut [u32], src: &[u32]) {
     let mut rem = dst.len().min(src.len());
@@ -386,6 +396,8 @@ unsafe fn src_over_premul_span_sse2(dst: &mut [u32], src: &[u32]) {
             n = inout(reg) rem,
             v255 = in(reg) c255,
             v128 = in(reg) c128,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
         );
     }
     while rem > 0 {
@@ -398,7 +410,7 @@ unsafe fn src_over_premul_span_sse2(dst: &mut [u32], src: &[u32]) {
 
 /// SSE2 straight-alpha ARGB8888 over opaque XRGB: 4 pixels per iteration,
 /// bit-exact with `bitmap_transaction::blend` (including X-byte preservation when alpha == 0).
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sse2")]
 unsafe fn blend_straight_over_xrgb_span_sse2(dst: &mut [u32], src: &[u32]) {
     let mut rem = dst.len().min(src.len());
@@ -480,6 +492,8 @@ unsafe fn blend_straight_over_xrgb_span_sse2(dst: &mut [u32], src: &[u32]) {
             v128 = in(reg) c128,
             am = in(reg) amask,
             tmp = out(reg) _,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
         );
     }
     while rem > 0 {
@@ -491,7 +505,7 @@ unsafe fn blend_straight_over_xrgb_span_sse2(dst: &mut [u32], src: &[u32]) {
 }
 
 /// SSE2 uniform-alpha XRGB mix (4 pixels/iter), bit-exact with `glass::mix`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sse2")]
 unsafe fn mix_uniform_span_sse2(dst: &mut [u32], src: &[u32], tint: u32, alpha: u8) {
     let mut rem = dst.len().min(src.len());
@@ -558,6 +572,8 @@ unsafe fn mix_uniform_span_sse2(dst: &mut [u32], src: &[u32], tint: u32, alpha: 
             v128 = in(reg) c128,
             tp = in(reg) tint_lanes.as_ptr(),
             rm = in(reg) rgb_mask,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
         );
     }
     if rem > 0 {
@@ -566,7 +582,7 @@ unsafe fn mix_uniform_span_sse2(dst: &mut [u32], src: &[u32], tint: u32, alpha: 
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sse2")]
 unsafe fn find_changed_span_sse2(a: &[u32], b: &[u32]) -> Option<(usize, usize)> {
     let n = a.len().min(b.len());
@@ -583,6 +599,8 @@ unsafe fn find_changed_span_sse2(a: &[u32], b: &[u32]) -> Option<(usize, usize)>
             a = in(reg) pa.add(first),
             b = in(reg) pb.add(first),
             m = out(reg) mask,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
             options(readonly, nostack),
         );
         if mask != 0xFFFF {
@@ -607,6 +625,8 @@ unsafe fn find_changed_span_sse2(a: &[u32], b: &[u32]) -> Option<(usize, usize)>
             a = in(reg) pa.add(end - 4),
             b = in(reg) pb.add(end - 4),
             m = out(reg) mask,
+            // Every vector register the kernel may touch is clobbered.
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
             options(readonly, nostack),
         );
         if mask != 0xFFFF {
@@ -622,7 +642,7 @@ unsafe fn find_changed_span_sse2(a: &[u32], b: &[u32]) -> Option<(usize, usize)>
 
 // ── x86_64 AVX2 implementations ──────────────────────────────────────────────
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn fill_span_avx2(dst: &mut [u32], color: u32) {
     let mut ptr = dst.as_mut_ptr();
@@ -653,6 +673,8 @@ unsafe fn fill_span_avx2(dst: &mut [u32], color: u32) {
             p = inout(reg) ptr,
             n = inout(reg) rem,
             c = in(reg) color,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
         );
     }
     while rem > 0 {
@@ -662,7 +684,7 @@ unsafe fn fill_span_avx2(dst: &mut [u32], color: u32) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn blit_span_avx2(dst: &mut [u32], src: &[u32]) {
     let mut rem = dst.len().min(src.len());
@@ -699,6 +721,8 @@ unsafe fn blit_span_avx2(dst: &mut [u32], src: &[u32]) {
             d = inout(reg) dptr,
             s = inout(reg) sptr,
             n = inout(reg) rem,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
         );
     }
     while rem > 0 {
@@ -709,7 +733,7 @@ unsafe fn blit_span_avx2(dst: &mut [u32], src: &[u32]) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn blit_span_xrgb_avx2(dst: &mut [u32], src: &[u32]) {
     let mut rem = dst.len().min(src.len());
@@ -736,6 +760,8 @@ unsafe fn blit_span_xrgb_avx2(dst: &mut [u32], src: &[u32]) {
             s = inout(reg) sptr,
             n = inout(reg) rem,
             m = in(reg) mask,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
         );
     }
     while rem > 0 {
@@ -747,7 +773,7 @@ unsafe fn blit_span_xrgb_avx2(dst: &mut [u32], src: &[u32]) {
 }
 
 /// AVX2 premultiplied ARGB8888 `src_over`: 8 pixels per iteration.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 #[allow(unused_assignments, unused_mut)]
 unsafe fn src_over_premul_span_avx2(dst: &mut [u32], src: &[u32]) {
@@ -807,6 +833,8 @@ unsafe fn src_over_premul_span_avx2(dst: &mut [u32], src: &[u32]) {
             n = inout(reg) rem,
             v255 = in(reg) c255,
             v128 = in(reg) c128,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
         );
     }
     if rem > 0 {
@@ -816,7 +844,7 @@ unsafe fn src_over_premul_span_avx2(dst: &mut [u32], src: &[u32]) {
 }
 
 /// AVX2 straight-alpha ARGB8888 over opaque XRGB: 8 pixels per iteration.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 #[allow(unused_assignments, unused_mut)]
 unsafe fn blend_straight_over_xrgb_span_avx2(dst: &mut [u32], src: &[u32]) {
@@ -890,6 +918,8 @@ unsafe fn blend_straight_over_xrgb_span_avx2(dst: &mut [u32], src: &[u32]) {
             v128 = in(reg) c128,
             am = in(reg) amask,
             tmp = out(reg) _,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
         );
     }
     if rem > 0 {
@@ -899,7 +929,7 @@ unsafe fn blend_straight_over_xrgb_span_avx2(dst: &mut [u32], src: &[u32]) {
 }
 
 /// AVX2 uniform-alpha XRGB mix (8 pixels/iter).
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 #[allow(unused_assignments, unused_mut)]
 unsafe fn mix_uniform_span_avx2(dst: &mut [u32], src: &[u32], tint: u32, alpha: u8) {
@@ -960,6 +990,8 @@ unsafe fn mix_uniform_span_avx2(dst: &mut [u32], src: &[u32], tint: u32, alpha: 
             v128 = in(reg) c128,
             tp = in(reg) tint_lanes.as_ptr(),
             rm = in(reg) rgb_mask,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
         );
     }
     if rem > 0 {
@@ -968,7 +1000,7 @@ unsafe fn mix_uniform_span_avx2(dst: &mut [u32], src: &[u32], tint: u32, alpha: 
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn find_changed_span_avx2(a: &[u32], b: &[u32]) -> Option<(usize, usize)> {
     let n = a.len().min(b.len());
@@ -986,6 +1018,8 @@ unsafe fn find_changed_span_avx2(a: &[u32], b: &[u32]) -> Option<(usize, usize)>
             a = in(reg) pa.add(first),
             b = in(reg) pb.add(first),
             m = out(reg) mask,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
             options(readonly, nostack),
         );
         if mask != 0xFFFF_FFFF {
@@ -1011,6 +1045,8 @@ unsafe fn find_changed_span_avx2(a: &[u32], b: &[u32]) -> Option<(usize, usize)>
             a = in(reg) pa.add(end - 8),
             b = in(reg) pb.add(end - 8),
             m = out(reg) mask,
+            // Every vector register the kernel may touch is clobbered (ymm covers vzeroupper).
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _, out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _, out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _, out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
             options(readonly, nostack),
         );
         if mask != 0xFFFF_FFFF {
@@ -1244,7 +1280,7 @@ unsafe fn find_changed_span_neon(a: &[u32], b: &[u32]) -> Option<(usize, usize)>
 /// Fill `dst` with solid `color` using the fastest available SIMD tier.
 #[inline]
 pub fn fill_span(dst: &mut [u32], color: u32) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     match simd_level() {
         SimdLevel::Avx2 => unsafe { fill_span_avx2(dst, color) },
         SimdLevel::Sse2 => unsafe { fill_span_sse2(dst, color) },
@@ -1252,7 +1288,7 @@ pub fn fill_span(dst: &mut [u32], color: u32) {
     }
     #[cfg(target_arch = "aarch64")]
     unsafe { fill_span_neon(dst, color) }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
     fill_span_scalar(dst, color)
 }
 
@@ -1294,7 +1330,7 @@ pub unsafe fn fill_rect(
 /// Opaque copy `src` into `dst` using the fastest available SIMD tier.
 #[inline]
 pub fn blit_span(dst: &mut [u32], src: &[u32]) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     match simd_level() {
         SimdLevel::Avx2 => unsafe { blit_span_avx2(dst, src) },
         SimdLevel::Sse2 => unsafe { blit_span_sse2(dst, src) },
@@ -1302,14 +1338,14 @@ pub fn blit_span(dst: &mut [u32], src: &[u32]) {
     }
     #[cfg(target_arch = "aarch64")]
     unsafe { blit_span_neon(dst, src) }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
     blit_span_scalar(dst, src)
 }
 
 /// Opaque copy `src` into `dst`, masking each pixel to `0x00FF_FFFF` (XRGB).
 #[inline]
 pub fn blit_span_xrgb(dst: &mut [u32], src: &[u32]) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     match simd_level() {
         SimdLevel::Avx2 => unsafe { blit_span_xrgb_avx2(dst, src) },
         SimdLevel::Sse2 => unsafe { blit_span_xrgb_sse2(dst, src) },
@@ -1317,7 +1353,7 @@ pub fn blit_span_xrgb(dst: &mut [u32], src: &[u32]) {
     }
     #[cfg(target_arch = "aarch64")]
     unsafe { blit_span_xrgb_neon(dst, src) }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
     blit_span_xrgb_scalar(dst, src)
 }
 
@@ -1347,7 +1383,7 @@ pub unsafe fn blit_rect(
 /// Premultiplied ARGB8888 `src_over` blend: `dst[i] = src[i] over dst[i]`.
 #[inline]
 pub fn src_over_premul_span(dst: &mut [u32], src: &[u32]) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     match simd_level() {
         SimdLevel::Avx2 => unsafe { src_over_premul_span_avx2(dst, src) },
         SimdLevel::Sse2 => unsafe { src_over_premul_span_sse2(dst, src) },
@@ -1355,14 +1391,14 @@ pub fn src_over_premul_span(dst: &mut [u32], src: &[u32]) {
     }
     #[cfg(target_arch = "aarch64")]
     unsafe { src_over_premul_span_neon(dst, src) }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
     src_over_premul_span_scalar(dst, src)
 }
 
 /// Straight-alpha ARGB8888 over opaque XRGB: `dst[i] = blend(src[i], dst[i])`.
 #[inline]
 pub fn blend_straight_over_xrgb_span(dst: &mut [u32], src: &[u32]) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     match simd_level() {
         SimdLevel::Avx2 => unsafe { blend_straight_over_xrgb_span_avx2(dst, src) },
         SimdLevel::Sse2 => unsafe { blend_straight_over_xrgb_span_sse2(dst, src) },
@@ -1370,14 +1406,14 @@ pub fn blend_straight_over_xrgb_span(dst: &mut [u32], src: &[u32]) {
     }
     #[cfg(target_arch = "aarch64")]
     unsafe { blend_straight_over_xrgb_span_neon(dst, src) }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
     blend_straight_over_xrgb_span_scalar(dst, src)
 }
 
 /// Uniform-alpha XRGB tint mix: `dst[i] = mix(src[i], tint, alpha)`.
 #[inline]
 pub fn mix_uniform_span(dst: &mut [u32], src: &[u32], tint: u32, alpha: u8) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     match simd_level() {
         SimdLevel::Avx2 => unsafe { mix_uniform_span_avx2(dst, src, tint, alpha) },
         SimdLevel::Sse2 => unsafe { mix_uniform_span_sse2(dst, src, tint, alpha) },
@@ -1385,14 +1421,14 @@ pub fn mix_uniform_span(dst: &mut [u32], src: &[u32], tint: u32, alpha: u8) {
     }
     #[cfg(target_arch = "aarch64")]
     unsafe { mix_uniform_span_neon(dst, src, tint, alpha) }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
     mix_uniform_span_scalar(dst, src, tint, alpha)
 }
 
 /// Scan two pixel rows and return `Some((first, end))` of the differing span, or `None` if equal.
 #[inline]
 pub fn find_changed_span(a: &[u32], b: &[u32]) -> Option<(usize, usize)> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     match simd_level() {
         SimdLevel::Avx2 => unsafe { find_changed_span_avx2(a, b) },
         SimdLevel::Sse2 => unsafe { find_changed_span_sse2(a, b) },
@@ -1400,7 +1436,7 @@ pub fn find_changed_span(a: &[u32], b: &[u32]) -> Option<(usize, usize)> {
     }
     #[cfg(target_arch = "aarch64")]
     unsafe { find_changed_span_neon(a, b) }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64")))]
     find_changed_span_scalar(a, b)
 }
 

@@ -43,7 +43,18 @@ surface bridge).
 - Unused `mut`/assignment warnings in `simd_blit` silenced (three AVX2 `asm!` spans write back
   pointers they do not read again).
 
+## Fixed after Codex review
+- `simd_blit`: the hand-written SSE2/AVX2 `asm!` blocks now declare every XMM/YMM register as
+  clobbered (they overwrote registers the compiler could hold live values in), and the x86
+  vector paths compile only when the build target has SSE2. On the soft-float image target
+  every entry point uses the scalar path.
+- `scene_graph`: removing, replacing or clearing nodes marks the graph dirty, so
+  `FramePipeline::render_if_dirty` redraws when a window goes away.
+- `frame_pipeline`: the back buffer is cleared unless opaque, resolvable ops tile the viewport
+  (translucent ops used to count, so they blended over the previous frame); node opacity now
+  applies to premultiplied and straight-alpha buffers.
+
 ## Tests
-`cargo test -p sexdisplay --lib` (148 pass), status_pills and idle_wake via `rustc --test`,
+`cargo test -p sexdisplay --lib` (151 pass), status_pills and idle_wake via `rustc --test`,
 `scripts/tests/` files that mention silkbar or sexdisplay (409 pass), image builds of sexdisplay
 and silkbar for `x86_64-sex.json` with the image builder's flags, `scripts/key_bytes.py` on silkbar.
