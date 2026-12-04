@@ -15,6 +15,7 @@ extern crate alloc;
 
 mod actions;
 mod archive;
+mod batch_rename;
 mod compare;
 mod diskimg;
 mod dupes;
@@ -22,10 +23,14 @@ mod jobs;
 mod loom;
 mod meta;
 mod places;
+mod quicklook;
 mod rename;
 mod search;
+mod spotlight_recall;
+mod tag_index;
 mod thumbs;
 mod usage;
+mod vector_index;
 
 use alloc::format;
 use alloc::string::String;
@@ -128,6 +133,12 @@ struct App {
     loom: loom::Loom,
     /// A file Enter opened, until its program has started (or couldn't).
     opening: Option<(u32, Vec<u8>)>,
+    /// Unfiltered directory entries for `/` live fuzzy filtering.
+    all_entries: Vec<Entry>,
+    /// `/` instant live-filter state.
+    filter: search::LiveFilter,
+    /// Space-toggled Preview side-pane state.
+    quicklook: quicklook::QuickLookState,
 }
 
 /// The path as Files knows a granted one: `@/absolute/path`.
@@ -186,9 +197,49 @@ impl App {
                 self.origins.push(files::read(window, &at(&note), &mut buf).ok().map(|n| buf[..n].to_vec()));
             }
         }
+        self.all_entries = self.entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        self.filter.clear();
+        self.quicklook.invalidate();
         self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
         sex_pdx::serial_record!("[files.app.list] dir={} count={}", shown(&self.cwd), self.entries.len());
         self.thumbs.folder(&self.cwd, &self.entries);
+    }
+    fn apply_live_filter(&mut self) {
+        if !self.filter.has_query() {
+            self.entries = self.all_entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        } else {
+            let names: Vec<&[u8]> = self.all_entries.iter().map(|e| e.name.as_slice()).collect();
+            let ranked = self.filter.rank(&names);
+            self.entries = ranked
+                .into_iter()
+                .map(|(i, _)| {
+                    let e = &self.all_entries[i];
+                    Entry { name: e.name.clone(), dir: e.dir, size: e.size }
+                })
+                .collect();
+        }
+        self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
+        self.top = 0;
+        self.quicklook.invalidate();
+    }
+    fn refresh_quicklook(&mut self, window: &mut Window) {
+        if !self.quicklook.open { return; }
+        let Some(e) = self.entries.get(self.cursor) else {
+            self.quicklook.invalidate();
+            return;
+        };
+        let path = join(&self.cwd, &e.name);
+        if self.quicklook.matches_path(&path) { return; }
+        let preview = if e.dir {
+            quicklook::synthesize(&e.name, 0, &[], true)
+        } else {
+            let cap = (e.size as usize).min(quicklook::MAX_PREVIEW_BYTES);
+            let mut buf = vec![0u8; cap];
+            let n = if cap > 0 { files::read(window, &at(&path), &mut buf).unwrap_or(0) } else { 0 };
+            buf.truncate(n);
+            quicklook::synthesize(&e.name, e.size, &buf, false)
+        };
+        self.quicklook.set(path, preview);
     }
     fn go(&mut self, window: &mut Window, dir: Vec<u8>) {
         self.cwd = dir; self.cursor = 0; self.top = 0; self.load(window);
@@ -251,6 +302,7 @@ impl App {
             return;
         }
         if self.showing_pixels { window.show_pixels(0, 0); self.showing_pixels = false; self.top = 0; }
+        self.refresh_quicklook(window);
         let mut t = String::new();
         if let Some(sr) = &self.search {
             t.push_str(&format!("Searching {} for \"{}\": {} found in {} files so far. Esc stops.\n\n", shown(&sr.base), shown(&sr.query), sr.results.len(), sr.looked));
@@ -277,7 +329,19 @@ impl App {
             if e.dir { t.push_str(&format!("{}{}/{}\n", mark, shown(&e.name), from)); } else { t.push_str(&format!("{}{}   {}{}\n", mark, shown(&e.name), human(e.size), from)); }
         }
         if self.entries.len() > self.top + ROWS { t.push_str(&format!("  ... {} more\n", self.entries.len() - self.top - ROWS)); }
+        if self.quicklook.open {
+            t.push('\n');
+            if let Some(preview) = &self.quicklook.preview {
+                t.push_str(&preview.render_pane());
+            } else {
+                t.push_str("--- Preview: (nothing selected) ---\n");
+            }
+        }
         t.push('\n');
+        if self.filter.is_active() || self.filter.has_query() {
+            let caret = if self.filter.is_active() { "|" } else { "" };
+            t.push_str(&format!("Filter (/): {}{}   ({} shown, Esc clears)\n", shown(self.filter.query()), caret, self.entries.len()));
+        }
         if let Some((kind, text)) = &self.input {
             let label = match kind { Input::Rename(_) => "Rename to", Input::NewFolder => "New folder", Input::SaveAs => "Save as", Input::Search => "Search names and words",
                 Input::Password(Secret::Unlock) => "Password for home", Input::Password(Secret::New) => "New password for home (8 or more)", Input::Password(Secret::Repeat(_)) => "The same password again",
@@ -288,7 +352,7 @@ impl App {
             t.push_str(&format!("{}: {}|   (Enter confirms, Esc cancels)\n", label, shown_text));
         } else if !self.status.is_empty() { t.push_str(&self.status); t.push('\n'); }
         if let Some(job) = &self.job { t.push_str(&job.progress()); t.push('\n'); }
-        t.push_str("Enter open  Backspace up  F2 rename  Ctrl+I size and checksum\nCtrl+C/X/V copy, cut, paste  Ctrl+N folder\nDel trash  Shift+Del delete for good  Ctrl+T show trash\nIn the trash: Ctrl+R restore  Ctrl+E empty\nOn a stick: Ctrl+E eject  Ctrl+D disks  Ctrl+Z undo  Ctrl+H home\nCtrl+F search names and words in files  Ctrl+G thumbnails  Ctrl+K home lock  Ctrl+Shift+K its password\nEnter on an archive opens it  Ctrl+Shift+X extract  Ctrl+Shift+A zip  Ctrl+0..5 rate  Ctrl+Shift+G tags\nCtrl+Shift+R rename all  Ctrl+Shift+D duplicates  Ctrl+U disk usage  Ctrl+Shift+C compare  Ctrl+Shift+O actions\n");
+        t.push_str("Enter open  Backspace up  j/k move  / filter  Space Preview  F2 rename  Ctrl+I size and checksum\nCtrl+C/X/V copy, cut, paste  Ctrl+N folder\nDel trash  Shift+Del delete for good  Ctrl+T show trash\nIn the trash: Ctrl+R restore  Ctrl+E empty\nOn a stick: Ctrl+E eject  Ctrl+D disks  Ctrl+Z undo  Ctrl+H home\nCtrl+F search names and words in files  Ctrl+G thumbnails  Ctrl+K home lock  Ctrl+Shift+K its password\nEnter on an archive opens it  Ctrl+Shift+X extract  Ctrl+Shift+A zip  Ctrl+0..5 rate  Ctrl+Shift+G tags\nCtrl+Shift+R rename all  Ctrl+Shift+D duplicates  Ctrl+U disk usage  Ctrl+Shift+C compare  Ctrl+Shift+O actions\n");
         window.show(t.as_bytes());
     }
 
@@ -424,6 +488,10 @@ impl App {
         self.origins.clear();
         self.cursor = 0; self.top = 0;
         self.found = Some(sr.query.clone());
+        // The `/` filter narrows these results, not the listing they replaced.
+        self.all_entries = self.entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        self.filter.clear();
+        self.quicklook.invalidate();
         self.status = if finished { format!("{} found in {} files ({} ms).", sr.results.len(), sr.looked, sr.elapsed_ms()) } else { "Stopped searching: what was found so far is below.".into() };
     }
     fn stop_job(&mut self, window: &mut Window) {
@@ -793,6 +861,38 @@ impl App {
             }
             return;
         }
+        if self.filter.is_active() {
+            match (key.code, sex_app::nav(key)) {
+                (ESC, _) => { self.filter.clear(); self.apply_live_filter(); }
+                (ENTER, _) => {
+                    // Take the chosen entry, then bring the whole listing back with the cursor on it.
+                    let chosen = self.entries.get(self.cursor).map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size });
+                    self.filter.clear();
+                    self.apply_live_filter();
+                    if let Some(e) = chosen {
+                        if let Some(i) = self.entries.iter().position(|x| x.name == e.name) {
+                            self.cursor = i;
+                        }
+                        let path = join(&self.cwd, &e.name);
+                        if e.dir { self.go(window, path); }
+                        else if matches!(self.question.as_ref().map(|q| q.mode), Some(Pick::Open)) { self.answer(window, Some(path)); }
+                        else { let name = e.name.clone(); self.open_file(&name, &path); }
+                    }
+                }
+                (BACKSPACE, _) => { self.filter.pop(); self.apply_live_filter(); }
+                (_, Some(Nav::Up)) => self.cursor = self.cursor.saturating_sub(1),
+                (_, Some(Nav::Down)) => self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1)),
+                _ => {
+                    if let Some(c) = sex_app::text(key) {
+                        if c.is_ascii() {
+                            self.filter.push(c as u8);
+                            self.apply_live_filter();
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if self.loom_key(window, key) { return; }
         // Shift+Del and Ctrl+E ask twice; anything else between keeps things.
         let confirming = self.confirm.is_some();
@@ -868,6 +968,19 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(action) = search::decode_nav_key(key.code, key.control, key.shift, self.filter.is_active()) {
+            match action {
+                search::NavAction::Next => { self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1)); return; }
+                search::NavAction::Prev => { self.cursor = self.cursor.saturating_sub(1); return; }
+                search::NavAction::ToggleQuickLook => {
+                    let on = self.quicklook.toggle();
+                    if on { self.refresh_quicklook(window); }
+                    return;
+                }
+                search::NavAction::StartFilter => { self.filter.start(); return; }
+                search::NavAction::Open | search::NavAction::Parent | search::NavAction::ClearOrBack => {}
+            }
+        }
         match (key.code, sex_app::nav(key)) {
             (_, Some(Nav::Up)) => self.cursor = self.cursor.saturating_sub(1),
             (_, Some(Nav::Down)) => self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1)),
@@ -934,7 +1047,7 @@ pub extern "C" fn _start() -> ! {
     };
     let portal = root == b"/";
     let mut app = App { cwd: root.clone(), root, entries: Vec::new(), cursor: 0, top: 0, clip: None, undo: Vec::new(), input: None, status: String::new(), question: None, disk_ask: None, portal,
-                        job: None, job_undo: None, job_select: None, last_drawn: 0, last_pct: 0, confirm: None, origins: Vec::new(), watching: None, last_look: 0, index: Index::new(), search: None, crawl: None, found: None, thumbs: Thumbs::new(), showing_pixels: false, loom: loom::Loom::new(), opening: None };
+                        job: None, job_undo: None, job_select: None, last_drawn: 0, last_pct: 0, confirm: None, origins: Vec::new(), watching: None, last_look: 0, index: Index::new(), search: None, crawl: None, found: None, thumbs: Thumbs::new(), showing_pixels: false, loom: loom::Loom::new(), opening: None, all_entries: Vec::new(), filter: search::LiveFilter::new(), quicklook: quicklook::QuickLookState::new() };
     app.meta_load(&mut window);
     app.loom.actions.load(&mut window);
     let start = app.root.clone();

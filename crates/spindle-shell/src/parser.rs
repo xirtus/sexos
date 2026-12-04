@@ -149,6 +149,8 @@ impl Parser {
                     return Err(ShellError::at("a redirect must end its pipeline", r.span, "nothing can follow this").help("to keep going, use `| save file | ...` or put the redirect last"));
                 }
                 last_pipe = Some(pipe.span);
+                // A pipe at the end of a line continues on the next (Term's continuation lines).
+                while self.peek_kind() == Some(TokKind::Newline) { self.pos += 1; }
                 continue;
             }
             break;

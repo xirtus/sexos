@@ -8,9 +8,11 @@
 //! the vendor WMI protocols (Alienware AWCC fans/profiles, Dell hotkey events).
 #![cfg_attr(not(test), no_std)]
 
+pub mod als_autobright;
 pub mod awcc;
 pub mod backlight;
 pub mod battery;
+pub mod battery_health;
 pub mod dell_smbios;
 pub mod dell_wmi;
 pub mod ec;

@@ -107,8 +107,10 @@ fn filters() {
 
 #[test]
 fn group_update_insert_wrap() {
-    assert_eq!(val("ls | group-by type | get dir | length"), Value::Int(2));
-    assert_eq!(val("ls | group-by type | columns"), strs(&["file", "dir"]));
+    assert_eq!(val("ls | group-by type | where key == dir | get count.0"), Value::Int(2));
+    assert_eq!(val("ls | group-by type | columns"), strs(&["key", "count", "items"]));
+    assert_eq!(val("ls | group-by -r type | get dir | length"), Value::Int(2));
+    assert_eq!(val("ls | group-by -r type | columns"), strs(&["file", "dir"]));
     assert_eq!(val("open people.csv | update age (age + 1) | get age"), ints(&[37, 29, 46]));
     assert_eq!(val("open people.csv | update city unknown | get city.0"), s("unknown"));
     assert_eq!(val("open people.csv | insert adult (age >= 30) | get adult"), Value::List(vec![Value::Bool(true), Value::Bool(false), Value::Bool(true)]));
@@ -199,7 +201,7 @@ fn help_lists_and_explains() {
     assert!(rows.len() > 50);
     assert_eq!(val("help | where command == where | get description.0"), s("Keep the rows where the condition holds: where size > 1mb and name =~ rs"));
     assert_eq!(val("help math | get command"), strs(&["math sum", "math avg", "math min", "math max"]));
-    assert_eq!(ok("help sort-by"), "Sort rows by columns (or a list by its values)\n\nUsage:\n  sort-by <column>...\n\nFlags:\n  -r, --reverse      largest first\n  -i, --ignore-case  sort text without regard to case\n");
+    assert_eq!(ok("help sort-by"), "Sort rows by columns (or a list by its values)\n\nUsage:\n  sort-by <column>...\n\nFlags:\n  -r, --reverse      largest first\n  -d, --desc         sort descending (largest first)\n  -i, --ignore-case  sort text without regard to case\n");
     assert!(err("help sortby").contains("did you mean `sort-by`?"));
 }
 

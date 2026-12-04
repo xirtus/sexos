@@ -205,14 +205,16 @@ fn write_json(v: &Value, indent: usize, level: usize, out: &mut String) {
 
 // ---------------------------------------------------------------- CSV / TSV
 
-/// A cell's text as a value: integers and floats become numbers.
+/// A cell's text as a value: integers, floats, and booleans become typed values.
 fn infer(cell: &str) -> Value {
     let t = cell.trim();
     if !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit() || c == b'-' || c == b'+') {
         if let Ok(i) = t.parse::<i64>() { return Value::Int(i); }
     }
     if !t.is_empty() && t.bytes().any(|c| c.is_ascii_digit()) && t.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.' | b'e' | b'E')) {
-        if let Ok(f) = t.parse::<f64>() { return Value::Float(f); }
+        if let Ok(f) = t.parse::<f64>() {
+            if f.is_finite() { return Value::Float(f); }
+        }
     }
     match t {
         "true" => Value::Bool(true),
@@ -221,25 +223,64 @@ fn infer(cell: &str) -> Value {
     }
 }
 
+/// RFC 4180 compliant CSV/DSV row parser: handles quoted fields, embedded
+/// separators/newlines, escaped `""`, and CRLF/LF row terminators.
 fn csv_rows(text: &str, sep: char) -> Result<Vec<Vec<String>>, String> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut cell = String::new();
     let mut chars = text.chars().peekable();
     let mut quoted = false;
+    let mut after_quote = false;
     let mut any = false;
     while let Some(c) = chars.next() {
         any = true;
         if quoted {
             if c == '"' {
-                if chars.peek() == Some(&'"') { chars.next(); cell.push('"'); } else { quoted = false; }
-            } else { cell.push(c); }
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cell.push('"');
+                } else {
+                    quoted = false;
+                    after_quote = true;
+                }
+            } else {
+                cell.push(c);
+            }
+            continue;
+        }
+        if after_quote {
+            match c {
+                c if c == sep => {
+                    row.push(core::mem::take(&mut cell));
+                    after_quote = false;
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') { chars.next(); }
+                    row.push(core::mem::take(&mut cell));
+                    rows.push(core::mem::take(&mut row));
+                    after_quote = false;
+                    any = false;
+                }
+                '\n' => {
+                    row.push(core::mem::take(&mut cell));
+                    rows.push(core::mem::take(&mut row));
+                    after_quote = false;
+                    any = false;
+                }
+                _ => return Err(String::from("unexpected character after closing quote in CSV")),
+            }
             continue;
         }
         match c {
             '"' if cell.is_empty() => quoted = true,
             c if c == sep => row.push(core::mem::take(&mut cell)),
-            '\r' => {}
+            '\r' => {
+                if chars.peek() == Some(&'\n') { chars.next(); }
+                row.push(core::mem::take(&mut cell));
+                rows.push(core::mem::take(&mut row));
+                any = false;
+            }
             '\n' => {
                 row.push(core::mem::take(&mut cell));
                 rows.push(core::mem::take(&mut row));
@@ -273,7 +314,7 @@ pub fn from_csv(text: &str, sep: char, headers: bool) -> Result<Value, String> {
 
 fn csv_cell(v: &Value, sep: char) -> String {
     let t = v.to_abbreviated();
-    if t.contains(sep) || t.contains('"') || t.contains('\n') {
+    if t.contains(sep) || t.contains('"') || t.contains('\n') || t.contains('\r') {
         format!("\"{}\"", t.replace('"', "\"\""))
     } else { t }
 }
@@ -299,6 +340,139 @@ pub fn to_csv(v: &Value, sep: char) -> Result<String, String> {
         out.push_str(&cells.join(&sep_s));
         out.push('\n');
     }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- Markdown Table
+
+fn md_escape_cell(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '|' => out.push_str("\\|"),
+            '\r' => {
+                if chars.peek() == Some(&'\n') { chars.next(); }
+                out.push_str("<br>");
+            }
+            '\n' => out.push_str("<br>"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn is_numeric_value(v: &Value) -> bool {
+    matches!(v, Value::Int(_) | Value::Float(_) | Value::Filesize(_) | Value::Duration(_))
+}
+
+fn pad_cell(text: &str, width: usize, right_align: bool) -> String {
+    let w = crate::width::str_width(text);
+    let pad = width.saturating_sub(w);
+    let mut out = String::with_capacity(text.len() + pad);
+    if right_align {
+        for _ in 0..pad { out.push(' '); }
+        out.push_str(text);
+    } else {
+        out.push_str(text);
+        for _ in 0..pad { out.push(' '); }
+    }
+    out
+}
+
+/// Formats a table, record, or scalar list as an aligned GitHub-flavored Markdown table.
+pub fn to_md_table(v: &Value) -> Result<String, String> {
+    let rows: Vec<Value> = match v {
+        Value::List(items) => items.clone(),
+        Value::Record(_) => alloc::vec![v.clone()],
+        other => return Err(format!("can't write a {} as a Markdown table; it needs a table, list, or record", other.type_name())),
+    };
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+
+    let cols = Value::List(rows.clone()).columns();
+    let (headers, body_rows, right_align): (Vec<String>, Vec<Vec<String>>, Vec<bool>) = if cols.is_empty() {
+        let mut cells = Vec::with_capacity(rows.len());
+        let mut all_numeric = true;
+        let mut any_non_null = false;
+        for r in &rows {
+            if !matches!(r, Value::Nothing) {
+                any_non_null = true;
+                if !is_numeric_value(r) { all_numeric = false; }
+            }
+            cells.push(alloc::vec![md_escape_cell(&r.to_abbreviated())]);
+        }
+        (alloc::vec![String::from("value")], cells, alloc::vec![any_non_null && all_numeric])
+    } else {
+        let headers: Vec<String> = cols.iter().map(|c| md_escape_cell(c)).collect();
+        let mut all_numeric = alloc::vec![true; cols.len()];
+        let mut any_non_null = alloc::vec![false; cols.len()];
+        let mut body_rows = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let Value::Record(rec) = r else {
+                return Err(String::from("every row needs to be a record"));
+            };
+            let mut row_cells = Vec::with_capacity(cols.len());
+            for (ci, col) in cols.iter().enumerate() {
+                match rec.get(col) {
+                    Some(val) if !matches!(val, Value::Nothing) => {
+                        any_non_null[ci] = true;
+                        if !is_numeric_value(val) { all_numeric[ci] = false; }
+                        row_cells.push(md_escape_cell(&val.to_abbreviated()));
+                    }
+                    _ => row_cells.push(String::new()),
+                }
+            }
+            body_rows.push(row_cells);
+        }
+        let align = all_numeric.into_iter().zip(any_non_null).map(|(num, any)| num && any).collect();
+        (headers, body_rows, align)
+    };
+
+    let mut widths: Vec<usize> = headers.iter().map(|h| crate::width::str_width(h).max(3)).collect();
+    for row in &body_rows {
+        for (ci, cell) in row.iter().enumerate() {
+            let w = crate::width::str_width(cell);
+            if w > widths[ci] { widths[ci] = w; }
+        }
+    }
+
+    let mut out = String::new();
+    // Header row.
+    out.push('|');
+    for (ci, h) in headers.iter().enumerate() {
+        out.push(' ');
+        out.push_str(&pad_cell(h, widths[ci], right_align[ci]));
+        out.push_str(" |");
+    }
+    out.push('\n');
+
+    // Alignment separator row.
+    out.push('|');
+    for (ci, &w) in widths.iter().enumerate() {
+        out.push(' ');
+        if right_align[ci] {
+            for _ in 0..w.saturating_sub(1) { out.push('-'); }
+            out.push(':');
+        } else {
+            for _ in 0..w { out.push('-'); }
+        }
+        out.push_str(" |");
+    }
+    out.push('\n');
+
+    // Data rows.
+    for row in &body_rows {
+        out.push('|');
+        for (ci, cell) in row.iter().enumerate() {
+            out.push(' ');
+            out.push_str(&pad_cell(cell, widths[ci], right_align[ci]));
+            out.push_str(" |");
+        }
+        out.push('\n');
+    }
+
     Ok(out)
 }
 
