@@ -1,0 +1,8 @@
+[package]
+name = "sex-acp"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "AMD Audio Coprocessor (ACP 6.3/7.0/7.1, Ryzen laptops): power-up, reset, pin configuration and digital-microphone (PDM) capture, for SexOS's Bell"
+
+[dependencies]
