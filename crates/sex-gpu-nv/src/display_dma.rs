@@ -584,6 +584,45 @@ impl DisplayChannels {
         self.stage = ChannelStage::Completed;
         Ok(crate::display::CompletedHdmi { head, display, mode })
     }
+
+    /// Append and publish the captured R535 same-mode window-only packet.
+    /// The first 37-dword publication must have completed and drained; its
+    /// owned image, sync page and DMA backing remain pinned throughout.
+    ///
+    /// # Safety
+    /// The caller holds the same exclusive display epoch and verified sink as
+    /// the first commit. Retain all backing after any partial write or fault.
+    pub unsafe fn commit_same_mode_second_window(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage,
+        plan: &crate::scanout::ScanoutPlan,
+        sync_handle: u32,
+    ) -> Result<u32, Error> {
+        use crate::display_notifier::{Record, Status};
+        if self.stage != ChannelStage::Completed || self.window != plan.window {
+            return Err(Error::Gsp("same-mode window requires completed first commit"));
+        }
+        let prior_put = user_cursor(m.read(self.window_user()));
+        if prior_put != 37 {
+            return Err(Error::Gsp("same-mode window has unexpected first PUT"));
+        }
+        wait_get(m, c, self.window_user(), prior_put)?;
+        let record = Record::Window { id: self.window, alternate: true };
+        unsafe { sync.reset(m, record) }?;
+        self.stage = ChannelStage::CommitUnconfirmed;
+        let next_put = plan.encode_same_mode_second_window(
+            self.pages[1].cpu, prior_put, sync_handle)?;
+        advance(m, self.window_user(), prior_put, next_put)?;
+        for _ in 0..20_000 {
+            if unsafe { sync.status(m, record) }? != Status::NotBegun {
+                wait_get(m, c, self.window_user(), next_put)?;
+                self.stage = ChannelStage::Completed;
+                return Ok(next_put);
+            }
+            c.delay_us(100);
+        }
+        Err(Error::Gsp("same-mode window alternate notifier timeout"))
+    }
 }
 
 /// Sample FE at the first core PUT and each existing notifier poll. Retain
