@@ -433,7 +433,8 @@ jobs:
           --bin fuzz_kaleidoscope_silk_glass_ui --bin fuzz_studio_office_tether_ui \
           --bin fuzz_sexnet_display_bell_files_pipe --bin fuzz_qupid_tether_fetch_brootlite \
           --bin fuzz_patchwork_ota_rollback --bin fuzz_spindle_crash_dump_sxcd \
-          --bin fuzz_aarch64_hal_mmu_dtb_virtio --bin fuzz_store_jot_spindle_pkg_mirror
+          --bin fuzz_aarch64_hal_mmu_dtb_virtio --bin fuzz_store_jot_spindle_pkg_mirror \
+          --bin fuzz_ga_wire_protocols --bin fuzz_chaos_recovery_paths
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -484,7 +485,8 @@ jobs:
           fuzz_kaleidoscope_silk_glass_ui fuzz_studio_office_tether_ui \
           fuzz_sexnet_display_bell_files_pipe fuzz_qupid_tether_fetch_brootlite \
           fuzz_patchwork_ota_rollback fuzz_spindle_crash_dump_sxcd \
-          fuzz_aarch64_hal_mmu_dtb_virtio fuzz_store_jot_spindle_pkg_mirror; do
+          fuzz_aarch64_hal_mmu_dtb_virtio fuzz_store_jot_spindle_pkg_mirror \
+          fuzz_ga_wire_protocols fuzz_chaos_recovery_paths; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
