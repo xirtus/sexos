@@ -687,6 +687,7 @@ fn bt_init() {
 /// Take the BOOT lease, if there is one, and ready the card's first output stream.
 pub fn init() {
     bt_init();
+    probe_ga104_display_audio();
     match open() {
         Ok(p) => {
             sex_pdx::serial_record!("[bell.sound.ready] card={} stream={} rate={} channels={} period_bytes={}",
@@ -695,6 +696,41 @@ pub fn init() {
         }
         Err(reason) => sex_pdx::serial_record!("[bell.sound.absent] reason={}", reason),
     }
+}
+
+/// Snapshot the GA104 standard HDA header without reset, CORB/RIRB, bus mastering,
+/// or GPU-private MMIO. Laptop audio remains the active card.
+fn probe_ga104_display_audio() {
+    for slot in sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS {
+        let Ok(identity) = sex_pdx::device_identity(slot) else { continue };
+        if identity.vendor != 0x10de || identity.product != 0x228b { continue; }
+        let Ok(info) = sex_pdx::memory_region_info(slot) else {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=no_region", slot); return;
+        };
+        if info.rights != m::QUERY_VIEW | m::READ | m::WRITE || info.peer_pd.is_some() {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=rights", slot); return;
+        }
+        let Ok(view) = sex_pdx::memory_region_full_view(slot, m::QUERY_VIEW | m::READ | m::WRITE) else {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=no_view", slot); return;
+        };
+        if view.virtual_address == 0 || view.length < 0x34 || view.dma_address.is_some() {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=invalid_view bytes={}", slot, view.length); return;
+        }
+        let Ok(command) = sex_pdx::device_command(slot, c::MEMORY as u64, 0) else {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=command reason=denied", slot); return;
+        };
+        if command.after & c::MEMORY == 0 {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=command reason=memory_off after={:#06x}", slot, command.after); return;
+        }
+        let base = view.virtual_address as usize;
+        let r8 = |at: usize| unsafe { ((base + at) as *const u8).read_volatile() };
+        let r16 = |at: usize| unsafe { ((base + at) as *const u16).read_volatile() };
+        let r32 = |at: usize| unsafe { ((base + at) as *const u32).read_volatile() };
+        sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=header gcap={:#06x} vmin={} vmaj={} outpay={:#06x} inpay={:#06x} gctl={:#010x} statests={:#06x} wallclk={:#010x} bus_master=0 next=codec_reset_eld",
+            slot, r16(0x00), r8(0x02), r8(0x03), r16(0x04), r16(0x06), r32(0x08), r16(0x0e), r32(0x30));
+        return;
+    }
+    sex_pdx::serial_record!("[bell.hdmi.ga104] stage=lease reason=not_present");
 }
 
 fn player_with(card: Card) -> Player {

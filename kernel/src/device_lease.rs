@@ -129,3 +129,8 @@ pub fn display_audio(dev: &PciDevice) -> bool {
     let class = function0.read_u32(0x08) >> 24;
     class == 0x03
 }
+
+/// Product-specific admission for the non-invasive display-audio bring-up stage.
+pub fn staged_display_audio(dev: &PciDevice) -> bool {
+    dev.vendor_id == 0x10de && dev.device_id == 0x228b && dev.func == 1
+}
