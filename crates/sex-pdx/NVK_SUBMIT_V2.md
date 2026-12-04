@@ -11,6 +11,12 @@ context and point. The ticket stays inside the service.
 | `(2 << 32) \| 1` Submit | Exact context token | Point 1 | Point 1 after publication |
 | `(2 << 32) \| 2` Poll | Exact context token | Point 1 | Zero pending, point 1 after verified completion |
 
+This is a **one-shot add-one stage**: one context accepts one record at fixed
+point 1. After verified completion, an exact duplicate still acknowledges
+the original publication; a different record returns Busy. To run another
+job, open a fresh context. A later general NVK queue needs monotonically
+increasing points and must replace the fixed `POINT` rule.
+
 Unknown opcodes, versions and methods return Unsupported. Replies use the
 resource v2 error words. A lost epoch, uncertain publication or hardware
 timeout terminates the queue with Lost. A client's local polling timeout
@@ -21,7 +27,11 @@ leaves its point pending. Poll can be retried without altering the queue.
 The client writes all 168 bytes at offset zero in its authorized context
 staging grant and holds the range until the reply. PD53 snapshots the
 record once while holding the context's operation lock, then validates
-and resolves the snapshot. Poll uses no staging bytes.
+and resolves the snapshot. Poll uses no staging bytes. The range `[0,168)`
+is reserved for Submit and cannot be targeted by resource Upload/Download.
+Transfers use offsets in `[168,4096)` and at most 3928 bytes per call;
+the object offset advances independently across chunks. The service must
+reject an overlapping transfer before reading or writing the staging page.
 
 | Byte offsets | Lowered field |
 | --- | --- |
@@ -52,6 +62,19 @@ serialize publication, finish and resource mutations. Returning point 1
 from Submit acknowledges publication. Returning point 1 from Poll
 requires verified queue consumption, idle and guarded device readback.
 Retirement remains a separate hardware lifetime decision.
+
+The client must treat a Submit reply of point 1 as a pending fence, even
+when a retry receives the same acknowledgement. It must not read that
+reply as completion; only a Poll reply after verified retirement reports
+completion. On an uncertain submit or reply, it cannot safely replay the
+request, and retains the context and backing for service recovery.
+
+The resource context `unique_id` is a nonzero 12-bit value unique for the
+entire GPU service epoch, including contexts already closed. Its allocator
+must never wrap or reuse an ID before a fresh epoch, and must refuse new
+contexts after exhaustion. The token is a name, not a secret; PD53 still
+authenticates the kernel-stamped caller identity. Closing a context does not
+make its ID reusable.
 
 This document and the codec define the protocol; a server must explicitly
 wire the opcode, staging authorization, mapping validation, publication

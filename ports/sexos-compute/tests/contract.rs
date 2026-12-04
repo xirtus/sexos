@@ -119,7 +119,8 @@ impl Backend for FakeService {
                         let Exchange::Upload(bytes) = bytes else {
                             panic!("missing upload exchange")
                         };
-                        assert_eq!(transfer.staging_offset, 0);
+                        assert_eq!(transfer.staging_offset, submit::TRANSFER_STAGING_OFFSET);
+                        assert!(submit::transfer_clear_of_record(transfer.staging_offset, transfer.bytes));
                         assert_eq!(transfer.bytes as usize, bytes.len());
                         let start = transfer.object_offset as usize;
                         self.objects.get_mut(&handle).unwrap().bytes[start..start + bytes.len()]
@@ -129,7 +130,8 @@ impl Backend for FakeService {
                         let Exchange::Download(bytes) = bytes else {
                             panic!("missing download exchange")
                         };
-                        assert_eq!(transfer.staging_offset, 0);
+                        assert_eq!(transfer.staging_offset, submit::TRANSFER_STAGING_OFFSET);
+                        assert!(submit::transfer_clear_of_record(transfer.staging_offset, transfer.bytes));
                         assert_eq!(transfer.bytes as usize, bytes.len());
                         let start = transfer.object_offset as usize;
                         self.downloads += 1;
@@ -201,7 +203,7 @@ impl Backend for FakeService {
         let status = queue.poll(context, OWNER, epoch, request);
         if status == Ok(0) {
             self.polls += 1;
-            if self.polls >= 2 {
+            if self.polls >= 3 {
                 let launch = self.pending.take().unwrap();
                 let page = &mut self.objects.get_mut(&launch.binding.handle).unwrap().bytes;
                 let output = read_word(page, 0).wrapping_add(1);
@@ -257,6 +259,9 @@ fn runs_one_context_bound_add_one_and_retires_every_allocation() {
     assert_eq!(ctx.launch_add_one(other), Err(Error::Invalid));
     let fence = ctx.launch_add_one(data).unwrap();
     assert_eq!(fence.point(), 1);
+    assert_eq!(control.writes.get(), 0);
+    assert_eq!(ctx.poll(fence), Ok(PointState::Pending));
+    assert_eq!(control.writes.get(), 0);
     let before = control.requests.get();
     assert_eq!(ctx.copy_d2h(data, 0, &mut roundtrip[..4]), Err(Error::Busy));
     assert_eq!(ctx.unbind(data), Err(Error::Busy));
@@ -317,8 +322,8 @@ fn validates_limits_and_keeps_a_failed_chunk_out_of_the_caller_buffer() {
     control.fail_second_read.set(true);
     let mut dest = [7; PAGE as usize + 1];
     assert_eq!(ctx.copy_d2h(a, 0, &mut dest), Err(Error::Busy));
-    assert_eq!(&dest[..PAGE as usize], &data[..PAGE as usize]);
-    assert_eq!(dest[PAGE as usize], 7);
+    assert_eq!(&dest[..submit::TRANSFER_CHUNK_BYTES], &data[..submit::TRANSFER_CHUNK_BYTES]);
+    assert!(dest[submit::TRANSFER_CHUNK_BYTES..].iter().all(|&byte| byte == 7));
 }
 
 #[test]
