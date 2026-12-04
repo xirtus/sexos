@@ -11,8 +11,10 @@
 use crate::{
     compute_probe::{Draft, Windows},
     copy_userd::CopyUserd,
+    display_vram::CopyVramReservation,
     gr_channel_context::ChannelContextOwner,
-    gr_vm::MappedExtent,
+    gr_vm::{ExecutionResource, MappedExtent},
+    pramin,
     pte::{Access, Aperture},
     rm::{ComputeObjectReceipt, GrScheduleReceipt},
     Dma, Error, Mmio,
@@ -40,6 +42,8 @@ pub(crate) const MESA_INPUT_OFFSET: usize = 4 * PAGE;
 const MESA_OUTPUT_OFFSET: usize = MESA_INPUT_OFFSET + 4;
 const MESA_GUARD_OFFSET: usize = MESA_OUTPUT_OFFSET + 4;
 const MESA_GUARD: u32 = 0x513b_a710;
+/// First page of the slot-15 resource window, below the GR context base.
+pub const EXTERNAL_ADD_ONE_VA: u64 = 0x01e0_0000;
 pub(crate) const PUSH_OFFSET: usize = 5 * PAGE;
 pub(crate) const FENCE_OFFSET: usize = 6 * PAGE;
 pub(crate) const RING_OFFSET: usize = 7 * PAGE;
@@ -204,6 +208,18 @@ impl<'a> ComputePages<'a> {
     }
 
     fn prepare_mesa_input(&mut self, input: u32, token: u32, scratch: &ScratchPages<'_>) -> Result<PreparedPlan, Error> {
+        let plan = self.prepare_mesa_layout(input, token, scratch)?;
+        self.dma.cpu[MESA_INPUT_OFFSET..MESA_INPUT_OFFSET + 4]
+            .copy_from_slice(&input.to_le_bytes());
+        self.dma.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
+            .copy_from_slice(&mesa_sentinel(input).to_le_bytes());
+        self.dma.cpu[MESA_GUARD_OFFSET..MESA_GUARD_OFFSET + 4]
+            .copy_from_slice(&MESA_GUARD.to_le_bytes());
+        fence(Ordering::Release);
+        Ok(plan)
+    }
+
+    fn prepare_mesa_layout(&mut self, input: u32, token: u32, scratch: &ScratchPages<'_>) -> Result<PreparedPlan, Error> {
         let scratch_bus = scratch.dma.bus;
         if (self.base_va < scratch.window.end
             && scratch.window.start < self.base_va + COMMAND_BYTES as u64)
@@ -215,14 +231,7 @@ impl<'a> ComputePages<'a> {
         let mut plan = self.prepare_r535_oracle_with_scratch(token, scratch)?;
         plan.input = input;
         plan.expected = input.wrapping_add(1);
-        self.dma.cpu[MESA_INPUT_OFFSET..MESA_INPUT_OFFSET + 4]
-            .copy_from_slice(&input.to_le_bytes());
-        self.dma.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
-            .copy_from_slice(&mesa_sentinel(input).to_le_bytes());
-        self.dma.cpu[MESA_GUARD_OFFSET..MESA_GUARD_OFFSET + 4]
-            .copy_from_slice(&MESA_GUARD.to_le_bytes());
         plan.input_va = self.base_va + MESA_INPUT_OFFSET as u64;
-        fence(Ordering::Release);
         Ok(plan)
     }
 
@@ -264,13 +273,17 @@ impl<'a> ComputePages<'a> {
     /// The generated Satin QMD must match the Mesa oracle with only the
     /// program and constant-buffer addresses relocated.
     pub fn stage_mesa_fixture(&mut self, draft: &Draft) -> Result<(), Error> {
+        self.stage_mesa_storage(draft, self.base_va + MESA_INPUT_OFFSET as u64)
+    }
+
+    fn stage_mesa_storage(&mut self, draft: &Draft, storage: u64) -> Result<(), Error> {
         if draft.qmd().bytes() != mesa_qmd(self.base_va)? {
             return Err(Error::Gsp("Satin QMD differs from Mesa fixture"));
         }
         self.stage_unpublished(draft, MESA_PROGRAM)?;
         self.dma.cpu[PAGE..PAGE + MESA_ROOT.len()].copy_from_slice(&mesa_root(self.base_va));
         self.dma.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()]
-            .copy_from_slice(&mesa_set0(self.base_va));
+            .copy_from_slice(&mesa_set0(storage));
         self.dma.cpu[RING_OFFSET..RING_OFFSET + 8]
             .copy_from_slice(&draft.gp_fifo_entry().to_le_bytes());
         fence(Ordering::SeqCst);
@@ -286,6 +299,30 @@ impl<'a> ComputePages<'a> {
         let draft = plan.mesa_draft(classes, scratch)?;
         self.stage_mesa_fixture(&draft)?;
         Ok(plan)
+    }
+
+    /// Stage the pinned one-buffer kernel against page zero of a retained
+    /// copy-batch reservation. The command, root, and QMD keep their oracle VAs.
+    pub fn stage_external_add_one<'vram>(
+        &mut self, classes: &[u32], input: u32, token: u32, scratch: &ScratchPages<'_>,
+        lease: &'vram CopyVramReservation,
+    ) -> Result<ExternalAddOne<'vram>, Error> {
+        let extent = lease.extent();
+        let page_end = extent.addr.checked_add(PAGE as u64)
+            .filter(|_| extent.size >= PAGE as u64)
+            .ok_or(Error::Gsp("external add-one needs one owned VRAM page"))?;
+        ExecutionResource::copy_vram(lease, 0..PAGE as u64, EXTERNAL_ADD_ONE_VA, Access::ReadWrite)?;
+        if self.base_va != MESA_FIXTURE_VA
+            || scratch.window.start < EXTERNAL_ADD_ONE_VA + PAGE as u64
+                && EXTERNAL_ADD_ONE_VA < scratch.window.end
+        {
+            return Err(Error::Gsp("external add-one overlaps its fixed VA layout"));
+        }
+
+        let plan = self.prepare_mesa_layout(input, token, scratch)?;
+        let draft = plan.mesa_draft(classes, scratch)?;
+        self.stage_mesa_storage(&draft, EXTERNAL_ADD_ONE_VA)?;
+        Ok(ExternalAddOne { plan, lease, physical: extent.addr..page_end })
     }
 
     /// Transfer the prepared, pinned pages to the existing GR child owner.
@@ -487,32 +524,13 @@ impl<'a> ShaderLaunch<'a> {
         input: u32,
         draft: Option<&Draft>,
     ) -> Result<Self, Error> {
-        if !valid_command_va(base) || (draft.is_none() && base != MESA_FIXTURE_VA)
-            || command.len() != COMMAND_BYTES
-            || command.cpu.as_ptr().align_offset(8) != 0
-            || command.cpu[..MESA_PROGRAM.len()] != MESA_PROGRAM[..]
-            || command.cpu[PAGE..PAGE + MESA_ROOT.len()] != mesa_root(base)
-            || command.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()] != mesa_set0(base)
-            || command.cpu[2 * PAGE..2 * PAGE + MESA_QMD.len()] != mesa_qmd(base)?
-            || read_owned_word(command, FENCE_OFFSET) != 0
-            || read_owned_word(command, MESA_INPUT_OFFSET) != input
+        validate_mesa_command(command, base, base.checked_add(MESA_INPUT_OFFSET as u64)
+            .ok_or(Error::Gsp("compute storage VA overflow"))?, draft)?;
+        if read_owned_word(command, MESA_INPUT_OFFSET) != input
             || read_owned_word(command, MESA_OUTPUT_OFFSET) != mesa_sentinel(input)
             || read_owned_word(command, MESA_GUARD_OFFSET) != MESA_GUARD
         {
             return Err(Error::Gsp("compute shader fixture changed before publication"));
-        }
-        let entry = u64::from(read_owned_word(command, RING_OFFSET))
-            | (u64::from(read_owned_word(command, RING_OFFSET + 4)) << 32);
-        if let Some(draft) = draft {
-            if draft.program_va() != base || entry != draft.gp_fifo_entry()
-                || draft.packet().iter().enumerate().any(|(index, &value)| {
-                    read_owned_word(command, PUSH_OFFSET + index * 4) != value
-                })
-            {
-                return Err(Error::Gsp("native compute push or GPFIFO changed before publication"));
-            }
-        } else if entry == 0 || entry as u32 != (base + PUSH_OFFSET as u64) as u32 {
-            return Err(Error::Gsp("compute shader GPFIFO entry is not staged"));
         }
         userd.require_fresh(mmio)?;
         let command = Dma::new(command.cpu, command.bus);
@@ -547,6 +565,133 @@ impl<'a> ShaderLaunch<'a> {
     }
 }
 
+fn validate_mesa_command(
+    command: &Dma<'_>, base: u64, storage: u64, draft: Option<&Draft>,
+) -> Result<(), Error> {
+    if !valid_command_va(base) || (draft.is_none() && base != MESA_FIXTURE_VA)
+        || command.len() != COMMAND_BYTES
+        || command.cpu.as_ptr().align_offset(8) != 0
+        || command.cpu[..MESA_PROGRAM.len()] != MESA_PROGRAM[..]
+        || command.cpu[PAGE..PAGE + MESA_ROOT.len()] != mesa_root(base)
+        || command.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()] != mesa_set0(storage)
+        || command.cpu[2 * PAGE..2 * PAGE + MESA_QMD.len()] != mesa_qmd(base)?
+        || read_owned_word(command, FENCE_OFFSET) != 0
+    {
+        return Err(Error::Gsp("compute shader fixture changed before publication"));
+    }
+    let entry = u64::from(read_owned_word(command, RING_OFFSET))
+        | (u64::from(read_owned_word(command, RING_OFFSET + 4)) << 32);
+    if let Some(draft) = draft {
+        if draft.program_va() != base || entry != draft.gp_fifo_entry()
+            || draft.packet().iter().enumerate().any(|(index, &value)| {
+                read_owned_word(command, PUSH_OFFSET + index * 4) != value
+            })
+        {
+            return Err(Error::Gsp("native compute push or GPFIFO changed before publication"));
+        }
+    } else if entry == 0 || entry as u32 != (base + PUSH_OFFSET as u64) as u32 {
+        return Err(Error::Gsp("compute shader GPFIFO entry is not staged"));
+    }
+    Ok(())
+}
+
+/// The external storage lease and the prepared command layout for one launch.
+/// Both the seed and result live in the first page of the reservation.
+pub struct ExternalAddOne<'vram> {
+    pub(crate) plan: PreparedPlan,
+    lease: &'vram CopyVramReservation,
+    physical: Range<u64>,
+}
+
+impl<'vram> ExternalAddOne<'vram> {
+    pub fn command_spans(&self) -> &[MappedExtent; 8] { self.plan.spans() }
+
+    pub fn mapping(&self) -> Result<ExecutionResource<'vram>, Error> {
+        ExecutionResource::copy_vram(self.lease, 0..PAGE as u64, EXTERNAL_ADD_ONE_VA, Access::ReadWrite)
+    }
+
+    /// Initialize and verify the unpublished page through the owned aperture.
+    ///
+    /// # Safety
+    /// Retain the original GPU epoch and hold exclusive qualified local-VRAM
+    /// PRAMIN access. No engine may access the page during initialization.
+    pub unsafe fn initialize(&self, mmio: &mut impl Mmio, bytes: &mut [u8; PAGE]) -> Result<(), Error> {
+        bytes.fill(0);
+        bytes[0..4].copy_from_slice(&self.plan.input.to_le_bytes());
+        bytes[4..8].copy_from_slice(&mesa_sentinel(self.plan.input).to_le_bytes());
+        bytes[8..12].copy_from_slice(&MESA_GUARD.to_le_bytes());
+        unsafe { pramin::stage_page(mmio, self.physical.clone(), self.physical.start, bytes) }
+    }
+
+    unsafe fn read(
+        &self, mmio: &mut impl Mmio, bytes: &mut [u8; PAGE], expected: u32,
+    ) -> Result<(), Error> {
+        unsafe { pramin::read_page(mmio, self.physical.clone(), self.physical.start, bytes)? };
+        if bytes[0..4] != self.plan.input.to_le_bytes()
+            || bytes[4..8] != expected.to_le_bytes()
+            || bytes[8..12] != MESA_GUARD.to_le_bytes()
+            || bytes[12..].iter().any(|&byte| byte != 0)
+        {
+            return Err(Error::Gsp("unexpected external Mesa add-one VRAM page"));
+        }
+        Ok(())
+    }
+
+    pub(crate) unsafe fn publish<'launch>(
+        &'launch self, mmio: &mut impl Mmio, command: &'launch mut Dma<'_>,
+        mut userd: CopyUserd<'launch>, draft: &Draft, bytes: &mut [u8; PAGE],
+    ) -> Result<ExternalAddOneLaunch<'launch, 'vram>, Error> {
+        validate_mesa_command(command, MESA_FIXTURE_VA, EXTERNAL_ADD_ONE_VA, Some(draft))?;
+        userd.require_fresh(mmio)?;
+        unsafe { self.read(mmio, bytes, mesa_sentinel(self.plan.input))? };
+        let command = Dma::new(command.cpu, command.bus);
+        unsafe { userd.publish_and_notify(mmio, 1)? };
+        Ok(ExternalAddOneLaunch { storage: self, command, userd })
+    }
+}
+
+/// A published launch retaining the command/USERD borrow and external page lease.
+/// Completion is a CPU readback receipt. It grants no retirement authority.
+pub struct ExternalAddOneLaunch<'launch, 'vram> {
+    storage: &'launch ExternalAddOne<'vram>,
+    command: Dma<'launch>,
+    userd: CopyUserd<'launch>,
+}
+
+impl ExternalAddOneLaunch<'_, '_> {
+    /// Sample the original external page only after queue consumption and
+    /// independently verified GR idle. Repeat through the diagnostic quiet window.
+    ///
+    /// # Safety
+    /// Hold exclusive qualified local-VRAM PRAMIN access. Set `gr_idle`
+    /// only after authenticating idle CHRAM for the same channel and GPU
+    /// epoch. Keep every live allocation retained even after a sample error.
+    pub unsafe fn sample(
+        &self, mmio: &mut impl Mmio, gr_idle: bool, bytes: &mut [u8; PAGE],
+    ) -> Result<Option<ExternalAddOneSample>, Error> {
+        let (gp_get, gp_put) = self.userd.indices_at(mmio, 1)?;
+        if read_owned_word(&self.command, FENCE_OFFSET) != 0 {
+            return Err(Error::Gsp("external Mesa add-one fence changed"));
+        }
+        if !gr_idle || gp_get != gp_put {
+            return Ok(None);
+        }
+
+        fence(Ordering::Acquire);
+        let output = self.storage.plan.expected;
+        unsafe { self.storage.read(mmio, bytes, output)? };
+        Ok(Some(ExternalAddOneSample { gp_get, gp_put, input: self.storage.plan.input, output }))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExternalAddOneSample {
+    pub gp_get: u32,
+    pub gp_put: u32,
+    pub input: u32,
+    pub output: u32,
+}
+
 // Mesa's exporter emits a direct-dispatch QMD with exactly these three
 // address pairs. Use the independent fixture for all other fields.
 fn mesa_qmd(base: u64) -> Result<[u8; 256], Error> {
@@ -574,9 +719,8 @@ fn mesa_root(base: u64) -> [u8; 2048] {
     root
 }
 
-fn mesa_set0(base: u64) -> [u8; 64] {
+fn mesa_set0(storage: u64) -> [u8; 64] {
     let mut set0 = *MESA_SET0;
-    let storage = base + MESA_INPUT_OFFSET as u64;
     set0[..8].copy_from_slice(&storage.to_le_bytes());
     set0
 }
@@ -653,6 +797,105 @@ mod tests {
         fn write(&mut self, register: u32, value: u32) {
             assert!(self.bell.replace((register, value)).is_none());
         }
+    }
+
+    #[test]
+    fn external_add_one_checks_only_the_owned_vram_page_for_the_result() {
+        const CLASSES: &[u32] = &[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS];
+        const SEED: u32 = 19;
+        const SELECTOR: u32 = 0x001700;
+        const APERTURE: u32 = 0x700000;
+        struct VramIo { io: Io, selector: u32, words: [u32; PAGE / 4], reads: usize }
+        impl Mmio for VramIo {
+            fn read(&mut self, register: u32) -> u32 {
+                match register {
+                    SELECTOR => self.selector,
+                    APERTURE..0x701000 => {
+                        assert_eq!(self.selector, 0x500);
+                        self.reads += 1;
+                        self.words[((register - APERTURE) / 4) as usize]
+                    }
+                    _ => self.io.read(register),
+                }
+            }
+            fn write(&mut self, register: u32, value: u32) {
+                match register {
+                    SELECTOR => self.selector = value,
+                    APERTURE..0x701000 => {
+                        assert_eq!(self.selector, 0x500);
+                        self.words[((register - APERTURE) / 4) as usize] = value;
+                    }
+                    _ => self.io.write(register, value),
+                }
+            }
+        }
+
+        #[repr(align(8))]
+        struct Command([u8; COMMAND_BYTES]);
+        let mut command = Command([0; COMMAND_BYTES]);
+        let mut scratch_bytes = [0; SLM_TPC_STRIDE];
+        let scratch = ScratchPages::new(
+            Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1,
+        ).unwrap();
+        let lease = CopyVramReservation::modeled(0x0500_0000, 8 * PAGE as u64);
+        let not_a_page = CopyVramReservation::modeled(0x0500_0000, 4);
+        let mut pages = ComputePages::new(
+            Dma::new(&mut command.0, 0x5100_0000), MESA_FIXTURE_VA,
+        ).unwrap();
+        assert!(pages.stage_external_add_one(CLASSES, SEED, 1, &scratch, &not_a_page).is_err());
+        let external = pages.stage_external_add_one(CLASSES, SEED, 1, &scratch, &lease).unwrap();
+        let draft = external.plan.mesa_draft(CLASSES, &scratch).unwrap();
+        let mut command = pages.into_dma().unwrap();
+        assert_eq!(&command.cpu[..MESA_PROGRAM.len()], MESA_PROGRAM);
+        assert_eq!(&command.cpu[PAGE..PAGE + MESA_ROOT.len()], MESA_ROOT);
+        assert_eq!(&command.cpu[2 * PAGE..2 * PAGE + MESA_QMD.len()], MESA_QMD);
+        let descriptor = &command.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()];
+        assert_eq!(&descriptor[..8], &EXTERNAL_ADD_ONE_VA.to_le_bytes());
+        assert_eq!(&descriptor[8..], &MESA_SET0[8..]);
+        assert_eq!(
+            &command.cpu[RING_OFFSET..RING_OFFSET + 8],
+            &draft.gp_fifo_entry().to_le_bytes(),
+        );
+
+        let mut io = VramIo { io: Io::default(), selector: 7, words: [u32::MAX; PAGE / 4], reads: 0 };
+        let mut bytes = [0; PAGE];
+        unsafe { external.initialize(&mut io, &mut bytes) }.unwrap();
+        assert_eq!(&io.words[..3], &[SEED, OUTPUT_SENTINEL, MESA_GUARD]);
+        assert_eq!(io.selector, 7);
+        assert!(io.words[3..].iter().all(|&word| word == 0));
+        let mut userd_bytes = [0; PAGE];
+        let mut userd = Dma::new(&mut userd_bytes, 0x5300_0000);
+        for offset in [0, PAGE, 2 * PAGE, SET0_OFFSET + 4, PUSH_OFFSET, RING_OFFSET + 4] {
+            command.cpu[offset] ^= 1;
+            let view = unsafe { CopyUserd::borrow_coherent(&mut userd, 8, 0x0001_0008) }.unwrap();
+            assert!(unsafe { external.publish(&mut io, &mut command, view, &draft, &mut bytes) }.is_err());
+            command.cpu[offset] ^= 1;
+        }
+        for index in [0, 1, 2, PAGE / 4 - 1] {
+            io.words[index] ^= 1;
+            let view = unsafe { CopyUserd::borrow_coherent(&mut userd, 8, 0x0001_0008) }.unwrap();
+            assert!(unsafe { external.publish(&mut io, &mut command, view, &draft, &mut bytes) }.is_err());
+            io.words[index] ^= 1;
+        }
+        assert!(io.io.bell.is_none());
+        assert!(userd.cpu.iter().all(|&byte| byte == 0));
+
+        let view = unsafe { CopyUserd::borrow_coherent(&mut userd, 8, 0x0001_0008) }.unwrap();
+        let mut launch = unsafe { external.publish(&mut io, &mut command, view, &draft, &mut bytes) }.unwrap();
+        let reads = io.reads;
+        assert!(unsafe { launch.sample(&mut io, true, &mut bytes) }.unwrap().is_none());
+        launch.userd.simulate_coherent_get(1);
+        assert!(unsafe { launch.sample(&mut io, false, &mut bytes) }.unwrap().is_none());
+        assert_eq!(io.reads, reads);
+        assert!(unsafe { launch.sample(&mut io, true, &mut bytes) }.is_err());
+        io.words[1] = SEED + 1;
+        assert_eq!(
+            unsafe { launch.sample(&mut io, true, &mut bytes) }.unwrap(),
+            Some(ExternalAddOneSample { gp_get: 1, gp_put: 1, input: SEED, output: SEED + 1 }),
+        );
+        assert_eq!(word(launch.command.cpu, MESA_OUTPUT_OFFSET), 0);
+        io.words[2] ^= 1;
+        assert!(unsafe { launch.sample(&mut io, true, &mut bytes) }.is_err());
     }
 
     #[test]
