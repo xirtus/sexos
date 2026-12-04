@@ -40,8 +40,12 @@ use sex_vt::render::{cell_for_height, Cache, Faces, Family, Glide, Painter};
 use sex_vt::{Parser, Screen};
 mod shell_host;
 use spindle_panes::{Divider, PaneId, Rect, Split, Tabs, Toward};
+use spindle_shell::editor::{
+    self, EditMode, KillRing, UndoStack, ViAction, ViEditor, ViState, CONTINUATION_PROMPT,
+};
 use spindle_shell::ergonomics::SHELL_EXTRA_CMDS;
-use spindle_shell::shell_ui::{self, FuzzyMatch};
+use spindle_shell::history::{self, Filter, Hit, History};
+use spindle_shell::shell_ui;
 use spindle_shell::tui::{ActiveTui, BarsApp, BarsMode, BtopApp, TuiExit, TuiKey, TuiOutput, YaziApp};
 use spindle_shell::{Completion, Host};
 
@@ -50,6 +54,61 @@ const GREET: &[u8] = include_bytes!("../../../crates/sex-wasm/tests/greet.wasm")
 const MODULE_MAX: usize = 8 << 20;
 /// Spindle's settings, in its folder.
 const CONFIG: &[u8] = b"spindle.conf";
+/// Spindle's startup shell configuration (`alias`, `abbr`, `let`, `set edit-mode = vi`).
+const RC_FILE: &[u8] = b"spindle.rc";
+const RC_READ_MAX: usize = 256 * 1024;
+/// Every command run in any Spindle pane (see `spindle_shell::history`).
+const HISTORY_FILE: &[u8] = b"spindle.history";
+/// Records kept (the file is compacted at a quarter more).
+const HISTORY_MAX: usize = 10_000;
+/// Records the file may be read up to (with room for the not yet compacted quarter).
+const HISTORY_READ_MAX: usize = 4 << 20;
+
+/// The window's history store, shared by every pane: loaded from `HISTORY_FILE` on first
+/// use (Spindle is one thread, like `CACHE`).
+static mut HISTORY: Option<History> = None;
+fn history_store() -> &'static mut History {
+    let h = unsafe { &mut *core::ptr::addr_of_mut!(HISTORY) };
+    h.get_or_insert_with(|| {
+        let text = read_all_direct(HISTORY_FILE, HISTORY_READ_MAX).unwrap_or_default();
+        let h = History::parse(&String::from_utf8_lossy(&text), HISTORY_MAX);
+        sex_pdx::serial_record!("[spindle.history.loaded] entries={}", h.len());
+        h
+    })
+}
+/// Appends one record, or rewrites the file when it grew past what is kept.
+fn history_save(record: &str) {
+    let h = history_store();
+    if h.wants_compaction() {
+        let text = h.encode_all();
+        let _ = files::direct::create(HISTORY_FILE);
+        if files::direct::truncate(HISTORY_FILE, 0).and_then(|_| files::direct::write_at(HISTORY_FILE, 0, text.as_bytes())).is_ok() { h.compacted(); }
+        return;
+    }
+    let end = match files::direct::stat(HISTORY_FILE) {
+        Ok(st) => st.size,
+        Err(_) => { let _ = files::direct::create(HISTORY_FILE); 0 }
+    };
+    if files::direct::write_at(HISTORY_FILE, end, record.as_bytes()).is_err() {
+        sex_pdx::serial_record!("[spindle.history.save] ok=0");
+    }
+}
+fn civil_ms() -> u64 { sex_pdx::civil_time_ms().unwrap_or(0) }
+static mut NEXT_SESSION: u32 = 0;
+/// A number for a pane's session, different for every pane of every window.
+fn new_session() -> u32 {
+    let n = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_SESSION) };
+    *n += 1;
+    (sex_pdx::get_ticks() as u32).wrapping_mul(2_654_435_761).wrapping_add(*n)
+}
+
+/// A command the pane started and has not finished yet, for the history.
+struct Running {
+    command: String,
+    cwd: String,
+    ticks: u64,
+    civil: u64,
+}
 const STREAM_RING: usize = 64 * 1024;
 static mut CACHE: Cache = Cache::new();
 /// Each font family's cuts (regular, bold, italic) and the Noto fallbacks (CJK, emoji,
@@ -64,7 +123,7 @@ static mut FAMILY: Family = Family::GeistMono;
 static mut DOMAINS: Vec<spindle_panes::config::SshDomain> = Vec::new();
 /// Programs that reach the network when a pane runs them: the person typing `ssh` asks
 /// for exactly that. Shell passes the network on only because this window has it.
-const NETWORK_PROGRAMS: &[&[u8]] = &[b"ssh"];
+const NETWORK_PROGRAMS: &[&[u8]] = &[b"ssh", b"tether"];
 
 /// `ssh NAME [COMMAND]` with NAME an SSH domain: the arguments `ssh` itself takes.
 fn ssh_domain_args(args: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
@@ -123,11 +182,20 @@ struct Job {
 /// How long a program may take to start before Term gives up on it.
 const START_MS: u64 = 20_000;
 
+/// A line handed to Whorl, the system console, to run with its authority.
+struct WhorlWait { since: u64, picked: bool, name: String }
+/// How long Whorl may take to pick a line up before Spindle says it is not there.
+const WHORL_PICKUP_MS: u64 = 5_000;
+/// Whorl's commands (the recovery console's own table, one source for both).
+#[path = "../../spindle/src/complete.rs"]
+#[allow(dead_code)]
+mod whorl_table;
+
 /// A program the shell started and waits on.
 struct ShellWait { capture: bool, output: Vec<u8>, line: String }
 
 /// Commands of the terminal itself, before the shell: they draw on its screen or close it.
-const OWN: &[&[u8]] = &[b"theme", b"help", b"clear", b"history", b"colors", b"vtcheck", b"snapshot", b"exit", b"write", b"cat", b"attach"];
+const OWN: &[&[u8]] = &[b"theme", b"help", b"clear", b"history", b"colors", b"vtcheck", b"snapshot", b"exit", b"write", b"cat", b"attach", b"z"];
 
 /// A way of reading the scrollback that takes the keys for a while.
 enum Mode {
@@ -149,7 +217,8 @@ struct CompletionDrawer {
 /// Active `Ctrl+R` fuzzy reverse history search drawer below the prompt.
 struct RevSearchDrawer {
     query: String,
-    matches: Vec<FuzzyMatch>,
+    filter: Filter,
+    matches: Vec<Hit>,
     selected: usize,
     saved_line: Vec<u8>,
     saved_at: usize,
@@ -175,10 +244,21 @@ struct Pane {
     recall_prefix: Vec<u8>,
     complete_menu: Option<CompletionDrawer>,
     rev_search: Option<RevSearchDrawer>,
+    kill_ring: KillRing,
+    undo_stack: UndoStack,
+    vi: ViEditor,
+    /// Consecutive kill direction for kill-ring coalescing: 0 none, 1 forward, 2 backward.
+    last_kill: u8,
     tui: Option<ActiveTui>,
     last_cmd_ms: Option<u64>,
     last_exit: i32,
+    /// This pane's session in the history, and the command it is running.
+    session: u32,
+    running: Option<Running>,
     job: Option<Job>,
+    /// A line Whorl runs for this pane (`console_relay::CONSOLE_ASK`): asked when, and
+    /// whether Whorl picked it up yet.
+    whorl: Option<WhorlWait>,
     /// Where a mouse drag started.
     drag: Option<sex_vt::Point>,
     /// Whether the last drawing showed the cursor as focused.
@@ -213,11 +293,24 @@ impl Pane {
         let painter = painter(cw, ch);
         let (width, height) = (width.max(32), height.max(32));
         let (cols, rows) = painter.grid(width, height);
+        let mut engine = spindle_shell::Engine::new();
+        let mut cwd = Vec::new();
+        if let Ok(rc_bytes) = read_all_direct(RC_FILE, RC_READ_MAX) {
+            let rc_text = String::from_utf8_lossy(&rc_bytes);
+            let mut host = shell_host::TermHost { cwd: &mut cwd, slot: 0 };
+            let report = engine.load_rc(&rc_text, &mut host);
+            sex_pdx::serial_record!(
+                "[spindle.rc.loaded] applied={} errors={}",
+                report.applied,
+                report.errors.len()
+            );
+        }
+        let vi = ViEditor::new(engine.edit_mode);
         Pane {
             screen: Screen::new(cols, rows), parser: Parser::new(), painter, width, height, buf: vec![0; width * height], cell_h, closed: false,
-            cwd: Vec::new(), line: Vec::new(), at: 0, history: Vec::new(), recall: None, recall_prefix: Vec::new(),
-            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0,
-            job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine: spindle_shell::Engine::new(), shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
+            cwd, line: Vec::new(), at: 0, history: recent_history(), recall: None, recall_prefix: Vec::new(),
+            complete_menu: None, rev_search: None, kill_ring: KillRing::new(), undo_stack: UndoStack::new(), vi, last_kill: 0, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None,
+            job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine, shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
         }
     }
     /// Program output: lone newlines become CR LF, as a terminal's output processing does.
@@ -432,7 +525,8 @@ impl Pane {
 
     // ---- The command line ----
 
-    /// Powerlevel10k-inspired header row emitted above the editable `╰─ ~/cwd > ` prompt.
+    /// Powerlevel10k-inspired header row emitted above the editable `╰─ ~/cwd > ` prompt,
+    /// with S11 right-aligned execution duration and exit badge.
     fn say_prompt_header(&mut self) {
         let cols = self.screen.cols();
         if cols < 24 { return; }
@@ -445,32 +539,41 @@ impl Pane {
                 .count()
         };
         let cwd = core::str::from_utf8(&self.cwd).unwrap_or("?");
-        let status = if self.last_exit == 0 {
-            "\x1b[1;38;2;16;185;129m✓\x1b[0m"
-        } else {
-            "\x1b[1;38;2;244;63;94m✗\x1b[0m"
-        };
-        let dur = match self.last_cmd_ms {
-            Some(ms) if ms >= 5 => format!(" \x1b[38;2;245;158;11m{}ms\x1b[0m", ms),
-            _ => String::new(),
-        };
         let job_badge = if jobs_n > 0 { format!(" \x1b[38;2;192;132;252m⚙{}\x1b[0m", jobs_n) } else { String::new() };
+        let job_plain_w = if jobs_n > 0 { 2 + format!("{}", jobs_n).len() } else { 0 };
+        // Visible width of "╭─ ● sexos │ ~/{cwd}" + job_badge
+        let left_w = 15 + spindle_shell::width::str_width(cwd) + job_plain_w;
+        let right = editor::format_right_prompt(self.last_cmd_ms, self.last_exit, cols, left_w, true);
         let hdr = format!(
-            "\x1b[38;2;100;116;139m╭─ \x1b[1;38;2;244;63;94m● sexos\x1b[38;2;100;116;139m │ \x1b[1;38;2;96;165;250m~/{}\x1b[38;2;100;116;139m │ {}{}{}\x1b[0m\r\n",
-            cwd, status, dur, job_badge
+            "\x1b[38;2;100;116;139m╭─ \x1b[1;38;2;244;63;94m● sexos\x1b[38;2;100;116;139m │ \x1b[1;38;2;96;165;250m~/{}\x1b[0m{}{}\r\n",
+            cwd, job_badge, right
         );
         self.say(&hdr);
     }
 
     fn prompt(&self) -> String {
         let cwd = core::str::from_utf8(&self.cwd).unwrap_or("?");
-        format!("\x1b[38;2;100;116;139m╰─ \x1b[1;38;2;96;165;250m~/{}\x1b[0m \x1b[1;38;2;16;185;129m>\x1b[0m ", cwd)
+        let vi_badge = if self.vi.mode == EditMode::Vi {
+            match self.vi.state {
+                ViState::Insert => "\x1b[1;38;2;16;185;129m[I]\x1b[0m ",
+                ViState::Normal => "\x1b[1;38;2;245;158;11m[N]\x1b[0m ",
+            }
+        } else {
+            ""
+        };
+        format!("\x1b[38;2;100;116;139m╰─ {}\x1b[1;38;2;96;165;250m~/{}\x1b[0m \x1b[1;38;2;16;185;129m>\x1b[0m ", vi_badge, cwd)
     }
 
     fn prompt_cell_len(&self) -> usize {
         let cwd = core::str::from_utf8(&self.cwd).unwrap_or("?");
-        // "╰─ ~/" (5) + cwd + " > " (3)
-        8 + spindle_shell::width::str_width(cwd)
+        let vi_w = if self.vi.mode == EditMode::Vi { 4 } else { 0 };
+        // "╰─ " (3) + vi_w + "~/" (2) + cwd + " > " (3)
+        8 + vi_w + spindle_shell::width::str_width(cwd)
+    }
+
+    fn search_history(&self, query: &str, filter: Filter) -> Vec<Hit> {
+        let cwd = core::str::from_utf8(&self.cwd).unwrap_or("");
+        history_store().search(query, filter, cwd, self.session, 64)
     }
 
     fn history_strings(&self) -> Vec<String> {
@@ -482,10 +585,12 @@ impl Pane {
             return None;
         }
         let text = core::str::from_utf8(&self.line).ok()?;
-        let hist = self.history_strings();
+        // fish: the folder's newest success first, then any success; never a "not found".
+        let cwd = core::str::from_utf8(&self.cwd).unwrap_or("");
+        if let Some(rest) = history_store().suggest(text, cwd) { return Some(String::from(rest)); }
         let mut cwd_copy = self.cwd.clone();
         let host = shell_host::TermHost { cwd: &mut cwd_copy, slot: self.slot };
-        shell_ui::ghost_suggestion(text, self.at, &hist, &host, &self.engine, SHELL_EXTRA_CMDS, &spindle_panes::config::THEME_NAMES)
+        shell_ui::ghost_suggestion(text, self.at, &[], &host, &self.engine, SHELL_EXTRA_CMDS, &spindle_panes::config::THEME_NAMES)
     }
 
     /// The line being typed, coloured with Fish/Void TrueColor syntax highlighting.
@@ -524,32 +629,51 @@ impl Pane {
         let drawer = if let Some(menu) = &self.complete_menu {
             shell_ui::format_completion_menu(&menu.hits, menu.selected, cols, rows_left.min(8), true).0
         } else if let Some(rs) = &self.rev_search {
-            shell_ui::format_reverse_search(&rs.query, &rs.matches, rs.selected, cols, rows_left.min(8), true).0
+            history::format_search(&rs.query, rs.filter, &rs.matches, history_store(), rs.selected, cols, rows_left.min(10), civil_ms(), true).0
+        } else if let Ok(text) = core::str::from_utf8(&self.line) {
+            if let Some(diag) = editor::check_syntax(text) {
+                editor::format_syntax_preview(&diag, text, cols, true).0
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
 
         let (abs, col) = self.prompt_at;
         let row = abs.saturating_sub(self.screen.history_len());
-        self.say(&format!("\x1b[{};{}H\x1b[J{}{}{}{}", row + 1, col + 1, p, line, ghost_ansi, drawer));
+        let cont_styled = format!("\r\n\x1b[38;2;100;116;139m{}\x1b[0m", CONTINUATION_PROMPT);
+        let rendered_line = line.replace('\n', &cont_styled);
+        self.say(&format!("\x1b[{};{}H\x1b[J{}{}{}{}", row + 1, col + 1, p, rendered_line, ghost_ansi, drawer));
 
         // Position cursor on `self.at`, re-reading `history_len()` in case a bottom drawer scrolled.
         let row = abs.saturating_sub(self.screen.history_len());
-        let cursor_str = String::from_utf8_lossy(&self.line[..self.at.min(self.line.len())]);
-        let off = col + self.prompt_cell_len() + spindle_shell::width::str_width(&cursor_str);
-        let (r, c) = ((row + off / cols).min(self.screen.rows().saturating_sub(1)), off % cols);
+        let full_str = String::from_utf8_lossy(&self.line);
+        let (dr, c) = editor::cursor_row_col(
+            &full_str,
+            self.at.min(self.line.len()),
+            col + self.prompt_cell_len(),
+            spindle_shell::width::str_width(CONTINUATION_PROMPT),
+            cols,
+        );
+        let r = (row + dr).min(self.screen.rows().saturating_sub(1));
         self.say(&format!("\x1b[{};{}H", r + 1, c + 1));
     }
 
     /// The prompt, marked for shell integration (OSC 133): jumping between prompts and
     /// selecting a command's output work for Spindle's own command line too.
     fn show_prompt(&mut self) {
+        self.finish_running();
         self.line.clear();
         self.at = 0;
         self.recall = None;
         self.recall_prefix.clear();
         self.complete_menu = None;
         self.rev_search = None;
+        self.undo_stack.clear();
+        self.kill_ring.break_yank();
+        self.last_kill = 0;
+        self.vi.set_mode(self.engine.edit_mode);
         self.say("\x1b]133;A\x07");
         self.say_prompt_header();
         let p = self.prompt();
@@ -584,9 +708,6 @@ impl Pane {
         let (cols, rows) = (self.screen.cols(), self.screen.rows());
         let mut tui = match cmd {
             "bars" | "spin" => ActiveTui::Bars(BarsApp::new(BarsMode::Demo, &args, now)),
-            "update" => ActiveTui::Bars(BarsApp::new(BarsMode::Update, &args, now)),
-            "install" => ActiveTui::Bars(BarsApp::new(BarsMode::Install, &args, now)),
-            "remove" => ActiveTui::Bars(BarsApp::new(BarsMode::Remove, &args, now)),
             "btop" | "htop" | "top" => ActiveTui::Btop(BtopApp::new(now)),
             "yazi" | "y" | "fm" | "ranger" => {
                 let host = shell_host::TermHost { cwd: &mut self.cwd, slot: self.slot };
@@ -634,10 +755,30 @@ impl Pane {
         }
     }
 
+    /// The command the pane ran has finished (its prompt is back): into the history.
+    fn finish_running(&mut self) {
+        let Some(r) = self.running.take() else { return };
+        let ms = sex_pdx::get_ticks().saturating_sub(r.ticks);
+        self.last_cmd_ms = Some(ms);
+        let e = history::Entry { command: r.command, cwd: r.cwd, exit: self.last_exit, duration_ms: ms, started_ms: r.civil, session: self.session };
+        if let Some(record) = history_store().push(e) { history_save(&record); }
+    }
+
     fn run_line(&mut self, window: &mut Window, line: &[u8]) {
+        // ` cmd` (leading space) stays out of the history, as in bash and zsh.
+        let private = line.first() == Some(&b' ');
         let line = line.trim_ascii();
         if line.is_empty() { return; }
-        if self.history.last().map(|l| l.as_slice()) != Some(line) { self.history.push(line.to_vec()); }
+        self.last_exit = 0;
+        if !private {
+            self.running = Some(Running {
+                command: String::from_utf8_lossy(line).into_owned(),
+                cwd: String::from_utf8_lossy(&self.cwd).into_owned(),
+                ticks: sex_pdx::get_ticks(),
+                civil: civil_ms(),
+            });
+        }
+        if !private && self.history.last().map(|l| l.as_slice()) != Some(line) { self.history.push(line.to_vec()); }
         if self.history.len() > 500 { self.history.remove(0); }
         let raw_text = String::from_utf8_lossy(line).into_owned();
         let expanded = self.engine.expand_aliases(&raw_text);
@@ -647,6 +788,16 @@ impl Pane {
         if words.is_empty() { return; }
         let (cmd, args) = (words[0], &words[1..]);
 
+        match system_route(cmd, args, trimmed) {
+            spindle_shell::system::Route::Whorl(text) => { self.ask_whorl(text); return; }
+            spindle_shell::system::Route::Program(program) => {
+                // `tether-gui`: the Tether app, whose file is `/bin/tether`.
+                let args: Vec<&[u8]> = args.to_vec();
+                self.start_native(program, &args);
+                return;
+            }
+            spindle_shell::system::Route::Qlue => {}
+        }
         if self.try_start_tui(trimmed) {
             self.last_cmd_ms = Some(sex_pdx::get_ticks().saturating_sub(started_ms));
             return;
@@ -686,9 +837,53 @@ impl Pane {
             b"clear" => self.say("\x1b[H\x1b[2J\x1b[3J"),
             b"pwd" => { let p = format!("/{}\n", core::str::from_utf8(&self.cwd).unwrap_or("?")); self.say(&p); }
             b"echo" => { let t = args.join(&b' '); self.out(&t); self.say("\n"); }
+            b"history" if args.first() == Some(&&b"stats"[..]) => {
+                let out = history::format_stats(history_store(), 10, true);
+                self.say(&out);
+            }
+            b"z" => {
+                let h = history_store();
+                let now = civil_ms();
+                if args.is_empty() {
+                    self.cwd.clear();
+                } else if matches!(args.first().copied(), Some(b"-l" | b"--list")) {
+                    let dirs = h.frecency_dirs(now);
+                    if dirs.is_empty() {
+                        self.say("z: no folders in history yet\n");
+                    } else {
+                        let mut out = String::new();
+                        for d in dirs.iter().take(15) {
+                            out.push_str(&format!("{:6}  \x1b[38;2;100;116;139m({}×)\x1b[0m  /{}\n", d.score, d.visits, d.path));
+                        }
+                        self.say(&out);
+                    }
+                } else {
+                    let terms: Vec<&str> = args.iter().filter_map(|a| core::str::from_utf8(a).ok()).collect();
+                    let cur = core::str::from_utf8(&self.cwd).unwrap_or("");
+                    let mut jumped = false;
+                    for cand in h.jump_candidates(&terms, cur, now) {
+                        if files::stat(window, cand.path.as_bytes()).is_ok_and(|st| st.dir) {
+                            self.cwd = cand.path.into_bytes();
+                            jumped = true;
+                            break;
+                        }
+                    }
+                    if !jumped {
+                        self.say("z: no matching folder in history\n");
+                        self.last_exit = 1;
+                    }
+                }
+            }
             b"history" => {
-                let lines: Vec<String> = self.history.iter().enumerate().map(|(i, l)| format!("{:4}  {}\n", i + 1, String::from_utf8_lossy(l))).collect();
-                for l in lines { self.say(&l); }
+                let h = history_store();
+                let now = civil_ms();
+                let from = h.len().saturating_sub(100);
+                let mut out = String::new();
+                for (i, e) in h.entries().iter().enumerate().skip(from) {
+                    let mark = if e.exit == 0 { "\x1b[38;2;16;185;129m●\x1b[0m" } else { "\x1b[38;2;244;63;94m●\x1b[0m" };
+                    out.push_str(&format!("{:5} {} \x1b[38;2;100;116;139m{:>4} {:>8}\x1b[0m  {}\n", i + 1, mark, history::human_age(e.started_ms, now), history::human_duration(e.duration_ms), e.command));
+                }
+                self.say(&out);
             }
             b"cd" => {
                 let target = self.resolve(args.first().copied().unwrap_or(b"/"));
@@ -944,6 +1139,7 @@ impl Pane {
                 Err(files::NOT_FOUND) => {
                     let n = String::from_utf8_lossy(cmd).into_owned();
                     self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", n));
+                    self.last_exit = history::NOT_FOUND;
                     return;
                 }
                 Err(e) => { self.fail("run", e); return; }
@@ -996,6 +1192,7 @@ impl Pane {
             return changed;
         }
         self.feed();
+        if self.whorl.is_some() { return self.pump_whorl(); }
         let Some(job) = &self.job else { return false };
         let Runner::Guest(guest) = &job.runner else { return self.pump_native() };
         let stream = guest.stream;
@@ -1037,6 +1234,52 @@ impl Pane {
         self.show_prompt();
     }
 
+    /// Hands `text` to Whorl to run as if typed there; its output comes back here.
+    fn ask_whorl(&mut self, text: &[u8]) {
+        let name = String::from_utf8_lossy(text.split(|b| *b == b' ').next().unwrap_or(b"")).into_owned();
+        if self.slot as usize >= sex_pdx::console_relay::SLOTS {
+            self.say("\x1b[31mwhorl: too many panes are busy in this window\x1b[0m (open a new window)\n");
+            self.last_exit = 1;
+            return;
+        }
+        match files::direct::relay::console_ask_at(self.slot as usize, text) {
+            Ok(()) => {
+                sex_pdx::serial_record!("[term.whorl.ask] name={} bytes={}", name, text.len());
+                self.whorl = Some(WhorlWait { since: sex_pdx::get_ticks(), picked: false, name });
+            }
+            Err(sex_pdx::fs::PENDING) => { self.say("\x1b[31mwhorl: busy with another window's command\x1b[0m, try again in a moment\n"); self.last_exit = 1; }
+            Err(sex_pdx::fs::DENIED) => { self.say(&format!("\x1b[31m{}: this window may not run system commands\x1b[0m (open it from the desktop or with Whorl's \x1b[1mspindle\x1b[0m command)\n", name)); self.last_exit = 1; }
+            Err(e) => { self.fail("whorl", e); self.last_exit = 1; }
+        }
+    }
+    /// Whorl's output for the line it runs, and whether it ended.
+    fn pump_whorl(&mut self) -> bool {
+        use sex_pdx::console_relay as c;
+        let Some(w) = &self.whorl else { return false };
+        let (since, picked, name) = (w.since, w.picked, w.name.clone());
+        let Ok((state, code, bytes)) = files::direct::relay::console_take_at(self.slot as usize) else { return false };
+        let changed = !bytes.is_empty();
+        if changed { self.out(&bytes); }
+        let ended = match state {
+            c::RUNNING | c::ENDED if !picked => { if let Some(w) = self.whorl.as_mut() { w.picked = true; } if state == c::ENDED { Some(code) } else { None } }
+            c::ENDED => Some(code),
+            c::STARTING if sex_pdx::get_ticks().saturating_sub(since) > WHORL_PICKUP_MS => {
+                self.say(&format!("\x1b[31m{}: Whorl did not answer\x1b[0m (is the system console running?)\n", name));
+                Some(1)
+            }
+            c::NONE => Some(if picked { 0 } else { 1 }),
+            _ => None,
+        };
+        let Some(code) = ended else { return changed };
+        self.whorl = None;
+        sex_pdx::serial_record!("[term.whorl.done] name={} code={}", name, code);
+        if code == 127 { self.last_exit = history::NOT_FOUND; } else { self.last_exit = code; }
+        if !self.after_cr && self.screen.cursor().0 != 0 { self.say("\n"); }
+        self.say(&format!("\x1b]133;D;{}\x07", code));
+        self.show_prompt();
+        true
+    }
+
     /// Starts `/bin/NAME`, a program of its own (Rust std, C, Python, Lua...), with this
     /// terminal as its console. Only a Term started with Spindle's `spindle` command may.
     fn start_native(&mut self, cmd: &[u8], args: &[&[u8]]) {
@@ -1061,7 +1304,7 @@ impl Pane {
                 self.native_size();
             }
             Err(e) if { sex_pdx::serial_record!("[term.native.refused] name={} status={}", n, e); false } => {}
-            Err(files::NOT_FOUND) => self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", n)),
+            Err(files::NOT_FOUND) => { self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", n)); self.last_exit = history::NOT_FOUND; }
             Err(sex_pdx::fs::DENIED) => self.say(&format!("\x1b[31m{}: this window may not start programs\x1b[0m (open it with Spindle's \x1b[1mspindle\x1b[0m command)\n", n)),
             Err(sex_pdx::fs::PENDING) => self.say("\x1b[31mrun: a program is still running here\x1b[0m\n"),
             Err(e) => self.fail(&n, e),
@@ -1081,7 +1324,7 @@ impl Pane {
         let ended = match status.state {
             c::ENDED if status.code == c::NOT_STARTED => {
                 self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", name));
-                Some(-2)
+                Some(history::NOT_FOUND as i64)
             }
             // Stopped on the person's second Ctrl+C: 128 + 9, as a killed Unix program.
             c::ENDED if status.code == c::CRASHED && stopping => Some(137),
@@ -1136,11 +1379,22 @@ impl Pane {
     fn redraw_line_clean(&mut self) {
         self.complete_menu = None;
         self.rev_search = None;
-        let p = self.prompt();
+        self.undo_stack.clear();
+        self.kill_ring.break_yank();
+        self.last_kill = 0;
         let line = self.coloured_line();
         let (abs, col) = self.prompt_at;
         let row = abs.saturating_sub(self.screen.history_len());
-        self.say(&format!("\x1b[{};{}H\x1b[J{}{}", row + 1, col + 1, p, line));
+        if self.engine.transient_prompt {
+            let transient_row = row.saturating_sub(1);
+            let collapsed = editor::format_transient_prompt(&line, true);
+            self.say(&format!("\x1b[{};1H\x1b[J{}", transient_row + 1, collapsed));
+        } else {
+            let p = self.prompt();
+            let cont_styled = format!("\r\n\x1b[38;2;100;116;139m{}\x1b[0m", CONTINUATION_PROMPT);
+            let rendered_line = line.replace('\n', &cont_styled);
+            self.say(&format!("\x1b[{};{}H\x1b[J{}{}", row + 1, col + 1, p, rendered_line));
+        }
     }
 
     fn handle_tui_key(&mut self, key: sex_pdx::app_key::Key) {
@@ -1167,14 +1421,18 @@ impl Pane {
             }
             (_, 0x1C, _) | (_, 0x0F, _) | (_, _, Some(Nav::Right)) => {
                 if let Some(hit) = rs.matches.get(rs.selected) {
-                    self.line = hit.text.clone().into_bytes();
+                    self.line = hit.m.text.clone().into_bytes();
                     self.at = self.line.len();
                 }
                 self.rev_search = None;
                 self.redraw_line();
                 return true;
             }
-            (true, 0x13, _) | (_, _, Some(Nav::Down)) => {
+            // Ctrl+R again: all, this folder, this pane (atuin's filter modes).
+            (true, 0x13, _) => {
+                rs.filter = rs.filter.next();
+            }
+            (_, _, Some(Nav::Down)) => {
                 if !rs.matches.is_empty() {
                     rs.selected = (rs.selected + 1) % rs.matches.len();
                 }
@@ -1200,9 +1458,8 @@ impl Pane {
             }
             _ => return true,
         }
-        let q = self.rev_search.as_ref().unwrap().query.clone();
-        let hist = self.history_strings();
-        let matches = shell_ui::fuzzy_search_history(&hist, &q, 16);
+        let (q, filter) = { let rs = self.rev_search.as_ref().unwrap(); (rs.query.clone(), rs.filter) };
+        let matches = self.search_history(&q, filter);
         if let Some(rs) = self.rev_search.as_mut() {
             rs.matches = matches;
             rs.selected = 0;
@@ -1236,6 +1493,16 @@ impl Pane {
         self.screen.clear_selection();
         if self.tui.is_some() { self.handle_tui_key(key); return; }
         if self.job.is_some() { self.job_key(key); return; }
+        if self.whorl.is_some() {
+            // Ctrl+C: stop waiting here; the command goes on in Whorl.
+            if control && key.code == 0x2E {
+                self.whorl = None;
+                self.say("^C \x1b[2m(it goes on in Whorl)\x1b[0m\n");
+                self.last_exit = 130;
+                self.show_prompt();
+            }
+            return;
+        }
         if self.rev_search.is_some() { self.handle_rev_search_key(key); return; }
 
         if self.complete_menu.is_some() {
@@ -1262,28 +1529,156 @@ impl Pane {
             }
         }
 
+        // Alt+Y (`yank-pop`): cycle older kill-ring entries after Ctrl+Y.
+        if alt && key.code == 0x15 {
+            if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                let mut cur = self.at;
+                if self.kill_ring.yank_pop(&mut s, &mut cur) {
+                    self.record_undo();
+                    self.line = s.into_bytes();
+                    self.at = cur;
+                    self.recall = None;
+                    self.last_kill = 0;
+                    self.redraw_line();
+                }
+            }
+            return;
+        }
         // Alt+Right / Alt+F (`forward-word` + word-wise autosuggestion accept).
         if alt && (sex_app::nav(key) == Some(Nav::Right) || key.code == 0x21) {
+            self.kill_ring.break_yank();
+            self.last_kill = 0;
             self.accept_word_or_move();
             self.redraw_line();
             return;
         }
         // Alt+Left / Alt+B (`backward-word`).
         if alt && (sex_app::nav(key) == Some(Nav::Left) || key.code == 0x30) {
+            self.kill_ring.break_yank();
+            self.last_kill = 0;
             self.at = prev_word_boundary(&self.line, self.at);
             self.redraw_line();
             return;
+        }
+
+        // Alt+Enter (S10): insert a literal newline into the multi-line command buffer.
+        if alt && key.code == 0x1C {
+            if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                self.record_undo();
+                let mut cur = self.at;
+                editor::insert_newline(&mut s, &mut cur);
+                self.line = s.into_bytes();
+                self.at = cur;
+                self.recall = None;
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
+                self.redraw_line();
+            }
+            return;
+        }
+
+        // S9: Vi mode (`Esc` enters Normal mode; Normal-mode motions/operators/undo/paste).
+        if self.vi.mode == EditMode::Vi {
+            if key.code == 0x01 && !control && !alt {
+                if let Ok(s) = core::str::from_utf8(&self.line) {
+                    let mut cur = self.at;
+                    if self.vi.handle_escape(s, &mut cur) == ViAction::Redraw {
+                        self.at = cur;
+                        self.kill_ring.break_yank();
+                        self.last_kill = 0;
+                        self.redraw_line();
+                    }
+                }
+                return;
+            }
+            if self.vi.state == ViState::Normal && !control && !alt {
+                if let Some(ch) = sex_app::text(key) {
+                    if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                        let mut cur = self.at;
+                        let action = self.vi.handle_char(
+                            ch,
+                            &mut s,
+                            &mut cur,
+                            &mut self.kill_ring,
+                            &mut self.undo_stack,
+                        );
+                        match action {
+                            ViAction::Redraw => {
+                                self.line = s.into_bytes();
+                                self.at = cur.min(self.line.len());
+                                self.recall = None;
+                                self.last_kill = 0;
+                                self.redraw_line();
+                                return;
+                            }
+                            ViAction::HistoryPrev | ViAction::HistoryNext => {
+                                let up = action == ViAction::HistoryPrev;
+                                self.kill_ring.break_yank();
+                                self.last_kill = 0;
+                                if !self.history.is_empty() {
+                                    if self.recall.is_none() && up {
+                                        self.recall_prefix = self.line.clone();
+                                    }
+                                    let prefix = String::from_utf8_lossy(&self.recall_prefix).into_owned();
+                                    let hist = self.history_strings();
+                                    if let Some(next) = shell_ui::history_search_prefix(&hist, &prefix, self.recall, up) {
+                                        self.recall = next;
+                                        self.line = match next {
+                                            Some(idx) => self.history[idx].clone(),
+                                            None => self.recall_prefix.clone(),
+                                        };
+                                        // Vi Normal mode sits on the last character: its first byte.
+                                        self.at = self.line.iter().rposition(|&b| b & 0xC0 != 0x80).unwrap_or(0);
+                                        self.redraw_line();
+                                    }
+                                }
+                                return;
+                            }
+                            ViAction::None => return,
+                            ViAction::Submit | ViAction::PassThrough => {}
+                        }
+                    }
+                }
+            }
         }
 
         let nav = sex_app::nav(key);
         let text_ch = if control || alt { None } else { sex_app::text(key) };
         match (control, key.code, nav, text_ch) {
             (_, 0x1C, ..) => {
+                // S10: auto-continue onto a new line when quotes/brackets/pipes are unbalanced.
+                if self.vi.state != ViState::Normal {
+                    if let Ok(s) = core::str::from_utf8(&self.line) {
+                        if editor::needs_continuation(s) {
+                            let mut buf = String::from(s);
+                            let mut cur = self.at;
+                            self.record_undo();
+                            editor::insert_newline(&mut buf, &mut cur);
+                            self.line = buf.into_bytes();
+                            self.at = cur;
+                            self.recall = None;
+                            self.kill_ring.break_yank();
+                            self.last_kill = 0;
+                            self.redraw_line();
+                            return;
+                        }
+                    }
+                }
+                let _ = self.vi.handle_enter();
+                // Expand abbreviation at end-of-line on Enter before executing.
+                if self.at == self.line.len() {
+                    if let Ok(s) = core::str::from_utf8(&self.line) {
+                        if let Some((expanded, new_at)) = self.engine.expand_abbr_at_cursor(s, self.at) {
+                            self.line = expanded.into_bytes();
+                            self.at = new_at;
+                        }
+                    }
+                }
                 self.redraw_line_clean();
                 let line = core::mem::take(&mut self.line);
                 self.say("\r\n\x1b]133;C\x07");
                 self.run_line(window, &line);
-                if self.job.is_none() && self.tui.is_none() {
+                if self.job.is_none() && self.tui.is_none() && self.whorl.is_none() {
                     let code = self.last_exit;
                     self.say(&format!("\x1b]133;D;{}\x07", code));
                     self.show_prompt();
@@ -1304,10 +1699,13 @@ impl Pane {
             (true, 0x20, ..) if self.line.is_empty() => { sex_pdx::serial_record!("[term.pane.closed] how=ctrl-d"); self.closed = true; return; }
             // Ctrl+R: fuzzy reverse history search TUI.
             (true, 0x13, ..) => {
-                let hist = self.history_strings();
-                let matches = shell_ui::fuzzy_search_history(&hist, "", 16);
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
+                let query = String::from_utf8_lossy(&self.line).into_owned();
+                let matches = self.search_history(&query, Filter::All);
                 self.rev_search = Some(RevSearchDrawer {
-                    query: String::new(),
+                    query,
+                    filter: Filter::All,
                     matches,
                     selected: 0,
                     saved_line: self.line.clone(),
@@ -1317,43 +1715,114 @@ impl Pane {
                 return;
             }
             // Ctrl+F: accept next word of ghost autosuggestion, else forward one char.
-            (true, 0x21, ..) => self.accept_word_or_move(),
+            (true, 0x21, ..) => { self.kill_ring.break_yank(); self.last_kill = 0; self.accept_word_or_move(); }
             // Ctrl+B: backward one char.
-            (true, 0x30, ..) => self.at = prev_char_boundary(&self.line, self.at),
+            (true, 0x30, ..) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = prev_char_boundary(&self.line, self.at); }
             // Ctrl+A / Home.
-            (true, 0x1E, ..) | (_, _, Some(Nav::Home), _) => self.at = 0,
+            (true, 0x1E, ..) | (_, _, Some(Nav::Home), _) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = 0; }
             // Ctrl+E: accept full ghost at EOL, else move to EOL.
             (true, 0x12, ..) => {
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
                 if self.at == self.line.len() {
                     if let Some(g) = self.current_ghost() {
+                        self.record_undo();
                         self.line.extend_from_slice(g.as_bytes());
                     }
                 }
                 self.at = self.line.len();
             }
-            (_, _, Some(Nav::End), _) => self.at = self.line.len(),
-            (true, 0x16, ..) => { self.line.drain(..self.at); self.at = 0; self.recall = None; }
-            (true, 0x25, ..) => { self.line.truncate(self.at); self.recall = None; }
-            // Ctrl+W: backward kill word.
+            (_, _, Some(Nav::End), _) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = self.line.len(); }
+            // Ctrl+U: kill to start of line (into kill ring).
+            (true, 0x16, ..) => {
+                if self.at > 0 {
+                    self.record_undo();
+                    let killed: Vec<u8> = self.line.drain(..self.at).collect();
+                    self.kill_ring.push_prepend(&String::from_utf8_lossy(&killed), self.last_kill == 2);
+                    self.at = 0;
+                    self.recall = None;
+                    self.last_kill = 2;
+                }
+            }
+            // Ctrl+K: kill to end of line (into kill ring).
+            (true, 0x25, ..) => {
+                if self.at < self.line.len() {
+                    self.record_undo();
+                    let killed: Vec<u8> = self.line.drain(self.at..).collect();
+                    self.kill_ring.push(&String::from_utf8_lossy(&killed), self.last_kill == 1);
+                    self.recall = None;
+                    self.last_kill = 1;
+                }
+            }
+            // Ctrl+W: backward kill word (into kill ring).
             (true, 0x11, ..) => {
                 let start = prev_word_boundary(&self.line, self.at);
-                self.line.drain(start..self.at);
-                self.at = start;
-                self.recall = None;
+                if start < self.at {
+                    self.record_undo();
+                    let killed: Vec<u8> = self.line.drain(start..self.at).collect();
+                    self.kill_ring.push_prepend(&String::from_utf8_lossy(&killed), self.last_kill == 2);
+                    self.at = start;
+                    self.recall = None;
+                    self.last_kill = 2;
+                }
+            }
+            // Ctrl+Y: yank from kill ring.
+            (true, 0x15, ..) => {
+                if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                    let mut cur = self.at;
+                    if self.kill_ring.yank(&mut s, &mut cur) {
+                        self.record_undo();
+                        self.line = s.into_bytes();
+                        self.at = cur;
+                        self.recall = None;
+                        self.last_kill = 0;
+                    }
+                }
+            }
+            // Ctrl+Z or Ctrl+_: undo last line edit.
+            (true, 0x2C, ..) | (true, 0x0C, ..) if key.code == 0x2C || key.shift => {
+                let cur_line = String::from_utf8_lossy(&self.line).into_owned();
+                if let Some((prev_line, prev_at)) = self.undo_stack.undo(&cur_line, self.at) {
+                    self.line = prev_line.into_bytes();
+                    self.at = prev_at.min(self.line.len());
+                    self.recall = None;
+                    self.kill_ring.break_yank();
+                    self.last_kill = 0;
+                }
+            }
+            // Ctrl+T: transpose characters.
+            (true, 0x14, ..) => {
+                if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                    let mut cur = self.at;
+                    if editor::transpose_chars(&mut s, &mut cur) {
+                        self.record_undo();
+                        self.line = s.into_bytes();
+                        self.at = cur;
+                        self.recall = None;
+                        self.kill_ring.break_yank();
+                        self.last_kill = 0;
+                    }
+                }
             }
             (_, 0x0E, ..) => {
                 if self.at > 0 {
+                    self.record_undo();
                     let prev = prev_char_boundary(&self.line, self.at);
                     self.line.drain(prev..self.at);
                     self.at = prev;
                     self.recall = None;
+                    self.kill_ring.break_yank();
+                    self.last_kill = 0;
                 }
             }
-            (_, 0x0F, ..) => self.complete(window),
-            (_, _, Some(Nav::Left), _) => self.at = prev_char_boundary(&self.line, self.at),
+            (_, 0x0F, ..) => { self.kill_ring.break_yank(); self.last_kill = 0; self.complete(window); }
+            (_, _, Some(Nav::Left), _) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = prev_char_boundary(&self.line, self.at); }
             (_, _, Some(Nav::Right), _) => {
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
                 if self.at == self.line.len() {
                     if let Some(g) = self.current_ghost() {
+                        self.record_undo();
                         self.line.extend_from_slice(g.as_bytes());
                         self.at = self.line.len();
                     }
@@ -1363,12 +1832,17 @@ impl Pane {
             }
             (_, _, Some(Nav::Delete), _) => {
                 if self.at < self.line.len() {
+                    self.record_undo();
                     let next = next_char_boundary(&self.line, self.at);
                     self.line.drain(self.at..next);
                     self.recall = None;
+                    self.kill_ring.break_yank();
+                    self.last_kill = 0;
                 }
             }
             (_, _, Some(dir @ (Nav::Up | Nav::Down)), _) => {
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
                 if self.history.is_empty() { return; }
                 let up = dir == Nav::Up;
                 if self.recall.is_none() && up {
@@ -1388,6 +1862,17 @@ impl Pane {
                 }
             }
             (false, _, None, Some(c)) => {
+                self.record_undo();
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
+                if c == ' ' {
+                    if let Ok(s) = core::str::from_utf8(&self.line) {
+                        if let Some((expanded, new_at)) = self.engine.expand_abbr_at_cursor(s, self.at) {
+                            self.line = expanded.into_bytes();
+                            self.at = new_at;
+                        }
+                    }
+                }
                 let mut utf8 = [0u8; 4];
                 let bytes = c.encode_utf8(&mut utf8).as_bytes();
                 for (i, &b) in bytes.iter().enumerate() {
@@ -1399,6 +1884,11 @@ impl Pane {
             _ => return,
         }
         self.redraw_line();
+    }
+
+    fn record_undo(&mut self) {
+        let s = String::from_utf8_lossy(&self.line);
+        self.undo_stack.record(&s, self.at);
     }
 
     fn accept_word_or_move(&mut self) {
@@ -1801,6 +2291,13 @@ fn nav_key(key: sex_pdx::app_key::Key) -> Option<Key> {
     })
 }
 
+/// What a new pane's Up/Down starts with: the newest 500 commands of every session.
+fn recent_history() -> Vec<Vec<u8>> {
+    let all = history_store().commands();
+    let from = all.len().saturating_sub(500);
+    all.into_iter().skip(from).map(String::into_bytes).collect()
+}
+
 fn read_all_direct(path: &[u8], max: usize) -> Result<Vec<u8>, files::Error> {
     let st = files::direct::stat(path)?;
     if st.dir { return Err(sex_pdx::fs::IS_DIR); }
@@ -1844,15 +2341,18 @@ fn colors() -> String {
     s
 }
 
-const BUILTINS: &[&[u8]] = &[b"attach", b"bars", b"bat", b"btop", b"cat", b"cd", b"clear", b"colors", b"echo", b"exit", b"fastfetch", b"fetch", b"greet", b"help", b"history", b"ll", b"ls", b"mkdir", b"mv", b"pwd", b"rm", b"snapshot", b"touch", b"tree", b"update", b"vtcheck", b"which", b"write", b"y", b"yazi"];
-const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: SexOS Noir Terminal (Fish + P10k + Ratatui).\n\
+const BUILTINS: &[&[u8]] = &[b"attach", b"bars", b"bat", b"btop", b"cat", b"cd", b"clear", b"colors", b"echo", b"exit", b"fetch", b"greet", b"help", b"history", b"ll", b"ls", b"mkdir", b"mv", b"pwd", b"rm", b"snapshot", b"touch", b"tree", b"update", b"vtcheck", b"which", b"write", b"y", b"yazi"];
+const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: the SexOS terminal, running the Qlue shell.\n\
   \x1b[38;2;34;211;238mShell & Files\x1b[0m  ls ll la tree bat cat mkdir rm mv touch cd .. ... pwd which alias\n\
-  \x1b[38;2;34;211;238mRatatui TUIs\x1b[0m   \x1b[1mbtop\x1b[0m system monitor · \x1b[1my\x1b[0m/\x1b[1myazi\x1b[0m 3-pane file manager (q cd+quit) · \x1b[1mbars\x1b[0m/\x1b[1mupdate\x1b[0m · \x1b[1mfetch\x1b[0m\n\
+  \x1b[38;2;34;211;238mFull screen\x1b[0m    \x1b[1mbtop\x1b[0m system monitor · \x1b[1my\x1b[0m/\x1b[1myazi\x1b[0m 3-pane file manager (q cd+quit) · \x1b[1mbars\x1b[0m/\x1b[1mupdate\x1b[0m · \x1b[1mfetch\x1b[0m\n\
   \x1b[38;2;34;211;238mPipelines\x1b[0m      ls | where size > 1mb | sort-by name · help [CMD] · theme [NAME]\n\
   \x1b[38;2;34;211;238mPrograms\x1b[0m       NAME [ARGS] runs NAME.wasm or /bin/NAME · greet [NAME] · NAME &\n\
                  jobs · fg N · attach [N] · kill N · ssh USER@HOST · clear colors vtcheck exit\n\
-\x1b[38;2;192;132;252mFish/Zsh Keys\x1b[0m  Tab menu · → / Ctrl+E accept ghost · Ctrl+F / Alt+→ accept word\n\
-               Up/Down prefix history · Ctrl+R fuzzy reverse history · Ctrl+W delete word\n\
+  \x1b[38;2;34;211;238mSystem\x1b[0m         tether · update · pkg · wifi · volume · power · mount · hw · session ... run in Whorl,\n\
+                 the recovery console, with its rights · \x1b[1mwhorl LINE\x1b[0m runs any Whorl command\n\
+\x1b[38;2;192;132;252mEditing\x1b[0m        Tab menu · → / Ctrl+E accept ghost · Ctrl+F / Alt+→ accept word\n\
+               Up/Down prefix history · Ctrl+R history search (again: this folder, this pane) · Ctrl+W delete word\n\
+               history · history stats · start a command with a space to keep it out of history\n\
                Ctrl+Shift+C/V copy/paste · Ctrl+=/- font size · Ctrl+C stop · Ctrl+L clear\n\
 \x1b[38;2;192;132;252mTabs & Panes\x1b[0m   Ctrl+Shift+T tab · Ctrl+PgUp/Dn switch · Ctrl+Shift+E/O split · Ctrl+Shift+Z zoom\n\
                Ctrl+Shift+arrows focus · Ctrl+Shift+F find · Ctrl+Shift+Space hints · Ctrl+Shift+X copy · F11 close\n";
@@ -2125,6 +2625,7 @@ impl Spindle {
     fn running(&self) -> bool {
         self.panes.values().any(|p| {
             p.job.is_some()
+                || p.whorl.is_some()
                 || p.tui.as_ref().is_some_and(|t| matches!(t, ActiveTui::Bars(_) | ActiveTui::Btop(_)))
                 || p.glide.left != 0
                 || !p.glide.shown.is_empty()
@@ -2278,6 +2779,14 @@ impl Spindle {
     }
 }
 
+/// Where a typed line goes (`spindle_shell::system::route`): Whorl, a program under its
+/// own name (`tether-gui`), or Qlue.
+fn system_route<'a>(cmd: &[u8], args: &[&[u8]], line: &'a str) -> spindle_shell::system::Route<'a> {
+    let qlue = OWN.contains(&cmd) || BUILTINS.contains(&cmd)
+        || core::str::from_utf8(cmd).is_ok_and(|c| spindle_shell::signature::lookup(c).is_some() || SHELL_EXTRA_CMDS.contains(&c));
+    spindle_shell::system::route(cmd, args, line.as_bytes(), qlue, whorl_table::COMMANDS)
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! { sex_app::with_stack(1 << 20, main) }
 
@@ -2287,8 +2796,23 @@ extern "C" fn main() -> ! {
     window.title(b"Spindle");
     let (w, h) = window.size();
     let mut spindle = Spindle::new(w, h);
+    shell_host::learn_machine(&mut window);
+    let splash = spindle.config.splash;
     let term = spindle.focused();
-    term.say("\x1b[1;38;2;244;63;94m● Spindle\x1b[0m \x1b[38;2;100;116;139m· SexOS Noir Terminal (Fish + P10k + Ratatui)\x1b[0m\n");
+    if splash {
+        // The lips and the machine, like other terminals greet with their own mark.
+        let cols = term.screen.cols();
+        let (theme, font) = (term.engine.theme_name.clone(), term.engine.font_name.clone());
+        let mut cwd = term.cwd.clone();
+        let host = shell_host::TermHost { cwd: &mut cwd, slot: term.slot };
+        let text = spindle_shell::ergonomics::render_fetch(&host, &theme, &font, "Qlue", true, cols);
+        term.say("\n");
+        term.say(&text);
+        term.say("\n");
+        sex_pdx::serial_record!("[term.splash] rows={}", text.lines().count());
+    } else {
+        term.say("\x1b[1;38;2;244;63;94m● Spindle\x1b[0m \x1b[38;2;100;116;139m· the SexOS terminal · Qlue shell\x1b[0m\n");
+    }
     term.say("Type \x1b[1;38;2;34;211;238mhelp\x1b[0m for commands · \x1b[38;2;16;185;129mTab\x1b[0m menu · \x1b[38;2;45;180;196m→/Ctrl+F\x1b[0m ghost · \x1b[38;2;192;132;252mbtop\x1b[0m · \x1b[38;2;245;158;11my\x1b[0m files · \x1b[38;2;244;63;94mfetch/bars\x1b[0m\n");
     // `run term CMD...` runs that command first.
     let mut args = [0u8; sex_pdx::fs::ARGS_MAX];
@@ -2309,7 +2833,7 @@ extern "C" fn main() -> ! {
         let line = core::mem::take(&mut term.line);
         term.say("\r\n");
         term.run_line(&mut window, &line);
-        if term.job.is_none() && term.tui.is_none() { term.show_prompt(); }
+        if term.job.is_none() && term.tui.is_none() && term.whorl.is_none() { term.show_prompt(); }
     }
     spindle.draw(&mut window);
     let (cols, rows) = (spindle.focused().screen.cols(), spindle.focused().screen.rows());

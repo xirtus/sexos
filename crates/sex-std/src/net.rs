@@ -44,6 +44,18 @@ struct State {
 
 pub(crate) struct Sock { family: i32, kind: i32, state: Mutex<State> }
 
+/// Closing a connection is graceful, as `close` is on every other system: the FIN goes
+/// after what is still queued, so the peer reads all of it. Letting the flow go without
+/// one resets it, and the end of a reply that had not left yet was lost (Zebra's
+/// streams cut short on the x17).
+impl Drop for State {
+    fn drop(&mut self) {
+        if self.role == Role::Stream && !self.write_shut {
+            if let Some(s) = self.socket.as_ref() { let _ = s.shutdown(); }
+        }
+    }
+}
+
 impl Sock {
     fn state(&self) -> std::sync::MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
 }
@@ -264,6 +276,17 @@ pub(crate) fn recv(sock: &Sock, out: &mut [u8], peek: bool) -> isize {
         if let Some(r) = finish_connect(st) { if let Err(e) = r { return Some(Err(e)); } } else { return None; }
         if st.role != Role::Stream { return Some(Err(-errno::ENOTCONN)); }
         if st.inbox.is_empty() && !st.peer_closed && !st.read_shut {
+            // A plain read with nothing held takes the bytes straight into the
+            // caller's buffer (up to the 64 KiB region a call carries), not 16 KiB
+            // at a time through the inbox.
+            if !peek && out.len() >= 4096 {
+                let Some(s) = st.socket.as_ref() else { return Some(Err(-errno::ENOTCONN)) };
+                match s.receive(out) {
+                    Ok(0) => {}
+                    Ok(n) => return Some(Ok(n)),
+                    Err(e) => return Some(Err(errno_of(e))),
+                }
+            }
             if let Err(e) = fill(st) { return Some(Err(e)); }
         }
         if st.inbox.is_empty() { return (st.peer_closed || st.read_shut || out.is_empty()).then_some(Ok(0)); }

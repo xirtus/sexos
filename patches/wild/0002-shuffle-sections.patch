@@ -1,0 +1,237 @@
+From 8c72633e4ed1b67ceb87a9bcc1aaab2c1b73978b Mon Sep 17 00:00:00 2001
+From: SexOS Patch <patches@sexos.local>
+Date: Sun, 29 Nov 2026 22:31:29 -0600
+Subject: [PATCH 2/3] feat(elf): implement --shuffle-sections=<glob>=<seed>
+
+---
+ libwild/src/args/elf.rs   | 72 +++++++++++++++++++++++++++++++++++++++
+ libwild/src/layout.rs     | 47 +++++++++++++++++++++++--
+ libwild/src/platform.rs   |  4 +++
+ libwild/src/resolution.rs |  4 ++-
+ 4 files changed, 123 insertions(+), 4 deletions(-)
+
+diff --git a/libwild/src/args/elf.rs b/libwild/src/args/elf.rs
+index 4ab2cf36..febf4336 100644
+--- a/libwild/src/args/elf.rs
++++ b/libwild/src/args/elf.rs
+@@ -173,6 +173,7 @@ pub struct ElfArgs {
+ 
+     pub(crate) debug_compression_kind: Option<CompressionKind>,
+     pub(crate) sort_section: Option<SortSectionMode>,
++    pub(crate) shuffle_sections: Vec<ShuffleSectionRule>,
+     pub(crate) output_format_endian: Option<Endianness>,
+     pub(crate) orphan_handling: OrphanHandling,
+ 
+@@ -180,6 +181,12 @@ pub struct ElfArgs {
+     pub(crate) strip_requested: bool,
+ }
+ 
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct ShuffleSectionRule {
++    pub(crate) pattern: Vec<u8>,
++    pub(crate) seed: u64,
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub(crate) enum SortSectionMode {
+     Name,
+@@ -485,6 +492,7 @@ impl Default for ElfArgs {
+             experimental_sframe: false,
+             debug_compression_kind: None,
+             sort_section: None,
++            shuffle_sections: Vec::new(),
+             gdb_index: false,
+             output_format_endian: None,
+             orphan_handling: OrphanHandling::Place,
+@@ -1948,6 +1956,32 @@ fn setup_argument_parser() -> ArgumentParser<ElfArgs> {
+             Ok(())
+         });
+ 
++    parser
++        .declare_with_param()
++        .long("shuffle-sections")
++        .help("Shuffle matching input sections deterministically using <section-glob>=<seed>")
++        .execute(|args, _modifier_stack, value| {
++            let Some((pattern, seed_str)) = value.rsplit_once('=') else {
++                bail!("--shuffle-sections: expected <section-glob>=<seed>, got '{value}'");
++            };
++            if pattern.is_empty() {
++                bail!("--shuffle-sections: section glob must not be empty in '{value}'");
++            }
++            let seed = if let Some(neg) = seed_str.strip_prefix('-') {
++                let mag = parse_number(neg)
++                    .with_context(|| format!("--shuffle-sections: invalid seed '{seed_str}'"))?;
++                mag.wrapping_neg()
++            } else {
++                parse_number(seed_str)
++                    .with_context(|| format!("--shuffle-sections: invalid seed '{seed_str}'"))?
++            };
++            args.shuffle_sections.push(ShuffleSectionRule {
++                pattern: pattern.as_bytes().to_vec(),
++                seed,
++            });
++            Ok(())
++        });
++
+     parser
+         .declare_with_param()
+         .long("sysroot")
+@@ -2543,6 +2577,14 @@ impl platform::Args for ElfArgs {
+         self.sort_section == Some(SortSectionMode::Name)
+     }
+ 
++    fn shuffle_section_seed(&self, section_name: &[u8]) -> Option<u64> {
++        self.shuffle_sections
++            .iter()
++            .rev()
++            .find(|rule| glob_matches_bytes(&rule.pattern, section_name))
++            .map(|rule| rule.seed)
++    }
++
+     fn should_emit_got_plt_syms(&self) -> bool {
+         self.got_plt_syms
+     }
+@@ -2660,6 +2702,36 @@ impl platform::Args for ElfArgs {
+     }
+ }
+ 
++fn glob_matches_bytes(pattern: &[u8], text: &[u8]) -> bool {
++    let mut p = 0usize;
++    let mut t = 0usize;
++    let mut star_p = None;
++    let mut star_t = 0usize;
++
++    while t < text.len() {
++        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == text[t]) {
++            p += 1;
++            t += 1;
++        } else if p < pattern.len() && pattern[p] == b'*' {
++            star_p = Some(p);
++            star_t = t;
++            p += 1;
++        } else if let Some(sp) = star_p {
++            p = sp + 1;
++            star_t += 1;
++            t = star_t;
++        } else {
++            return false;
++        }
++    }
++
++    while p < pattern.len() && pattern[p] == b'*' {
++        p += 1;
++    }
++
++    p == pattern.len()
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::ElfArgs;
+diff --git a/libwild/src/layout.rs b/libwild/src/layout.rs
+index 347e4428..9aa5c733 100644
+--- a/libwild/src/layout.rs
++++ b/libwild/src/layout.rs
+@@ -179,6 +179,7 @@ pub fn compute<'data, P: Platform, A: Arch<Platform = P>>(
+         &mut group_states,
+         &output_sections,
+         &symbol_db.section_part_ids,
++        symbol_db.args,
+     );
+ 
+     group_states.push(GroupState {
+@@ -7595,10 +7596,34 @@ pub(crate) struct InputSortedSection {
+     pub(crate) alignment: Alignment,
+ }
+ 
++fn splitmix64(mut x: u64) -> u64 {
++    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
++    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++    x ^ (x >> 31)
++}
++
++fn shuffle_section_order_key(
++    seed: u64,
++    file_id: FileId,
++    section_index: InputSectionIndex,
++    section_name: &[u8],
++) -> u64 {
++    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ splitmix64(seed);
++    for &b in section_name {
++        h ^= u64::from(b);
++        h = h.wrapping_mul(0x0100_0000_01b3);
++    }
++    h ^= splitmix64((file_id.group() as u64) << 32 | (file_id.file() as u64));
++    h ^= splitmix64(section_index.as_usize() as u64);
++    splitmix64(h)
++}
++
+ fn harvest_and_sort_script_sections<'data, P: Platform>(
+     group_states: &mut [GroupState<'data, P>],
+     output_sections: &OutputSections<P>,
+     section_part_ids: &[PartId],
++    args: &P::Args,
+ ) -> Vec<InputSortedSection> {
+     timing_phase!("Harvest and sort script sections");
+ 
+@@ -7626,10 +7651,26 @@ fn harvest_and_sort_script_sections<'data, P: Platform>(
+                         let part_id =
+                             obj.section_part_id(sorted_section.index.into(), section_part_ids);
+                         let capacity = sec.section.capacity(part_id, output_sections);
++                        let sec_name = obj
++                            .object
++                            .section_name(sorted_section.index.into())
++                            .unwrap_or_default();
++                        let sort_key = if let Some(seed) = args.shuffle_section_seed(sec_name) {
++                            (
++                                1u8,
++                                shuffle_section_order_key(
++                                    seed,
++                                    obj.file_id,
++                                    sorted_section.index,
++                                    sec_name,
++                                ),
++                                &[][..],
++                            )
++                        } else {
++                            (0u8, 0u64, sec_name)
++                        };
+                         sections_out.push((
+-                            obj.object
+-                                .section_name(sorted_section.index.into())
+-                                .unwrap_or_default(),
++                            sort_key,
+                             InputSortedSection {
+                                 file_id: obj.file_id,
+                                 section_index: sorted_section.index,
+diff --git a/libwild/src/platform.rs b/libwild/src/platform.rs
+index 66cb457f..78414eda 100644
+--- a/libwild/src/platform.rs
++++ b/libwild/src/platform.rs
+@@ -2046,6 +2046,10 @@ pub(crate) trait Args: std::fmt::Debug + Send + Sync + 'static {
+         false
+     }
+ 
++    fn shuffle_section_seed(&self, _section_name: &[u8]) -> Option<u64> {
++        None
++    }
++
+     fn rosegment(&self) -> bool {
+         true
+     }
+diff --git a/libwild/src/resolution.rs b/libwild/src/resolution.rs
+index 99e9a6a8..d8f96e59 100644
+--- a/libwild/src/resolution.rs
++++ b/libwild/src/resolution.rs
+@@ -1807,7 +1807,9 @@ fn resolve_section<'data, P: Platform>(
+             unloaded_section = UnloadedSection::new();
+             unloaded_section.needs_sorting = Some(output_info.section_id)
+                 != P::PARTIAL_SINGLETONS_ID
+-                && (output_info.sorted || args.sort_sections_by_name());
++                && (output_info.sorted
++                    || args.sort_sections_by_name()
++                    || args.shuffle_section_seed(section_name).is_some());
+         }
+         SectionRuleOutcome::SortedSection(output_info) => {
+             part_id = if output_info.section_id.is_regular::<P>() {

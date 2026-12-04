@@ -336,3 +336,28 @@ fn noir_text_edit_code_mode_disables_autocorrect_and_ghost() {
     rig.frame(evs, &mut ui);
     assert_eq!(*text.borrow(), "teh ");
 }
+
+#[test]
+fn a_pointer_move_over_nothing_is_not_painted_again_but_a_hover_is() {
+    let ctx = sex_egui::new_context();
+    let mut painter = Painter::new();
+    let mut pixels = vec![0u32; W * H];
+    let button = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut time = 0.0;
+    let mut step = |events: Vec<egui::Event>| {
+        time += 0.1;
+        let out = ctx.run_ui(raw_input(W, H, 1.0, 1.0, time, events), |u| { button.set(u.button("Press").rect); });
+        painter.paint_changed(&ctx, out, (W, H), || Target { pixels: &mut pixels, width: W, height: H, stride: W }).is_some()
+    };
+    let moved = |x: i16, y: i16| {
+        let mut e = Vec::new();
+        keys::pointer_events(x, y, PointerKind::Move, 1.0, egui::Modifiers::NONE, &mut e);
+        e
+    };
+    assert!(step(vec![]), "the first frame is painted");
+    step(vec![]);
+    step(moved(300, 190));
+    assert!(!step(moved(301, 191)), "moving over empty space looks the same");
+    let c = button.get().center();
+    assert!(step(moved(c.x as i16, c.y as i16)), "hovering the button changes it");
+}

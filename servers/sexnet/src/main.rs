@@ -7,6 +7,8 @@ use core::sync::atomic::{AtomicU8, Ordering};
 // One service-private protocol flow, backed by the existing BOOT-loaded image.
 /// Most frames moved between the NIC and the protocol engine in one service turn.
 const NET_BURST:u32=32;
+/// Frames the IP stack takes from the Wi-Fi link in one turn, and sends back.
+const WIFI_BURST:usize=32;
 static mut TRANSPORT_RX:[u8;sex_net::FLOW_BYTES]=[0;sex_net::FLOW_BYTES];
 static mut TRANSPORT_TX:[u8;sex_net::FLOW_BYTES]=[0;sex_net::FLOW_BYTES];
 static mut CLIENT_RX:[u8;sex_net::FLOW_BYTES]=[0;sex_net::FLOW_BYTES];
@@ -5458,6 +5460,7 @@ pub extern "C" fn _start() -> ! {
             if let (Some(config),Some(mac))=(network_config,wifi.as_ref().and_then(|w|w.link_mac())){
                 pending_packet=None;drop(transport.take());web.reset();
                 transport=Some(new_engine(config,mac,0x7365786f735f7769));
+                if let Some(engine)=transport.as_mut(){engine.set_burst_capacity(WIFI_BURST);}
                 wifi_transport=true;
                 sex_pdx::serial_record!("[sexnet.wifi.transport] up=1 mac={:02x}{:02x}{:02x}{:02x}{:02x}{:02x} wired_set_aside={}",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5],ethernet.is_some() as u8);
             } else { sex_pdx::serial_record!("[sexnet.wifi.transport] up=0 reason=no_network_config"); }
@@ -5502,9 +5505,10 @@ pub extern "C" fn _start() -> ! {
         loop {
             let mut progressed=false;
             if wifi_transport { if let (Some(w),Some(engine))=(wifi.as_mut(),transport.as_mut()) {
-                // One frame a turn into the stack, the rest wait in the link's queue.
-                let receive=engine.can_receive();
-                progressed|=w.link_receive(|frame|receive&&engine.submit_frame(frame).is_ok());
+                // A burst a turn into the stack (WIFI_BURST frames, then one ACK for
+                // them all rather than one per frame: each ACK costs the air a
+                // contention round), the rest wait in the link's queue.
+                progressed|=w.link_receive(|frame|engine.can_receive()&&engine.submit_frame(frame).is_ok());
                 engine.advance(sex_pdx::get_ticks());
                 web.pump(unsafe{&mut *(engine as *mut sex_net::Engine<'static>)});
                 let duplex=outbound.is_duplex();
@@ -5513,8 +5517,13 @@ pub extern "C" fn _start() -> ! {
                 if engine.failure().is_some(){pending_packet=None;}
                 else if pending_packet.is_none(){pending_packet=engine.take_frame();}
                 if pending_packet.as_ref().is_some_and(|f|!packet_owned_live(f,&outbound,&dns,network_config.as_ref())){pending_packet=None;}
-                if w.link_ready(){
-                    if let Some(packet)=pending_packet.take(){progressed|=w.link_send(&packet.bytes[..packet.length]);}
+                // Everything the stack has to send goes out this turn; a frame the
+                // TX ring had no room for waits for the next.
+                while w.link_ready(){
+                    if pending_packet.is_none(){pending_packet=engine.take_frame();}
+                    if pending_packet.as_ref().is_some_and(|f|!packet_owned_live(f,&outbound,&dns,network_config.as_ref())){pending_packet=None;continue;}
+                    let Some(packet)=pending_packet.take() else{break};
+                    if w.link_send(&packet.bytes[..packet.length]){progressed=true;}else{pending_packet=Some(packet);break;}
                 }
                 polling=true;
             }}

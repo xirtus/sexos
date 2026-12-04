@@ -208,7 +208,8 @@ pub fn image(scope: Binding) -> Option<(Lease, u32)> {
     let info = sex_pdx::memory_region_info(store::IMAGE_SLOT_FILES).ok()?;
     if info.region_id != store::IMAGE_REGION_ID
         || info.peer_pd != None
-        || info.length != store::IMAGE_BYTES as u64
+        || info.length < store::IMAGE_BYTES as u64
+        || info.length > store::IMAGE_BYTES_MAX as u64
         || info.rights & (QUERY_VIEW | READ | WRITE) != (QUERY_VIEW | READ | WRITE)
     {
         return None;

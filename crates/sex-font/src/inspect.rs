@@ -535,7 +535,7 @@ fn scan_unicode_coverage(face: &Face<'_>) -> UnicodeCoverage {
     coverage
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled-fonts"))]
 mod tests {
     use super::*;
     use crate::fallback::{NOTO_ARABIC, NOTO_CJK, NOTO_DEVANAGARI, NOTO_HEBREW, NOTO_MONO};

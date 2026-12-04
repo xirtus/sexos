@@ -4,6 +4,7 @@
 //! and native Bell 48 kHz stereo audio playback (`sex-app`).
 
 mod extras;
+mod project;
 
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Shape, Stroke,
@@ -78,6 +79,10 @@ fn apply_noir_theme(ctx: &egui::Context) {
             .insert(egui::TextStyle::Body, FontId::proportional(12.0));
         s.text_styles
             .insert(egui::TextStyle::Button, FontId::proportional(11.5));
+        // install_geist_fonts replaces the font set, so the shared "SemiBold" family the
+        // Heading style names is gone: dialog titles drew as empty boxes on the x17.
+        s.text_styles
+            .insert(egui::TextStyle::Heading, FontId::proportional(14.0));
     });
 }
 
@@ -116,6 +121,8 @@ struct Track {
     meter: f32,
     synth_phase: f32,
     synth_env: f32,
+    /// The last note's pitch in Hz, so the tone keeps turning while it fades out.
+    synth_hz: f32,
 }
 
 impl Track {
@@ -139,6 +146,7 @@ impl Track {
             meter: 0.0,
             synth_phase: 0.0,
             synth_env: 0.0,
+            synth_hz: 0.0,
         }
     }
 }
@@ -301,6 +309,79 @@ struct StudioApp {
 
     #[cfg(target_os = "hermit")]
     sound: Option<sex_app::sound::Sound>,
+    #[cfg(target_os = "hermit")]
+    feed: AudioFeed,
+    /// The playhead as the sound last set it; another value means the person moved it
+    /// (or play just started), so the sound jumps there.
+    #[cfg(target_os = "hermit")]
+    heard_beat: Option<f32>,
+
+    /// Where the project was last saved or opened from, and its name for the title.
+    project_path: Option<Vec<u8>>,
+    project_title: String,
+    /// A File menu choice or shortcut, done at the start of the next frame (the picker
+    /// waits for the person, so not inside a menu).
+    file_action: Option<FileAction>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileAction {
+    New,
+    Open,
+    Save,
+    SaveAs,
+}
+
+/// How far ahead of Bell Moan Studio keeps its sound ring. Sound is mixed once per
+/// UI frame, so the lead follows the time between frames: a slow repaint (a big
+/// screen, a busy window) must not let the ring run dry, which sounds scratchy.
+#[cfg(target_os = "hermit")]
+#[derive(Default)]
+struct AudioFeed {
+    at: Option<std::time::Instant>,
+    lead: u64,
+    gap_max_ms: u32,
+    dry: u32,
+    report_at: Option<std::time::Instant>,
+}
+
+#[cfg(target_os = "hermit")]
+impl AudioFeed {
+    /// At least 250 ms, three frame gaps when frames are slower, at most 1 s (the
+    /// ring holds about 1.3 s). Shrinks slowly once frames speed up again.
+    const MIN_LEAD: u64 = RATE as u64 / 4;
+    const MAX_LEAD: u64 = RATE as u64;
+
+    /// Frames to mix now, given what Bell has not played yet and the ring's room.
+    fn want(&mut self, pending: u64, room: usize, playing: bool) -> usize {
+        let now = std::time::Instant::now();
+        let gap = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64());
+        self.at = Some(now);
+        self.gap_max_ms = self.gap_max_ms.max((gap * 1000.0) as u32);
+        let lead = ((gap * 3.0 * RATE as f64) as u64).clamp(Self::MIN_LEAD, Self::MAX_LEAD);
+        self.lead = lead.max(self.lead.saturating_sub(RATE as u64 / 200)).max(Self::MIN_LEAD);
+        if playing && gap > 0.0 && pending == 0 {
+            self.dry += 1;
+        }
+        if self.report_at.map_or(true, |t| now.duration_since(t).as_secs() >= 5) {
+            if self.report_at.is_some() {
+                sex_pdx::serial_record!(
+                    "[moan.studio.audio] lead_ms={} gap_max_ms={} dry={}",
+                    self.lead * 1000 / RATE as u64,
+                    self.gap_max_ms,
+                    self.dry
+                );
+            }
+            self.report_at = Some(now);
+            self.gap_max_ms = 0;
+        }
+        (self.lead.saturating_sub(pending) as usize).min(room)
+    }
+
+    /// Sound stopped: the next start measures frame gaps afresh.
+    fn rest(&mut self) {
+        self.at = None;
+    }
 }
 
 impl StudioApp {
@@ -331,6 +412,7 @@ impl StudioApp {
                 meter: 0.42,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track {
                 name: "Steinway Grand Piano".into(),
@@ -350,6 +432,7 @@ impl StudioApp {
                 meter: 0.36,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track {
                 name: "Analog Pad".into(),
@@ -369,6 +452,7 @@ impl StudioApp {
                 meter: 0.28,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track {
                 name: "Drummer".into(),
@@ -388,6 +472,7 @@ impl StudioApp {
                 meter: 0.55,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track::from_audio(
                 "Electric Bass",
@@ -402,7 +487,6 @@ impl StudioApp {
                 vocal_pcm,
             ),
         ];
-
         let rack_patch = FactoryPatch::EuclideanAcidBassline;
         let rack_graph = rack_patch.build().unwrap_or_else(|_| PatchGraph::new());
 
@@ -454,6 +538,13 @@ impl StudioApp {
             rack_root: 48,
             #[cfg(target_os = "hermit")]
             sound: sex_app::sound::Sound::open(),
+            #[cfg(target_os = "hermit")]
+            feed: AudioFeed::default(),
+            #[cfg(target_os = "hermit")]
+            heard_beat: None,
+            project_path: None,
+            project_title: "Untitled".into(),
+            file_action: None,
         }
     }
 
@@ -463,6 +554,133 @@ impl StudioApp {
         n[0..8].copy_from_slice(&self.muse_nonce.to_le_bytes());
         n[8..16].copy_from_slice(&0x4D4F_414E_5345_584Fu64.to_le_bytes());
         n
+    }
+
+    fn file(&mut self, action: FileAction) {
+        match action {
+            FileAction::New => {
+                *self = StudioApp::new();
+                self.themed = true;
+                self.status = "New project".into();
+                self.show_title();
+            }
+            FileAction::Open => match files::pick(files::Pick::Open, b"") {
+                Some(path) => match files::read(&path).and_then(|b| project::decode(&b).map_err(project::Error::message)) {
+                    Ok(p) => {
+                        self.load_project(p);
+                        self.project_title = project::title_of(&path);
+                        self.project_path = Some(path);
+                        self.status = format!("Opened {}", self.project_title);
+                        self.show_title();
+                    }
+                    Err(e) => self.status = e.into(),
+                },
+                None => self.status = "Open cancelled".into(),
+            },
+            FileAction::Save | FileAction::SaveAs => {
+                let path = match (&self.project_path, action) {
+                    (Some(p), FileAction::Save) => Some(p.clone()),
+                    _ => {
+                        let hint = format!("{}.{}", self.project_title, project::EXTENSION);
+                        files::pick(files::Pick::Save, hint.as_bytes()).map(|mut p| {
+                            let ext = format!(".{}", project::EXTENSION);
+                            if !p.to_ascii_lowercase().ends_with(ext.as_bytes()) {
+                                p.extend_from_slice(ext.as_bytes());
+                            }
+                            p
+                        })
+                    }
+                };
+                let Some(path) = path else {
+                    self.status = "Save cancelled".into();
+                    return;
+                };
+                match project::encode(&self.to_project()).map_err(project::Error::message).and_then(|b| files::write(&path, &b)) {
+                    Ok(()) => {
+                        self.project_title = project::title_of(&path);
+                        self.project_path = Some(path);
+                        self.status = format!("Saved {}", self.project_title);
+                        self.show_title();
+                    }
+                    Err(e) => self.status = e.into(),
+                }
+            }
+        }
+    }
+
+    fn show_title(&self) {
+        // The window title holds 16 bytes: the project's name, or Moan Studio's own.
+        let name = if self.project_title == "Untitled" { "Moan Studio" } else { self.project_title.as_str() };
+        let n = (0..=name.len().min(16)).rev().find(|&n| name.is_char_boundary(n)).unwrap_or(0);
+        files::title(&name[..n]);
+    }
+
+    fn to_project(&self) -> project::Project {
+        project::Project {
+            tempo: self.tempo,
+            cycle: self.cycle,
+            master_db: self.master_db,
+            stereo_out_db: self.stereo_out_db,
+            selected: self.selected as u32,
+            tracks: self
+                .tracks
+                .iter()
+                .map(|t| project::TrackData {
+                    name: t.name.clone(),
+                    kind: match t.kind { TrackKind::Instrument => 0, TrackKind::Drummer => 1, TrackKind::Audio => 2 },
+                    color: t.color.to_array(),
+                    instrument: t.instrument.clone(),
+                    fx: t.fx.clone(),
+                    send: t.send.clone(),
+                    mute: t.mute,
+                    solo: t.solo,
+                    volume_db: t.volume_db,
+                    pan: t.pan,
+                    notes: t.notes.iter().map(|n| project::Note { start_beat: n.start_beat, len_beats: n.len_beats, pitch: n.pitch, vel: n.vel }).collect(),
+                    pcm: t.pcm.as_ref().map(|p| p.as_ref().clone()),
+                })
+                .collect(),
+        }
+    }
+
+    fn load_project(&mut self, p: project::Project) {
+        self.push_undo();
+        self.playing = false;
+        self.tempo = p.tempo;
+        self.cycle = p.cycle;
+        self.master_db = p.master_db;
+        self.stereo_out_db = p.stereo_out_db;
+        self.playhead_beats = 0.0;
+        self.play_frame = 0;
+        self.tracks = p
+            .tracks
+            .into_iter()
+            .map(|t| {
+                let pcm = t.pcm.map(Arc::new);
+                let peaks = pcm.as_ref().map_or_else(Vec::new, |p| compute_peaks(p, 160));
+                Track {
+                    name: t.name,
+                    kind: match t.kind { 1 => TrackKind::Drummer, 2 => TrackKind::Audio, _ => TrackKind::Instrument },
+                    color: Color32::from_rgba_premultiplied(t.color[0], t.color[1], t.color[2], t.color[3]),
+                    instrument: t.instrument,
+                    fx: t.fx,
+                    send: t.send,
+                    mute: t.mute,
+                    solo: t.solo,
+                    rec: false,
+                    volume_db: t.volume_db,
+                    pan: t.pan,
+                    notes: t.notes.into_iter().map(|n| MidiNote { start_beat: n.start_beat, len_beats: n.len_beats, pitch: n.pitch, vel: n.vel }).collect(),
+                    pcm,
+                    peaks,
+                    meter: 0.0,
+                    synth_phase: 0.0,
+                    synth_env: 0.0,
+                    synth_hz: 0.0,
+                }
+            })
+            .collect();
+        self.selected = (p.selected as usize).min(self.tracks.len().saturating_sub(1));
     }
 
     fn bars_to_frames(&self, bars: u32) -> usize {
@@ -566,6 +784,10 @@ impl StudioApp {
         for &k in &pressed_keys {
             if cmd {
                 match k {
+                    Key::S if mods.shift => self.file_action = Some(FileAction::SaveAs),
+                    Key::S => self.file_action = Some(FileAction::Save),
+                    Key::O => self.file_action = Some(FileAction::Open),
+                    Key::N => self.file_action = Some(FileAction::New),
                     Key::K => {
                         self.typing.open = !self.typing.open;
                         self.status = "Musical Typing (A–; plays notes, Z/X octave, Esc closes)".into();
@@ -667,10 +889,17 @@ impl StudioApp {
     fn pump_audio(&mut self, ctx: &egui::Context) {
         let live_typing = self.typing.has_sound();
         if !self.playing && !live_typing {
+            #[cfg(target_os = "hermit")]
+            {
+                self.feed.rest();
+                self.heard_beat = None;
+            }
             return;
         }
-        let dt = ctx.input(|i| i.stable_dt).clamp(0.008, 0.05);
+        // On SexOS the sound clock drives the playhead (below); elsewhere the frame clock.
+        #[cfg(not(target_os = "hermit"))]
         if self.playing {
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.008, 0.05);
             self.playhead_beats += dt * (self.tempo / 60.0);
             let loop_end = if self.cycle { 16.0 } else { 48.0 };
             if self.playhead_beats >= loop_end {
@@ -682,15 +911,26 @@ impl StudioApp {
         #[cfg(target_os = "hermit")]
         {
             if let Some(sound) = &mut self.sound {
-                // Keep a generous 6144-frame (~128 ms) cushion in Bell's ring so UI repaints
-                // never underrun or click.
-                let room = sound.room();
-                let want = if room > 4096 { room.min(6144) } else { 0 };
-                if want > 0 {
+                // Top the ring up to a lead that follows the frame rate. A fixed
+                // 6144 frames per UI frame ran dry below ~8 frames a second (x17).
+                let rate_f = RATE as f32;
+                let beats_per_frame = self.tempo.max(1.0) / (60.0 * rate_f);
+                let loop_beats = if self.cycle { 16.0 } else { 48.0 };
+                let loop_frames = ((loop_beats / beats_per_frame) as usize).max(1);
+                if !self.playing {
+                    self.heard_beat = None;
+                } else if self.heard_beat != Some(self.playhead_beats) {
+                    // Play started or the person moved the playhead: sound from there on,
+                    // dropping what was queued from the old place.
+                    self.play_frame = (self.playhead_beats.rem_euclid(loop_beats) / beats_per_frame) as usize % loop_frames;
+                    sound.skip();
+                }
+                let want = self.feed.want(sound.pending(), sound.room(), self.playing);
+                if want >= 256 {
                     let mut mix = vec![[0i32; 2]; want];
-                    let rate_f = RATE as f32;
-                    let beats_per_frame = self.tempo / (60.0 * rate_f);
                     let tau = std::f32::consts::TAU;
+                    let base = self.play_frame;
+                    let at = |i: usize| (base + i) % loop_frames;
 
                     if self.playing {
                         for t in &mut self.tracks {
@@ -708,7 +948,7 @@ impl StudioApp {
                                 if !pcm.is_empty() {
                                     let len = pcm.len();
                                     for i in 0..want {
-                                        let f = pcm[(self.play_frame + i) % len];
+                                        let f = pcm[at(i) % len];
                                         let l = (f[0] as f32 * gain * pan_l) as i32;
                                         let r = (f[1] as f32 * gain * pan_r) as i32;
                                         mix[i][0] += l;
@@ -718,9 +958,8 @@ impl StudioApp {
                                 }
                             } else {
                                 // Click-free continuous-phase poly-harmonic synth with smooth 10ms envelope
-                                let start_beat = self.play_frame as f32 * beats_per_frame;
                                 for i in 0..want {
-                                    let beat = (start_beat + i as f32 * beats_per_frame) % 48.0;
+                                    let beat = at(i) as f32 * beats_per_frame;
                                     let active_note = t.notes.iter().find(|n| {
                                         beat >= n.start_beat && beat < n.start_beat + n.len_beats
                                     });
@@ -730,9 +969,9 @@ impl StudioApp {
                                     t.synth_env += (target_env - t.synth_env) * coeff;
                                     if t.synth_env > 0.001 {
                                         if let Some(n) = active_note {
-                                            let freq = 440.0 * 2.0f32.powf((n.pitch as f32 - 69.0) / 12.0);
-                                            t.synth_phase = (t.synth_phase + freq / rate_f) % 1.0;
+                                            t.synth_hz = 440.0 * 2.0f32.powf((n.pitch as f32 - 69.0) / 12.0);
                                         }
+                                        t.synth_phase = (t.synth_phase + t.synth_hz / rate_f) % 1.0;
                                         let ph = t.synth_phase * tau;
                                         let sig = ph.sin() * 0.72 + (ph * 2.0).sin() * 0.20 + (ph * 3.0).sin() * 0.08;
                                         let amp = sig * t.synth_env * 3800.0 * gain;
@@ -768,8 +1007,16 @@ impl StudioApp {
                         .collect();
                     let written = sound.write(&frames);
                     if self.playing {
-                        self.play_frame = self.play_frame.wrapping_add(written);
+                        self.play_frame = (self.play_frame + written) % loop_frames;
                     }
+                }
+                if self.playing {
+                    // The playhead shows what is heard now: the write head less what
+                    // Bell still holds.
+                    let behind = (sound.pending() % loop_frames as u64) as usize;
+                    let heard = (self.play_frame + loop_frames - behind) % loop_frames;
+                    self.playhead_beats = heard as f32 * beats_per_frame;
+                    self.heard_beat = Some(self.playhead_beats);
                 }
             }
         }
@@ -781,7 +1028,15 @@ impl StudioApp {
                 t.meter = if self.playing && active { (0.25 + phase * 0.6).min(0.95) } else { 0.0 };
             }
         }
-        ctx.request_repaint();
+        // Frames as fast as they come only while sound is made (the audio feed and the
+        // playhead need them); otherwise a few a second keep the clock and meters
+        // honest, and input wakes it at once. A full window frame takes ~45 ms on the
+        // x17, so painting nonstop made the pointer stutter.
+        if self.playing || self.recording || self.typing.has_sound() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 
     fn draw_menu_bar(&mut self, ui: &mut Ui) {
@@ -790,12 +1045,18 @@ impl StudioApp {
             ui.label(RichText::new("Moan Studio").strong().color(TEXT).size(11.5));
             ui.separator();
             ui.menu_button("File", |ui| {
-                if ui.button("New Project").clicked() {
-                    self.push_undo();
-                    *self = StudioApp::new();
-                    self.themed = true;
-                    ui.close();
+                for (label, action) in [
+                    ("New Project  (Ctrl+N)", FileAction::New),
+                    ("Open…  (Ctrl+O)", FileAction::Open),
+                    ("Save  (Ctrl+S)", FileAction::Save),
+                    ("Save As…  (Ctrl+Shift+S)", FileAction::SaveAs),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.file_action = Some(action);
+                        ui.close();
+                    }
                 }
+                ui.separator();
                 if ui.button("Rewind to Bar 1  (Enter)").clicked() {
                     self.playhead_beats = 0.0;
                     self.play_frame = 0;
@@ -842,6 +1103,7 @@ impl StudioApp {
                         meter: 0.0,
                         synth_phase: 0.0,
                         synth_env: 0.0,
+            synth_hz: 0.0,
                     });
                     self.selected = self.tracks.len() - 1;
                     ui.close();
@@ -923,6 +1185,9 @@ impl StudioApp {
             self.themed = true;
         }
         self.handle_hotkeys(&ctx);
+        if let Some(action) = self.file_action.take() {
+            self.file(action);
+        }
         self.pump_audio(&ctx);
 
         // 0. macOS-style Top Menu Bar
@@ -1413,6 +1678,7 @@ impl StudioApp {
                 meter: 0.0,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             });
             self.selected = self.tracks.len() - 1;
         }
@@ -2156,6 +2422,9 @@ fn draw_channel_strip(
 fn main() {
     #[cfg(target_os = "hermit")]
     {
+        std::panic::set_hook(Box::new(|info| {
+            sex_pdx::serial_record!("[moan.studio.panic] {}", info);
+        }));
         let mut app = StudioApp::new();
         let options = sex_egui::Options::new("Moan Studio");
         sex_egui::run_ui(options, move |ui| {
@@ -2174,8 +2443,83 @@ fn main() {
             ..Default::default()
         };
         let out = ctx.run_ui(raw, |ui| app.ui(ui));
-        let mut target = sex_egui::raster::Target { pixels: &mut buf, width: 1280, height: 720 };
+        let mut target = sex_egui::raster::Target { pixels: &mut buf, width: 1280, height: 720, stride: 1280 };
         let stats = painter.paint(&ctx, out, &mut target);
         println!("Moan Studio SexOS host smoke OK: {} tris", stats.triangles);
+    }
+}
+
+/// Files for the project: the Files app's picker and its file calls on SexOS; on the
+/// host build there is no picker, so saving and opening say so.
+mod files {
+    pub use self::imp::*;
+    #[derive(Clone, Copy)]
+    pub enum Pick {
+        Open,
+        Save,
+    }
+
+    #[cfg(target_os = "hermit")]
+    mod imp {
+        use super::Pick;
+        use sex_app::files as f;
+
+        /// Asks the person, in the Files app, where to open or save. None when cancelled.
+        pub fn pick(mode: Pick, hint: &[u8]) -> Option<Vec<u8>> {
+            let mut out = [0u8; sex_pdx::fs::PATH_BYTES];
+            let mode = match mode { Pick::Open => f::Pick::Open, Pick::Save => f::Pick::Save };
+            f::pick(sex_std::window(), mode, hint, &mut out).ok().map(|p| p.to_vec())
+        }
+
+        pub fn read(path: &[u8]) -> Result<Vec<u8>, &'static str> {
+            let w = sex_std::window();
+            let size = f::stat(w, path).map_err(|_| "Can't read that file")?.size as usize;
+            if size > crate::project::MAX_BYTES { return Err(crate::project::Error::TooBig.message()); }
+            let mut out = vec![0u8; size];
+            let mut at = 0;
+            while at < size {
+                let n = f::read_at(w, path, at as u64, &mut out[at..]).map_err(|_| "Can't read that file")?;
+                if n == 0 { return Err(crate::project::Error::Damaged.message()); }
+                at += n;
+            }
+            Ok(out)
+        }
+
+        /// Replaces the file at `path` with `data`. It goes to a new file next to it
+        /// first, so a failed save keeps the old project; where only the picked name may
+        /// be written, the old file is removed and the new one written in its place
+        /// (never overwritten in place).
+        pub fn write(path: &[u8], data: &[u8]) -> Result<(), &'static str> {
+            let w = sex_std::window();
+            let mut part = path.to_vec();
+            part.extend_from_slice(b".part");
+            let _ = f::remove(w, &part);
+            if f::write_new(w, &part, data).is_ok() {
+                let _ = f::remove(w, path);
+                if f::rename(w, &part, path).is_ok() {
+                    let _ = f::sync(w);
+                    sex_pdx::serial_record!("[moan.studio.saved] bytes={} via=part", data.len());
+                    return Ok(());
+                }
+                let _ = f::remove(w, &part);
+            }
+            let _ = f::remove(w, path);
+            f::write_new(w, path, data).map_err(|_| "Couldn't save there (no room, or not allowed)")?;
+            sex_pdx::serial_record!("[moan.studio.saved] bytes={} via=replace", data.len());
+            Ok(())
+        }
+
+        pub fn title(text: &str) {
+            sex_std::window().title(text.as_bytes());
+        }
+    }
+
+    #[cfg(not(target_os = "hermit"))]
+    mod imp {
+        use super::Pick;
+        pub fn pick(_: Pick, _: &[u8]) -> Option<Vec<u8>> { None }
+        pub fn read(_: &[u8]) -> Result<Vec<u8>, &'static str> { Err("Opening projects needs SexOS") }
+        pub fn write(_: &[u8], _: &[u8]) -> Result<(), &'static str> { Err("Saving projects needs SexOS") }
+        pub fn title(_: &str) {}
     }
 }

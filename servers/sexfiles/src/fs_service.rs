@@ -47,6 +47,35 @@ fn commit_writes(fs: &mut Fs<'static, Disk>) {
     if let Err(e) = fs.commit() { forget_stats(None); sex_pdx::serial_record!("[files.fs.commit.failed] bytes={} error={:?}", bytes, e); }
     crate::organize::committed(fs);
 }
+static mut HEAL: (u64, u64, bool) = (0, 0, false); // (steps, records moved, gave up)
+/// Misplaced records wait to be healed: the server polls rather than blocks.
+pub fn heal_pending() -> bool {
+    match unsafe { &*core::ptr::addr_of!(STATE) } { State::Ready(fs) => fs.misplaced() > 0 && !unsafe { HEAL.2 }, _ => false }
+}
+/// Between requests: a few leaves of records an older sexfs misplaced (names whose
+/// inode or blocks "were not found") put back where lookups find them, each step its own
+/// commit, so requests are answered all the while.
+pub fn heal_idle() {
+    if writes_pending() || !heal_pending() { return; }
+    let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return };
+    let heal = unsafe { &mut *core::ptr::addr_of_mut!(HEAL) };
+    let found = fs.misplaced();
+    match fs.heal_step(4).and_then(|(moved, done)| fs.commit().map(|_| (moved, done))) {
+        Ok((moved, done)) => {
+            heal.0 += 1;
+            heal.1 += moved;
+            if moved != 0 { forget_stats(None); }
+            if done { sex_pdx::serial_record!("[files.fs.healed] steps={} moved={}", heal.0, heal.1); }
+            else if heal.0.is_power_of_two() { sex_pdx::serial_record!("[files.fs.heal.progress] steps={} moved={} misplaced_at_mount={}", heal.0, heal.1, found); }
+        }
+        Err(e) => {
+            heal.2 = true;
+            let _ = fs.rollback();
+            forget_stats(None);
+            sex_pdx::serial_record!("[files.fs.heal.failed] steps={} moved={} error={:?}", heal.0, heal.1, e);
+        }
+    }
+}
 /// Between requests: the Organizer's next event, once nothing waits to be committed.
 pub fn organize_idle() {
     if writes_pending() { return; }
@@ -418,7 +447,9 @@ fn bring_up_on(sectors: u64) -> State {
     match Fs::mount(Disk { blocks }, memory()) {
         Ok(mut fs) => {
             let s = fs.statfs();
-            sex_pdx::serial_record!("[files.fs.mounted] total={} free={} generation={}", s.total, s.free, s.generation);
+            sex_pdx::serial_record!("[files.fs.mounted] total={} free={} generation={} misplaced={}", s.total, s.free, s.generation, fs.misplaced());
+            // Records an older sexfs left where lookups miss them are put back between
+            // requests (`heal_idle`), never here: on a big disk that takes a while.
             if bin_needs_seed(&mut fs) {
                 unsafe { NEEDS_MEDIA_SEED = true; }
                 if seed_bin_from_media(&mut fs) > 0 {
@@ -446,8 +477,8 @@ fn bring_up_on(sectors: u64) -> State {
             sex_pdx::serial_record!("[files.fs.repair.start] blocks={}", blocks);
             match sexfs::check::repair(Disk { blocks }, memory(), false) {
                 Ok((fs, r)) => {
-                    sex_pdx::serial_record!("[files.fs.repaired] generation={} bad_nodes={} from_older={} orphans={} dangling={} stray_blocks={} shared_blocks={} files={} dirs={}",
-                        r.generation, r.bad_nodes, r.from_older, r.orphans, r.dangling_entries, r.stray_blocks, r.shared_blocks, r.files, r.dirs);
+                    sex_pdx::serial_record!("[files.fs.repaired] generation={} bad_nodes={} misplaced={} from_older={} orphans={} dangling={} stray_blocks={} shared_blocks={} files={} dirs={}",
+                        r.generation, r.bad_nodes, r.misplaced, r.from_older, r.orphans, r.dangling_entries, r.stray_blocks, r.shared_blocks, r.files, r.dirs);
                     State::Ready(fs)
                 }
                 Err(e) => { sex_pdx::serial_record!("[files.fs.mount.failed] error={:?}", e); State::Absent }
@@ -665,6 +696,14 @@ fn program_target(k: usize) -> u32 {
 }
 fn program_index(target: u32) -> Option<usize> {
     sex_pdx::app_catalog::INCARNATIONS.iter().filter(|i| i.app == sex_pdx::app_catalog::App::Program).position(|i| i.target == target)
+}
+/// The program just read is the system terminal Shell opened for the person: its run
+/// holds `+launch` (console relay authority), as Spindle's `spindle` command gives it.
+pub fn grant_terminal_launch() {
+    let args = unsafe { &mut *core::ptr::addr_of_mut!(LOADED_ARGS) };
+    let token = sex_pdx::console_relay::GRANT_TOKEN;
+    args.0[..token.len()].copy_from_slice(token);
+    args.1 = token.len();
 }
 pub fn loaded(path: &[u8]) {
     let system = path.strip_prefix(sex_pdx::program_store::BIN).is_some_and(|n| !n.is_empty() && !n.contains(&b'/'));
@@ -948,6 +987,13 @@ fn is_settings(binding: &Binding) -> bool {
 fn is_system_tether(binding: &Binding) -> bool {
     binding.system && binding.root[..binding.len].strip_prefix(sex_pdx::program_store::DATA) == Some(b"tether")
 }
+/// The run is the system's sexshop: bound to `/data/sexshop`, the folder Files gave the
+/// run of `/bin/sexshop` (which no package may install, see `packages::RESERVED`). It may
+/// graft and remove as a `+pkg` run may, and add a repository: its window asks the person
+/// to trust the publisher's key first, and only the person drives its window.
+fn is_system_store(binding: &Binding) -> bool {
+    binding.system && binding.root[..binding.len].strip_prefix(sex_pdx::program_store::DATA) == Some(b"sexshop")
+}
 fn holds_packages(binding: &Binding) -> bool {
     binding.args[..binding.args_len].split(|b| *b == b' ').any(|t| t == sex_pdx::package::GRANT_TOKEN)
 }
@@ -977,13 +1023,22 @@ fn program_package(binding: &Binding, r: w::Request, arg: &[u8], out: &mut [u8; 
         sex_pdx::serial_record!("[files.pkg.settings] op={} arg={}", r.offset, core::str::from_utf8(arg).unwrap_or("?"));
         return Some(arg.len());
     }
-    if !holds_packages(binding) { return refuse("no_grant"); }
+    let store = is_system_store(binding);
+    if !holds_packages(binding) && !store { return refuse("no_grant"); }
     match r.offset {
         p::INSTALL if r.length & p::ALLOW_DOWNGRADE != 0 => refuse("downgrade"),
         p::INSTALL | p::CHECK => match confine(binding, arg, out) { Some(n) => Some(n), None => refuse("path") },
         p::REMOVE | p::LIST | p::CATALOG | p::SEARCH | p::LOCATE | p::SOURCE | p::REPO_REMOVE | p::REPOS | p::DETAILS => {
             if arg.len() > out.len() { return refuse("length"); }
             out[..arg.len()].copy_from_slice(arg);
+            Some(arg.len())
+        }
+        // The person answered sexshop's "Trust the publisher?" question. The argument is
+        // `NAME URL KEY`, never a path.
+        p::REPO_ADD if store => {
+            if arg.len() > out.len() { return refuse("length"); }
+            out[..arg.len()].copy_from_slice(arg);
+            sex_pdx::serial_record!("[files.pkg.store] op={} program={}", r.offset, program);
             Some(arg.len())
         }
         // Whom to trust, what to allow and going back a version are the person's answers.
@@ -1010,6 +1065,10 @@ pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -
             if !crate::spindle_history::live(caller) { return w::reply(r.seq, w::DENIED, 0); }
             // The desktop's terminal is up and talking: a system on trial passes.
             crate::updater::on_healthy();
+            // The console's desk: lines a terminal handed it to run (`console_relay::CONSOLE_ASK`).
+            if r.kind == sex_pdx::console_relay::KIND {
+                return crate::console_relay::console_desk(r, w::PROVIDER_SLOT_BASE + index as u64);
+            }
             index
         }
         (None, Some(k)) => {
@@ -1045,7 +1104,7 @@ pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -
                 return crate::console_relay::handle(k, holds_launch(&b), r, PROGRAM_INDEX_BASE_PLUS(k), |path, out| held_folder(&b, path, out));
             }
             // Packages only for a run the person started with `run +pkg` (see `program_package`).
-            if r.kind == sex_pdx::package::KIND && !bound.is_some_and(|b| holds_packages(&b) || is_settings(&b)) {
+            if r.kind == sex_pdx::package::KIND && !bound.is_some_and(|b| holds_packages(&b) || is_settings(&b) || is_system_store(&b)) {
                 sex_pdx::serial_record!("[files.pkg.denied] target={} op={} why=no_grant", caller, r.offset);
                 return w::reply(r.seq, w::DENIED, 0);
             }

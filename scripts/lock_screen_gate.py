@@ -3,7 +3,8 @@
 
 With no password set, Super+Esc locks and Enter unlocks. Settings sets a password
 (Ctrl+P, typed twice). Locked again: keys meant for Settings never reach it, a wrong
-password is refused, the right one unlocks. Then Settings sets "dim after" to one
+password is refused, the right one unlocks. While locked the pointer still moves, and a
+click reaches nothing under the lock surface. Then Settings sets "dim after" to one
 minute and the screen dims after a quiet minute; a key wakes it."""
 import argparse,re,shutil,time
 from pathlib import Path
@@ -14,7 +15,7 @@ def first_start(g,q,t,s):
  """Settings opens with first-start setup on a fresh disk: keep the defaults, no
  password, never idle."""
  g['wait'](r'\[settings.setup\] step=start',s,120);time.sleep(1)
- for step in ('Layout','Zone','Password'):
+ for step in ('Layout','Zone','Account'):
   q.key('ret');g['wait'](rf'\[settings.setup\] step={step} ok=1',s,120)
  q.key('down');time.sleep(.2);q.key('down');time.sleep(.2);q.key('ret');g['wait'](r'\[settings.setup\] step=Idle ok=1',s,60)
 def main():
@@ -34,6 +35,14 @@ def main():
   # No password yet: Enter unlocks.
   s=len(t());press('meta_l','esc');g['wait'](r'\[shell.lock\] locked=1',s,30);g['wait'](r'\[display.screen\] mode=0 locked=1 typed=0 say=3',s,30)
   shot('00-locked-no-password')
+  # The trackpad still moves the pointer over the lock surface; a click reaches nothing.
+  s=len(t())
+  for x,y in ((9000,9000),(20000,16000)):
+   q.cmd('input-send-event',{'events':[{'type':'abs','data':{'axis':'x','value':x}},{'type':'abs','data':{'axis':'y','value':y}}]});time.sleep(.3)
+  g['wait'](r'\[shell.lock.pointer\] x=\d+ y=\d+',s,30)
+  for d in (True,False):q.cmd('input-send-event',{'events':[{'type':'btn','data':{'down':d,'button':'left'}}]});time.sleep(.15)
+  time.sleep(1)
+  if re.search(r'\[shell.lock\] locked=0|click\.(down|real\.target)',t()[s:]):raise RuntimeError('a click on the lock surface reached the desktop')
   s=len(t());q.key('ret');g['wait'](r'\[shell.lock.check\] status=2',s,60);g['wait'](r'\[shell.lock\] locked=0',s,30)
   # Settings sets a password.
   g['focus'](153);time.sleep(.5);s=len(t());typ('run tatami');q.key('ret');first_start(g,q,t,s);g['wait'](r'\[settings.open\] generation=\d+',s,120);time.sleep(1)

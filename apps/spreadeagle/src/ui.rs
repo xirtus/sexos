@@ -81,6 +81,8 @@ pub struct Ui {
 
 /// A one-line prompt in the status line.
 enum Ask {
+    /// Ctrl+O: a file name to open (or start blank if it does not exist yet).
+    Open(Vec<char>),
     /// Ctrl+Shift+S: a file name; its extension picks the format.
     SaveAs(Vec<char>),
     /// Ctrl+G: a cell, range or Sheet!cell.
@@ -132,6 +134,7 @@ mod code {
     pub const F2: u8 = 0x3C;
     pub const H: u8 = 0x23;
     pub const G: u8 = 0x22;
+    pub const O: u8 = 0x18;
     pub const P: u8 = 0x19;
     pub const MINUS: u8 = 0x0C;
     pub const EQUALS: u8 = 0x0D;
@@ -446,6 +449,7 @@ impl Ui {
         let status = if let Some(ask) = &self.ask {
             let said = |hint: &str| if self.message.is_empty() { hint.to_string() } else { self.message.clone() };
             match ask {
+                Ask::Open(name) => format!("Open: {}_   {}", name.iter().collect::<String>(), said("xlsx, xls, ods, csv or tsv; Enter opens, Esc closes")),
                 Ask::SaveAs(name) => format!("Save as: {}_   {}", name.iter().collect::<String>(), said("xlsx, ods, csv, tsv, html or pdf; Enter saves, Esc closes")),
                 Ask::GoTo(place) => format!("Go to: {}_   {}", place.iter().collect::<String>(), said("a cell like B7, B7:D9 or Sheet2!B7; Enter goes, Esc closes")),
                 Ask::Lines { insert: true } => format!("Insert {}: R rows above, C columns to the left, Esc cancels", self.selection().a1()),
@@ -540,7 +544,7 @@ impl Ui {
                 let id = format!("home.{}{}", if insert { "insert" } else { "delete" }, if rows { "Rows" } else { "Columns" });
                 self.command(&id, done, format!("{} the {what} of {}", if insert { "Inserted" } else { "Deleted" }, sel.a1()))
             }
-            Ask::SaveAs(text) | Ask::GoTo(text) => {
+            Ask::Open(text) | Ask::SaveAs(text) | Ask::GoTo(text) => {
                 match key.code {
                     code::BACKSPACE => { text.pop(); self.message.clear(); return false; }
                     code::ENTER => {}
@@ -551,6 +555,38 @@ impl Ui {
                 }
                 let typed: String = text.iter().collect::<String>().trim().to_string();
                 if typed.is_empty() { return false; }
+                if matches!(ask, Ask::Open(_)) {
+                    self.keep();
+                    // Changes kept for this workbook (by `keep()` or a crash) come back first, as at start.
+                    let recovered = Book::open_recovered(&typed);
+                    let was_recovered = recovered.is_some();
+                    let opened = if let Some(book) = recovered {
+                        Ok(book)
+                    } else if std::fs::metadata(&typed).is_ok() {
+                        Book::open(&typed).map(|(b, _)| b)
+                    } else {
+                        Ok(Book::blank(&typed))
+                    };
+                    match opened {
+                        Ok(book) => {
+                            self.ask = None;
+                            self.book = book;
+                            self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
+                            self.recovered = was_recovered;
+                            self.unkept = None;
+                            self.copied = None;
+                            self.home();
+                            sex_std::record(&format!("[spreadeagle.open] name={typed} sheets={} recovered={}", self.book.sheets().join(","), was_recovered as u8));
+                            self.message = if was_recovered {
+                                "Brought back the changes not saved last time: Ctrl+S keeps them, Esc throws them away".into()
+                            } else {
+                                format!("Opened {}", self.name)
+                            };
+                            return true;
+                        }
+                        Err(e) => { self.message = e; return false; }
+                    }
+                }
                 if matches!(ask, Ask::SaveAs(_)) {
                     match self.book.save_as(&typed) {
                         Ok((path, bytes)) => {
@@ -655,6 +691,7 @@ impl Ui {
         if key.control && self.edit.is_none() {
             let ask = match key.code {
                 code::S if key.shift => Some(Ask::SaveAs(self.name.chars().collect())),
+                code::O if !key.shift => Some(Ask::Open(Vec::new())),
                 code::G => Some(Ask::GoTo(Vec::new())),
                 code::EQUALS if key.shift => Some(Ask::Lines { insert: true }),
                 code::MINUS => Some(Ask::Lines { insert: false }),

@@ -10,9 +10,11 @@ pub const PAGE: u64 = 4096;
 pub const MAX_DRAM_ENTRY: usize = 64;
 pub const TX_RING_COUNT: usize = 256;
 pub const RX_RING_COUNT: usize = 512;
-/// Receive buffers actually posted: the ring has 512 descriptors, but 64 pages are
-/// plenty for firmware notifications and keep the region small.
-pub const RX_BUFFERS: usize = 64;
+/// Receive buffers actually posted, of the ring's 512 descriptors. Data frames
+/// come this way too: 64 pages filled in under 2 ms of a fast download (sexnet
+/// polls the ring without an interrupt), so 256 (1 MiB) hold a full 64-frame
+/// aggregate and more between polls.
+pub const RX_BUFFERS: usize = 256;
 pub const RX_BUFFER_BYTES: u64 = 4096;
 pub const TFD_BYTES: u64 = 256;
 /// Host command buffers on queue 0. One command is in flight at a time, so a few

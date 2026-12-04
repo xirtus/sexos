@@ -233,7 +233,7 @@ pub fn draw(pk: &mut Picker, d: &mut Doc, ui: &mut Ui, area: Rect, undo_for: &mu
             }
             let hue = (dy.atan2(dx) / core::f32::consts::TAU).rem_euclid(1.0);
             let c = pack(hsv_to_rgb(hue, (dist / R).min(1.0), v));
-            ui.p.fill_alpha(Rect::new(px, py, 1, 1), c, (a * 255.0) as u32);
+            ui.p.exactly(|p| p.fill_alpha(Rect::new(px, py, 1, 1), c, (a * 255.0) as u32));
         }
     }
     let ang = pk.hsv[0] * core::f32::consts::TAU;
@@ -243,7 +243,7 @@ pub fn draw(pk: &mut Picker, d: &mut Doc, ui: &mut Ui, area: Rect, undo_for: &mu
     let vb = Rect::new(r.right() - 34, r.y + 12, 18, (2.0 * R) as i32);
     for i in 0..vb.h {
         let vv = 1.0 - i as f32 / (vb.h - 1).max(1) as f32;
-        ui.p.fill(Rect::new(vb.x, vb.y + i, vb.w, 1), pack(hsv_to_rgb(pk.hsv[0], pk.hsv[1], vv)));
+        ui.p.exactly(|p| p.fill(Rect::new(vb.x, vb.y + i, vb.w, 1), pack(hsv_to_rgb(pk.hsv[0], pk.hsv[1], vv))));
     }
     let vy = vb.y + ((1.0 - v) * (vb.h - 1) as f32) as i32;
     ui.p.frame(Rect::new(vb.x - 2, vy - 2, vb.w + 4, 5), 0xffffff);

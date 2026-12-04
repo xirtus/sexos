@@ -7,7 +7,13 @@
 
 extern crate alloc;
 
+mod debug_adapter;
+mod editor_ops;
+mod git_blame;
+pub mod ide_workspace_ui;
+mod lsp_bridge;
 mod noir;
+mod outline_symbols;
 mod spell;
 
 use alloc::string::String;
@@ -31,6 +37,7 @@ const FILE: &[u8] = b"notes.txt";
 /// Bigger files open read-only, cut here: they belong in Quil.
 const MAX_FILE: usize = 64 << 20;
 const SESSION: &[u8] = b".jot-session";
+const RECOVERY_DRAFT: &[u8] = b".jot-recovery";
 /// How long after the last change the session is written.
 const SESSION_MS: u64 = 800;
 
@@ -67,28 +74,15 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
+    editor_ops::fnv1a_64(bytes)
 }
 fn base_name(path: &[u8]) -> &[u8] { path.rsplit(|b| *b == b'/').next().unwrap_or(path) }
-
-fn count_words(text: &[u8]) -> usize {
-    let mut words = 0usize;
-    let mut in_word = false;
-    for &b in text {
-        if b.is_ascii_whitespace() {
-            in_word = false;
-        } else if !in_word {
-            in_word = true;
-            words += 1;
-        }
-    }
-    words
-}
 
 struct Tab {
     doc: Doc,
     path: Vec<u8>,
     hl: Highlighter,
+    undo_log: editor_ops::UndoRedoLog,
     /// First line and first column shown.
     top: usize,
     left: usize,
@@ -111,6 +105,7 @@ impl Tab {
         Tab {
             doc,
             hl: Highlighter::new(Lang::from_name(path)),
+            undo_log: editor_ops::UndoRedoLog::default(),
             path: path.to_vec(),
             top: 0,
             left: 0,
@@ -410,9 +405,12 @@ impl Jot {
         let _ = self.draw_pill(pixels, tx, 7, 24, "Preview", self.tabs[self.active].preview, HitId::ToolPreview);
 
         let t_ref = &self.tabs[self.active];
-        let words = count_words(t_ref.doc.text());
-        let lines = t_ref.doc.line_count();
-        let counts = format!("{words}w · {lines}L");
+        let stats = editor_ops::DocStats::from_bytes(t_ref.doc.text());
+        let counts = if stats.reading_time_min > 0 {
+            format!("{}w · {}L · {}m", stats.words, stats.lines, stats.reading_time_min)
+        } else {
+            format!("{}w · {}L", stats.words, stats.lines)
+        };
         let cw_badge = self.font.measure(FaceKind::Sans, 11, &counts) + 18;
         if wi - cw_badge - 10 > tx + 4 {
             let bx = wi - cw_badge - 10;
@@ -484,7 +482,11 @@ impl Jot {
             let cursor_line = t.doc.line_of(t.doc.cursor);
             let sel = t.doc.selection();
             let hits: Vec<(usize, usize)> = if self.bar != Bar::None && !self.needle.is_empty() {
-                find::all(text, &self.needle, Options { ignore_case: true, whole_word: false })
+                if let (Ok(h_str), Ok(n_str)) = (core::str::from_utf8(text), core::str::from_utf8(&self.needle)) {
+                    editor_ops::find_all(h_str, n_str, false).into_iter().map(|m| (m.start, m.end)).collect()
+                } else {
+                    find::all(text, &self.needle, Options { ignore_case: true, whole_word: false })
+                }
             } else {
                 Vec::new()
             };
@@ -764,7 +766,13 @@ impl Jot {
             (_, 0x0E, _) => tab.doc.backspace(),
             (false, 0x0F, _) => tab.doc.insert(b"    "),
             (false, ..) => match sex_app::text(key) {
-                Some(c) => tab.doc.insert(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                Some(c) => {
+                    let mut enc = [0u8; 4];
+                    let s = c.encode_utf8(&mut enc);
+                    let off = tab.doc.cursor;
+                    tab.doc.insert(s.as_bytes());
+                    tab.undo_log.record_insert(off, s, sex_pdx::get_ticks());
+                }
                 None => return Ask::Nothing,
             },
             _ => return Ask::Nothing,
@@ -969,7 +977,24 @@ impl Jot {
             (_, 0x1C) if self.bar == Bar::Replace && self.field == 0 => self.field = 1,
             (true, 0x1E) if self.bar == Bar::Replace => {
                 let (needle, with) = (self.needle.clone(), self.with.clone());
-                let n = find::replace_all(&mut self.tabs[self.active].doc, &needle, &with, o);
+                let tab = &mut self.tabs[self.active];
+                let n = if let (Ok(h_str), Ok(n_str), Ok(r_str)) = (
+                    core::str::from_utf8(tab.doc.text()),
+                    core::str::from_utf8(&needle),
+                    core::str::from_utf8(&with),
+                ) {
+                    let res = editor_ops::replace_all(h_str, n_str, r_str, false);
+                    if res.replacements > 0 {
+                        let old_len = tab.doc.len();
+                        tab.undo_log.record_replace(0, h_str, &res.text, sex_pdx::get_ticks());
+                        tab.doc.seal();
+                        tab.doc.replace(0, old_len, res.text.as_bytes());
+                        tab.doc.seal();
+                    }
+                    res.replacements
+                } else {
+                    find::replace_all(&mut tab.doc, &needle, &with, o)
+                };
                 sex_pdx::serial_record!("[jot.replaced] n={}", n);
                 self.status = format!("Replaced {}.", n);
                 self.tabs[self.active].hl.invalidate(0);
@@ -1057,6 +1082,7 @@ fn save(window: &mut Window, tab: &mut Tab) -> Result<usize, files::Error> {
     files::write(window, &tab.path, &bytes)?;
     sex_pdx::serial_record!("[jot.saved] bytes={} fnv={:016x}", bytes.len(), fnv(&bytes));
     tab.doc.mark_saved();
+    tab.undo_log.seal();
     tab.format_changed = false;
     Ok(lost)
 }
@@ -1080,6 +1106,50 @@ fn write_session(window: &mut Window, tabs: &[Tab]) {
         Ok(()) => sex_pdx::serial_record!("[jot.session.saved] tabs={} bytes={}", keep.len(), bytes.len()),
         Err(e) => sex_pdx::serial_record!("[jot.session.failed] status={}", e),
     }
+    if let Some(first) = tabs.iter().find(|t| t.unsaved() && !t.readonly) {
+        let draft = editor_ops::RecoveryDraft {
+            path: first.path.clone(),
+            content: first.doc.text().to_vec(),
+            cursor: first.doc.cursor,
+            saved_tick_ms: sex_pdx::get_ticks(),
+            flags: editor_ops::FLAG_DIRTY,
+        };
+        let framed = editor_ops::encode_recovery_draft(&draft);
+        if files::write(window, RECOVERY_DRAFT, &framed).is_ok() {
+            sex_pdx::serial_record!("[jot.recovery.saved] bytes={} fnv={:016x}", framed.len(), fnv(&framed));
+        }
+    } else {
+        // Nothing unsaved: overwrite any earlier draft with a clean one (no FLAG_DIRTY), so
+        // the next launch does not restore stale text over what was saved or discarded.
+        let clean = editor_ops::RecoveryDraft { path: Vec::new(), content: Vec::new(), cursor: 0, saved_tick_ms: sex_pdx::get_ticks(), flags: 0 };
+        let framed = editor_ops::encode_recovery_draft(&clean);
+        if files::write(window, RECOVERY_DRAFT, &framed).and_then(|()| files::sync(window)).is_ok() {
+            sex_pdx::serial_record!("[jot.recovery.cleared]");
+        }
+    }
+}
+fn restore_recovery_draft(window: &mut Window, tabs: &mut Vec<Tab>) -> usize {
+    let Ok(bytes) = read_upto(window, RECOVERY_DRAFT, MAX_FILE) else { return 0 };
+    let Ok(draft) = editor_ops::decode_recovery_draft(&bytes) else { return 0 };
+    if (draft.flags & editor_ops::FLAG_DIRTY) == 0 {
+        return 0;
+    }
+    let idx = match tabs.iter().position(|t| !draft.path.is_empty() && t.path == draft.path) {
+        Some(i) => i,
+        None => {
+            let name = if draft.path.is_empty() { untitled(tabs) } else { draft.path.clone() };
+            tabs.push(Tab::new(&name, Vec::new()));
+            tabs.len() - 1
+        }
+    };
+    let t = &mut tabs[idx];
+    let len = t.doc.len();
+    t.doc.replace(0, len, &draft.content);
+    t.doc.seal();
+    t.doc.move_to(Motion::To(draft.cursor.min(draft.content.len())), false);
+    t.hl.invalidate(0);
+    sex_pdx::serial_record!("[jot.recovery.restored] bytes={} fnv={:016x}", draft.content.len(), fnv(&draft.content));
+    1
 }
 fn untitled(tabs: &[Tab]) -> Vec<u8> {
     (1..).map(|n: usize| if n == 1 { b"untitled.txt".to_vec() } else { format!("untitled-{}.txt", n).into_bytes() })
@@ -1291,7 +1361,10 @@ extern "C" fn main() -> ! {
         hover: None,
         popup: None,
     };
-    let restored = restore_session(&mut window, &mut jot.tabs);
+    let mut restored = restore_session(&mut window, &mut jot.tabs);
+    if restored == 0 {
+        restored = restore_recovery_draft(&mut window, &mut jot.tabs);
+    }
     if restored > 0 {
         jot.active = jot.tabs.iter().position(|t| t.unsaved()).unwrap_or(0);
         jot.status = format!("Brought back unsaved work in {} tab{}.", restored, if restored == 1 { "" } else { "s" });

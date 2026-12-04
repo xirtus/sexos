@@ -396,7 +396,20 @@ impl Window {
         }
     }
     /// The next key or close if one is already waiting, otherwise `None` at once.
+    /// Button-free pointer moves already queued behind one are folded into the newest, so a
+    /// program that draws on each event draws once per burst, not once per move.
     pub fn poll(&mut self) -> Option<Event> {
+        let mut event = self.poll_one()?;
+        while is_move(&event) {
+            match self.poll_one() {
+                Some(next) if is_move(&next) => event = next,
+                Some(next) => { if let Some(slot) = self.held.iter_mut().find(|e| e.is_none()) { *slot = Some(next); } break; }
+                None => break,
+            }
+        }
+        Some(event)
+    }
+    fn poll_one(&mut self) -> Option<Event> {
         if let Some(slot) = self.held.iter_mut().find(|e| e.is_some()) { return slot.take(); }
         while let Some(m) = mailbox::take(|m|is_shell(m)&&!sex_pdx::autofill::response(m.type_id)) {
             if let Some(event) = self.event(&m) { return Some(event); }
@@ -433,6 +446,10 @@ impl Window {
     /// Ends the program. Nothing it saved is lost: files are on disk once written.
     pub fn close(self) -> ! { launch::exit(0) }
 }
+
+/// Only moves with no button held: drags are drawing samples (brush strokes, lasso
+/// points) and every one of them is delivered.
+fn is_move(e: &Event) -> bool { matches!(e, Event::Pointer(p) if p.kind == sex_pdx::app_pointer::Kind::Move && p.buttons == 0) }
 
 /// What [`Window::next_any`] returns.
 pub enum Any { Window(Event), Tray(tray::Event) }
@@ -1401,6 +1418,24 @@ pub mod files {
             }
             /// Terminal: yarn `name` becomes the run in `slot`; TAKE gives its screen and output.
             pub fn adopt_at(slot: usize, name: u32) -> Result<(), Error> { op(c::at_slot(c::ADOPT, slot), name as u64).map(|_| ()) }
+            /// Terminal: hands `line` to the system console (Whorl) to run with its own
+            /// authority, for `slot`, and asks Shell to wake it. `PENDING` while another
+            /// terminal's line has the console. Needs the `+launch` grant.
+            pub fn console_ask_at(slot: usize, line: &[u8]) -> Result<(), Error> {
+                let n = line.len().min(c::DESK_LINE_BYTES);
+                exchange(None, c::KIND, b"", c::at_slot(c::CONSOLE_ASK, slot), n as u64, |d| d[..n].copy_from_slice(&line[..n]), |_, _| ())?;
+                sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, c::OP_CONSOLE_WAKE, 0, 0, 0).map(|_| ()).map_err(|_| w::UNAVAILABLE)
+            }
+            /// Terminal: the console's line for `slot`: its state (`c::STARTING` not yet
+            /// picked up, `c::RUNNING`, `c::ENDED`, `c::NONE`), exit code, and output since.
+            pub fn console_take_at(slot: usize) -> Result<(u8, i32, alloc::vec::Vec<u8>), Error> {
+                let want = c::DESK_STATUS_BYTES + c::DESK_OUTPUT_BYTES;
+                exchange(None, c::KIND, b"", c::at_slot(c::CONSOLE_TAKE, slot), want as u64, |_| {}, |n, d| {
+                    let n = (n as usize).min(c::DESK_OUTPUT_BYTES);
+                    let code = i32::from_le_bytes([d[4], d[5], d[6], d[7]]);
+                    (d[0], code, d[c::DESK_STATUS_BYTES..c::DESK_STATUS_BYTES + n].to_vec())
+                })
+            }
             /// Terminal: every yarn, oldest first.
             pub fn yarns() -> Result<alloc::vec::Vec<c::Yarn>, Error> {
                 const MAX: usize = 64;
@@ -2164,7 +2199,8 @@ pub mod net {
             }
             /// Reads what has arrived: 0 when nothing has yet (see `state`).
             pub fn receive(&self, out: &mut [u8]) -> Result<usize, Error> {
-                let room = out.len().min(32 * 1024).max(1);
+                // As much as the shared region holds: each call is a round trip.
+                let room = out.len().min(w::REGION_BYTES).max(1);
                 exchange(self.flow, w::RECEIVE, room as u64, |_| {}, |r, d| ok(r).map(|k| {
                     let k = (k as usize).min(out.len());
                     out[..k].copy_from_slice(&d[..k]);
@@ -2540,7 +2576,12 @@ pub mod net {
                     let address = self.addresses[self.trying].ok_or(Error::NoName)?;
                     put_ip(region()?, &address);
                     let r = call_on(window, flow, w::CONNECT_TO, self.port as u64)?;
-                    if r.0 == w::BUSY { moved = false; } else { ok(r)?; self.setup = Setup::Connect { asked: true }; self.connect_at = sex_pdx::get_ticks(); }
+                    let next = self.addresses.get(self.trying + 1).copied().flatten().is_some();
+                    if r.0 == w::BUSY { moved = false; }
+                    // An address the machine cannot reach at all (an IPv6 one with no route)
+                    // is refused at once: go on to the next, as when it fails to answer.
+                    else if r.0 != w::OK && next { sex_pdx::serial_record!("[net.connect.next] status={}", r.0); self.trying += 1; }
+                    else { ok(r)?; self.setup = Setup::Connect { asked: true }; self.connect_at = sex_pdx::get_ticks(); }
                 }
                 Setup::Connect { asked: true } => {
                     let state = ok(call_on(window, flow, w::STATE, 0)?)?;
@@ -2726,6 +2767,10 @@ pub mod net {
         }
         /// True once connected and the first bytes are sent.
         pub fn ready(&self) -> bool { self.ex.setup == Setup::Done }
+        /// Where setting up has got to, for logs: up, resolve, connect, tls, send, done.
+        pub fn stage(&self) -> &'static str {
+            match self.ex.setup { Setup::Up => "up", Setup::Resolve { .. } => "resolve", Setup::Connect { .. } => "connect", Setup::Tls { .. } => "tls", Setup::Send { .. } => "send", Setup::Done => "done" }
+        }
         /// One step: moves setup on, or takes what arrived into `into`. True when
         /// anything happened. An error means the connection is gone.
         pub fn poll(&mut self, window: &mut Window, into: &mut alloc::vec::Vec<u8>) -> Result<bool, Error> {

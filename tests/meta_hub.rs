@@ -34,6 +34,12 @@ fn meta_hub_never_overlaps_actual_spotlight_layout() {
             assert!(mh.panel.0 + mh.panel.2 <= w);
             assert!(mh.panel.1 >= bar);
             assert!(mh.panel.1 + mh.panel.3 <= h);
+            // One panel: flush against Spotlight's right edge, same top and height, and
+            // the pair centred on the screen.
+            assert_eq!(mh.panel.0, sp.panel.0 + sp.panel.2, "not flush on {}x{}@{}", w, h, sc);
+            assert_eq!((mh.panel.1, mh.panel.3), (sp.panel.1, sp.panel.3), "not level on {}x{}@{}", w, h, sc);
+            let (left, right) = (sp.panel.0, w - (mh.panel.0 + mh.panel.2));
+            assert!(left.abs_diff(right) <= 2, "pair off centre on {}x{}@{}: {} vs {}", w, h, sc, left, right);
         } else if let Some(mh) = res {
             assert!(rects_disjoint(mh.panel, sp.panel), "overlap on {}x{}@{}", w, h, sc);
         }
@@ -136,4 +142,20 @@ fn packet_receiver_tracks_visible_transitions_and_ssid() {
     // Closing produces redraw once
     assert_eq!(rx.receive(0, 0, 0), Some(true));
     assert_eq!(rx.receive(0, 0, 0), Some(false));
+}
+
+#[test]
+fn accent_tile_holds_the_light_dark_button() {
+    for &(w, h, sc) in &[(1280usize, 800usize, 1u32), (1920, 1080, 1), (2560, 1600, 2)] {
+        let bar = 28 * sc as usize;
+        let sp = spotlight::Layout::new(w, h, bar, sc).unwrap();
+        let anchor = (sp.panel.0 as i16, sp.panel.1 as i16, sp.panel.2 as u16, sp.panel.3 as u16);
+        let l = Layout::compute(w, h, bar, sc, MODE_SPOTLIGHT, anchor).unwrap();
+        let (b, t) = (l.btn_theme, l.tiles[4]);
+        assert!(b.0 >= t.0 && b.1 >= t.1 && b.0 + b.2 <= t.0 + t.2 && b.1 + b.3 <= t.1 + t.3, "button outside the tile on {}x{}", w, h);
+        assert!(b.2 >= 16 && b.3 >= 16);
+        assert_eq!(l.hit((b.0 + b.2 / 2) as i32, (b.1 + b.3 / 2) as i32), HitTarget::BtnTheme);
+        assert_eq!(l.hit((t.0 + 6) as i32, (t.1 + t.3 / 2) as i32), HitTarget::TileAccent);
+        assert_eq!(HitTarget::from_u8(HitTarget::BtnTheme.hover_code()), HitTarget::BtnTheme);
+    }
 }

@@ -197,6 +197,15 @@ pub fn keep(pd: u32, va: u64, pages: u64) -> bool {
 }
 
 /// How many times the service in domain `pd` has been started again.
+/// Whether `pd` is a service that starts again when its task ends: restartable, and
+/// not given up on. Its demand pages and its place as a holder outlive each run.
+pub fn starts_again(pd: u32) -> bool {
+    SERVICE_IDS.iter().position(|id| pd != 0 && id.load(Ordering::Acquire) == pd).is_some_and(|i| !GAVE_UP[i].load(Ordering::Acquire))
+}
+/// Whether `pd` is a service given up on: it runs no more and holds nothing of any run.
+pub fn gone(pd: u32) -> bool {
+    SERVICE_IDS.iter().position(|id| pd != 0 && id.load(Ordering::Acquire) == pd).is_some_and(|i| GAVE_UP[i].load(Ordering::Acquire))
+}
 pub fn restarts_of(pd: u32) -> u32 {
     SERVICE_IDS.iter().position(|id|pd!=0&&id.load(Ordering::Acquire)==pd)
         .map_or(0,|i|RESTARTS[i].load(Ordering::Acquire))
@@ -384,7 +393,7 @@ fn poll_one(index: usize) -> bool {
         // Queued work counts from when the watch first saw it, not from the last empty
         // look: a driver parked idle for minutes is not late for a call that just came.
         let queued = &QUEUED_SINCE[s.pd as usize];
-        if unsafe { (*pd.message_ring).len() } == 0 { queued.store(0, Ordering::Relaxed); }
+        if pd.inbox.queued() == 0 { queued.store(0, Ordering::Relaxed); }
         else if queued.load(Ordering::Relaxed) == 0 { queued.store(now, Ordering::Relaxed); }
         let since = if HOLDING[s.pd as usize].load(Ordering::Relaxed) { at }
             else { match queued.load(Ordering::Relaxed) { 0 => now, q => q.max(at) } };
@@ -393,11 +402,11 @@ fn poll_one(index: usize) -> bool {
             match desk_verdict(desk_limit(s.pd), now, at, RAN_AT[i].0.load(Ordering::Relaxed), parked) {
                 Desk::Fine => {}
                 Desk::Slow => if SLOW_AT[i].swap(at, Ordering::Relaxed) != at {
-                    crate::serial_println!("[service.slow] pd={} held_ticks={} queued={} parked={}", s.pd, now - at, unsafe { (*pd.message_ring).len() }, parked as u8);
+                    crate::serial_println!("[service.slow] pd={} held_ticks={} queued={} parked={}", s.pd, now - at, pd.inbox.queued(), parked as u8);
                 },
                 Desk::Hung => if unsafe { (*main).state.exit() } {
                     crate::scheduler::purge_handoff_for_task(main);
-                    crate::serial_println!("[service.hung] pd={} held_ticks={} queued={} desk=1", s.pd, now - at, unsafe { (*pd.message_ring).len() });
+                    crate::serial_println!("[service.hung] pd={} held_ticks={} queued={} desk=1", s.pd, now - at, pd.inbox.queued());
                     crate::crash_log::fault(s.pd, 0xfd, unsafe { (*main).context.rip }, 0, now - at, "no answer (stuck)");
                     crate::scheduler::unpark_thread(main);
                     return true;
@@ -406,7 +415,7 @@ fn poll_one(index: usize) -> bool {
         }
         if limit != 0 && at != 0 && now.saturating_sub(since) > limit && unsafe { (*main).state.exit() } {
             crate::scheduler::purge_handoff_for_task(main);
-            crate::serial_println!("[service.hung] pd={} held_ticks={} queued={}", s.pd, now - since, unsafe { (*pd.message_ring).len() });
+            crate::serial_println!("[service.hung] pd={} held_ticks={} queued={}", s.pd, now - since, pd.inbox.queued());
             crate::crash_log::fault(s.pd, 0xfd, unsafe { (*main).context.rip }, 0, now - since, "no answer (hung)");
             crate::scheduler::unpark_thread(main);
             return true;
@@ -438,29 +447,25 @@ fn poll_one(index: usize) -> bool {
         return true;
     }
     if now < RESET_AT[index].load(Ordering::Relaxed) || !crate::program_workers::all_dead(s.pd) { return true; }
-    // The callee's credit lock orders this against every call being admitted.
-    let Some(mut credits) = pd.reply_credits.try_lock() else { return true };
-    // Each waiting caller needs room for its one answer; this runs in the timer, so it
-    // neither waits for a lock nor grows a queue. A caller that keeps a reply unread
-    // for a whole second is passed over.
+    // Calls are refused from the tick this service went down, and an admission still
+    // under way holds the inbox lock: once this takes it, every accepted call is seen.
+    // A caller of a service that answers every call is waiting for each one: it hears
+    // that the run it called is gone, once, and may send the same call again. Each
+    // needs room for that answer; this runs in the timer, so it waits for no lock, and
+    // a caller that keeps its answers unread for a whole second is passed over.
     let late = now > RESET_AT[index].load(Ordering::Relaxed) + 1000;
-    // Take every waiting caller's reply queue now and keep it until its answer is in, so
-    // none can fill or be taken between this check and the push below (other cores).
-    const MAX_TOLD: usize = 32;
-    let mut held: [Option<(u32, _)>; MAX_TOLD] = core::array::from_fn(|_| None);
-    let mut missed = 0;
-    if answers_every_call(s.pd) {
-        for caller in credits.owed() {
-            let Some(c) = crate::ipc::DOMAIN_REGISTRY.get(caller) else { continue };
-            let slot = held.iter().position(|h| h.is_none());
-            let guard = c.incoming_replies.try_lock().filter(|q| q.len() < q.capacity());
-            match (slot, guard) {
-                (Some(i), Some(q)) => held[i] = Some((caller, q)),
-                _ if late => missed += 1,
-                _ => return true,
-            }
+    let (mut told, mut missed) = (0, 0);
+    let tell = |caller: u32| {
+        if !answers_every_call(s.pd) { return true; }
+        let Some(c) = crate::ipc::DOMAIN_REGISTRY.get(caller) else { return true };
+        match c.inbox.try_answer([1, s.pd as u64, sex_pdx::crash_log::PEER_RESTARTED, 0, 0, 0]) {
+            Some(true) => { crate::scheduler::unpark_thread(c.main_task.load(Ordering::Acquire)); told += 1; true }
+            _ if late => { missed += 1; true }
+            _ => false,
         }
-    }
+    };
+    if pd.inbox.try_tell(tell).is_none() { return true; }
+    if missed != 0 { crate::serial_println!("[service.restart.callers.missed] pd={} missed={}", s.pd, missed); }
     crate::device_irq::reset_end(s.pd);
     if PENDING_PD.load(Ordering::Acquire) == s.pd {
         let Some(mut swap) = PENDING.try_lock() else { return true };
@@ -468,21 +473,7 @@ fn poll_one(index: usize) -> bool {
     }
     for page in s.pages[..s.count].iter().filter(|p| p.pristine != 0) { crate::boot_memory::copy_frame(page.pristine, page.frame); }
     // Requests to the dead run, and answers it was owed, belong to that run.
-    let mut dropped = 0;
-    while unsafe { (*pd.message_ring).dequeue() }.is_some() { dropped += 1; if dropped > 256 { break; } }
-    while unsafe { (*pd.signal_ring).dequeue() }.is_some() {}
-    crate::ipc::messages::IpcReply::erase_queue(&mut pd.incoming_replies.lock());
-    // A caller of a service that answers every call is waiting for each one: it hears
-    // that the run it called is gone, once, and may send the same call again.
-    let mut told = 0;
-    for (caller, mut q) in held.iter_mut().filter_map(|h| h.take()) {
-        q.push_back(crate::ipc::messages::IpcReply { value: sex_pdx::crash_log::PEER_RESTARTED, caller_pd: s.pd, caller_task: 0 });
-        drop(q);
-        if let Some(c) = crate::ipc::DOMAIN_REGISTRY.get(caller) { crate::scheduler::unpark_thread(c.main_task.load(Ordering::Acquire)); }
-        told += 1;
-    }
-    if missed != 0 { crate::serial_println!("[service.restart.callers.missed] pd={} missed={}", s.pd, missed); }
-    credits.clear();
+    let (dropped, _) = pd.inbox.clear();
     FROZEN.fetch_and(!(1 << s.pd), Ordering::AcqRel);
     INBOX_AT[s.pd as usize].store(now, Ordering::Relaxed);
     HOLDING[s.pd as usize].store(false, Ordering::Relaxed);
@@ -491,7 +482,6 @@ fn poll_one(index: usize) -> bool {
     let id = unsafe { (*main).id };
     unsafe { (*main).rearm(id, s.entry, s.stack_top, pd); }
     DOWN.fetch_and(!(1 << s.pd), Ordering::AcqRel);
-    drop(credits);
     RESET_AT[index].store(0, Ordering::Relaxed);
     LOOP[index].fetch_add(1, Ordering::Relaxed);
     LAST_RESTART[index].store(now, Ordering::Relaxed);

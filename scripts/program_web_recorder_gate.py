@@ -42,7 +42,7 @@ os.environ['SEXOS_GATE_NIC']='-netdev user,id=n0 -device e1000e,netdev=n0'
 from quil_autosave_gate import boot
 KEYS={' ':'spc','/':'slash','.':'dot','-':'minus','?':'slash','=':'equal'}
 
-def probe(path,video,size):
+def probe(path,video,size,ms):
  """FFmpeg reads the recording: its codecs, size, pictures and sound."""
  info=json.loads(subprocess.run(['ffprobe','-v','error','-count_frames','-show_entries','stream=codec_name,codec_type,width,height,nb_read_frames:format=format_name',
   '-of','json',str(path)],check=True,capture_output=True,text=True).stdout)
@@ -52,10 +52,11 @@ def probe(path,video,size):
  assert v and v['codec_name']==video and (v['width'],v['height'])==size,('picture',v)
  assert a and a['codec_name']=='opus',('sound',a)
  frames=int(v['nb_read_frames']);assert frames>=5,('pictures',frames)
- # The last packet's time: about five seconds (no duration in a live WebM).
+ # The last packet's time: the recording's own length, as the browser counted it
+ # (a loaded runner fires the page's 5 s stop timer late; no duration in a live WebM).
  last=subprocess.run(['ffprobe','-v','error','-select_streams','v','-show_entries','packet=pts_time','-of','csv=p=0',str(path)],check=True,capture_output=True,text=True).stdout.split()
  end=max(float(t) for t in last if t not in ('','N/A'))
- assert 4.0<=end<=5.6,('last picture at',end)
+ assert ms/1000-0.4<=end<=ms/1000+0.2,('last picture at',end,'recorded ms',ms)
  # The test tone is in the sound.
  pcm=subprocess.run(['ffmpeg','-v','error','-i',str(path),'-vn','-f','s16le','-ac','1','-ar','8000','-'],check=True,capture_output=True).stdout
  loud=sum(1 for i in range(0,len(pcm)-1,2) if abs(int.from_bytes(pcm[i:i+2],'little',signed=True))>1500)
@@ -122,13 +123,13 @@ def main():
   assert int(blob[1])>2000 and blob[2]=='video/webm;codecs=vp8,opus',blob[0]
   assert wait(r'\[web.console\] level=0 recorder cam uploaded (\d+)',s,60)[1]=='200'
   (a.out/'cam.webm').write_bytes(UPLOADS['cam']);assert len(UPLOADS['cam'])==int(blob[1])
-  report['cam']=probe(a.out/'cam.webm','vp8',(640,480))
+  cam_ms=int(stop[1]);report['cam']=probe(a.out/'cam.webm','vp8',(640,480),cam_ms)
   # The Blob plays back in a video element.
   wait(r'\[web.media.blob\] node=\d+ bytes=\d+',s,60)
   wait(r'\[web.console\] level=0 recorder cam playing 640 480',s,60)
   shot('playing-camera')
   pl=wait(r'\[web.console\] level=0 recorder cam played (\d+) (\S+) (\S+) (\d+) (\d+)',s,120)
-  assert int(pl[1])>=5 and 4.0<=float(pl[2])<=5.8,('camera playback',pl[0])
+  assert int(pl[1])>=5 and cam_ms/1000-0.5<=float(pl[2])<=cam_ms/1000+0.4,('camera playback',pl[0])
   report['cam_played']=pl[0]
   # An animated canvas and the microphone, VP9 + Opus.
   st=wait(r'\[web.recorder.start\] id=2 mime=(\S+) w=(\d+) h=(\d+)',s,60)
@@ -140,13 +141,13 @@ def main():
   assert blob[2]=='video/webm;codecs=vp9,opus',blob[0]
   assert wait(r'\[web.console\] level=0 recorder canvas uploaded (\d+)',s,60)[1]=='200'
   (a.out/'canvas.webm').write_bytes(UPLOADS['canvas'])
-  report['canvas']=probe(a.out/'canvas.webm','vp9',(320,240))
+  canvas_ms=int(stop[1]);report['canvas']=probe(a.out/'canvas.webm','vp9',(320,240),canvas_ms)
   # The canvas's pictures were recorded, not the camera's: mostly its blue.
   png=a.out/'canvas-frame.png'
   subprocess.run(['ffmpeg','-v','error','-y','-ss','1','-i',str(a.out/'canvas.webm'),'-frames:v','1',str(png)],check=True)
   px=Image.open(png).convert('RGB').getpixel((10,200));assert px[2]>100 and px[0]<80,('canvas picture',px)
   pl=wait(r'\[web.console\] level=0 recorder canvas played (\d+) (\S+) (\S+) (\d+) (\d+)',s,120)
-  assert int(pl[1])>=5 and 4.0<=float(pl[2])<=5.8 and pl.group(4,5)==('320','240'),('canvas playback',pl[0])
+  assert int(pl[1])>=5 and canvas_ms/1000-0.5<=float(pl[2])<=canvas_ms/1000+0.4 and pl.group(4,5)==('320','240'),('canvas playback',pl[0])
   report['canvas_played']=pl[0]
   wait(r'\[web.console\] level=0 recorder done',s,60)
   wait(r'\[web.capture.camera\] on=0',s,30)

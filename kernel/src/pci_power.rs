@@ -145,11 +145,7 @@ pub fn tell_drivers(asleep: bool) {
     let mut told = 0;
     for pd in crate::device_irq::holders().into_iter().filter(|p| *p != 0) {
         let Some(domain) = crate::ipc::DOMAIN_REGISTRY.get(pd) else { continue };
-        let msg = crate::ipc::messages::MessageType::IpcCall { func_id: sex_pdx::power::OP_DEVICE_SLEEP, arg0: asleep as u64, arg1: 0, arg2: 0, caller_pd: 0, caller_task: 0 };
-        if unsafe { (*domain.message_ring).enqueue(msg) }.is_ok() {
-            crate::scheduler::unpark_thread(domain.main_task.load(Ordering::Acquire));
-            told += 1;
-        }
+        if crate::ipc::notify(domain, sex_pdx::power::OP_DEVICE_SLEEP, [asleep as u64, 0, 0]) { told += 1; }
     }
     serial_println!("[pci.power.sleep] asleep={} drivers_told={}", asleep as u8, told);
 }

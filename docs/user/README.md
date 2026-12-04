@@ -32,7 +32,7 @@ SexOS is fundamentally different from Linux, macOS, or Windows:
 | **sexdrive** | Storage Drivers | Native NVMe, AHCI, and Intel VMD storage driver service. |
 | **BDSM** | Block Device Storage Manager | Partition management, disk lenses, RAID arrays, and volume encryption at rest. |
 | **sexnet** | Network Stack | Microkernel TCP/IP, UDP, DNS, TLS, Wi-Fi, and Ethernet communications service. |
-| **sexshop** | Application Store | Cryptographically verified package catalog and package manager (`/bin/sexshop`). |
+| **Patchwork** | Application Store | Cryptographically verified package catalog and package manager (`/bin/sexshop`; formerly sexshop). |
 
 ---
 
@@ -53,13 +53,13 @@ SexOS is fundamentally different from Linux, macOS, or Windows:
 - **[Jot (Notepad)](apps/jot.md)**: Lightweight, distraction-free notepad with fast undo tree and markdown previews (*sole plain-name exception*).
 - **[Tatami (Settings Center)](apps/tatami.md)**: System configuration, display scaling, appearance, network connections, and privacy grants.
 - **[Qupid (Media Player)](apps/qupid.md)**: Video and audio playback, hardware-accelerated streams, playlists, and subtitles.
-- **[sexshop (App Store)](apps/sexshop.md)**: Discovering, verifying, grafting, upgrading, and rolling back signed software packages.
+- **[Patchwork (App Store)](apps/patchwork.md)**: Discovering, verifying, grafting, upgrading, and rolling back signed software packages.
 - **[Mesh (System Overview)](apps/mesh.md)**: Real-time task manager, CPU/memory monitor, and interactive capability graph.
 - **[Vellum (PDF Reader)](apps/vellum.md)**: Document viewer with smooth zoom, text search, outline navigation, and form display.
 - **[Gaze (Image Viewer & Photo Library)](apps/gaze.md)**: High-speed viewer for PNG, JPEG, WebP, and animated GIF images with a persistent Photo Library, user Albums, faces-free Smart Search by date and offline-geocoded place, and non-destructive crop, exposure, and **Batik**-shared filter edits.
 - **[Abacus (Calculator)](apps/abacus.md)**: Exact rational math, scientific expressions, bitwise programmer tools, and base conversion.
 - **[Voyeur (Search & Launcher)](apps/voyeur.md)**: Universal spotlight search across programs, files, settings, math, and emoji.
-- **[Date (Calendar & Clock)](apps/date.md)**: Calendar management, iCalendar (`.ics`) scheduling, alarms, timers, and world clocks.
+- **[Dreamroot (Calendar & Clock)](apps/dreamroot.md)**: Calendar management, iCalendar (`.ics`) scheduling, alarms, timers, and world clocks.
 - **[Chastity (Password Vault)](apps/chastity.md)**: Encrypted KDBX4 KeePass-compatible vault protected by Shibari memory isolation.
 - **[Gestalt (Vector Canvas)](apps/gestalt.md)**: Anti-aliased 2D vector drawing and graphics demonstration.
 - **[Flirt (Voice, Video & Network)](apps/flirt.md)**: Encrypted real-time voice, video calls, screen sharing, and socket explorer.

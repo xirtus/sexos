@@ -1095,7 +1095,7 @@ fn row_label(d: &Doc, row: &Row) -> (i32, u32, String, Option<bool>) {
         Row::Group(o, g) => (18, 0x2d4a33, g.clone(), Some(!d.anim.objects[*o].collapsed.contains(g))),
         Row::Curve(_, a, c) => {
             let fc = &d.anim.actions[*a].curves[*c];
-            (30, if fc.select { 0x3d4e6a } else { 0x333333 }, fc.label(), None)
+            (30, if fc.select { crate::theme::OUTLINER_ACTIVE } else { 0x333333 }, fc.label(), None)
         }
         Row::Shape(oi, k) => {
             let name = match d.scene.objects[*oi].data {
@@ -1106,7 +1106,7 @@ fn row_label(d: &Doc, row: &Row) -> (i32, u32, String, Option<bool>) {
         }
         Row::Driver(o, di) => {
             let drv = &d.anim.objects[*o].drivers[*di];
-            (18, if drv.select { 0x3d4e6a } else { 0x333333 }, drv.label(), None)
+            (18, if drv.select { crate::theme::OUTLINER_ACTIVE } else { 0x333333 }, drv.label(), None)
         }
     }
 }

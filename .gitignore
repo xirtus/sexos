@@ -12,6 +12,7 @@ config.local.json
 /target
 Cargo.lock
 !/Cargo.lock
+!/tools/sexbuild/Cargo.lock
 *.bin
 *.iso
 *.sex
@@ -115,3 +116,5 @@ __pycache__/
 
 # The one public key builds trust for signed updates.
 !keys/release.pub
+# Zebra kernel fixtures for the Satin simulator tests
+!crates/sex-satin/tests/zebra/*.bin

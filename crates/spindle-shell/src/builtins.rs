@@ -64,14 +64,11 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
                 .map(Value::String)
                 .map_err(|(idx, e)| host_err("can't open", &paths[idx].0, paths[idx].1, e))
         }
-        "fastfetch" | "neofetch" => Ok(Value::String(ergonomics::render_fetch(
-            ctx.host,
-            ctx.theme,
-            ctx.font,
-            "spindle-shell (Fish + P10k)",
-            ctx.color,
-        ))),
+        "fetch" => Ok(Value::String(ergonomics::render_fetch(ctx.host, ctx.theme, ctx.font, "Qlue", ctx.color, ctx.cols))),
         "cd" => cd(ctx, &a, &input),
+        "pushd" => pushd(ctx, &a, &input),
+        "popd" => popd(ctx, &a),
+        "dirs" => dirs(ctx, &a),
         "pwd" => Ok(Value::String(ctx.host.cwd())),
         "mkdir" => {
             for (p, span) in a.paths(ctx, &input, 1)? {
@@ -116,6 +113,7 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             ctx.host.kill_job(id).map_err(|e| ShellError::at(format!("can't stop job {}: {}", id, e), span, e))?;
             Ok(Value::Nothing)
         }
+        "bg" => bg(ctx, &a, &input),
         "fg" => Err(ShellError::at("`fg` must be a command of its own", call.head_span, "not inside ( ) or a pipeline")),
         "date now" => Ok(Value::Date(ctx.host.now())),
         "where" => where_(ctx, &a, input),
@@ -151,38 +149,16 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             let items = list_input(input, call)?;
             Ok(Value::List(if call.name == "skip" { items.into_iter().skip(n).collect() } else { items.into_iter().take(n).collect() }))
         }
-        "length" => match input {
+        "length" | "count" => match input {
             Value::List(items) => Ok(Value::Int(items.len() as i64)),
             Value::Nothing => Ok(Value::Int(0)),
-            Value::String(_) => Err(ShellError::at("`length` counts rows, and the input is text", call.head_span, "").help("use `str length` for characters, or `lines | length` for lines")),
+            Value::String(_) => Err(ShellError::at(format!("`{}` counts rows, and the input is text", call.name), call.head_span, "").help(format!("use `str length` for characters, or `lines | {}` for lines", call.name))),
             Value::Record(r) => Ok(Value::Int(r.len() as i64)),
             other => Err(wrong_input(call, "a list or table", &other)),
         },
         "reverse" => { let mut items = list_input(input, call)?; items.reverse(); Ok(Value::List(items)) }
-        "uniq" => {
-            let items = list_input(input, call)?;
-            let mut out: Vec<Value> = Vec::new();
-            for it in items { if !out.iter().any(|o| *o == it) { out.push(it); } }
-            Ok(Value::List(out))
-        }
-        "group-by" => {
-            let (v, span) = a.required(ctx, &input, 0, "a column")?;
-            let col = text_arg(&v, span)?;
-            let whole = input.clone();
-            let items = list_input(input, call)?;
-            let mut groups = Record::new();
-            for it in items {
-                let key = match &it {
-                    Value::Record(r) => match r.get(&col) { Some(k) => k.to_abbreviated(), None => return Err(no_column(&col, span, &whole)) },
-                    other => other.to_abbreviated(),
-                };
-                match groups.get_mut(&key) {
-                    Some(Value::List(l)) => l.push(it),
-                    _ => groups.insert(key, Value::List(vec![it])),
-                }
-            }
-            Ok(Value::Record(groups))
-        }
+        "uniq" => uniq(&a, input),
+        "group-by" => group_by(ctx, &a, input),
         "update" | "insert" => update(ctx, &a, input, call.name == "insert"),
         "wrap" => {
             let (v, span) = a.required(ctx, &input, 0, "a column name")?;
@@ -197,7 +173,7 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             other => Err(wrong_input(call, "a table or record", other)),
         },
         "describe" => Ok(Value::String(describe(&input))),
-        "math sum" | "math avg" | "math min" | "math max" => math(call, input),
+        "math sum" | "math avg" | "math min" | "math max" => math(ctx, &a, input),
         "str contains" | "str replace" | "str upcase" | "str downcase" | "str trim" | "str length" => strings(ctx, &a, input),
         "split row" => {
             let (v, span) = a.required(ctx, &input, 0, "a separator")?;
@@ -210,10 +186,30 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             if s.ends_with('\n') { v.pop(); }
             v
         }),
-        "to json" => Ok(Value::String(formats::to_json(&input, if a.has("raw") { 0 } else { 2 }))),
-        "to csv" | "to tsv" => formats::to_csv(&input, if call.name == "to csv" { ',' } else { '\t' }).map(Value::String).map_err(|e| ShellError::at(e, call.head_span, "")),
+        "to json" | "to-json" => Ok(Value::String(formats::to_json(&input, if a.has("raw") { 0 } else { 2 }))),
+        "to csv" | "to-csv" | "to tsv" => {
+            let sep = if call.name == "to tsv" {
+                '\t'
+            } else {
+                match a.flag_value(ctx, &input, "separator")? {
+                    Some((Value::String(s), span)) => {
+                        let mut c = s.chars();
+                        match (c.next(), c.next()) {
+                            (Some(ch), None) => ch,
+                            _ => return Err(ShellError::at("the separator must be one character", span, "")),
+                        }
+                    }
+                    Some((_, span)) => return Err(ShellError::at("the separator must be one character", span, "")),
+                    None => ',',
+                }
+            };
+            formats::to_csv(&input, sep).map(Value::String).map_err(|e| ShellError::at(e, call.head_span, ""))
+        }
+        "to md-table" | "to-md-table" => {
+            formats::to_md_table(&input).map(Value::String).map_err(|e| ShellError::at(e, call.head_span, ""))
+        }
         "to text" => Ok(Value::String(input.to_text())),
-        "from json" | "from csv" | "from tsv" | "from toml" => {
+        "from json" | "from csv" | "from-csv" | "from tsv" | "from toml" => {
             let text = text_input(call, &input)?;
             let parsed = match call.name.as_str() {
                 "from json" => formats::from_json(&text),
@@ -417,13 +413,108 @@ fn cd(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {
         Some((v, span)) => (text_arg(&v, span)?, span),
         None => (ctx.host.home(), a.call.head_span),
     };
-    let full = abs(ctx, &target);
+    let is_prev = target == "-";
+    let full = if is_prev {
+        match ctx.dir_stack.prev_dir() {
+            Some(prev) => prev.to_string(),
+            None => return Err(ShellError::at("no previous folder", span, "run `cd <folder>` first")),
+        }
+    } else {
+        abs(ctx, &target)
+    };
     let st = ctx.host.stat(&full).map_err(|e| host_err("can't go to", &target, span, e))?;
     if st.kind != EntryKind::Dir && full != "/" {
         return Err(ShellError::at(format!("`{}` is not a folder", target), span, "a file"));
     }
+    let old = ctx.host.cwd();
     ctx.host.set_cwd(&full).map_err(|e| host_err("can't go to", &target, span, e))?;
-    Ok(Value::Nothing)
+    ctx.dir_stack.record_cd(old);
+    if is_prev {
+        Ok(Value::String(full))
+    } else {
+        Ok(Value::Nothing)
+    }
+}
+
+fn pushd(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {
+    let old = ctx.host.cwd();
+    let (target, span, swapped) = match a.optional(ctx, input, 0)? {
+        Some((v, span)) => (text_arg(&v, span)?, span, false),
+        None => match ctx.dir_stack.pop(old.clone()) {
+            Some(prev) => (prev, a.call.head_span, true),
+            None => {
+                return Err(ShellError::at(
+                    "`pushd` needs a folder",
+                    a.call.head_span,
+                    "directory stack is empty",
+                )
+                .help("usage: pushd <folder>"));
+            }
+        },
+    };
+    let full = abs(ctx, &target);
+    let st = match ctx.host.stat(&full) {
+        Ok(st) => st,
+        Err(e) => {
+            if swapped { ctx.dir_stack.push(target.clone()); }
+            return Err(host_err("can't go to", &target, span, e));
+        }
+    };
+    if st.kind != EntryKind::Dir && full != "/" {
+        if swapped { ctx.dir_stack.push(target.clone()); }
+        return Err(ShellError::at(format!("`{}` is not a folder", target), span, "a file"));
+    }
+    ctx.host.set_cwd(&full).map_err(|e| host_err("can't go to", &target, span, e))?;
+    ctx.dir_stack.push(old);
+    Ok(Value::List(ctx.dir_stack.entries(&full).into_iter().map(Value::String).collect()))
+}
+
+fn popd(ctx: &mut Ctx, a: &Args) -> Result<Value, ShellError> {
+    let current = ctx.host.cwd();
+    let Some(target) = ctx.dir_stack.pop(current) else {
+        return Err(ShellError::at(
+            "directory stack is empty",
+            a.call.head_span,
+            "use `pushd <folder>` first",
+        ));
+    };
+    let st = ctx.host.stat(&target).map_err(|e| host_err("can't go to", &target, a.call.head_span, e))?;
+    if st.kind != EntryKind::Dir && target != "/" {
+        return Err(ShellError::at(format!("`{}` is not a folder", target), a.call.head_span, "a file"));
+    }
+    ctx.host.set_cwd(&target).map_err(|e| host_err("can't go to", &target, a.call.head_span, e))?;
+    Ok(Value::List(ctx.dir_stack.entries(&target).into_iter().map(Value::String).collect()))
+}
+
+fn dirs(ctx: &mut Ctx, a: &Args) -> Result<Value, ShellError> {
+    if a.has("clear") {
+        ctx.dir_stack.clear();
+    }
+    let cwd = ctx.host.cwd();
+    Ok(Value::List(ctx.dir_stack.entries(&cwd).into_iter().map(Value::String).collect()))
+}
+
+fn bg(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {
+    let jobs = ctx.host.jobs();
+    let (id, span) = match a.optional(ctx, input, 0)? {
+        Some((v, span)) => (job_id(&v, span)?, span),
+        None => {
+            let picked = jobs
+                .iter()
+                .rev()
+                .find(|j| matches!(j.state, crate::host::JobState::Stopped))
+                .or_else(|| jobs.iter().rev().find(|j| matches!(j.state, crate::host::JobState::Running)));
+            match picked {
+                Some(j) => (j.id, a.call.head_span),
+                None => return Err(ShellError::at("there are no background jobs", a.call.head_span, "see `jobs`")),
+            }
+        }
+    };
+    let cmd = jobs.iter().find(|j| j.id == id).map(|j| j.command.clone()).unwrap_or_default();
+    ctx.host
+        .job_background(id)
+        .map_err(|e| ShellError::at(format!("can't resume job {} in the background: {}", id, e), span, e))?;
+    Ok(Value::String(format!("[{}] {} &", id, cmd)))
 }
 
 fn rm(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {
@@ -622,7 +713,7 @@ fn sort_by(ctx: &mut Ctx, a: &Args, input: Value) -> Result<Value, ShellError> {
     let whole = input.clone();
     let mut cols = Vec::new();
     for (v, span) in a.all_positional(ctx, &input)? { cols.push((text_arg(&v, span)?, span)); }
-    let reverse = a.has("reverse");
+    let reverse = a.has("reverse") || a.has("desc");
     let fold = a.has("ignore-case");
     let mut items = list_input(input, a.call)?;
     for (c, span) in &cols {
@@ -692,8 +783,115 @@ fn update(ctx: &mut Ctx, a: &Args, input: Value, insert: bool) -> Result<Value, 
     }
 }
 
-fn math(call: &Call, input: Value) -> Result<Value, ShellError> {
+fn uniq(a: &Args, input: Value) -> Result<Value, ShellError> {
+    let items = list_input(input, a.call)?;
+    let consecutive = a.has("consecutive");
+    let with_count = a.has("count");
+
+    if consecutive {
+        let mut runs: Vec<(Value, i64)> = Vec::new();
+        for it in items {
+            if let Some(last) = runs.last_mut() {
+                if last.0 == it {
+                    last.1 += 1;
+                    continue;
+                }
+            }
+            runs.push((it, 1));
+        }
+        if with_count {
+            return Ok(Value::List(
+                runs.into_iter()
+                    .map(|(v, c)| Value::Record(Record::new().with("value", v).with("count", Value::Int(c))))
+                    .collect(),
+            ));
+        }
+        return Ok(Value::List(runs.into_iter().map(|(v, _)| v).collect()));
+    }
+
+    let mut unique: Vec<(Value, i64)> = Vec::new();
+    for it in items {
+        if let Some(existing) = unique.iter_mut().find(|(v, _)| *v == it) {
+            existing.1 += 1;
+        } else {
+            unique.push((it, 1));
+        }
+    }
+    if with_count {
+        Ok(Value::List(
+            unique
+                .into_iter()
+                .map(|(v, c)| Value::Record(Record::new().with("value", v).with("count", Value::Int(c))))
+                .collect(),
+        ))
+    } else {
+        Ok(Value::List(unique.into_iter().map(|(v, _)| v).collect()))
+    }
+}
+
+fn group_by(ctx: &mut Ctx, a: &Args, input: Value) -> Result<Value, ShellError> {
+    let (v, span) = a.required(ctx, &input, 0, "a column")?;
+    let col = text_arg(&v, span)?;
+    let whole = input.clone();
+    let items = list_input(input, a.call)?;
+
+    if a.has("record") {
+        let mut groups = Record::new();
+        for it in items {
+            let key = match &it {
+                Value::Record(r) => match r.get(&col) {
+                    Some(k) => k.to_abbreviated(),
+                    None => return Err(no_column(&col, span, &whole)),
+                },
+                other => other.to_abbreviated(),
+            };
+            match groups.get_mut(&key) {
+                Some(Value::List(l)) => l.push(it),
+                _ => groups.insert(key, Value::List(vec![it])),
+            }
+        }
+        return Ok(Value::Record(groups));
+    }
+
+    let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+    for it in items {
+        let key = match &it {
+            Value::Record(r) => match r.get(&col) {
+                Some(k) => k.clone(),
+                None => return Err(no_column(&col, span, &whole)),
+            },
+            other => other.clone(),
+        };
+        if let Some((_, bucket)) = groups.iter_mut().find(|(k, _)| *k == key) {
+            bucket.push(it);
+        } else {
+            groups.push((key, vec![it]));
+        }
+    }
+
+    Ok(Value::List(
+        groups
+            .into_iter()
+            .map(|(key, bucket)| {
+                let len = bucket.len() as i64;
+                Value::Record(
+                    Record::new()
+                        .with("key", key)
+                        .with("count", Value::Int(len))
+                        .with("items", Value::List(bucket)),
+                )
+            })
+            .collect(),
+    ))
+}
+
+fn math(ctx: &mut Ctx, a: &Args, input: Value) -> Result<Value, ShellError> {
+    let call = a.call;
     let op = call.name.trim_start_matches("math ");
+    let col_arg = match a.optional(ctx, &input, 0)? {
+        Some((v, span)) => Some((text_arg(&v, span)?, span)),
+        None => None,
+    };
     let reduce = |vals: &[Value]| -> Result<Value, String> {
         match op {
             "sum" | "avg" => {
@@ -726,6 +924,35 @@ fn math(call: &Call, input: Value) -> Result<Value, ShellError> {
         }
     };
     let err = |e: String| ShellError::at(e, call.head_span, "");
+
+    if let Some((col, span)) = col_arg {
+        let whole = input.clone();
+        return match input {
+            Value::List(items) => {
+                if items.is_empty() {
+                    return reduce(&[]).map_err(err);
+                }
+                let mut vals = Vec::with_capacity(items.len());
+                for it in &items {
+                    match it {
+                        Value::Record(r) => match r.get(&col) {
+                            Some(v) => vals.push(v.clone()),
+                            None => return Err(no_column(&col, span, &whole)),
+                        },
+                        other => return Err(wrong_input(call, "a table", other)),
+                    }
+                }
+                reduce(&vals).map_err(err)
+            }
+            Value::Record(r) => match r.get(&col) {
+                Some(v) => reduce(&[v.clone()]).map_err(err),
+                None => Err(no_column(&col, span, &whole)),
+            },
+            Value::Nothing if op == "sum" => Ok(Value::Int(0)),
+            other => Err(wrong_input(call, "a table", &other)),
+        };
+    }
+
     match input {
         Value::List(items) if !items.is_empty() && items.iter().all(|i| matches!(i, Value::Record(_))) => {
             let whole = Value::List(items);

@@ -114,6 +114,14 @@ impl Book {
         }
         self.activate(active)?;
         if let Ok(d) = self.session.doc_mut() {
+            if !extras.charts.is_empty() {
+                let wb = std::sync::Arc::make_mut(&mut d.wb);
+                for (s, chart) in extras.charts {
+                    if let Some(sh) = wb.sheets.get_mut(s) {
+                        std::sync::Arc::make_mut(sh).charts.push(chart);
+                    }
+                }
+            }
             d.undo.clear();
             d.redo.clear();
             d.saved = d.wb.clone();
@@ -300,9 +308,23 @@ impl Book {
     /// Adds a column chart of `range` (its first row and column as labels) with its
     /// top-left corner at (`row`, `col`).
     pub fn add_chart(&mut self, range: Range, row: u32, col: u32) -> Result<(), String> {
+        self.add_chart_of(range, row, col, "column")
+    }
+
+    /// Adds a chart of `kind` (`column`, `bar`, `line`, `pie`, `doughnut`, `area`, `scatter`,
+    /// `radar`, etc.) over `range` with its top-left corner at (`row`, `col`).
+    pub fn add_chart_of(&mut self, range: Range, row: u32, col: u32, kind: &str) -> Result<(), String> {
         self.select(range)?;
         let at = CellRef::new(row, col).a1();
-        self.run("insert.chart", json!({ "range": range.a1(), "type": "column", "at": at })).map(|_| ())
+        self.run("insert.chart", json!({ "range": range.a1(), "type": kind, "at": at })).map(|_| ())
+    }
+
+    /// The chart kinds on the active sheet, in order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn chart_kinds(&self) -> Vec<gridcraft_engine::model::ChartKind> {
+        let Ok(d) = self.session.doc() else { return Vec::new() };
+        let Some(sheet) = d.wb.active() else { return Vec::new() };
+        sheet.charts.iter().map(|c| c.kind).collect()
     }
 
     /// The active sheet's charts: where each sits and how big it is.
@@ -867,6 +889,142 @@ mod tests {
         assert!(book.shown(1, 1).text.ends_with('%'), "{}", book.shown(1, 1).text);
         book.undo().unwrap();
         assert!(book.shown(1, 1).text.contains("1,200.00"));
+    }
+
+    #[test]
+    fn formula_parity_all_twenty_functions_and_ods_round_trip() {
+        let path = temp("formulas20.ods");
+        let mut book = Book::blank(&path);
+        // Table in A1:C6: Key, Category, Amount
+        let rows = [
+            ("Key", "Cat", "Amt"),
+            ("Alpha", "X", "10"),
+            ("Beta", "Y", "20"),
+            ("Gamma", "X", "30"),
+            ("Delta", "Y", "40"),
+            ("Beta", "X", "50"),
+        ];
+        for (r, (a, b, c)) in rows.iter().enumerate() {
+            book.set(r as u32, 0, a).unwrap();
+            book.set(r as u32, 1, b).unwrap();
+            book.set(r as u32, 2, c).unwrap();
+        }
+        // Cash flows in D1:D4 for NPV / IRR
+        for (r, v) in ["-100", "40", "50", "60"].iter().enumerate() {
+            book.set(r as u32, 3, v).unwrap();
+        }
+        // Dates in E1:E2 for DATEDIF / EOMONTH
+        book.set(0, 4, "2024-01-15").unwrap();
+        book.set(1, 4, "2026-07-20").unwrap();
+
+        // 1-20: Every target high-value spreadsheet function.
+        let formulas: &[(u32, &str)] = &[
+            (0, "=XLOOKUP(\"Gamma\",A2:A6,C2:C6,\"missing\")"),
+            (1, "=INDEX(C2:C6,3)"),
+            (2, "=MATCH(\"Delta\",A2:A6,0)"),
+            (3, "=SUMIFS(C2:C6,B2:B6,\"X\",C2:C6,\">15\")"),
+            (4, "=COUNTIFS(B2:B6,\"X\",C2:C6,\">=10\")"),
+            (5, "=AVERAGEIFS(C2:C6,B2:B6,\"Y\")"),
+            (6, "=IFERROR(1/0,42)"),
+            (7, "=IFNA(XLOOKUP(\"Nope\",A2:A6,C2:C6),\"fallback\")"),
+            (8, "=TEXTJOIN(\"-\",TRUE,A2:A4)"),
+            (9, "=COUNTA(UNIQUE(B2:B6))"),
+            (10, "=INDEX(SORT(C2:C6,1,-1),1)"),
+            (11, "=SUM(FILTER(C2:C6,B2:B6=\"X\"))"),
+            (12, "=ROUND(PMT(0.05/12,12,1200),2)"),
+            (13, "=ROUND(NPV(0.1,D2:D4)+D1,2)"),
+            (14, "=ROUND(IRR(D1:D4)*100,2)"),
+            (15, "=ROUND(STDEV.S(C2:C6),4)"),
+            (16, "=MEDIAN(C2:C6)"),
+            (17, "=PERCENTILE(C2:C6,0.75)"),
+            (18, "=DATEDIF(E1,E2,\"Y\")"),
+            (19, "=DAY(EOMONTH(E1,1))"),
+        ];
+        for &(r, f) in formulas {
+            book.set(r, 5, f).unwrap();
+        }
+
+        let expected: &[(u32, &str)] = &[
+            (0, "30"),
+            (1, "30"),
+            (2, "4"),
+            (3, "80"),
+            (4, "3"),
+            (5, "30"),
+            (6, "42"),
+            (7, "fallback"),
+            (8, "Alpha-Beta-Gamma"),
+            (9, "2"),
+            (10, "50"),
+            (11, "90"),
+            (12, "-102.73"),
+            (13, "22.76"),
+            (14, "21.65"),
+            (15, "15.8114"),
+            (16, "30"),
+            (17, "40"),
+            (18, "2"),
+            (19, "29"), // 2024 is a leap year -> Feb has 29 days
+        ];
+        for &(r, want) in expected {
+            let got = book.shown(r, 5);
+            assert!(!got.error, "row {r} errored: {:?}", got);
+            assert_eq!(got.text, want, "row {r} formula {}", formulas[r as usize].1);
+        }
+
+        // Save to .ods and reopen: every formula and computed value must survive intact.
+        book.save().unwrap();
+        let (again, warnings) = Book::open(&path).unwrap();
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        for &(r, want) in expected {
+            let got = again.shown(r, 5);
+            assert!(!got.error, "reopened row {r} errored: {:?}", got);
+            assert_eq!(got.text, want, "reopened row {r} input={}", again.input(r, 5));
+        }
+    }
+
+    #[test]
+    fn ods_preserves_every_chart_type() {
+        use gridcraft_engine::model::ChartKind;
+        let path = temp("charts.ods");
+        let mut book = Book::blank(&path);
+        book.set(0, 0, "Month").unwrap();
+        book.set(0, 1, "Sales").unwrap();
+        book.set(1, 0, "Jan").unwrap(); book.set(1, 1, "100").unwrap();
+        book.set(2, 0, "Feb").unwrap(); book.set(2, 1, "180").unwrap();
+        book.set(3, 0, "Mar").unwrap(); book.set(3, 1, "140").unwrap();
+
+        let range = Range { r0: 0, c0: 0, r1: 3, c1: 1 };
+        let kinds = [
+            ("column", ChartKind::ColumnClustered),
+            ("bar", ChartKind::BarClustered),
+            ("line", ChartKind::Line),
+            ("pie", ChartKind::Pie),
+            ("doughnut", ChartKind::Doughnut),
+            ("area", ChartKind::Area),
+            ("scatter", ChartKind::Scatter),
+            ("radar", ChartKind::Radar),
+        ];
+        for (i, &(name, _)) in kinds.iter().enumerate() {
+            book.add_chart_of(range, (i as u32) * 2, 3, name).unwrap();
+        }
+        let expected_kinds: Vec<ChartKind> = kinds.iter().map(|&(_, k)| k).collect();
+        assert_eq!(book.chart_kinds(), expected_kinds);
+
+        // Save to ODS and verify both standard ODF Object N/content.xml and exact reopen.
+        book.save().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert!(zip.by_name("Object 1/content.xml").is_ok());
+        assert!(zip.by_name("Object 4/content.xml").is_ok());
+        let mut pie_xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("Object 4/content.xml").unwrap(), &mut pie_xml).unwrap();
+        assert!(pie_xml.contains("chart:class=\"chart:circle\""), "{pie_xml}");
+
+        let (again, _) = Book::open(&path).unwrap();
+        assert!(!again.dirty());
+        assert_eq!(again.chart_kinds(), expected_kinds);
+        assert_eq!(again.charts().len(), kinds.len());
     }
 
 }

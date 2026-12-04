@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! First-start setup (B8): the questions Settings asks while `setup.done` is off.
-//! Keyboard layout, time zone (type to narrow the list), a lock password (may be
-//! left empty), and whether the screen should dim, lock and turn off when idle.
-//! Each answer becomes ordinary settings; the last step turns `setup.done` on.
+//! The setup assistant (B8): Tatami's first window while `setup.done` is off,
+//! a step-by-step GUI like a new Mac's. Nothing is chosen for the person: each
+//! step shows what still needs an answer, and Continue saves only what they
+//! picked. Steps: welcome and keyboard, time zone, account (your name for the lock
+//! screen, a local password, and
+//! the place where Leeloo Multipass phone sign-in plugs in), idle behaviour.
+//! "Set Up Later" turns `setup.done` and `setup.later` on; Tatami then shows a
+//! "Finish setting up" banner that reopens the assistant.
 //! Host-tested with the model (`scripts/settings_host_gate.sh`).
 use sex_config::{id, LAYOUTS, ZONES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step { Layout, Zone, Password, Idle, Done }
+pub enum Step { Layout, Zone, Account, Idle, Done }
+
+/// The steps in order, with the names the assistant's side rail shows.
+pub const STEPS: [(Step, &str); 4] = [
+    (Step::Layout, "Welcome"),
+    (Step::Zone, "Time Zone"),
+    (Step::Account, "Account"),
+    (Step::Idle, "Screen & Lock"),
+];
 
 /// Idle choices: (label, dim, lock, off) in minutes.
 pub const IDLE: [(&str, i32, i32, i32); 3] = [
@@ -16,28 +28,86 @@ pub const IDLE: [(&str, i32, i32, i32); 3] = [
     ("Never dim, lock or turn off the screen", 0, 0, 0),
 ];
 
+/// The zone the list starts on, marked "Suggested" (it is not saved unless the
+/// person continues with it).
+pub const SUGGESTED_ZONE: &str = "America/Chicago";
+pub fn suggested_zone() -> usize { ZONES.iter().position(|z| *z == SUGGESTED_ZONE).unwrap_or(0) }
+
+/// Which box the keys go to on the Account step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field { Name, Password, Confirm }
+
+/// The longest account name (`sex_config::account::NAME_MAX`).
+pub const NAME_MAX: usize = sex_config::account::NAME_MAX;
+
+/// How an account step is signed in. `Multipass` is the hook for Leeloo
+/// Multipass (scan a QR code with the phone); until its sign-in service exists
+/// `multipass_ready()` is false and the assistant shows it as coming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignIn { Local, Multipass }
+pub fn multipass_ready() -> bool { false }
+
+/// What on the current step still needs the person (drawn highlighted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs { Nothing, Zone, Confirm, Mismatch }
+
+
 pub struct Setup {
     pub step: Step,
     pub layout: usize,
     pub zone: usize,
+    /// The person clicked or typed on the zone list (else the suggestion stands).
+    pub zone_touched: bool,
     pub idle: usize,
     pub filter: [u8; 24],
     pub filter_len: usize,
+    pub field: Field,
+    /// The account's name (`sex_config::account`), shown on the lock screen.
+    pub name: [u8; NAME_MAX],
+    pub name_len: usize,
     pub password: [u8; 64],
     pub password_len: usize,
+    pub confirm: [u8; 64],
+    pub confirm_len: usize,
+    pub sign_in: SignIn,
+    /// Set when Continue was refused, so the missing part glows.
+    pub problem: Needs,
+    /// Steps already answered (rail check marks), by `STEPS` index.
+    pub done: [bool; 4],
+    /// A password was set during this setup.
+    pub has_password: bool,
 }
 
 /// What finishing a step asks Settings to do.
-pub enum Out { Nothing, Values([(u16, i32); 4]), Password([u8; 64], usize) }
+pub enum Out {
+    /// The step did not move (something still needs input, or focus moved).
+    Stay,
+    Nothing,
+    Values([(u16, i32); 4]),
+    /// The Account step: the name (saved to the account when not empty) and the
+    /// password (set when not empty).
+    Account { name: [u8; NAME_MAX], name_len: usize, password: [u8; 64], password_len: usize },
+}
 
 fn zone_matches(zone: &str, filter: &[u8]) -> bool {
     filter.is_empty() || zone.as_bytes().windows(filter.len()).any(|w| w.eq_ignore_ascii_case(filter))
 }
 
+fn wipe(b: &mut [u8; 64], n: &mut usize) {
+    for x in b.iter_mut() { unsafe { core::ptr::write_volatile(x, 0) }; }
+    *n = 0;
+}
+
 impl Setup {
     pub fn new() -> Self {
-        Setup { step: Step::Layout, layout: 0, zone: 0, idle: 0, filter: [0; 24], filter_len: 0, password: [0; 64], password_len: 0 }
+        Setup {
+            step: Step::Layout, layout: 0, zone: suggested_zone(), zone_touched: false, idle: 0,
+            filter: [0; 24], filter_len: 0, field: Field::Name, name: [0; NAME_MAX], name_len: 0,
+            password: [0; 64], password_len: 0, confirm: [0; 64], confirm_len: 0,
+            sign_in: SignIn::Local, problem: Needs::Nothing, done: [false; 4], has_password: false,
+        }
     }
+    pub fn index(&self) -> usize { STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(STEPS.len()) }
     /// Zone indexes the filter lets through.
     pub fn zones(&self) -> impl Iterator<Item = usize> + '_ {
         (0..ZONES.len()).filter(move |i| zone_matches(ZONES[*i], &self.filter[..self.filter_len]))
@@ -46,54 +116,153 @@ impl Setup {
         let first = self.zones().next();
         if !self.zones().any(|z| z == self.zone) { if let Some(z) = first { self.zone = z; } }
     }
+    /// What the current step still needs before Continue (the highlighted part).
+    pub fn needs(&self) -> Needs {
+        match self.step {
+            Step::Zone if self.zones().next().is_none() => Needs::Zone,
+            Step::Account if self.password_len > 0 && self.confirm_len == 0 => Needs::Confirm,
+            Step::Account if self.password_len > 0 && self.password[..self.password_len] != self.confirm[..self.confirm_len] => Needs::Mismatch,
+            _ => Needs::Nothing,
+        }
+    }
     pub fn up_down(&mut self, down: bool) {
         let step = |v: usize, n: usize| if down { (v + 1).min(n.saturating_sub(1)) } else { v.saturating_sub(1) };
         match self.step {
             Step::Layout => self.layout = step(self.layout, LAYOUTS.len()),
             Step::Idle => self.idle = step(self.idle, IDLE.len()),
+            Step::Account => self.field = match (self.field, down) {
+                (Field::Name, true) | (Field::Confirm, false) => Field::Password,
+                (Field::Password, true) | (Field::Confirm, true) => Field::Confirm,
+                (Field::Password, false) | (Field::Name, false) => Field::Name,
+            },
             Step::Zone => {
                 let list: [usize; 64] = { let mut a = [0; 64]; for (k, z) in self.zones().take(64).enumerate() { a[k] = z; } a };
                 let n = self.zones().count().min(64);
                 if n == 0 { return; }
                 let at = list[..n].iter().position(|z| *z == self.zone).unwrap_or(0);
                 self.zone = list[step(at, n)];
+                self.zone_touched = true;
             }
             _ => {}
         }
     }
-    /// A typed character: narrows the zone list, or adds to the password.
+    /// A typed character: narrows the zone list, or adds to a password box.
     pub fn typed(&mut self, c: u8) {
+        self.problem = Needs::Nothing;
         match self.step {
             Step::Zone if self.filter_len < self.filter.len() && (c.is_ascii_graphic() || c == b' ') => {
                 self.filter[self.filter_len] = if c == b' ' { b'_' } else { c };
                 self.filter_len += 1;
+                self.zone_touched = true;
                 self.fix_zone();
             }
-            Step::Password if self.password_len < 64 && (0x20..0x7F).contains(&c) => { self.password[self.password_len] = c; self.password_len += 1; }
+            Step::Account if (0x20..0x7F).contains(&c) => {
+                match self.field {
+                    Field::Name => if self.name_len < NAME_MAX && (c != b' ' || self.name_len > 0) { self.name[self.name_len] = c; self.name_len += 1; },
+                    Field::Password => if self.password_len < 64 { self.password[self.password_len] = c; self.password_len += 1; },
+                    Field::Confirm => if self.confirm_len < 64 { self.confirm[self.confirm_len] = c; self.confirm_len += 1; },
+                }
+            }
             _ => {}
         }
     }
+    /// A click on a row: layout, zone or idle choice by its index.
+    pub fn pick(&mut self, index: usize) {
+        self.problem = Needs::Nothing;
+        match self.step {
+            Step::Layout if index < LAYOUTS.len() => self.layout = index,
+            Step::Zone if index < ZONES.len() => { self.zone = index; self.zone_touched = true; }
+            Step::Idle if index < IDLE.len() => self.idle = index,
+            _ => {}
+        }
+    }
+    /// A click on a box of the Account step.
+    pub fn focus(&mut self, f: Field) { if self.step == Step::Account { self.field = f; } }
+    /// Tab: the next box of the Account step (name, password, confirm, and round).
+    pub fn tab(&mut self) {
+        if self.step == Step::Account {
+            self.field = match self.field { Field::Name => Field::Password, Field::Password => Field::Confirm, Field::Confirm => Field::Name };
+        }
+    }
+    /// Starts the Account step on the name the account already has.
+    pub fn set_name(&mut self, name: &[u8]) {
+        let n = name.len().min(NAME_MAX);
+        self.name[..n].copy_from_slice(&name[..n]);
+        self.name_len = n;
+    }
+    pub fn name(&self) -> &[u8] { &self.name[..self.name_len] }
+    /// The rail: jump back to a step already answered.
+    pub fn goto(&mut self, index: usize) {
+        if index < STEPS.len() && (index < self.index() || self.done[index]) { self.step = STEPS[index].0; self.problem = Needs::Nothing; }
+    }
+    /// Set Up Later: leave every other setting as it is and finish, remembering
+    /// that setup still has steps left.
+    pub fn later(&mut self) -> Out {
+        self.step = Step::Done;
+        wipe(&mut self.password, &mut self.password_len);
+        wipe(&mut self.confirm, &mut self.confirm_len);
+        Out::Values([(id::SETUP_DONE, 1), (id::SETUP_LATER, 1), (0, 0), (0, 0)])
+    }
     pub fn backspace(&mut self) {
+        self.problem = Needs::Nothing;
         match self.step {
             Step::Zone => { self.filter_len = self.filter_len.saturating_sub(1); self.fix_zone(); }
-            Step::Password => self.password_len = self.password_len.saturating_sub(1),
+            Step::Account => match self.field {
+                Field::Name => {
+                    while self.name_len > 0 {
+                        self.name_len -= 1;
+                        if self.name[self.name_len] & 0xC0 != 0x80 { break; }
+                    }
+                }
+                Field::Password => self.password_len = self.password_len.saturating_sub(1),
+                Field::Confirm => self.confirm_len = self.confirm_len.saturating_sub(1),
+            },
             _ => {}
         }
     }
     pub fn back(&mut self) {
-        self.step = match self.step { Step::Zone => Step::Layout, Step::Password => Step::Zone, Step::Idle => Step::Password, s => s };
+        self.problem = Needs::Nothing;
+        self.step = match self.step { Step::Zone => Step::Layout, Step::Account => Step::Zone, Step::Idle => Step::Account, s => s };
     }
-    /// Enter: the step's answer, and on to the next.
+    /// Continue (Enter): the step's answer, and on to the next. Refuses (`Stay`)
+    /// while something is missing, marking it in `problem`.
+    /// Enter: in a name box with a name typed it moves on to the password, like Tab;
+    /// otherwise it is Continue. The name is optional (highlighted while empty), so
+    /// Enter on an empty Account step still continues without a name or password.
+    pub fn enter(&mut self) -> Out {
+        if self.step == Step::Account && self.field == Field::Name && self.name_len > 0 {
+            self.field = Field::Password;
+            return Out::Stay;
+        }
+        self.next()
+    }
     pub fn next(&mut self) -> Out {
+        if self.step == Step::Account && self.field == Field::Password && self.password_len > 0 && self.confirm_len == 0 {
+            self.field = Field::Confirm;
+            return Out::Stay;
+        }
+        let needs = self.needs();
+        if needs != Needs::Nothing {
+            self.problem = needs;
+            if needs == Needs::Mismatch { wipe(&mut self.confirm, &mut self.confirm_len); self.field = Field::Confirm; }
+            return Out::Stay;
+        }
+        self.problem = Needs::Nothing;
+        let i = self.index();
+        if i < self.done.len() { self.done[i] = true; }
         match self.step {
             Step::Layout => { self.step = Step::Zone; Out::Values([(id::LAYOUT, self.layout as i32), (0, 0), (0, 0), (0, 0)]) }
-            Step::Zone => { self.step = Step::Password; Out::Values([(id::ZONE, self.zone as i32), (0, 0), (0, 0), (0, 0)]) }
-            Step::Password => {
+            Step::Zone => { self.step = Step::Account; Out::Values([(id::ZONE, self.zone as i32), (0, 0), (0, 0), (0, 0)]) }
+            Step::Account => {
                 self.step = Step::Idle;
-                let out = (self.password, self.password_len);
-                self.password = [0; 64];
-                self.password_len = 0;
-                if out.1 == 0 { Out::Nothing } else { Out::Password(out.0, out.1) }
+                let (password, password_len) = (self.password, self.password_len);
+                wipe(&mut self.password, &mut self.password_len);
+                wipe(&mut self.confirm, &mut self.confirm_len);
+                self.field = Field::Name;
+                let mut name_len = self.name_len;
+                while name_len > 0 && self.name[name_len - 1] == b' ' { name_len -= 1; }
+                if password_len > 0 { self.has_password = true; }
+                if name_len == 0 && password_len == 0 { Out::Nothing } else { Out::Account { name: self.name, name_len, password, password_len } }
             }
             Step::Idle => {
                 self.step = Step::Done;
@@ -105,38 +274,8 @@ impl Setup {
     }
 }
 
-/// The setup screen as text.
-pub fn render(s: &Setup, out: &mut [u8], status: &[u8]) -> usize {
-    let mut at = 0;
-    let mut put = |b: &[u8]| { let n = b.len().min(out.len() - at); out[at..at + n].copy_from_slice(&b[..n]); at += n; };
-    put(b"Welcome to SexOS. A few questions, then the desktop is yours.\n\n");
-    let (title, number): (&[u8], &[u8]) = match s.step {
-        Step::Layout => (b"Keyboard layout", b"1"), Step::Zone => (b"Time zone (type to narrow)", b"2"),
-        Step::Password => (b"Lock password (Super+Esc locks; leave empty for none)", b"3"),
-        Step::Idle => (b"When the computer is idle", b"4"), Step::Done => (b"Done", b"-"),
-    };
-    put(b"Step "); put(number); put(b" of 4: "); put(title); put(b"\n------------------------------------------------------------\n");
-    match s.step {
-        Step::Layout => for (i, l) in LAYOUTS.iter().enumerate() { put(if i == s.layout { b"> " } else { b"  " }); put(l.as_bytes()); put(b"\n"); },
-        Step::Zone => {
-            put(b"Find: "); put(&s.filter[..s.filter_len]); put(b"_\n");
-            let list: [usize; 64] = { let mut a = [0; 64]; for (k, z) in s.zones().take(64).enumerate() { a[k] = z; } a };
-            let n = s.zones().count().min(64);
-            if n == 0 { put(b"  Nothing matches.\n"); }
-            let at_sel = list[..n].iter().position(|z| *z == s.zone).unwrap_or(0);
-            let first = at_sel.saturating_sub(5).min(n.saturating_sub(10));
-            for &z in &list[first..(first + 10).min(n)] {
-                put(if z == s.zone { b"> " } else { b"  " }); put(ZONES[z].as_bytes()); put(b"\n");
-            }
-        }
-        Step::Password => { put(b"Password: "); for _ in 0..s.password_len { put(b"*"); } put(b"_\n"); }
-        Step::Idle => for (i, (label, ..)) in IDLE.iter().enumerate() { put(if i == s.idle { b"> " } else { b"  " }); put(label.as_bytes()); put(b"\n"); },
-        Step::Done => put(b"All set. Settings stays here for anything else.\n"),
-    }
-    put(b"------------------------------------------------------------\nUp/Down: choose   Enter: next   Esc: back\n");
-    put(status);
-    at
-}
+/// Continuing from "Set Up Later" turns the banner off once the last step is done.
+pub const FINISHED: (u16, i32) = (id::SETUP_LATER, 0);
 
 #[cfg(test)]
 mod tests {
@@ -145,21 +284,47 @@ mod tests {
     #[test]
     fn walks_all_steps() {
         let mut s = Setup::new();
+        assert_eq!(ZONES[s.zone], SUGGESTED_ZONE);
+        assert!(!s.zone_touched);
         assert!(matches!(s.next(), Out::Values([(id::LAYOUT, 0), ..])));
         for c in b"berl" { s.typed(*c); }
         assert_eq!(ZONES[s.zone], "Europe/Berlin");
         s.backspace();
         for c in b"lin" { s.typed(*c); }
-        let mut buf = [0u8; 2048];
-        let n = render(&s, &mut buf, b"");
-        assert!(core::str::from_utf8(&buf[..n]).unwrap().contains("> Europe/Berlin"));
         match s.next() { Out::Values([(k, v), ..]) => assert_eq!((k, ZONES[v as usize]), (id::ZONE, "Europe/Berlin")), _ => panic!() }
+        assert_eq!(s.field, Field::Name, "the Account step starts on the name");
+        for c in b" Ann " { s.typed(*c); }
+        assert!(matches!(s.enter(), Out::Stay), "Enter in the name moves to the password");
+        assert_eq!(s.field, Field::Password);
         for c in b"pw" { s.typed(*c); }
-        match s.next() { Out::Password(p, n) => assert_eq!(&p[..n], b"pw"), _ => panic!() }
-        assert_eq!(s.password_len, 0);
+        assert!(matches!(s.next(), Out::Stay), "Enter in the first box moves to Confirm");
+        assert_eq!(s.field, Field::Confirm);
+        for c in b"pw" { s.typed(*c); }
+        match s.next() {
+            Out::Account { name, name_len, password, password_len } => {
+                assert_eq!((&name[..name_len], &password[..password_len]), (&b"Ann"[..], &b"pw"[..]), "leading and trailing spaces are not kept");
+            }
+            _ => panic!(),
+        }
+        assert_eq!((s.password_len, s.confirm_len), (0, 0));
         s.up_down(true);
         match s.next() { Out::Values(v) => assert_eq!(v, [(id::DIM_AFTER, 10), (id::LOCK_AFTER, 15), (id::BLANK_AFTER, 30), (id::SETUP_DONE, 1)]), _ => panic!() }
         assert_eq!(s.step, Step::Done);
+        assert_eq!(s.done, [true; 4]);
+    }
+
+    #[test]
+    fn mismatched_passwords_stay_and_highlight_confirm() {
+        let mut s = Setup::new();
+        s.step = Step::Account;
+        s.focus(Field::Password);
+        for c in b"abc" { s.typed(*c); }
+        s.focus(Field::Confirm);
+        for c in b"abd" { s.typed(*c); }
+        assert!(matches!(s.next(), Out::Stay));
+        assert_eq!((s.problem, s.field, s.confirm_len, s.step), (Needs::Mismatch, Field::Confirm, 0, Step::Account));
+        assert!(matches!(s.next(), Out::Stay));
+        assert_eq!(s.problem, Needs::Confirm);
     }
 
     #[test]
@@ -167,23 +332,62 @@ mod tests {
         let mut s = Setup::new();
         s.step = Step::Zone;
         for c in b"america" { s.typed(*c); }
-        let first = s.zone;
-        assert!(ZONES[first].starts_with("America/"));
+        assert_eq!(ZONES[s.zone], SUGGESTED_ZONE, "the suggestion survives a filter it matches");
         s.up_down(true);
-        assert!(ZONES[s.zone].starts_with("America/") && s.zone != first);
+        assert!(ZONES[s.zone].starts_with("America/") && ZONES[s.zone] != SUGGESTED_ZONE);
         for c in b"zzz" { s.typed(*c); }
         assert_eq!(s.zones().count(), 0);
-        let mut buf = [0u8; 2048];
-        let n = render(&s, &mut buf, b"");
-        assert!(core::str::from_utf8(&buf[..n]).unwrap().contains("Nothing matches."));
+        assert!(matches!(s.next(), Out::Stay));
+        assert_eq!(s.problem, Needs::Zone);
         s.back();
         assert_eq!(s.step, Step::Layout);
     }
 
     #[test]
-    fn empty_password_sets_none() {
+    fn empty_password_sets_none_and_later_remembers() {
         let mut s = Setup::new();
-        s.step = Step::Password;
-        assert!(matches!(s.next(), Out::Nothing));
+        s.step = Step::Account;
+        assert!(matches!(s.enter(), Out::Nothing), "Enter with every box empty continues");
+        assert!(!s.has_password);
+        let mut s = Setup::new();
+        assert!(matches!(s.later(), Out::Values([(id::SETUP_DONE, 1), (id::SETUP_LATER, 1), ..])));
+        assert_eq!(s.step, Step::Done);
+    }
+
+    #[test]
+    fn rail_jumps_only_to_answered_steps() {
+        let mut s = Setup::new();
+        s.goto(3);
+        assert_eq!(s.step, Step::Layout);
+        let _ = s.next();
+        let _ = s.next();
+        s.goto(0);
+        assert_eq!(s.step, Step::Layout);
+        s.goto(2);
+        assert_eq!(s.step, Step::Layout, "Account was never reached");
+        s.goto(1);
+        assert_eq!(s.step, Step::Zone);
+    }
+
+    #[test]
+    fn a_name_alone_names_the_account_and_tab_goes_round() {
+        let mut s = Setup::new();
+        s.step = Step::Account;
+        s.set_name(b"Andreas");
+        assert_eq!(s.name(), b"Andreas", "an account's name is shown, not chosen for the person");
+        s.backspace();
+        assert_eq!(s.name(), b"Andrea");
+        s.tab();
+        assert_eq!(s.field, Field::Password);
+        s.tab();
+        s.tab();
+        assert_eq!(s.field, Field::Name);
+        s.focus(Field::Password);
+        match s.next() {
+            Out::Account { name, name_len, password_len, .. } => assert_eq!((&name[..name_len], password_len), (&b"Andrea"[..], 0)),
+            _ => panic!(),
+        }
+        assert!(!s.has_password);
+        assert_eq!(s.step, Step::Idle);
     }
 }

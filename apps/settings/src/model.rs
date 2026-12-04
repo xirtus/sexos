@@ -10,6 +10,130 @@ pub const ACCENTS: [(&str, i32); 9] = [
     ("SexOS pink", 0xD6336C), ("Blue", 0x3D7EFF), ("Teal", 0x14B8A6), ("Green", 0x22C55E), ("Amber", 0xF59E0B),
     ("Orange", 0xF97316), ("Red", 0xEF4444), ("Pink", 0xEC4899), ("Violet", 0x8B5CF6),
 ];
+
+/// Curated system theme presets exposed by Tatami's Appearance pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemTheme {
+    Noir = 0,
+    Alabaster = 1,
+    Nord = 2,
+    TokyoNight = 3,
+    RosePine = 4,
+}
+
+impl SystemTheme {
+    pub const ALL: [SystemTheme; 5] = [
+        SystemTheme::Noir,
+        SystemTheme::Alabaster,
+        SystemTheme::Nord,
+        SystemTheme::TokyoNight,
+        SystemTheme::RosePine,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            SystemTheme::Noir => "Noir",
+            SystemTheme::Alabaster => "Alabaster",
+            SystemTheme::Nord => "Nord",
+            SystemTheme::TokyoNight => "Tokyo Night",
+            SystemTheme::RosePine => "Rose Pine",
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            SystemTheme::Noir => "noir",
+            SystemTheme::Alabaster => "alabaster",
+            SystemTheme::Nord => "nord",
+            SystemTheme::TokyoNight => "tokyo-night",
+            SystemTheme::RosePine => "rose-pine",
+        }
+    }
+
+    pub const fn default_accent(self) -> i32 {
+        match self {
+            SystemTheme::Noir => 0xF43F5E,
+            SystemTheme::Alabaster => 0x3D7EFF,
+            SystemTheme::Nord => 0x88C0D0,
+            SystemTheme::TokyoNight => 0x7AA2F7,
+            SystemTheme::RosePine => 0xEB6F92,
+        }
+    }
+
+    pub const fn is_light(self) -> bool {
+        matches!(self, SystemTheme::Alabaster)
+    }
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn from_index(idx: usize) -> Self {
+        match idx % Self::ALL.len() {
+            0 => SystemTheme::Noir,
+            1 => SystemTheme::Alabaster,
+            2 => SystemTheme::Nord,
+            3 => SystemTheme::TokyoNight,
+            _ => SystemTheme::RosePine,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|t| t.label().eq_ignore_ascii_case(name) || t.slug().eq_ignore_ascii_case(name))
+    }
+
+    pub const fn step(self, forward: bool) -> Self {
+        let n = Self::ALL.len();
+        let i = self.index();
+        Self::from_index(if forward { (i + 1) % n } else { (i + n - 1) % n })
+    }
+}
+
+/// Complete Trackpad profile exposed by Tatami's Trackpad & mouse pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackpadProfile {
+    pub natural_scroll: bool,
+    pub inertial_glide: bool,
+    pub three_finger_space_swipe: bool,
+    pub palm_rejection: bool,
+    /// Pointer speed in tenths (1..=20, where 10 = 1.0x).
+    pub pointer_speed: i32,
+}
+
+impl TrackpadProfile {
+    pub const SPEED_MIN: i32 = 1;
+    pub const SPEED_MAX: i32 = 20;
+
+    pub fn from_config(cfg: &Config) -> Self {
+        Self {
+            natural_scroll: cfg.value(sex_config::id::NATURAL_SCROLL) != 0,
+            inertial_glide: cfg.value(sex_config::id::TRACKPAD_ACCEL) != 0,
+            three_finger_space_swipe: cfg.value(sex_config::id::GESTURES) != 0,
+            palm_rejection: true,
+            pointer_speed: cfg
+                .value(sex_config::id::TRACKPAD_SPEED)
+                .clamp(Self::SPEED_MIN, Self::SPEED_MAX),
+        }
+    }
+
+    pub fn set_pointer_speed(&mut self, speed: i32) {
+        self.pointer_speed = speed.clamp(Self::SPEED_MIN, Self::SPEED_MAX);
+    }
+
+    pub fn apply_to_config(&self, cfg: &mut Config) {
+        let _ = cfg.set(sex_config::id::NATURAL_SCROLL, self.natural_scroll as i32);
+        let _ = cfg.set(sex_config::id::GESTURES, self.three_finger_space_swipe as i32);
+        let _ = cfg.set(sex_config::id::TRACKPAD_SPEED, self.pointer_speed);
+        if !self.inertial_glide {
+            let _ = cfg.set(sex_config::id::TRACKPAD_ACCEL, 0);
+        } else if cfg.value(sex_config::id::TRACKPAD_ACCEL) == 0 {
+            let _ = cfg.set(sex_config::id::TRACKPAD_ACCEL, 2);
+        }
+    }
+}
 pub const QUERY_MAX: usize = 24;
 pub const PAGE_MAX: usize = 20;
 /// The Privacy page's program rows as text, one line each (`grants.rs` writes them).
@@ -29,7 +153,7 @@ pub const ROWS_MAX: usize = COUNT + 96;
 pub fn page_title(section: &str) -> &str {
     match section {
         "appearance" => "Appearance", "desktop" => "Desktop", "display" => "Display",
-        "keyboard" => "Keyboard", "sound" => "Sound", "time" => "Date & time",
+        "keyboard" => "Keyboard", "pointer" => "Trackpad & mouse", "sound" => "Sound", "time" => "Date & time",
         "session" => "Lock & idle", "setup" => "About", "open" => "Default apps",
         "startup" => "Startup programs", "shortcuts" => "Shortcuts", "notifications" => "Notifications",
         "accessibility" => "Accessibility",
@@ -80,6 +204,10 @@ pub struct Model {
     /// The lines after About's settings, or Updates' or Storage's: what this computer is.
     pub info: [u8; INFO_MAX],
     pub info_len: usize,
+    /// Selected curated system theme preset (`Noir`, `Alabaster`, `Nord`, `Tokyo Night`, `Rose Pine`).
+    pub theme: SystemTheme,
+    /// Trackpad behavior profile (natural scroll, inertial glide, 3-finger Space swipe, palm rejection, pointer speed).
+    pub trackpad: TrackpadProfile,
 }
 
 /// A new lock password, typed twice.
@@ -94,7 +222,25 @@ pub enum Change { None, Set(u16, i32), Password([u8; 64], usize) }
 
 impl Model {
     pub fn new(values: Config) -> Self {
-        Model { values, page: 0, row: 0, query: [0; QUERY_MAX], query_len: 0, status: [0; 64], status_len: 0, entry: None, extra: [0; EXTRA_MAX], extra_len: 0, extra_rows: 0, info: [0; INFO_MAX], info_len: 0 }
+        let trackpad = TrackpadProfile::from_config(&values);
+        let theme = if values.value(sex_config::id::THEME) == 1 {
+            SystemTheme::Alabaster
+        } else {
+            SystemTheme::Noir
+        };
+        Model { values, page: 0, row: 0, query: [0; QUERY_MAX], query_len: 0, status: [0; 64], status_len: 0, entry: None, extra: [0; EXTRA_MAX], extra_len: 0, extra_rows: 0, info: [0; INFO_MAX], info_len: 0, theme, trackpad }
+    }
+    pub fn set_theme(&mut self, theme: SystemTheme) {
+        self.theme = theme;
+        let _ = self.values.set(sex_config::id::THEME, if theme.is_light() { 1 } else { 0 });
+    }
+    pub fn cycle_theme(&mut self, forward: bool) -> SystemTheme {
+        let next = self.theme.step(forward);
+        self.set_theme(next);
+        next
+    }
+    pub fn sync_trackpad(&mut self) {
+        self.trackpad.apply_to_config(&mut self.values);
     }
     pub fn searching(&self) -> bool { self.query_len > 0 }
     /// The rows shown now: keys, and a set key's items in its place.
@@ -348,7 +494,7 @@ mod tests {
     #[test]
     fn pages_follow_the_schema() {
         let (p, n) = pages();
-        assert_eq!(&p[..n], &["appearance", "desktop", "display", "keyboard", "sound", "time", "session", "accessibility", "setup", "open", "startup", "shortcuts", "notifications", "privacy", "bluetooth", "updates", "storage"]);
+        assert_eq!(&p[..n], &["appearance", "desktop", "display", "keyboard", "pointer", "sound", "time", "session", "accessibility", "setup", "open", "startup", "shortcuts", "notifications", "privacy", "bluetooth", "updates", "storage"]);
     }
 
     #[test]
@@ -517,5 +663,50 @@ mod tests {
         // Search hides program rows.
         m.type_char(b'z');
         assert!(!m.on_privacy());
+    }
+
+    #[test]
+    fn system_theme_selector_covers_all_five_themes() {
+        let labels: [&str; 5] = [
+            SystemTheme::ALL[0].label(),
+            SystemTheme::ALL[1].label(),
+            SystemTheme::ALL[2].label(),
+            SystemTheme::ALL[3].label(),
+            SystemTheme::ALL[4].label(),
+        ];
+        assert_eq!(labels, ["Noir", "Alabaster", "Nord", "Tokyo Night", "Rose Pine"]);
+        assert_eq!(SystemTheme::from_name("tokyo-night"), Some(SystemTheme::TokyoNight));
+        assert_eq!(SystemTheme::from_name("Rose Pine"), Some(SystemTheme::RosePine));
+        assert!(SystemTheme::Alabaster.is_light());
+        assert!(!SystemTheme::Noir.is_light());
+
+        let mut m = Model::new(Config::new());
+        assert_eq!(m.theme, SystemTheme::Noir);
+        assert_eq!(m.cycle_theme(true), SystemTheme::Alabaster);
+        assert_eq!(m.values.value(id::THEME), 1);
+        assert_eq!(m.cycle_theme(true), SystemTheme::Nord);
+        assert_eq!(m.values.value(id::THEME), 0);
+        assert_eq!(m.cycle_theme(true), SystemTheme::TokyoNight);
+        assert_eq!(m.cycle_theme(true), SystemTheme::RosePine);
+        assert_eq!(m.cycle_theme(true), SystemTheme::Noir);
+        assert_eq!(m.cycle_theme(false), SystemTheme::RosePine);
+    }
+
+    #[test]
+    fn trackpad_profile_exposes_all_five_controls_and_syncs_config() {
+        let mut m = Model::new(Config::new());
+        assert!(m.trackpad.palm_rejection);
+        m.trackpad.natural_scroll = false;
+        m.trackpad.inertial_glide = false;
+        m.trackpad.three_finger_space_swipe = true;
+        m.trackpad.palm_rejection = true;
+        m.trackpad.set_pointer_speed(99);
+        assert_eq!(m.trackpad.pointer_speed, TrackpadProfile::SPEED_MAX);
+        m.trackpad.set_pointer_speed(14);
+        m.sync_trackpad();
+        assert_eq!(m.values.value(id::NATURAL_SCROLL), 0);
+        assert_eq!(m.values.value(id::TRACKPAD_ACCEL), 0);
+        assert_eq!(m.values.value(id::GESTURES), 1);
+        assert_eq!(m.values.value(id::TRACKPAD_SPEED), 14);
     }
 }

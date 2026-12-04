@@ -75,6 +75,8 @@ jobs:
         target-cache: host
     - name: Enforce root allowlist
       run: bash scripts/dev/check_root_allowlist.sh --strict
+    - name: Rust image builder host tests
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
     - name: Host proof regressions
       run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
     - name: Other systems' filesystems (FAT, exFAT, ext4, NTFS) on the host
@@ -91,6 +93,8 @@ jobs:
       run: bash scripts/kms_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
+    - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
+      run: SATIN_ORACLE=required bash scripts/satin_host_gate.sh
     - name: Hot-plug slots and window planning for docks and eGPUs on the host
       run: bash scripts/hotplug_host_gate.sh
     - name: sexdrive DMA lifetime and zero-copy reads on the host
@@ -155,6 +159,8 @@ jobs:
       run: bash scripts/settings_host_gate.sh
     - name: egui backend (input mapping, CPU rasterizer, whole frames of the egui demo)
       run: cargo test --locked -p sex-egui
+    - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
+      run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
       run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features
     - name: Signed package format and store catalog
@@ -212,7 +218,9 @@ jobs:
         cargo test --locked -p sex-pdx --test speech_voice
         cargo test --locked -p sex-pdx --test a11y
     - name: Screen sharing wire, picker layout, bank and Shell custody on the host
-      run: cargo test --locked -p sex-pdx --test screen_share
+      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image
+    - name: Tatami settings pages and pointer settings wire on the host
+      run: cargo test --locked -p settings && cargo test --locked -p sex-pdx --test pointer_settings
     - name: Denim page compression (compressed RAM codec)
       run: cargo test --locked -p denim
     - name: SNTP client codec (network time)
@@ -238,11 +246,13 @@ jobs:
     - name: Web Audio graph (mixing, params, filters, analyser FFT, microphone and stream taps) on the host
       run: cargo test --locked -p sex-webaudio
     - name: Multipass accounts, Shibari keeper (link fixtures, tokens never leave)
-      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts && cargo test --locked -p sex-pdx --test lock_name
+      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau && cargo test --locked -p sex-pdx --test lock_name --test wink_advert
     - name: Valentine mail (IMAP IDLE + SMTP send-then-receive fixture, MIME, threads)
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)
       run: cargo test --locked --release -p sexfs --features repair --lib
+    - name: SexOS filesystem against a model, power cuts and the overwrite regression (negative controls)
+      run: bash scripts/sexfs_host_gate.sh
     - name: Corset disks, GPT editor, FAT32/exFAT/SexFS formatters, SMART and BDSM encryption on the host
       run: bash scripts/corset_host_gate.sh
     - name: Corset plans (step sentences, typed-name confirmation, re-read before apply, write order) on the host
@@ -407,6 +417,37 @@ jobs:
         path: ${{ runner.temp }}/sexos-runtime
         if-no-files-found: ignore
 
+  sexbuild-parity:
+    name: Rust image builder parity and boot
+    runs-on: ubuntu-latest
+    needs: image
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.image.outputs.full == 'true'
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Verify the Rust builder on host fixtures
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
+    - name: Save the shell builder's image for parity
+      run: |
+        mkdir -p "$RUNNER_TEMP/sexbuild-shell"
+        cp -a iso_root "$RUNNER_TEMP/sexbuild-shell/"
+        cp sexos-v1.0.0.iso "$RUNNER_TEMP/sexbuild-shell/"
+    - name: Build the image with sexbuild
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- build
+    - name: Compare image contents and boot records
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- verify-parity "$RUNNER_TEMP/sexbuild-shell" .
+    - name: Boot the Rust-built image
+      run: GATE_DIR="$RUNNER_TEMP/sexbuild-runtime" bash scripts/master_runtime_gate.sh --skip-build --probe 60 --keep-log
+    - name: Preserve sexbuild runtime evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexbuild-parity-proof
+        path: ${{ runner.temp }}/sexbuild-runtime
+        if-no-files-found: ignore
+
   boot:
     name: Boot and runtime gates
     runs-on: ubuntu-latest
@@ -443,6 +484,14 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/blank-programs.img"
         python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/programs-std"
+    - name: Zebra LLM engine (pull over the network, info, OpenAI API serve)
+      run: |
+        # Zebra's tiny-llama test model, made by Zebra's own fixture script at the pinned commit.
+        rev=$(sed -nE 's/^zebra-cli = .*rev = "([0-9a-f]+)".*/\1/p' apps/zebra/Cargo.toml)
+        git clone --quiet https://github.com/xirtus/Zebra "$RUNNER_TEMP/zebra-src" && git -C "$RUNNER_TEMP/zebra-src" checkout --quiet "$rev"
+        python3 -m pip install --quiet --user --break-system-packages gguf==0.19.0 numpy
+        python3 "$RUNNER_TEMP/zebra-src/scripts/make_fixtures.py"
+        python3 scripts/program_zebra_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --model "$RUNNER_TEMP/zebra-src/crates/zebra/tests/fixtures/tiny-llama.gguf" --out "$RUNNER_TEMP/sexos-runtime/zebra"
     - name: Voyeur search (2+2, two providers, a setting page, a file word from Loom, browser history)
       run: python3 scripts/voyeur_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/voyeur"
     - name: Mesh (busy program, end it, Jot's grant, capability graph)
@@ -841,6 +890,11 @@ jobs:
         ./scripts/entrypoint_build.sh > "$RUNNER_TEMP/views-build.log" 2>&1 || (tail -50 "$RUNNER_TEMP/views-build.log"; exit 1)
         truncate -s 1G "$RUNNER_TEMP/views-source.img"
         SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=2G python3 scripts/program_pool_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-pool"
+    - name: Every program row in use, all closed without waiting, every row opened again (twice)
+      if: matrix.gate == 'views'
+      run: |
+        SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=6G SEXOS_GATE_BOUND=2400 python3 scripts/program_rows_full_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-rows-full"
+        SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=6G SEXOS_GATE_BOUND=2400 python3 scripts/program_rows_full_gate.py --program 'stdhello alpha beta' --rounds 1 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-rows-full-std"
     - name: A shared-key row cannot read its neighbour without PKU (probe build)
       if: matrix.gate == 'views'
       run: |
@@ -926,7 +980,10 @@ jobs:
         SEXOS_GATE_MEMORY=1G python3 scripts/denim_double_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-1g"
     - name: Heap over twice the RAM at 12 GiB
       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      run: SEXOS_GATE_MEMORY=12G python3 scripts/denim_double_gate.py --minutes 300 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-12g"
+      run: |
+        if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+        if [ ! -w /dev/kvm ]; then echo '[denim.double] 12 GiB proof requires KVM on this runner'; exit 1; fi
+        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_MEMORY=12G python3 -u scripts/denim_double_gate.py --minutes 300 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-12g"
     - name: Preserve evidence
       if: always()
       uses: actions/upload-artifact@v4
@@ -973,6 +1030,8 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/blank-tatami.img"
         python3 scripts/tatami_pages_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-tatami.img" --out "$RUNNER_TEMP/sexos-runtime/tatami"
+    - name: A 72 MiB program runs on a 4 GiB machine and is refused on a 512 MiB one
+      run: python3 scripts/program_large_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/program-large"
     - name: ripgrep and fd
       run: python3 scripts/rg_fd_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/rg-fd"
     - name: bat
@@ -1137,10 +1196,14 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/wasm-layout-source.img"
         python3 scripts/wasm_layout_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/wasm-layout-source.img" --out "$RUNNER_TEMP/sexos-desktop/wasm-layout"
-    - name: Hot corners (the top-left corner opens and closes the window overview)
+    - name: Hot corners (no corner does anything by default; the SilkBar logo lives in the top-left one)
       run: |
         truncate -s 256M "$RUNNER_TEMP/corner-source.img"
         python3 scripts/hot_corner_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/corner-source.img" --out "$RUNNER_TEMP/sexos-desktop/corner"
+    - name: Desktop strip closes (Esc, a click below it, a desktop tile, Super, 10 s idle; Display stops drawing it)
+      run: |
+        truncate -s 256M "$RUNNER_TEMP/strip-source.img"
+        python3 scripts/overview_strip_close_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/strip-source.img" --out "$RUNNER_TEMP/sexos-desktop/strip"
     - name: Desktop widgets (Super+Shift+W shows the clock and system cards on the wallpaper, and hides them)
       run: |
         truncate -s 256M "$RUNNER_TEMP/widgets-source.img"
@@ -1237,7 +1300,7 @@ jobs:
       run: |
         if [ ! -w /dev/kvm ]; then echo "[latency.kvm] no usable /dev/kvm on this runner; skipped"; exit 0; fi
         truncate -s 256M "$RUNNER_TEMP/busy-latency-source.img"
-        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/latency_gate.py --max-p99-ms 200 --max-over-idle-ms 20 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/busy-latency-source.img" --out "$RUNNER_TEMP/sexos-latency/busy-4c"
+        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/latency_gate.py --keys 80 --max-p99-ms 200 --max-over-idle-ms 20 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/busy-latency-source.img" --out "$RUNNER_TEMP/sexos-latency/busy-4c"
     - name: Preserve latency evidence
       if: always()
       uses: actions/upload-artifact@v4
@@ -1246,9 +1309,143 @@ jobs:
         path: ${{ runner.temp }}/sexos-latency
         if-no-files-found: ignore
 
+  llvm-sexos:
+    name: Native LLVM tools cross-build (host proof)
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+      with:
+        qemu: "false"
+        media: "false"
+        limine: "false"
+        target-cache: none
+    - name: LLVM self-build host checks
+      run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_selfbuild_llvm -v
+    - name: Cross-build clang, llvm-ar, and clangprobe for SexOS
+      env:
+        SEXOS_LLVM_WORK_DIR: ${{ runner.temp }}/sexos-llvm-work
+        SEXOS_LLVM_OUT_DIR: ${{ runner.temp }}/sexos-llvm-out
+      run: |
+        set +e
+        bash scripts/selfbuild/build_llvm_sexos.sh --tools all > "$RUNNER_TEMP/sexos-llvm-build.log" 2>&1
+        status=$?
+        tail -n 120 "$RUNNER_TEMP/sexos-llvm-build.log"
+        exit "$status"
+    - name: Verify native ELFs and combined program-store capacity
+      env:
+        SEXOS_LLVM_OUT_DIR: ${{ runner.temp }}/sexos-llvm-out
+      run: |
+        python3 - <<'PY'
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+
+        sys.path.insert(0, 'scripts')
+        from install_program import DIRECTORY_LBA, END_LBA, SECTOR, fits, sectors_for
+
+        class SizedFile:
+            def __init__(self, path):
+                self.size = path.stat().st_size
+
+            def __len__(self):
+                return self.size
+
+
+        out = Path(os.environ['SEXOS_LLVM_OUT_DIR'])
+        programs = []
+        manifest = {}
+        for name in ('clang', 'llvm-ar', 'clangprobe'):
+            path = out / 'bin' / name
+            with path.open('rb') as source:
+                header = source.read(64)
+            assert header[:4] == b'\x7fELF' and header[4] == 2 and header[5] == 1, name
+            assert int.from_bytes(header[16:18], 'little') == 3, name  # ET_DYN (PIE)
+            assert int.from_bytes(header[18:20], 'little') == 62, name  # x86_64
+            assert path.stat().st_size <= 64 * 1024 * 1024, name
+            subprocess.run([sys.executable, 'scripts/key_bytes.py', str(path)], check=True)
+            dynamic = subprocess.run(['llvm-readelf', '-d', str(path)], check=True, capture_output=True, text=True).stdout
+            assert 'NEEDED' not in dynamic, f'{name} has a shared-library dependency'
+            with path.open('rb') as source:
+                digest = hashlib.file_digest(source, 'sha256').hexdigest()
+            manifest[name] = {'bytes': path.stat().st_size, 'sha256': digest}
+            programs.append((name, SizedFile(path)))
+
+        used = sectors_for(programs) * SECTOR
+        capacity = (END_LBA - DIRECTORY_LBA) * SECTOR
+        assert fits(programs), f'programs need {used} bytes; store holds {capacity}'
+        manifest['program_store'] = {'used_bytes': used, 'capacity_bytes': capacity, 'free_bytes': capacity - used}
+        (out / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        print(json.dumps(manifest, indent=2, sort_keys=True))
+        PY
+    - name: Preserve LLVM build evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-llvm-cross-build
+        path: |
+          ${{ runner.temp }}/sexos-llvm-build.log
+          ${{ runner.temp }}/sexos-llvm-out/bin
+          ${{ runner.temp }}/sexos-llvm-out/manifest.json
+        if-no-files-found: ignore
+
+  wild-linker:
+    name: Pure-Rust linker (wild, programs)
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - name: Cache wild linker
+      uses: actions/cache@v4
+      with:
+        path: |
+          target/wild/bin
+          target/wild/share
+          target/wild/source-pin
+        key: wild-${{ runner.os }}-${{ hashFiles('scripts/install_wild.sh', 'patches/wild/*.patch', 'rust-toolchain.toml') }}
+    - name: Build or restore wild linker
+      run: bash scripts/install_wild.sh
+    - name: Build and boot image with SEXOS_LINKER=wild
+      run: SEXOS_LINKER=wild GATE_DIR="$RUNNER_TEMP/sexos-wild-runtime" bash scripts/master_runtime_gate.sh --probe 60 --keep-log
+    - name: Programs and std runtime gates with SEXOS_LINKER=wild
+      run: |
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pil
+        truncate -s 1G "$RUNNER_TEMP/blank-wild.img"
+        python3 scripts/program_fpu_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/fpu"
+        python3 scripts/program_avx_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/avx"
+        python3 scripts/program_heap_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/heap"
+        python3 scripts/program_weft_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/weft"
+        python3 scripts/program_jot_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/jot"
+        python3 scripts/program_term_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/term"
+        python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/programs-std"
+    - name: Cross-build and run native Wild on SexOS
+      run: |
+        bash scripts/selfbuild/build_wild_sexos.sh
+        python3 scripts/wild_sexos_gate.py \
+          --iso sexos-v1.0.0.iso \
+          --source-disk "$RUNNER_TEMP/blank-wild.img" \
+          --out "$RUNNER_TEMP/sexos-wild-runtime/native-wild" \
+          --version
+    - name: Preserve wild linker evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-wild-linker-proof
+        path: ${{ runner.temp }}/sexos-wild-runtime
+        if-no-files-found: ignore
+
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
+    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:

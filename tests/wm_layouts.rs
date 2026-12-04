@@ -138,6 +138,9 @@ fn super_chords_belong_to_the_desktop() {
     // Super alone opens the launcher.
     assert_eq!(c.event(code::SUPER_LEFT, 1), Chord::Consume);
     assert_eq!(c.event(code::SUPER_LEFT, 0), Chord::Act(WmAction::Launcher));
+    // Super+D is the same launcher; Super+Shift+D keeps the classic command palette.
+    assert_eq!(binding(code::D, Mods { shift: false, ctrl: false }), Some(WmAction::Launcher));
+    assert_eq!(binding(code::D, Mods { shift: true, ctrl: false }), Some(WmAction::CommandPalette));
     // Focus repeats while held; unknown chords are swallowed.
     assert_eq!(c.event(code::SUPER_LEFT, 1), Chord::Consume);
     assert_eq!(c.event(code::L, 1), Chord::Act(WmAction::Focus(Dir::Right)));

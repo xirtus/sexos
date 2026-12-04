@@ -188,6 +188,90 @@ fn yarn_record(y: usize) -> c::Yarn {
     c::Yarn { name: m.name, state: r.state, code: r.code, target: r.child.map_or(0, |(_, t, _)| t), label: m.label, label_len: m.label_len }
 }
 
+/// The console's desk (`console_relay::CONSOLE_ASK`): one line at a time that a terminal
+/// holding `+launch` hands to the system console (Whorl) to run with its own authority,
+/// and the output it sends back.
+struct Desk {
+    /// The asking terminal's relay, while a line is waiting, running or not yet collected.
+    asker: Option<usize>,
+    state: u8,
+    code: u32,
+    line: [u8; c::DESK_LINE_BYTES],
+    line_len: usize,
+    output: c::Ring<{ c::DESK_OUTPUT_BYTES }>,
+    /// When the asker last asked or collected (ticks): a line left longer goes.
+    touched: u64,
+}
+static mut DESK: Desk = Desk { asker: None, state: c::NONE, code: 0, line: [0; c::DESK_LINE_BYTES], line_len: 0, output: c::Ring::new(), touched: 0 };
+fn desk() -> &'static mut Desk { unsafe { &mut *core::ptr::addr_of_mut!(DESK) } }
+
+/// A terminal's desk request for its relay `id`.
+fn desk_ask(id: usize, op: u64, r: w::Request, data: &mut [u8]) -> u64 {
+    let d = desk();
+    let now = sex_pdx::get_ticks();
+    if d.asker.is_some_and(|a| a != id) && now.saturating_sub(d.touched) > c::DESK_STALE_MS {
+        sex_pdx::serial_record!("[files.desk.stale] asker={} state={}", d.asker.unwrap_or(0), d.state);
+        d.asker = None;
+    }
+    if op == c::CONSOLE_ASK {
+        if d.asker.is_some_and(|a| a != id) { return w::reply(r.seq, w::PENDING, 0); }
+        let n = r.length as usize;
+        if n == 0 || n > c::DESK_LINE_BYTES || n > data.len() { return w::reply(r.seq, w::INVALID, 0); }
+        d.line[..n].copy_from_slice(&data[..n]);
+        d.line_len = n;
+        d.asker = Some(id);
+        d.state = c::STARTING;
+        d.code = 0;
+        d.output.clear();
+        d.touched = now;
+        sex_pdx::serial_record!("[files.desk.ask] terminal_row={} slot={} bytes={}", id / c::SLOTS, id % c::SLOTS, n);
+        return w::reply(r.seq, w::OK, 0);
+    }
+    let want = (r.length as usize).min(data.len());
+    if want < c::DESK_STATUS_BYTES { return w::reply(r.seq, w::INVALID, 0); }
+    data[..c::DESK_STATUS_BYTES].fill(0);
+    if d.asker != Some(id) { data[0] = c::NONE; return w::reply(r.seq, w::OK, 0); }
+    d.touched = now;
+    let n = d.output.pop(&mut data[c::DESK_STATUS_BYTES..want]);
+    data[0] = d.state;
+    data[4..8].copy_from_slice(&d.code.to_le_bytes());
+    // Ended and all collected: the desk is free.
+    if d.state == c::ENDED && d.output.is_empty() { d.asker = None; d.state = c::NONE; }
+    w::reply(r.seq, w::OK, n as u32)
+}
+
+/// The console's own desk requests (DESK_NEXT, DESK_OUT, DESK_DONE). `slot` is its region.
+pub fn console_desk(r: w::Request, slot: u64) -> u64 {
+    let Ok(view) = sex_pdx::memory_region_view(slot, 0, w::REGION_BYTES as u64, QUERY_VIEW | READ | WRITE) else { return w::reply(r.seq, w::IO, 0) };
+    let region = unsafe { core::slice::from_raw_parts_mut(view.virtual_address as *mut u8, w::REGION_BYTES) };
+    let data = &mut region[w::PATH_BYTES..w::CACHE_AT];
+    let d = desk();
+    match r.offset {
+        c::DESK_NEXT => {
+            if d.state != c::STARTING || d.asker.is_none() { return w::reply(r.seq, w::OK, 0); }
+            let n = d.line_len.min(data.len());
+            data[..n].copy_from_slice(&d.line[..n]);
+            d.state = c::RUNNING;
+            w::reply(r.seq, w::OK, n as u32)
+        }
+        c::DESK_OUT => {
+            if d.state != c::RUNNING { return w::reply(r.seq, w::NOT_FOUND, 0); }
+            let n = (r.length as usize).min(data.len());
+            w::reply(r.seq, w::OK, d.output.push(&data[..n]) as u32)
+        }
+        c::DESK_DONE => {
+            if d.state != c::RUNNING { return w::reply(r.seq, w::NOT_FOUND, 0); }
+            d.state = c::ENDED;
+            d.code = r.length as u32;
+            sex_pdx::serial_record!("[files.desk.done] code={}", d.code as i32);
+            // Nobody waits for it any more: free at once.
+            if d.asker.is_none() { d.state = c::NONE; }
+            w::reply(r.seq, w::OK, 0)
+        }
+        _ => w::reply(r.seq, w::DENIED, 0),
+    }
+}
+
 /// One request from program row `k` (`launcher`: it holds `+launch`). `slot` is its region.
 /// `confine` spells a path the row names as the absolute path of a folder it holds that
 /// exists, with no space in it (SET_CWD).
@@ -251,6 +335,10 @@ pub fn handle(k: usize, launcher: bool, r: w::Request, slot: u64, confine: impl 
                     w::reply(r.seq, w::OK, 0)
                 }
             }
+        }
+        c::CONSOLE_ASK | c::CONSOLE_TAKE => {
+            if !launcher { return w::reply(r.seq, w::DENIED, 0); }
+            desk_ask(relay_id(k, at), op, r, data)
         }
         c::DETACH | c::ADOPT | c::YARNS | c::YARN_STOP => {
             if !launcher { return w::reply(r.seq, w::DENIED, 0); }

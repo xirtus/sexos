@@ -297,6 +297,8 @@ const SURFACE_CHROME_LIGHT_HOVER: u8 = 1 << 2;
 /// chrome_flags bits 3-4: hovered light kind (0=close, 1=minimize, 2=zoom).
 const SURFACE_CHROME_LIGHT_KIND_MASK: u8 = 0x18; // bits 3-4
 const SURFACE_CHROME_LIGHT_KIND_SHIFT: u8 = 3;
+/// The flags that change only how a window's title bar and rim look under the pointer.
+const SURFACE_CHROME_HOVER_LOOK: u8 = SURFACE_CHROME_FRAME_HOVER | SURFACE_CHROME_LIGHT_HOVER | SURFACE_CHROME_LIGHT_KIND_MASK;
 /// chrome_flags bit 5: close action allowed for this frame's active surface.
 const SURFACE_CHROME_CLOSE_ALLOWED: u8 = 1 << 5;
 /// Height of the top bar chrome band in default mode.
@@ -2793,7 +2795,7 @@ fn glass_panels(w:usize,h:usize,scene:&scene::SceneSnapshot)->frost::Shown{
     if state.visible()&&!state.grid{add(frost::Panel::Switcher,sex_pdx::window_switcher::Layout::new(w,h,state.count as usize,scale).map(|l|l.panel));}
     add(frost::Panel::WindowMenu,window_menu::glass_rect(w,h,scale));
     add(frost::Panel::SilkBarMenu,silkbar_menus::glass_rect(w,h,scale));
-    add(frost::Panel::Spotlight,spotlight::glass_rect(w,h,bar,scale));
+    add(frost::Panel::Spotlight,spotlight::glass_rect(w,h,bar,scale).or_else(||spotlight::center_glass_rect(w,h,bar,scale)));
     add(frost::Panel::MetaHub,meta_hub::glass_rect(w,h,bar,scale));
     add(frost::Panel::BgApps,bg_apps::glass_rect(&scene.bar,w,h,scale,bar));
     shown
@@ -2927,6 +2929,7 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
         silkbar_menus::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize,scene);
         bg_apps::draw(fb,w,h,total,&scene.bar,scene.metrics.scale(),scene.metrics.bar()as usize);
         spotlight::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        spotlight::draw_center(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         meta_hub::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         draw_screenshot_ui(fb,w,h,total,scene);
         draw_screen_share(fb,w,h,total,scene);
@@ -2962,9 +2965,20 @@ fn render_prepared(fb:*mut u32,w:usize,h:usize,bar:&SilkBar,requested:Plan)->Opt
     decor::begin_frame(w,h,scene);
     let canon_ss=unsafe{CLOCK_CANON_SS};
     if !settle_only{unsafe{APP_PRESENT_BITS=0;PREPARED_CURSOR=None;}}
+    let arrow_before=unsafe{CURSOR_UNDER_VALID.then_some(CURSOR_UNDER_Y)};
     let prepared={let target=preparation.target();raster_batch(&target,scene,plan)};
     decor::end_frame();
     if !prepared{drop(preparation);backup.restore();return None;}
+    // A cursor-only frame wrote only where the arrow was and where it is now (the
+    // lock screen, a recording marker and the magnifier paint more): publication
+    // compares those rows, not both whole frames, for every pointer move.
+    if plan.cursor_only()&&scene.recording.is_none()&&!sex_pdx::access_view::active()&&!sex_pdx::screen_state::lock().locked{
+        let span=CURSOR_ARROW_H*(scene.metrics.scale()as usize).max(3);
+        let arrow_after=unsafe{CURSOR_UNDER_VALID.then_some(CURSOR_UNDER_Y)};
+        let rows=[arrow_before,arrow_after].into_iter().flatten().fold(frame_output::Rows::NONE,|r,y|
+            if r.is_empty(){frame_output::Rows{first:y,end:y+span}}else{frame_output::Rows{first:r.first.min(y),end:r.end.max(y+span)}});
+        preparation.limit_rows(rows);
+    }
     if !preparation.commit(|frame|publish_frame(fb,w,h,frame)){backup.restore();return None;}
     if let Some(front)=store.front_pixels(){unsafe{
         // Only a real full/strip CPU publication can establish the visible marker.
@@ -3339,6 +3353,11 @@ fn raster_damage(target: &frame_output::Target<'_>, rect: damage::Rect, scene: &
     let bar=&scene.bar;
     // Decorations are per pixel: a content change repaints only its own pixels.
     // Geometry damage (moving windows, their shadows) arrives already grown.
+    // Only window edges changed (hover): paint those bands, not the box around them.
+    if let Some(bands)=damage::sparse_for(rect){
+        for r in bands.parts(){raster_rows(fb,r.y,r.bottom,r.x,r.right,w,h,scene);}
+        return true;
+    }
     raster_rows(fb,rect.y,rect.bottom,rect.x,rect.right,w,h,scene);
     true
 }
@@ -3737,12 +3756,67 @@ fn draw_cursor_z_top(fb: *mut u32, w: usize, h: usize, total_pixels: usize, save
 /// Show the pointer on the Intel cursor plane; false when it must be drawn
 /// into the frame (no plane, magnifier zooming it, screen off shading it).
 fn hw_cursor(x: usize, y: usize, scale: usize) -> bool {
+    unsafe { HW_CURSOR_SCALE = 0; }
     let Some(gpu) = (unsafe { (*core::ptr::addr_of_mut!(INTEL)).as_mut() }) else { return false };
     if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
         gpu.hide_cursor();
         return false;
     }
-    gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR)
+    let shown = gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR);
+    if shown { unsafe { HW_CURSOR_SCALE = scale; } }
+    shown
+}
+/// The cursor plane's scale while the last frame showed the pointer on it, else 0.
+/// A pointer move then goes straight to the plane as it arrives, so the cursor
+/// never waits behind a frame of app pixels still being composed.
+static mut HW_CURSOR_SCALE: usize = 0;
+/// What the last two seconds cost, printed for windows with a slow frame, a
+/// pointer that waited 8 ms or more to show, or a hover change: which frames were
+/// slow, whether an animation paced them, which window last opened, how many app
+/// pictures and cursor moves came in, what kinds of frame were drawn and how many
+/// pixels went out, and how long a pointer move waited until a frame showed it.
+/// Boot-budgeted lines run out early; this one answers "why is the cursor
+/// stuttering now" on a running machine.
+#[derive(Clone, Copy)]
+struct RunStats { since: u64, frames: u32, slow: u32, paced: u32, max_ms: u64, opens: u32, last_open: u64, pictures: u32, top_sid: u64, top_n: u32, cursor: u32,
+    /// Frames by plan: full, area (every window), damage (a rectangle), cursor only.
+    full: u32, area: u32, damage: u32, cursor_only: u32, written: u64,
+    /// Hover changes (pointer crossing a window edge or a frame light) and the
+    /// pixels their band-only frames painted.
+    hover: u32, hover_px: u32,
+    /// Tick of the oldest pointer move no frame has shown yet; waits in ms.
+    move_at: u64, wait_n: u32, wait_sum: u64, wait_max: u64 }
+const RUN_STATS_ZERO: RunStats = RunStats { since: 0, frames: 0, slow: 0, paced: 0, max_ms: 0, opens: 0, last_open: 0, pictures: 0, top_sid: 0, top_n: 0, cursor: 0,
+    full: 0, area: 0, damage: 0, cursor_only: 0, written: 0, hover: 0, hover_px: 0, move_at: 0, wait_n: 0, wait_sum: 0, wait_max: 0 };
+static mut RUN_STATS: RunStats = RUN_STATS_ZERO;
+fn run_stats() -> &'static mut RunStats { unsafe { &mut *core::ptr::addr_of_mut!(RUN_STATS) } }
+fn run_stats_picture(sid: u64) {
+    let r = run_stats(); r.pictures += 1;
+    if r.top_sid == sid { r.top_n += 1; } else if r.top_n == 0 { r.top_sid = sid; r.top_n = 1; } else { r.top_n -= 1; }
+}
+/// A pointer move arrived (Shell's cursor surface moved).
+fn run_stats_move(now: u64) {
+    let r = run_stats(); r.cursor += 1;
+    if r.move_at == 0 { r.move_at = now.max(1); }
+}
+fn run_stats_frame(now: u64, ms: u64, paced: bool, plan: Plan, written: u64) {
+    let r = run_stats();
+    r.frames += 1; if ms >= 20 { r.slow += 1; if paced { r.paced += 1; } } r.max_ms = r.max_ms.max(ms);
+    match plan.content { Content::Full => r.full += 1, Content::Area => r.area += 1, Content::Damage(_) => r.damage += 1, Content::Cursor => r.cursor_only += 1, _ => {} }
+    r.written += written;
+    // This frame drew the pointer where its newest move put it.
+    if r.move_at != 0 {
+        let wait = now.saturating_sub(r.move_at);
+        r.wait_n += 1; r.wait_sum += wait; r.wait_max = r.wait_max.max(wait); r.move_at = 0;
+    }
+    if now.saturating_sub(r.since) < 2000 { return; }
+    if r.slow > 0 || r.wait_max >= 8 || r.hover > 0 {
+        sex_pdx::serial_record!("[display.run.stats] ms={} frames={} slow={} slow_paced={} max_ms={} opens={} last_open={} pictures={} top_sid={} cursor={} full={} area={} damage={} cursor_only={} kpx={} hover={} hover_px={} wait_avg={} wait_max={}",
+            now - r.since, r.frames, r.slow, r.paced, r.max_ms, r.opens, r.last_open, r.pictures, r.top_sid, r.cursor,
+            r.full, r.area, r.damage, r.cursor_only, r.written / 1000, r.hover, r.hover_px, r.wait_sum / r.wait_n.max(1) as u64, r.wait_max);
+    }
+    let pending = r.move_at;
+    *r = RunStats { since: now, move_at: pending, ..RUN_STATS_ZERO };
 }
 
 /// Pass 4: draw launcher panel surface (LAUNCHER_PANEL_SURFACE_ID) on top of all
@@ -5097,6 +5171,8 @@ pub extern "C" fn _start() -> ! {
         let mut text_damage = damage::Damage::new(bar_height());
         // Windows that moved, resized or changed chrome: only their old and new rectangles.
         let mut geom_damage_rect = damage::Damage::new(bar_height());
+        // Windows whose hover look alone changed: their title bars and rims.
+        let mut hover_bands = damage::Bands::new();
         let mut needs_top_strip_redraw = false;
         // Cursor moved this cycle but nothing else did: eligible for the
         // save-under fast path instead of a full surface composite.
@@ -5387,6 +5463,10 @@ pub extern "C" fn _start() -> ! {
                 break;
             };
             drained += 1;
+            if msg.type_id == sex_pdx::power::OP_DISPLAY_BACKLIGHT && msg.caller_pd == sex_pdx::uiir::SHELL_PD {
+                let _ = intel::backlight_step(msg.arg0 == 1);
+                continue;
+            }
             if msg.type_id == sex_pdx::power::OP_DEVICE_SLEEP && msg.caller_pd == 0 {
                 let intel = intel::device_sleep(msg.arg0 == 1);
                 sex_pdx::serial_record!("[sexdisplay.sleep] asleep={} intel={}", msg.arg0, intel as u8);
@@ -5489,7 +5569,7 @@ pub extern "C" fn _start() -> ! {
                         match sex_pdx::screen_state::set_name(msg.arg0, msg.arg1, msg.arg2) {
                             Some(changed) => {
                                 if changed && sex_pdx::screen_state::lock().locked { needs_full_redraw = true; }
-                                if changed { sex_pdx::serial_record!("[display.lock.name] len={}", msg.arg0 >> 8); }
+                                if changed { sex_pdx::serial_record!("[display.lock.name] len={} picture={}", (msg.arg0 >> 8) & 0xFF, (msg.arg0 >> 16) & 0xFFFF); }
                             }
                             None => sex_pdx::serial_record!("[display.lock.name.refused] word={:#x}", msg.arg0),
                         }
@@ -5575,6 +5655,9 @@ pub extern "C" fn _start() -> ! {
                 }
                 sex_pdx::spotlight::OP_SPOTLIGHT_QUERY => { if spotlight::receive_query(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::spotlight::OP_SPOTLIGHT => { if spotlight::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
+                sex_pdx::spotlight::OP_SPOTLIGHT_ROW => { if spotlight::receive_row(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
+                sex_pdx::spotlight::notify_center::OP_NOTIFY_CENTER => { if spotlight::receive_center(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
+                sex_pdx::spotlight::notify_center::OP_NOTIFY_CENTER_ROW => { if spotlight::receive_card(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::meta_hub::OP_META_HUB => { if meta_hub::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::program_tray::OP_TRAY_VIEW => { if program_tray::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::window_motion::OP_MOTION => {
@@ -5635,8 +5718,13 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 sex_pdx::app_lifecycle::OP_APP_TITLE => {
-                    // Only the program row that owns this surface may name it.
-                    if app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none()) {
+                    // Only the program row that owns this surface may name it. The Shell
+                    // (window manager) may give a program's window its program's name
+                    // until the program names it itself, so it never reads "Program".
+                    let wm_pd = DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire);
+                    let by_wm = wm_pd != 0 && msg.caller_pd == wm_pd && program_title(msg.arg0).is_none()
+                        && app_catalog::INCARNATIONS.iter().any(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none() && row.surface == msg.arg0);
+                    if by_wm || app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none()) {
                         let mut bytes = [0u8; 16];
                         bytes[..8].copy_from_slice(&msg.arg1.to_le_bytes());
                         bytes[8..].copy_from_slice(&msg.arg2.to_le_bytes());
@@ -5693,13 +5781,20 @@ pub extern "C" fn _start() -> ! {
                             pixel_shown_flush();
                         }
                     } else if let (Some(k), true) = (sex_pdx::pixel_region::index_of(msg.caller_pd), app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program)) {
+                        run_stats_picture(msg.arg0);
                         // Any shape a page holds: a full-screen window shows full-screen pixels.
                         let page = if msg.arg2 == sex_pdx::pixel_region::WHOLE { msg.arg2 } else { msg.arg2 & 1 };
                         let pixels = sex_pdx::pixel_region::page_span(unsafe { PIXEL_BYTES[k] }, page).1 as usize / 4;
                         let w = ((msg.arg1 >> 32) as usize).min(pixels);
                         let h = if w == 0 { 0 } else { ((msg.arg1 & 0xFFFF_FFFF) as usize).min(pixels / w) };
+                        let same_shape = unsafe { PIXEL_SIZE[k] } == (w, h) && w != 0;
                         unsafe { PIXEL_SIZE[k] = (w, h); PIXEL_PAGE[k] = page; }
-                        needs_full_redraw = true;
+                        // A new picture of the same size changes only that window: redraw its
+                        // rectangle, not the desktop, wallpaper and every other window's frame
+                        // and shadow (a tiled window's every frame used to cost a full screen).
+                        let (fw, fh) = unsafe { (FB_W as usize, FB_H as usize) };
+                        let rect = same_shape.then(|| unsafe { SURFACES.iter().find(|s| s.active && s.surface_id == msg.arg0).map(|s| FRAME_GROUPS.rect(s, fw, fh)) }).flatten();
+                        match rect { Some(r) if r.2 != 0 && r.3 != 0 => text_damage.add(r, fw, fh), _ => needs_full_redraw = true }
                         sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
                     }
                     // From here on only `page` is read: the program may paint the other.
@@ -6038,6 +6133,7 @@ pub extern "C" fn _start() -> ! {
                                         // A workspace's windows slide in whole; only a new window fades in.
                                         if motion.enabled() && !motion.sliding(now) { decor::opened(surface_id, now); }
                                         motion.opened(surface_id, to, now);
+                                        { let r = run_stats(); r.opens += 1; r.last_open = surface_id; }
                                     }
                                     Some((bx, by, bw, bh, _)) => {
                                         let far = (bx - to.x).abs() > 24 || (by - to.y).abs() > 24 || bw.abs_diff(to.w) > 24 || bh.abs_diff(to.h) > 24;
@@ -6129,6 +6225,10 @@ pub extern "C" fn _start() -> ! {
                                 found = slot.x != new_x || slot.y != new_y || target_id == CURSOR_SURFACE_ID;
                                 slot.x = new_x;
                                 slot.y = new_y;
+                                if target_id == CURSOR_SURFACE_ID { run_stats_move(sex_pdx::get_ticks()); }
+                                if target_id == CURSOR_SURFACE_ID && HW_CURSOR_SCALE != 0 && fb_live {
+                                    hw_cursor(new_x.max(0) as usize, new_y.max(0) as usize, HW_CURSOR_SCALE);
+                                }
                                 break;
                             }
                         }
@@ -6511,6 +6611,7 @@ pub extern "C" fn _start() -> ! {
                     unsafe {
                         let wm_pd = DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire);
                         let mut updated = false;
+                        let mut hover_only = false;
                         for slot in SURFACES.iter_mut() {
                             if slot.active && slot.surface_id == surface_id {
                                 if slot.owner_pd != msg.caller_pd && !(wm_pd != 0 && msg.caller_pd == wm_pd) {
@@ -6523,6 +6624,9 @@ pub extern "C" fn _start() -> ! {
                                 }
                                 updated = (slot.tab_count, slot.active_tab, slot.chrome_flags, slot.candy_tint)
                                     != (tab_count, active_tab, chrome_flags_raw, candy_tint);
+                                // The pointer came or went: only the title bar and rim look different.
+                                hover_only = (slot.tab_count, slot.active_tab, slot.candy_tint) == (tab_count, active_tab, candy_tint)
+                                    && (slot.chrome_flags ^ chrome_flags_raw) & !SURFACE_CHROME_HOVER_LOOK == 0;
                                 slot.tab_count = tab_count;
                                 slot.active_tab = active_tab;
                                 slot.chrome_flags = chrome_flags_raw;
@@ -6566,6 +6670,13 @@ pub extern "C" fn _start() -> ! {
                             if fb_live {
                                 let (w, h) = (FB_W as usize, FB_H as usize);
                                 match SURFACES.iter().find(|s| s.active && s.surface_id == surface_id) {
+                                    Some(s) if hover_only => {
+                                        let m = chrome_metrics();
+                                        let top = if s.chrome_flags & SURFACE_CHROME_TOP_BAR != 0 { m.title() } else { m.px(8) } as usize;
+                                        // The rounded corners reach a little past the rim.
+                                        let edge = m.px(12) as usize;
+                                        hover_bands.add_edges(FRAME_GROUPS.rect(s, w, h), top.max(edge), edge, w, h, bar_height());
+                                    }
                                     Some(s) => surface_damage(&mut geom_damage_rect, FRAME_GROUPS.rect(s, w, h), w, h),
                                     None => needs_surface_redraw = true,
                                 }
@@ -6573,6 +6684,10 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                // The Shell's old window snapshot (OP_DISPLAY_SET_SNAPSHOT), still sent on every
+                // key and focus change: Display places windows from surface messages, so it is
+                // dropped without the unknown-opcode line that used to log once per key.
+                0x15 if msg.caller_pd == sex_pdx::uiir::SHELL_PD => continue,
                 _ => {
                     serial_println!("[pdx.opcode.unknown] display type_id={:#x} caller={}", msg.type_id, msg.caller_pd);
                     // Ignore unrelated messages and continue draining.
@@ -6654,6 +6769,7 @@ pub extern "C" fn _start() -> ! {
         let paced = !animating || pacer.due(motion_now);
         if slide_active && paced { needs_surface_redraw = true; }
         if slide_settled { needs_full_redraw = true; }
+        if noir_spaces::expire_overview(motion_now) { needs_full_redraw = true; }
         let motion_damage = motion.span().filter(|_| paced).map(|(l, t, r, b)| {
             let pad = 16;
             damage::Rect { x: (l - pad).max(0) as usize, y: (t - pad).max(0) as usize, right: (r + pad).max(0) as usize, bottom: (b + pad).max(0) as usize }
@@ -6683,6 +6799,13 @@ pub extern "C" fn _start() -> ! {
         // pending-text joins so those stay last before the plan.
         unsafe{RECORDING_CAPTURE.placement(recording_indicator::rect(&bar,w,h,chrome_metrics().scale()).is_some());}
         if unsafe{RECORDING_CAPTURE.needs_publication(sex_pdx::get_ticks())}{pending_paint.request_full();}
+        // Hover bands alone paint band by band; with any other damage (pending text
+        // joins below) they join it. The strip is painted on its own either way.
+        let bands_alone=!hover_bands.is_empty()&&!typed_completion_needs_publication()
+            &&matches!(pending_paint.plan(w,h).content,paint_batch::Content::None|paint_batch::Content::Settle|paint_batch::Content::Cursor);
+        if let Some(rect)=hover_bands.bounds(){pending_paint.request_damage(rect,w,h,bar_height());}
+        damage::sparse_set(bands_alone.then_some(hover_bands));
+        if !hover_bands.is_empty(){run_stats().hover+=1;run_stats().hover_px+=if bands_alone{hover_bands.pixels()}else{0} as u32;}
         if needs_top_strip_redraw{pending_paint.request_strip();}
         if typed_completion_needs_publication(){join_pending_text(&mut pending_paint,w,h);}
         let plan=pending_paint.plan(w,h);
@@ -6726,6 +6849,7 @@ pub extern "C" fn _start() -> ! {
         static mut FRAME_COST_BUDGET: u32 = 64;
         static mut FRAME_SLOW_BUDGET: u32 = 64;
         let paced_frame = (animating && paced || landing) && published.is_some();
+        if published.is_some() { run_stats_frame(sex_pdx::get_ticks(), render_ms, paced_frame, plan, unsafe { LAST_WRITTEN }); }
         let budget = if paced_frame { core::ptr::addr_of_mut!(FRAME_COST_BUDGET) } else if published.is_some() && render_ms >= 20 { core::ptr::addr_of_mut!(FRAME_SLOW_BUDGET) } else { core::ptr::null_mut() };
         unsafe { if !budget.is_null() && *budget > 0 { *budget -= 1;
             let decor = decor::take_cycles();
@@ -6774,3 +6898,11 @@ pub extern "C" fn _start() -> ! {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop { core::hint::spin_loop(); }
 }
+
+// Display holds its pixel views (600+k), its text views and every lifecycle slot in one table.
+const _: () = assert!({
+    let (n, t) = (sex_pdx::app_catalog::INCARNATIONS.len() as u64, sex_pdx::text_region::DISPLAY_FIRST_SLOT);
+    let mut i = 0; let mut clear = sex_pdx::pixel_region::DISPLAY_FIRST_SLOT + n <= t || t + n <= sex_pdx::pixel_region::DISPLAY_FIRST_SLOT;
+    while i < n as usize { let l = sex_pdx::app_catalog::INCARNATIONS[i].lifecycle_slot as u64; if l >= sex_pdx::pixel_region::DISPLAY_FIRST_SLOT && l < sex_pdx::pixel_region::DISPLAY_FIRST_SLOT + n { clear = false; } i += 1; }
+    clear
+});

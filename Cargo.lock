@@ -4815,6 +4815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leeloo-trousseau"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leeloo-wink"
 version = "0.1.0"
 dependencies = [
@@ -5226,6 +5235,8 @@ dependencies = [
  "moan-modular",
  "sex-app",
  "sex-egui",
+ "sex-pdx",
+ "sex-std",
 ]
 
 [[package]]
@@ -5985,6 +5996,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "patchwork"
+version = "0.1.0"
+
+[[package]]
 name = "path_abs"
 version = "0.5.1"
 dependencies = [
@@ -6307,7 +6322,9 @@ dependencies = [
  "png 0.18.1",
  "polyamour-wasm",
  "sex-3d",
+ "sex-icons",
  "sex-office",
+ "sex-pdx",
  "sex-std",
  "softbuffer",
  "winit",
@@ -7411,6 +7428,8 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "leeloo-trousseau",
+ "leeloo-wink",
  "sex-app",
  "sex-config",
  "sex-fetch",
@@ -7447,6 +7466,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-arch-aarch64"
+version = "0.1.0"
+
+[[package]]
 name = "sex-archive"
 version = "0.1.0"
 dependencies = [
@@ -7455,6 +7478,10 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "ruzstd",
 ]
+
+[[package]]
+name = "sex-bobbin"
+version = "0.1.0"
 
 [[package]]
 name = "sex-bt"
@@ -7487,6 +7514,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-collar"
+version = "0.1.0"
+
+[[package]]
 name = "sex-color"
 version = "0.1.0"
 dependencies = [
@@ -7500,6 +7531,8 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-trousseau",
+ "leeloo-wink",
 ]
 
 [[package]]
@@ -7667,6 +7700,10 @@ name = "sex-hotplug"
 version = "0.1.0"
 
 [[package]]
+name = "sex-hotswap"
+version = "0.1.0"
+
+[[package]]
 name = "sex-html"
 version = "0.1.0"
 
@@ -7674,6 +7711,7 @@ version = "0.1.0"
 name = "sex-http"
 version = "0.1.0"
 dependencies = [
+ "psl",
  "sex-net-config",
 ]
 
@@ -7970,6 +8008,13 @@ name = "sex-rtp"
 version = "0.1.0"
 
 [[package]]
+name = "sex-satin"
+version = "0.1.0"
+dependencies = [
+ "sex-bobbin",
+]
+
+[[package]]
 name = "sex-sdl"
 version = "0.1.0"
 dependencies = [
@@ -8198,6 +8243,14 @@ dependencies = [
 [[package]]
 name = "sex-xml"
 version = "0.1.0"
+
+[[package]]
+name = "sex-zebra"
+version = "0.1.0"
+dependencies = [
+ "sex-std",
+ "zebra-cli",
+]
 
 [[package]]
 name = "sexacpi"
@@ -10599,6 +10652,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vegavis"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "png 0.18.1",
+ "sex-egui",
+ "sex-std",
+ "spindle-shell",
+ "vegavis-core",
+]
+
+[[package]]
+name = "vegavis-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Vegavis?rev=de8e9d5969119e44b4fb1bf8e9b982fe7b65e2c8#de8e9d5969119e44b4fb1bf8e9b982fe7b65e2c8"
+
+[[package]]
 name = "vello_common"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11882,6 +11952,19 @@ dependencies = [
  "quote",
  "syn 3.0.3",
  "synstructure",
+]
+
+[[package]]
+name = "zebra"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=416374a9ec37b3cbc26892ff90bc25d956148b56#416374a9ec37b3cbc26892ff90bc25d956148b56"
+
+[[package]]
+name = "zebra-cli"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=416374a9ec37b3cbc26892ff90bc25d956148b56#416374a9ec37b3cbc26892ff90bc25d956148b56"
+dependencies = [
+ "zebra",
 ]
 
 [[package]]

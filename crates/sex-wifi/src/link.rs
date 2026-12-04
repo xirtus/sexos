@@ -109,10 +109,67 @@ pub enum BaStep { Idle, Sent(u64, ba::AddbaRequest), Respond(ba::AddbaRequest, u
 /// number, 802.11 sequence number and A-MSDU subframe index (0 when not one).
 type Accepted = (u64, u16, u8);
 
+/// Packet numbers below the highest one accepted that the replay check still
+/// takes, per TID, on the pairwise key (key id 0). The AP sends an aggregate's
+/// frames in PN order, but a retried frame comes after later ones; when the
+/// block-ack reordering is off (given up, or a TID without a session) those
+/// frames arrive out of order. A strict "higher than the last" check dropped
+/// them as replays: about 3% of a download on the x17, and TCP treats every one
+/// as congestion, which held a 1.9 GB pull to 0.76 MiB/s. Each PN is still taken
+/// once at most (per A-MSDU subframe), as IEEE 802.11 12.5.3.4.4 requires after
+/// reordering; a PN `REPLAY_WINDOW` or more behind the highest is dropped.
+pub const REPLAY_WINDOW: usize = 64;
+const REPLAY_TIDS: usize = 16;
+
+#[derive(Clone, Copy)]
+pub struct Late {
+    /// Low 32 bits of the PN last taken at `pn % REPLAY_WINDOW`, per TID.
+    pn: [[u32; REPLAY_WINDOW]; REPLAY_TIDS],
+    /// Its highest A-MSDU subframe index taken, plus one (0: none taken).
+    sub: [[u8; REPLAY_WINDOW]; REPLAY_TIDS],
+}
+impl Late {
+    pub const EMPTY: Late = Late { pn: [[0; REPLAY_WINDOW]; REPLAY_TIDS], sub: [[0; REPLAY_WINDOW]; REPLAY_TIDS] };
+    fn clear(&mut self) { *self = Late::EMPTY; }
+    fn note(&mut self, tid: usize, number: u64, index: u8) {
+        let (t, at) = (tid % REPLAY_TIDS, number as usize % REPLAY_WINDOW);
+        self.pn[t][at] = number as u32;
+        self.sub[t][at] = index.saturating_add(1);
+    }
+    /// Whether PN `number`, behind `high`, may be taken now for subframe `index`.
+    fn fresh(&self, tid: usize, number: u64, high: u64, index: u8) -> bool {
+        if high - number >= REPLAY_WINDOW as u64 { return false; }
+        let (t, at) = (tid % REPLAY_TIDS, number as usize % REPLAY_WINDOW);
+        let sub = self.sub[t][at];
+        sub == 0 || self.pn[t][at] != number as u32 || index >= sub
+    }
+}
+
+/// Decides whether a frame's packet number is a replay; takes it into account if not.
+/// `late` is `None` for group keys: they are checked strictly, as before.
+pub fn replay_take(high: &mut Option<Accepted>, late: Option<(&mut Late, usize)>, number: u64, seq: u16, index: u8) -> bool {
+    let Some((last, last_seq, last_index)) = *high else {
+        *high = Some((number, seq, index));
+        if let Some((l, tid)) = late { l.note(tid, number, index); }
+        return true;
+    };
+    let newer = number > last || (number == last && index > last_index && seq == last_seq);
+    if newer {
+        *high = Some((number, seq, index));
+        if let Some((l, tid)) = late { l.note(tid, number, index); }
+        return true;
+    }
+    match late {
+        Some((l, tid)) if number < last && l.fresh(tid, number, last, index) => { l.note(tid, number, index); true }
+        _ => false,
+    }
+}
+
 /// Takes frames up in order: the replay check, then EAPOL to the supplicant or
 /// the frame to the stack.
 struct Intake<'a> {
     pn: &'a mut [[Option<Accepted>; 16]; 4],
+    late: &'a mut Late,
     bssid: [u8; 6],
     rekeying: bool,
     key_frame: &'a mut [u8; eapol::MAX_FRAME],
@@ -134,15 +191,13 @@ impl Intake<'_> {
             // the same number passes only for a later subframe of the same frame,
             // so a replayed A-MSDU loses every subframe, not just the first.
             let (seq, index) = subframe;
-            let replay = self.pn[key][tid].is_some_and(|(last, last_seq, last_index)|
-                number < last || (number == last && !(index > last_index && seq == last_seq)));
-            if replay {
+            let late = if key == 0 { Some((&mut *self.late, tid)) } else { None };
+            if !replay_take(&mut self.pn[key][tid], late, number, seq, index) {
                 self.dropped += 1;
                 self.last_drop = Some(Drop::Replay);
                 self.replays[tid.min(7)] += 1;
                 return;
             }
-            self.pn[key][tid] = Some((number, seq, index));
         }
         let key = n > 14 && eth[12..14] == eapol::ETHERTYPE.to_be_bytes() && eth[6..12] == self.bssid;
         if key && self.rekeying && n - 14 <= eapol::MAX_FRAME {
@@ -193,6 +248,8 @@ pub struct Link {
     qos_seq: [u16; 8],
     /// Last CCMP packet number per key id and TID (non-QoS frames use TID 0).
     pn: [[Option<Accepted>; 16]; 4],
+    /// Reordered frames the replay check still takes (pairwise key).
+    late: Late,
     pub sent: u64,
     /// TX responses from the firmware: frames it reports sent, and refused or
     /// unacknowledged ones with the last such status (`tx::Status::status`).
@@ -336,7 +393,7 @@ pub fn declared(e: &[u8]) -> Option<usize> {
 impl Link {
     /// Over the association's (or handshake's) queue, once connected.
     pub fn new(tx: TxQueue, target: Target, me: [u8; 6], family: Family, protected: bool) -> Self {
-        Self { tx, target, me, family, protected, seq: 0x400, qos: target.mode().qos, qos_seq: [0; 8], pn: [[None; 16]; 4], sent: 0, tx_ok: 0, tx_failed: 0, tx_last_failure: 0, received: 0, dropped: 0, last_drop: None, malformed: None, malformed_count: 0, dup_flagged: 0, last_unicast: None, rx_stats: RxStats { tid_in: [0; 8], tid_not_decrypted: [0; 8], replays: [0; 8], sw_ok: 0, sw_fail: 0, last_other: None }, ba_bypass: false, replay_check: true, ba_gave_up: 0, down: None,
+        Self { tx, target, me, family, protected, seq: 0x400, qos: target.mode().qos, qos_seq: [0; 8], pn: [[None; 16]; 4], late: Late::EMPTY, sent: 0, tx_ok: 0, tx_failed: 0, tx_last_failure: 0, received: 0, dropped: 0, last_drop: None, malformed: None, malformed_count: 0, dup_flagged: 0, last_unicast: None, rx_stats: RxStats { tid_in: [0; 8], tid_not_decrypted: [0; 8], replays: [0; 8], sw_ok: 0, sw_fail: 0, last_other: None }, ba_bypass: false, replay_check: true, ba_gave_up: 0, down: None,
             rekey: None, rekey_messages: 0, rekeyed: 0, rekey_error: None, reply: None, rate_control: RateControl::Off, rate: DATA_RATE,
             multicast: Setup::Wanted, missed_beacons: 0,
             ba: None, ba_command: None, ba_step: BaStep::Idle, addba: None, ba_moved: 0, ba_sessions: 0, ba_declined: 0, ba_flushes: 0 }
@@ -411,7 +468,7 @@ impl Link {
         let (mut freed, mut gone, mut error, mut rate) = (None, None, None, None);
         let (mut tx_ok, mut tx_failed, mut tx_failure) = (0u64, 0u64, None);
         let mut missed = 0u32;
-        let mut pn = self.pn;
+        let mut pn = self.pn; let mut late = self.late;
         // A key's counters start over when the firmware takes it, in receive order:
         // frames after its answer are under the new key.
         let mut installing = self.rekey.as_ref().and_then(|k| k.keys.in_flight()).and_then(|k| match k {
@@ -434,10 +491,10 @@ impl Link {
         let tk = self.rekey.as_ref().and_then(|k| k.sup.pairwise_tk());
         let mut stats = self.rx_stats;
         let mut soft = [0u8; 4096];
-        let mut intake = Intake { pn: &mut pn, bssid, rekeying: self.rekey.is_some(), key_frame: &mut key_frame, key_len: &mut key_len, received: 0, dropped: 0, last_drop: None, replay: self.replay_check, tid_in: [0; 8], replays: [0; 8] };
+        let mut intake = Intake { pn: &mut pn, late: &mut late, bssid, rekeying: self.rekey.is_some(), key_frame: &mut key_frame, key_len: &mut key_len, received: 0, dropped: 0, last_drop: None, replay: self.replay_check, tid_in: [0; 8], replays: [0; 8] };
         let result = b.receive(r, dma, |p: &Packet<'_>| {
             if cmdq.on_packet(p) {
-                if cmdq.answer.is_some_and(|a| !a.failed) { if let Some(id) = installing.take() { intake.pn[id] = [None; 16]; } }
+                if cmdq.answer.is_some_and(|a| !a.failed) { if let Some(id) = installing.take() { intake.pn[id] = [None; 16]; if id == 0 { intake.late.clear(); } } }
                 return;
             }
             if let Some(s) = tx::parse_response(p) {
@@ -594,7 +651,7 @@ impl Link {
         let (received, dropped, last_drop) = (intake.received, intake.dropped, intake.last_drop);
         for t in 0..8 { stats.tid_in[t] += intake.tid_in[t]; stats.replays[t] += intake.replays[t]; }
         self.rx_stats = stats;
-        self.pn = pn;
+        self.pn = pn; self.late = late;
         self.received += received;
         self.dropped += dropped;
         if last_drop.is_some() { self.last_drop = last_drop; }
@@ -605,12 +662,12 @@ impl Link {
         else if now.saturating_sub(self.ba_moved) >= BA_STUCK_US {
             if let (Some(s), Some(sl)) = (self.ba.as_mut(), slots.as_deref_mut()) {
                 let tid = s.tid as usize;
-                let mut pn = self.pn;
-                let mut intake = Intake { pn: &mut pn, bssid, rekeying: self.rekey.is_some(), key_frame: &mut key_frame, key_len: &mut key_len, received: 0, dropped: 0, last_drop: None, replay: self.replay_check, tid_in: [0; 8], replays: [0; 8] };
+                let mut pn = self.pn; let mut late = self.late;
+                let mut intake = Intake { pn: &mut pn, late: &mut late, bssid, rekeying: self.rekey.is_some(), key_frame: &mut key_frame, key_len: &mut key_len, received: 0, dropped: 0, last_drop: None, replay: self.replay_check, tid_in: [0; 8], replays: [0; 8] };
                 s.flush(|i| intake.take_slot(sl, i, tid, &mut deliver));
                 self.received += intake.received;
                 self.dropped += intake.dropped;
-                self.pn = pn;
+                self.pn = pn; self.late = late;
                 self.ba_flushes += 1;
             }
             self.ba_moved = now;
@@ -718,11 +775,11 @@ impl Link {
                 if let Some(sl) = slots {
                     let tid = s.tid as usize;
                     let (mut key_frame, mut key_len) = ([0u8; eapol::MAX_FRAME], 0);
-                    let mut pn = self.pn;
-                    let mut intake = Intake { pn: &mut pn, bssid: self.target.bssid, rekeying: false, key_frame: &mut key_frame, key_len: &mut key_len, received: 0, dropped: 0, last_drop: None, replay: self.replay_check, tid_in: [0; 8], replays: [0; 8] };
+                    let mut pn = self.pn; let mut late = self.late;
+                    let mut intake = Intake { pn: &mut pn, late: &mut late, bssid: self.target.bssid, rekeying: false, key_frame: &mut key_frame, key_len: &mut key_len, received: 0, dropped: 0, last_drop: None, replay: self.replay_check, tid_in: [0; 8], replays: [0; 8] };
                     s.flush(|i| intake.take_slot(sl, i, tid, deliver));
                     self.received += intake.received;
-                    self.pn = pn;
+                    self.pn = pn; self.late = late;
                 }
                 let version = self.ba_command.unwrap_or(0);
                 let _ = if version > 0 {

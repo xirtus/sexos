@@ -24,6 +24,7 @@ mod overlay;
 mod physview;
 pub mod proj;
 pub mod raster;
+pub mod redo_panel;
 pub mod render;
 pub mod rigview;
 pub mod sculptview;
@@ -39,7 +40,7 @@ use crate::input::{Button, Input, Key, Mods};
 use crate::transform::{self, Constraint, KeyResult, TMode};
 use crate::ui::{Id, MenuItem, Op, Popup, Ui};
 use proj::Proj;
-use sex_3d::render::viewport::{ViewCamera, ViewportScene};
+use sex_3d::render::viewport::{ViewCamera, ViewportScene, ViewportSettings};
 use sex_3d::scene::{ObjectData, Scene};
 use sex_3d::{Aabb, Mesh, Vec3};
 
@@ -144,6 +145,9 @@ pub struct State {
     /// World-space points and edges of every visible mesh object.
     world: Option<(u64, Vec<WorldObj>)>,
     buf: Vec<u8>,
+    /// What `buf` holds when it is a finished Solid image: redrawn only when
+    /// this changes (pointer moves and widget hovers reuse it).
+    pub(super) solid_key: Option<SolidKey>,
     edit_view: Option<(u64, [u32; 8], Rect, raster::EditView)>,
     render: Option<render::RenderView>,
     /// Solid shading options (lighting, colour, shadow, cavity, outline).
@@ -208,6 +212,7 @@ impl Default for State {
             cache: None,
             world: None,
             buf: Vec::new(),
+            solid_key: None,
             edit_view: None,
             render: None,
             solid: sex_3d::render::Workbench::viewport_defaults(),
@@ -489,8 +494,13 @@ fn camera_to_view(s: &State, d: &mut Doc) {
 
 // ---------------------------------------------------------------- caches
 
+/// Everything a Solid viewport image depends on, besides the cached geometry.
+pub(super) type SolidKey = (u64, ViewCamera, ViewportSettings, i32, u8);
+
 fn ensure_cache(s: &mut State, d: &mut Doc) {
     if !d.sculpt.live.is_empty() || d.sculpt.live_full {
+        // Live sculpt strokes patch the geometry without a new generation.
+        s.solid_key = None;
         let patched = match &mut s.cache {
             Some((g, full, _)) if *g == d.generation => crate::sculpt::take_live(d, |oi, pos, nrm, verts| full.patch_object(oi, pos, nrm, verts)),
             _ => crate::sculpt::take_live(d, |_, _, _, _| false),
@@ -1004,6 +1014,7 @@ pub struct Layout {
     pub toolbar: Rect,
     pub sidebar: Rect,
     pub nav: Rect,
+    pub redo_panel: Rect,
 }
 
 fn layout(s: &State, d: &Doc, r: Rect) -> Layout {
@@ -1011,12 +1022,13 @@ fn layout(s: &State, d: &Doc, r: Rect) -> Layout {
     let sidebar = if s.show_sidebar { Rect::new(r.right() - s.sidebar_w, r.y, s.sidebar_w, r.h) } else { Rect::default() };
     let right = if s.show_sidebar { sidebar.x } else { r.right() };
     let nav = if s.show_gizmo && s.show_nav_gizmo { Rect::new(right - 110, r.y + 8, 104, 230) } else { Rect::default() };
-    Layout { toolbar, sidebar, nav }
+    let redo_panel = if !is_modal(s) { redo_panel::rect(d, r, toolbar) } else { Rect::default() };
+    Layout { toolbar, sidebar, nav, redo_panel }
 }
 
 impl Layout {
     fn over(&self, x: i32, y: i32) -> bool {
-        self.toolbar.contains(x, y) || self.sidebar.contains(x, y) || widgets::nav_hit_area(self.nav, x, y)
+        self.toolbar.contains(x, y) || self.sidebar.contains(x, y) || widgets::nav_hit_area(self.nav, x, y) || self.redo_panel.contains(x, y)
     }
 }
 
@@ -1077,13 +1089,18 @@ pub fn body(s: &mut State, d: &mut Doc, ui: &mut Ui, r: Rect) {
 }
 
 fn signature(s: &State, d: &Doc) -> (u64, [u32; 8], u32, [u32; 3], u8) {
+    let redo_bits = match &d.last_op {
+        Some(l) => ((l.visible as u32) << 24) | ((l.expanded as u32) << 25),
+        None => 0,
+    };
     let flags = [s.show_toolbar, s.show_sidebar, s.xray, s.camera_view, s.show_overlays, s.show_gizmo, s.show_floor, s.show_wire, s.shadow_catcher, s.turntable.active]
         .iter()
         .enumerate()
         .fold(0u32, |a, (i, &b)| a | (b as u32) << i)
         | (s.shading as u32) << 10
         | (d.tool as u32) << 14
-        | (s.side_tab as u32) << 20;
+        | (s.side_tab as u32) << 20
+        | redo_bits;
     (d.generation, cam_key(&s.cam), flags, d.cursor.to_array().map(f32::to_bits), d.mode as u8)
 }
 
@@ -1126,6 +1143,9 @@ fn draw_all(s: &mut State, d: &mut Doc, ui: &mut Ui, r: Rect, lay: &Layout) {
     }
     if s.show_gizmo && s.show_nav_gizmo {
         widgets::nav_gizmo(s, d, ui, lay.nav, r);
+    }
+    if !lay.redo_panel.is_empty() {
+        redo_panel::draw(d, ui, lay.redo_panel);
     }
 }
 
@@ -1454,7 +1474,7 @@ fn key_down(s: &mut State, d: &mut Doc, ui: &mut Ui, key: Key, mods: Mods, r: Re
         (K::Char('k'), Mods::NONE) => popup_at(d, ui, "Insert Keyframe Menu", rigview::keyframe_menu(d), r),
         (K::Char('o'), mm) if mm.alt => q(d, "object.origin_clear", ""),
         (K::F(2), _) => d.report = "Rename is not available yet".into(),
-        (K::F(9), _) => d.report = "screen.redo_last is not available yet".into(),
+        (K::F(9), _) => q(d, "screen.redo_last", ""),
         _ => return false,
     }
     true
@@ -1526,6 +1546,7 @@ fn mesh_tool_apply(t: &mut MeshTool, d: &mut Doc, p: &Proj, mouse: (f32, f32)) {
 fn mesh_tool_finish(t: &mut MeshTool, d: &mut Doc, p: &Proj, mouse: (f32, f32), confirm: bool) {
     d.scene.meshes[t.mi] = t.orig.clone();
     if confirm {
+        let snap = crate::redo::Snapshot::capture(d);
         d.push_undo(if t.kind == MeshToolKind::Inset { "Inset Faces" } else { "Bevel" });
         mesh_tool_apply(t, d, p, mouse);
         if t.kind == MeshToolKind::Bevel {
@@ -1533,8 +1554,10 @@ fn mesh_tool_finish(t: &mut MeshTool, d: &mut Doc, p: &Proj, mouse: (f32, f32), 
             if !faces.is_empty() {
                 edit::select_faces(d, &faces);
             }
+            d.last_op = Some(snap.into_last_op("Bevel", crate::redo::RedoOp::Bevel { width: t.value, segments: t.segments, edges: t.edges.clone() }));
         } else {
             edit::select_faces(d, &t.faces);
+            d.last_op = Some(snap.into_last_op("Inset Faces", crate::redo::RedoOp::Inset { thickness: t.value, depth: 0.0, individual: false, faces: t.faces.clone() }));
         }
         edit::flush(d);
     }

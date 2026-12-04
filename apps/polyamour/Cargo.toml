@@ -12,7 +12,11 @@ path = "src/main.rs"
 [dependencies]
 sex-3d = { path = "../../crates/sex-3d" }
 sex-office = { path = "../../crates/sex-office" }
+sex-icons = { path = "../../crates/sex-icons" }
 polyamour-wasm = { path = "../../crates/polyamour-wasm" }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+sex-pdx = { path = "../../crates/sex-pdx" }
 
 [target.'cfg(target_os = "hermit")'.dependencies]
 sex-std = { path = "../../crates/sex-std" }

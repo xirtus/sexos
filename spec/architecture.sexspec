@@ -322,7 +322,7 @@
         "bash",
         "scripts/reply_sender_host_gate.sh"
       ],
-      "scope": "Actual reply router captures current PD identity, retains occupied slots, and wakes only after publication; listen register tuple is checked statically. This does not prove return-capability or outstanding-invocation authority."
+      "scope": "Actual mailbox and inbox: a call is refused before anything is queued or owed, an answer needs an accepted call from that caller and carries the current PD and task, and wakes follow publication; listen register tuple is checked statically. Answers owed are counted per caller, not bound to one invocation."
     },
     {
       "id": "task_exit_lifecycle",
@@ -720,8 +720,8 @@
           "anchor": "## 0. System Model"
         },
         {
-          "path": "kernel/src/ipc.rs",
-          "anchor": "pub fn traverse_edge"
+          "path": "kernel/src/ipc/mailbox.rs",
+          "anchor": "pub fn call("
         },
         {
           "path": "servers/sexdisplay/src/main.rs",
@@ -852,8 +852,8 @@
           "anchor": "### 1.4 UiIR"
         },
         {
-          "path": "kernel/src/ipc/router.rs",
-          "anchor": "send_reply"
+          "path": "kernel/src/ipc/mailbox.rs",
+          "anchor": "pub fn reply("
         },
         {
           "path": "crates/sex-pdx/src/uiir.rs",

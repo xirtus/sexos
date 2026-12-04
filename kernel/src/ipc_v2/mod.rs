@@ -9,6 +9,7 @@
 //! comes after PR #402 with the IPC owner's agreement.
 
 pub mod endpoint;
+pub mod inbox;
 pub mod notification;
 pub mod reply;
 pub mod syscall;

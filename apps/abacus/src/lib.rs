@@ -9,7 +9,9 @@
 extern crate alloc;
 
 pub mod calc;
+pub mod matrix_linalg;
 pub mod programmer;
+pub mod stats_dist;
 pub mod units;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,7 @@ pub fn noir_theme() -> Theme {
         font_size: 14.0,
         radius: 10.0,
         accent,
+        app_accent: None,
     }
 }
 

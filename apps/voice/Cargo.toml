@@ -7,9 +7,14 @@ license.workspace = true
 [[bin]]
 name = "voice"
 path = "src/main.rs"
+required-features = ["sexos"]
+
+[features]
+default = ["sexos"]
+sexos = ["dep:sex-pdx", "dep:sex-app"]
 
 [dependencies]
-sex-pdx = { path = "../../crates/sex-pdx" }
-sex-app = { path = "../../crates/sex-app" }
+sex-pdx = { path = "../../crates/sex-pdx", optional = true }
+sex-app = { path = "../../crates/sex-app", optional = true }
 sex-voice = { path = "../../crates/sex-voice" }
 sha2 = { version = "0.10.9", default-features = false }

@@ -87,6 +87,9 @@ pub trait Host {
 
     /// `sys`: a record describing the machine.
     fn sys_info(&self) -> Value { Value::Record(Record::new()) }
+    /// The lips for `fetch`, drawn from the brand's own shape (`ergonomics::mark_cells`);
+    /// at most `cols` cells wide; empty: `fetch` uses its block lips.
+    fn fetch_mark(&self, cols: usize) -> Vec<Vec<crate::ergonomics::MarkCell>> { let _ = cols; Vec::new() }
     /// `ps`
     fn processes(&self) -> Vec<ProcessInfo> { Vec::new() }
     /// Now, unix seconds (`date now`).
@@ -110,6 +113,11 @@ pub trait Host {
         let _ = id;
         Err(String::from("no such job"))
     }
+    /// Resumes a stopped job in the background (`bg`).
+    fn job_background(&mut self, id: JobId) -> Result<(), String> {
+        let _ = id;
+        Err(String::from("no such job"))
+    }
     /// `kill`
     fn kill_job(&mut self, id: JobId) -> Result<(), String> {
         let _ = id;
@@ -129,6 +137,7 @@ impl Host for ReadOnly<'_> {
     fn list_dir(&self, path: &str) -> Result<Vec<DirEntry>, String> { self.0.list_dir(path) }
     fn stat(&self, path: &str) -> Result<DirEntry, String> { self.0.stat(path) }
     fn read_file(&self, path: &str) -> Result<Vec<u8>, String> { self.0.read_file(path) }
+    fn fetch_mark(&self, cols: usize) -> Vec<Vec<crate::ergonomics::MarkCell>> { self.0.fetch_mark(cols) }
     fn write_file(&mut self, _: &str, _: &[u8], _: bool) -> Result<(), String> { Err(String::from(READ_ONLY)) }
     fn make_dir(&mut self, _: &str) -> Result<(), String> { Err(String::from(READ_ONLY)) }
     fn remove(&mut self, _: &str, _: bool) -> Result<(), String> { Err(String::from(READ_ONLY)) }

@@ -23,8 +23,11 @@
 
 extern crate alloc;
 
+pub mod caldav_sync;
 mod dav;
 mod draw;
+pub mod rrule;
+pub mod smart_schedule;
 mod views;
 
 use alloc::format;
@@ -422,6 +425,23 @@ impl App {
             }
             return;
         }
+        // Standard Ctrl shortcuts: Ctrl+S save, Ctrl+E export ICS, Ctrl+N new item.
+        if key.control {
+            match key.code {
+                0x1F => { self.save(window); self.save_clock(window); self.status = String::from("Saved."); return; }
+                0x12 => { self.export(window); return; }
+                0x31 => {
+                    self.input.clear();
+                    self.ask = Some(match self.view {
+                        View::Clock => Ask::Alarm,
+                        View::Calendars => Ask::NewCalendar,
+                        _ => Ask::Event,
+                    });
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Keys every view shares.
         match typed {
             Some(b'm') => return self.set_view(View::Month),
@@ -540,7 +560,7 @@ impl App {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
-    window.title(b"Date");
+    window.title(b"Dreamroot");
     let mut faces = views::Faces { small: Face::new(10, 20), tiny: Face::new(8, 16), big: Face::new(16, 30) };
     let now = now_ms();
     let store = unsafe { &mut *core::ptr::addr_of_mut!(STORE) };

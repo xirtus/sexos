@@ -64,7 +64,7 @@ fn system_and_app_menus_have_expected_items_and_shortcut_hints() {
     assert_eq!(sys.row(1).unwrap().shortcut, "Super+,");
     assert_eq!(sys.row(2).unwrap().action, MenuAction::LaunchAppStore);
     assert_eq!(sys.row(3).unwrap().action, MenuAction::OpenSpotlight);
-    assert_eq!(sys.row(3).unwrap().shortcut, "Super+Spc");
+    assert_eq!(sys.row(3).unwrap().shortcut, "Super");
     assert_eq!(sys.row(4).unwrap().action, MenuAction::OpenAppsSwitcher);
     assert_eq!(sys.row(5).unwrap().action, MenuAction::ForceQuitApps);
     assert_eq!(sys.row(5).unwrap().shortcut, "Super+Alt+Esc");
