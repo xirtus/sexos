@@ -85,3 +85,29 @@ references. NVK's null-descriptor call site in `nvk_device.c` reads
 `dev->zero_page->va->addr`. Wiring a Mesa VA there requires binding the
 object in the same VAS as its consuming channel. The current private address
 can be inspected and retired but cannot serve that call site.
+
+## Concurrent linear allocations
+
+Mesa 25.0.3 keeps several memory allocations live during device setup,
+including the null-descriptor page and descriptor table backing. The
+native memory pool supports concurrent logical allocations of the same
+placement inside one private bound BO. To use it, allocate and bind up
+to 32 KiB and call `sexos_nvk_pool_open` instead of publishing the parent
+object directly. The pool owns the entire BO. Each successful
+`sexos_nvk_pool_alloc` gives its caller a device-local handle and a
+disjoint, page-rounded range. `sexos_nvk_slice_binding` resolves that
+range inside the resource VAS. Closing the pool stops allocations. Existing
+slices retain the backing until their owners free them and the final drop
+begins PD53 retirement.
+
+Use this only for device-internal objects of compatible placement and
+lifetime. Free a slice after its consumers finish. Reused pages retain
+their previous contents. If initializing the null-descriptor page from
+fresh coherent backing, allocate its page before any reuse and retain it
+until device teardown. Keep the dispatcher address stable and discard all
+handles before reusing its storage. These allocations share one service
+handle and do not provide cross-task isolation or additional capacity.
+Mesa's initial 32 KiB image table and its separate 4 KiB zero page already
+exceed this backing limit together. A consuming channel still needs the
+same GPU VAS. The private binding cannot supply that channel. The reported
+Vulkan capabilities remain zero.

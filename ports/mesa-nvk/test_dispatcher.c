@@ -9,6 +9,7 @@ static struct sexos_nvk_dispatcher d;
 static uint64_t status;
 static unsigned sent, listens;
 static struct sexos_nvk_message inbox;
+static uint64_t expected_size = 4096;
 static uint64_t expected_handle = UINT64_C(0x100000001);
 
 int sexos_nvk_listen_default(struct sexos_nvk_message *out)
@@ -47,12 +48,12 @@ uint64_t sexos_nvk_poll_fixture_point(uint64_t slot, uint64_t context)
 }
 uint64_t sexos_nvk_alloc_vram(uint64_t slot, uint64_t bytes, uint64_t align)
 {
-    assert(bytes == 4096 && align == 4096);
+    assert(bytes == expected_size && align == 4096);
     return enqueue(slot);
 }
 uint64_t sexos_nvk_reserve_va(uint64_t slot, uint64_t bytes, uint64_t align)
 {
-    assert(bytes == 4096 && align == 4096);
+    assert(bytes == expected_size && align == 4096);
     return enqueue(slot);
 }
 uint64_t sexos_nvk_map_va(uint64_t slot, uint64_t va, uint64_t handle)
@@ -66,7 +67,7 @@ uint64_t sexos_nvk_free_memory(uint64_t s, uint64_t h) { assert(h == expected_ha
 uint64_t sexos_nvk_release_va(uint64_t s, uint64_t v) { assert(v == 0x02000000); return enqueue(s); }
 uint64_t sexos_nvk_alloc_sysmem(uint64_t slot, uint64_t bytes, uint64_t align)
 {
-    assert(bytes == 4096 && align == 4096 && d.memory.placement == SEXOS_NVK_COHERENT_SYSTEM);
+    assert(bytes == expected_size && align == 4096 && d.memory.placement == SEXOS_NVK_COHERENT_SYSTEM);
     return enqueue(slot);
 }
 
@@ -101,6 +102,67 @@ static void discover(void)
         query_word(CAP(i, 0));
     query_word(CAP(0, 1));
     assert(d.query_status == SEXOS_NVK_QUERY_COMPLETE && d.epoch == 1);
+}
+
+static void open_sysmem_pool(void)
+{
+    discover();
+    expected_size = 8 * 4096;
+    expected_handle = UINT64_C(0x100000002);
+    assert(sexos_nvk_memory_begin(&d.memory, SLOT, SEXOS_NVK_COHERENT_SYSTEM, expected_size, 4096));
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(expected_handle);
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(0x02000000);
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(0);
+    assert(sexos_nvk_pool_open(&d, OWNER));
+    assert(!sexos_nvk_pool_open(&d, OWNER));
+}
+
+static void test_owned_slices(void)
+{
+    struct sexos_nvk_slice first, middle, last, replacement;
+    struct sexos_nvk_private_binding b;
+    open_sysmem_pool();
+    assert(!sexos_nvk_pool_alloc(&d, OWNER, 0, 0, &first));
+    assert(!sexos_nvk_pool_alloc(&d, OWNER, UINT64_MAX, 0, &first));
+    assert(!sexos_nvk_pool_alloc(&d, OWNER, 1, 3, &first));
+    assert(!sexos_nvk_pool_alloc(&d, OWNER + 1, 1, 0, &first));
+    assert(sexos_nvk_pool_alloc(&d, OWNER, 1, 64, &first));
+    assert(sexos_nvk_pool_alloc(&d, OWNER, 4097, 4096, &middle));
+    assert(sexos_nvk_pool_alloc(&d, OWNER, 5 * 4096, 0, &last));
+    assert(!sexos_nvk_pool_alloc(&d, OWNER, 1, 0, &replacement));
+    assert(sexos_nvk_slice_binding(&d, OWNER, first, &b) && b.va == 0x02000000 && b.size == 4096);
+    assert(sexos_nvk_slice_binding(&d, OWNER, middle, &b) && b.va == 0x02001000 && b.size == 8192);
+    assert(sexos_nvk_slice_binding(&d, OWNER, last, &b) && b.va == 0x02003000 && b.size == 5 * 4096);
+    struct sexos_nvk_dispatcher other = {0};
+    assert(!sexos_nvk_slice_free(&other, OWNER, middle));
+    assert(sexos_nvk_slice_free(&d, OWNER, middle));
+    assert(!sexos_nvk_pool_alloc(&d, OWNER, 8193, 0, &replacement));
+    assert(sexos_nvk_pool_alloc(&d, OWNER, 8192, 0, &replacement));
+    assert(!sexos_nvk_slice_binding(&d, OWNER, middle, &b));
+    assert(!sexos_nvk_slice_free(&d, OWNER, middle));
+    assert(sexos_nvk_pool_close(&d, OWNER));
+    assert(!sexos_nvk_pool_alloc(&d, OWNER, 1, 0, &middle));
+    assert(sexos_nvk_slice_free(&d, OWNER, last));
+    assert(sexos_nvk_slice_free(&d, OWNER, first));
+    assert(sexos_nvk_slice_binding(&d, OWNER, replacement, &b));
+    assert(sexos_nvk_slice_free(&d, OWNER, replacement));
+    assert(d.memory.step == SEXOS_NVK_MEMORY_UNBIND && !d.object.refs);
+    for (unsigned i = 0; i < 3; i++) {
+        issue(SEXOS_NVK_ROUTE_MEMORY);
+        receive(0);
+    }
+    assert(d.memory.step == SEXOS_NVK_MEMORY_RETIRED);
+
+    open_sysmem_pool();
+    assert(sexos_nvk_pool_alloc(&d, OWNER, 32768, 0, &first));
+    sexos_nvk_dispatcher_observe_epoch(&d, OWNER, 2);
+    assert(!sexos_nvk_slice_binding(&d, OWNER, first, &b));
+    assert(sexos_nvk_slice_free(&d, OWNER, first));
+    assert(sexos_nvk_pool_close(&d, OWNER));
+    assert(!d.object.refs && d.memory.step == SEXOS_NVK_MEMORY_QUARANTINED);
 }
 
 int main(void)
@@ -217,5 +279,6 @@ int main(void)
     issue(SEXOS_NVK_ROUTE_MEMORY);
     receive(0);
     assert(d.memory.step == SEXOS_NVK_MEMORY_RETIRED);
+    test_owned_slices();
     return 0;
 }
