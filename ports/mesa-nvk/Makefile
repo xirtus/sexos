@@ -49,8 +49,8 @@ $(OUT)/test_bound_memory: test_bound_memory.c bound_memory.c resource_reply.c bo
 	$(HOST_CC) $(WARN) test_bound_memory.c bound_memory.c resource_reply.c -o $@
 
 DISPATCH_SOURCES = dispatcher.c memory_object.c memory_pool.c query.c identity.c bound_memory.c resource_reply.c submit_reply.c
-$(OUT)/test_dispatcher: test_dispatcher.c runtime.c runtime.h listen.h $(DISPATCH_SOURCES) dispatcher.h memory_pool.h memory_object.h identity.h bound_memory.h resource.h submit.h | $(OUT)
-	$(HOST_CC) $(WARN) test_dispatcher.c runtime.c $(DISPATCH_SOURCES) -o $@
+$(OUT)/test_dispatcher: test_dispatcher.c mesa-port/sexos-enumerate.c mesa-port/sexos-enumerate.h runtime.c runtime.h listen.h $(DISPATCH_SOURCES) dispatcher.h memory_pool.h memory_object.h identity.h bound_memory.h resource.h submit.h | $(OUT)
+	$(HOST_CC) $(WARN) -I. test_dispatcher.c mesa-port/sexos-enumerate.c runtime.c $(DISPATCH_SOURCES) -o $@
 
 $(OUT)/test_device_admission: test_device_admission.c device_admission.c device_admission.h identity.c identity.h | $(OUT)
 	$(HOST_CC) $(WARN) test_device_admission.c device_admission.c identity.c -o $@

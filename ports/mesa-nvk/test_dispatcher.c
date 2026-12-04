@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "listen.h"
+#include "mesa-port/sexos-enumerate.h"
 #include <assert.h>
 
 enum { SLOT = 23, OWNER = 5 };
@@ -102,6 +103,52 @@ static void discover(void)
         query_word(CAP(i, 0));
     query_word(CAP(0, 1));
     assert(d.query_status == SEXOS_NVK_QUERY_COMPLETE && d.epoch == 1);
+}
+
+struct scripted_discovery {
+    const uint64_t *words;
+    unsigned count, index;
+};
+
+static int pump_discovery(void *context)
+{
+    struct scripted_discovery *script = context;
+    if (script->count == script->index)
+        return 0;
+    receive(script->words[script->index++]);
+    return 1;
+}
+
+static void test_instance_probe(void)
+{
+    uint64_t replies[] = {
+        CAP(0, 1), UINT64_C(0x9d74010010de24dd), CAP(1, 0), CAP(2, 0),
+        CAP(3, 0), CAP(4, 0), CAP(5, 0), CAP(0, 1)
+    };
+    struct scripted_discovery script = {replies, 1, 0};
+    struct nvk_sexos_inbox binding = {&d, OWNER + 1, pump_discovery, &script};
+    reset();
+    nvk_sexos_set_inbox(&binding);
+    assert(nvk_sexos_probe_inbox() == NVK_SEXOS_ERROR);
+    assert(script.index == 0 && d.pending == SEXOS_NVK_ROUTE_IDLE);
+    binding.task = OWNER;
+    assert(nvk_sexos_probe_inbox() == NVK_SEXOS_ERROR);
+    assert(script.index == 1 && d.pending == SEXOS_NVK_ROUTE_QUERY);
+    script.count = 8;
+    assert(nvk_sexos_probe_inbox() == NVK_SEXOS_EMPTY);
+    assert(d.query_status == SEXOS_NVK_QUERY_COMPLETE && d.epoch == 1);
+    script.index = 0;
+    replies[2] = CAP(1, 21);
+    replies[3] = CAP(2, 4096);
+    replies[4] = CAP(3, 4096);
+    replies[5] = CAP(4, UINT64_C(1) << 32);
+    replies[6] = CAP(5, 1);
+    assert(nvk_sexos_probe_inbox() == NVK_SEXOS_ELIGIBLE);
+    script.index = 0;
+    replies[7] = CAP(0, 2);
+    assert(nvk_sexos_probe_inbox() == NVK_SEXOS_ERROR && d.lost);
+    nvk_sexos_set_inbox(0);
+    assert(nvk_sexos_probe_inbox() == NVK_SEXOS_ERROR);
 }
 
 static void open_sysmem_pool(void)
@@ -280,5 +327,6 @@ int main(void)
     receive(0);
     assert(d.memory.step == SEXOS_NVK_MEMORY_RETIRED);
     test_owned_slices();
+    test_instance_probe();
     return 0;
 }

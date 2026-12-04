@@ -1,0 +1,92 @@
+--- a/src/nouveau/meson.build
++++ b/src/nouveau/meson.build
+@@ -6 +6,3 @@
+-subdir('winsys')
++if host_machine.system() != 'sexos' or with_tests
++  subdir('winsys')
++endif
+--- a/src/nouveau/vulkan/meson.build
++++ b/src/nouveau/vulkan/meson.build
+@@ -89,0 +90,14 @@
++if host_machine.system() == 'sexos'
++  executable(
++    'nvk_sexos_probe',
++    [nvk_entrypoints, 'nvk_instance.c', 'sexos-enumerate.c', 'sexos-probe-main.c'],
++    c_args : ['-I' + meson.current_source_dir() / 'sexos-pdx'],
++    dependencies : [idep_mesautil, idep_vulkan_runtime, idep_vulkan_util],
++    include_directories : [inc_include, inc_src],
++    link_args : [meson.get_external_property('sexos_discovery_archive'),
++                 '-Wl,--build-id=sha1', '-Wl,-T,' + meson.current_source_dir() / 'sexos-build-id.ld'],
++    link_depends : [files('sexos-build-id.ld'), meson.get_external_property('sexos_discovery_archive')],
++  )
++  subdir_done()
++endif
++
+--- a/src/nouveau/vulkan/nvk_instance.c
++++ b/src/nouveau/vulkan/nvk_instance.c
+@@ -7,0 +8,5 @@
++#ifdef __sexos__
++#include "sexos-enumerate.h"
++#include "vk_alloc.h"
++#include <string.h>
++#else
+@@ -8,0 +14 @@
++#endif
+@@ -60 +66 @@
+-#ifndef VK_USE_PLATFORM_WIN32_KHR
++#if !defined(VK_USE_PLATFORM_WIN32_KHR) && !defined(__sexos__)
+@@ -101,0 +108 @@
++#ifndef __sexos__
+@@ -134,0 +142,12 @@
++#endif
++
++#ifdef __sexos__
++static VkResult
++nvk_sexos_enumerate(struct vk_instance *instance)
++{
++   /* Leave Mesa's physical-device list empty until NVKMD can create devices. */
++   return nvk_sexos_probe_inbox() == NVK_SEXOS_EMPTY
++      ? VK_SUCCESS : vk_error(instance, VK_ERROR_INITIALIZATION_FAILED);
++}
++#endif
++
+@@ -154,0 +174 @@
++#ifndef __sexos__
+@@ -157,0 +178 @@
++#endif
+@@ -164,0 +186 @@
++#ifndef __sexos__
+@@ -166 +188,20 @@
+-
++#endif
++
++#ifdef __sexos__
++   instance->vk.physical_devices.enumerate = nvk_sexos_enumerate;
++   /* Linker script locates this image's mapped GNU build-id note. */
++   extern const struct {
++      uint32_t namesz, descsz, type;
++      char name[4];
++      unsigned char digest[SHA1_DIGEST_LENGTH];
++   } nvk_sexos_build_id_note;
++   if (nvk_sexos_build_id_note.namesz != 4 ||
++       nvk_sexos_build_id_note.descsz < sizeof(instance->driver_build_sha) ||
++       nvk_sexos_build_id_note.type != 3 ||
++       memcmp(nvk_sexos_build_id_note.name, "GNU", 4) != 0) {
++      result = vk_error(instance, VK_ERROR_INITIALIZATION_FAILED);
++      goto fail_init;
++   }
++   memcpy(instance->driver_build_sha, nvk_sexos_build_id_note.digest,
++          sizeof(instance->driver_build_sha));
++#else
+@@ -188,0 +230,2 @@
++#endif
++
+@@ -222,0 +266 @@
++#ifndef __sexos__
+@@ -224,0 +269 @@
++#endif
+--- a/src/util/log.c
++++ b/src/util/log.c
+@@ -96 +96 @@
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !defined(__sexos__)
