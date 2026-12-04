@@ -289,8 +289,15 @@ fn run_once(
         let published = unsafe { prepared.publish_staged_observed(owner, session, bar0, &mut clock,
             false, monitor.edid.hdmi_forum.is_some(),
             cfg!(feature = "diagnostic-hdmi-owner-fe-trace")) };
-        log!("{} phase=publish_owner_fe_trace enabled={} readback={:08x?}", LABEL,
-            cfg!(feature = "diagnostic-hdmi-owner-fe-trace"), prepared.channels.owner_fe_trace());
+        if let Some(trace) = prepared.channels.owner_fe_trace() {
+            log!("{} phase=publish_owner_fe_summary first={:#010x} last={:#010x} samples={} transitions={} notify_pending={}",
+                LABEL, trace.first, trace.last, trace.samples, trace.transitions,
+                trace.notifier_write_pending_seen);
+            log!("{} phase=publish_owner_fe_states stage1={:#06x} stage2={:#06x} channel={:#010x} get={}",
+                LABEL, trace.stage1_seen, trace.stage2_seen, trace.channel_state_seen, trace.get);
+            log!("{} phase=publish_owner_fe_fault exception={:08x?} event_error={:#010x}",
+                LABEL, trace.exception, trace.event_error);
+        }
         if let Err(error) = published {
             log!("{} phase=publish_owner_kick sample={:08x?} block_after={:#010x}",
                 LABEL, prepared.channels.owner_kick(), bar0.read(0x611408));
@@ -306,13 +313,16 @@ fn run_once(
                 LABEL, bar0.read(0x611ec0), bar0.read(0x611854),
                 bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028),
                 bar0.read(0x611c30));
-            log!("{} phase=publish_core_state channel={:#010x} fe_state={:#010x} instance_cfg={:#010x} instance_base={:#010x} pb_base_lo={:#010x} pb_base_hi={:#010x} pb_ctrl={:#010x} update={:#010x} context={:#010x} notify={:#010x} interlock={:#010x} owner={:#010x} head={:#010x}",
+            log!("{} phase=publish_core_channel channel={:#010x} fe_state={:#010x} instance_cfg={:#010x} instance_base={:#010x}",
                 LABEL, bar0.read(0x6104e0), bar0.read(0x610630),
-                bar0.read(0x610010), bar0.read(0x610014), bar0.read(0x610b24),
-                bar0.read(0x610b20), bar0.read(0x610b28),
-                bar0.read(0x680200), bar0.read(0x680208),
-                bar0.read(0x68020c), bar0.read(0x68021c),
-                bar0.read(0x681000), bar0.read(0x613878));
+                bar0.read(0x610010), bar0.read(0x610014));
+            log!("{} phase=publish_core_push pb_base_lo={:#010x} pb_base_hi={:#010x} pb_ctrl={:#010x}",
+                LABEL, bar0.read(0x610b24), bar0.read(0x610b20), bar0.read(0x610b28));
+            log!("{} phase=publish_core_methods update={:#010x} context={:#010x} notify={:#010x} interlock={:#010x}",
+                LABEL, bar0.read(0x680200), bar0.read(0x680208),
+                bar0.read(0x68020c), bar0.read(0x68021c));
+            log!("{} phase=publish_core_owner owner={:#010x} head={:#010x}",
+                LABEL, bar0.read(0x681000), bar0.read(0x613878));
             let window_base = 0x690000 + u32::from(window) * 0x1000;
             for sample in 0..3 {
                 log!("{} phase=publish_readback sample={} core_put={:#010x} core_get={:#010x} window_put={:#010x} window_get={:#010x} expected_owner_put={} expected_window_put={} expected_core_put={}",
