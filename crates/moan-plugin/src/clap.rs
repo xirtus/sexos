@@ -77,7 +77,7 @@ impl Processor {
             host_data: (&mut *context as *mut Context).cast(),
             name: c"Moan offline".as_ptr(),
             vendor: c"SexOS".as_ptr(),
-            url: c"https://github.com/xirtus/SexOS".as_ptr(),
+            url: c"https://github.com/Xaebia/sexos".as_ptr(),
             version: c"0.1".as_ptr(),
             get_extension: Some(extension),
             request_restart: Some(restart),
