@@ -37,7 +37,7 @@ notifier layout. The optional live integration is now on
    bound only the 64 KiB notifier. Include this entry in the initial RAMHT
    stage, before core channel publication. Verify all five descriptor words
    and the GPU-visible hash entry before the first PUT.
-3. After the existing paired commit and any opt-in second window pass, require
+3. After the existing paired commit and before the distinct second-image pass, require
    C67D/C67E `GET == PUT`, clean FE exception, and an active, unchanged
    HDMI route. Append to the retained C67D push page at its current PUT:
    `0x2180=crc_handle`, `0x2184=0x00050020` for SOR0, then the ordinary
@@ -55,12 +55,16 @@ notifier layout. The optional live integration is now on
    image. Never free the notifier until the channel has been confirmed idle
    or the GPU generation has been reset and retired.
 
-The server feature `diagnostic-hdmi-live-crc` is disabled by default. It adds
+The server feature `diagnostic-hdmi-live-crc` is disabled by default and
+requires the separately owned two-image path. It adds
 a 64 KiB `DisplayVram` reservation, zeroes and verifies its sixteen pages,
 binds a distinct core-user RAMHT context at instance offset `0x2260`, and
-appends a six-dword C67D packet only after the completed same-mode second
-window pass. A bounded C67D GET wait and head exception check precede PRAMIN
-readback of the first four raw entries. Any timeout retains all allocations.
+appends a six-dword C67D packet after the first completed display commit.
+A bounded C67D GET wait and unchanged exception readback precede two
+50 ms-separated PRAMIN snapshots of the first 32 indexed entries. The
+distinct second-image window flip follows, then two more snapshots. Any
+timeout retains all allocations. Successful x17 v249-v252 core exception
+readbacks were `[0x83, 0, 0]`, so zero is not used as the no-fault predicate.
 
 This is **not yet hardware validated**. The readback is diagnostic: a zero
 entry can mean no frame written, a valid zero CRC, or a delayed first vblank.

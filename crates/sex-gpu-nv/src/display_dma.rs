@@ -659,18 +659,45 @@ impl DisplayChannels {
             return Err(Error::Gsp("CRC probe core PUT differs from completed commit"));
         }
         wait_get(m, c, CORE_USER, prior)?;
+        let exception_before = core_exception(m);
+        if exception_before.contains(&u32::MAX) {
+            return Err(Error::Gsp("CRC core exception registers unreadable"));
+        }
         let next = crate::display_crc::append_core_probe(self.pages[0].cpu,
             prior, head, context, source)?;
         self.stage = ChannelStage::CommitUnconfirmed;
         advance(m, CORE_USER, prior, next)?;
         wait_get(m, c, CORE_USER, next)?;
-        let exception = [m.read(0x611020), m.read(0x611024), m.read(0x611028)];
-        if exception[0] != 0 || exception[1] != 0 || exception[2] != 0 {
-            return Err(Error::Gsp("CRC core update reported display exception"));
+        let exception_after = core_exception(m);
+        if !same_readable_exception(exception_before, exception_after) {
+            return Err(Error::Gsp("CRC core update changed display exception state"));
         }
         self.completed_core_put = Some(next);
         self.stage = ChannelStage::Completed;
         Ok(next)
+    }
+}
+
+/// The GA104 successful C67D baseline can read `[0x83, 0, 0]`; nonzero is
+/// therefore not a fault predicate. Compare the complete stable readback.
+fn same_readable_exception(before: [u32; 3], after: [u32; 3]) -> bool {
+    !before.contains(&u32::MAX) && !after.contains(&u32::MAX) && before == after
+}
+
+fn core_exception(m: &mut impl crate::Mmio) -> [u32; 3] {
+    [m.read(0x611020), m.read(0x611024), m.read(0x611028)]
+}
+
+#[cfg(test)]
+mod crc_exception_tests {
+    use super::same_readable_exception;
+
+    #[test]
+    fn successful_nonzero_c67d_baseline_is_not_a_fault() {
+        assert!(same_readable_exception([0x83, 0, 0], [0x83, 0, 0]));
+        assert!(!same_readable_exception([0x83, 0, 0], [0x83, 1, 0]));
+        assert!(!same_readable_exception([0x83, 0, 0], [0x84, 0, 0]));
+        assert!(!same_readable_exception([0x83, 0, 0], [u32::MAX, 0, 0]));
     }
 }
 

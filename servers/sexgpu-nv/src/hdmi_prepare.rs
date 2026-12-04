@@ -436,6 +436,27 @@ fn run_once(
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
             &topology, &post_heads, &monitor, path, source.head, window, &mut scratch);
+        #[cfg(feature = "diagnostic-hdmi-live-crc")]
+        {
+            if source.sor != 0 || source.head != 0 {
+                return Err(Error::Gsp("live CRC probe only admits head0 SOR0"));
+            }
+            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
+            let handle = request.sync_handle.checked_add(2)
+                .ok_or(Error::Gsp("CRC handle overflow"))?;
+            let core_put = unsafe { prepared.channels.commit_crc_probe(
+                bar0, &mut clock, crc, source.head, handle,
+                sex_gpu_nv::display_crc::Source::Sor0) }?;
+            log!("{} phase=crc_arm core_put={} core_get={} exception={:08x?}",
+                LABEL, core_put,
+                sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)),
+                [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)]);
+            check_events(session, bar0, &mut clock)?;
+            crc_snapshot(owner, bar0, &mut clock, "first_image")?;
+            check_events(session, bar0, &mut clock)?;
+        }
         #[cfg(feature = "diagnostic-hdmi-same-mode-second-pass")]
         {
             session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
@@ -459,6 +480,12 @@ fn run_once(
                 [bar0.read(0x611020 + (1 + u32::from(window)) * 12),
                  bar0.read(0x611024 + (1 + u32::from(window)) * 12),
                  bar0.read(0x611028 + (1 + u32::from(window)) * 12)]);
+            #[cfg(feature = "diagnostic-hdmi-live-crc")]
+            {
+                check_events(session, bar0, &mut clock)?;
+                crc_snapshot(owner, bar0, &mut clock, "second_image")?;
+                check_events(session, bar0, &mut clock)?;
+            }
             #[cfg(feature = "diagnostic-hdmi-onn-two-image")]
             for (name, layout) in [("first", owner.staged_scanout_layout()),
                                    ("second", owner.staged_second_scanout_layout())] {
@@ -479,36 +506,37 @@ fn run_once(
                 }
             }
         }
-        #[cfg(feature = "diagnostic-hdmi-live-crc")]
-        {
-            if source.sor != 0 || source.head != 0 {
-                return Err(Error::Gsp("live CRC probe only admits head0 SOR0"));
-            }
-            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
-                monitor.edid_bytes, monitor.edid_fingerprint)?;
-            let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
-            let handle = request.sync_handle.checked_add(2)
-                .ok_or(Error::Gsp("CRC handle overflow"))?;
-            let core_put = unsafe { prepared.channels.commit_crc_probe(
-                bar0, &mut clock, crc, source.head, handle,
-                sex_gpu_nv::display_crc::Source::Sor0) }?;
-            check_events(session, bar0, &mut clock)?;
-            // Allow several 60 Hz frames before reading the raw notifier.
-            // An all-zero record remains inconclusive rather than a success.
-            clock.delay_us(100_000);
-            let status = unsafe { crc.status_word(bar0) }?;
-            for index in 0..4 {
-                let words = unsafe { crc.entry_words(bar0, index) }?;
-                log!("{} phase=crc_readback index={} raw={:08x?} status={:08x} core_put={} core_get={}",
-                    LABEL, index, words, status, core_put,
-                    sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
-            }
-            check_events(session, bar0, &mut clock)?;
-        }
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }
     #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
     Ok(ProbeState { prepared, acquired: None })
+}
+
+/// Capture two time-separated raw notifier views per image. CRC validity is
+/// judged after comparing complete image generations, never from one zero.
+#[cfg(feature = "diagnostic-hdmi-live-crc")]
+fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
+    clock: &mut GuardClock, image: &str) -> Result<(), Error> {
+    let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
+    for sample in 0..2 {
+        // The selected EDID mode is 60 Hz; 50 ms spans at least two frames.
+        clock.delay_us(50_000);
+        let status = unsafe { crc.status_word(bar0) }?;
+        let mut populated = 0u32;
+        for index in 0..32 {
+            let words = unsafe { crc.entry_words(bar0, index) }?;
+            if words != [0; 8] {
+                populated += 1;
+                log!("{} phase=crc_entry image={} sample={} index={} raw={:08x?}",
+                    LABEL, image, sample, index, words);
+            }
+        }
+        log!("{} phase=crc_snapshot image={} sample={} header={:08x} populated_first32={} core_put={} core_get={}",
+            LABEL, image, sample, status, populated,
+            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680000)),
+            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
+    }
+    Ok(())
 }
 
 /// Collect one generation through the CPU-only PD1→PD53 strip bank before
