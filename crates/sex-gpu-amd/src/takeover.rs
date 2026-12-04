@@ -92,11 +92,13 @@ pub struct Chain {
     pub firmware: u64,
 }
 
-/// Arm the same vsync flip on every pipe. The high halves first, then the low
-/// halves back to back, so ODM halves latch on the same vsync.
-fn flip_all(m: &mut impl Mmio, pipes: &[Option<u32>; MAX_PIPES], address: u64) -> Result<(), Error> {
-    for p in pipes.iter().flatten() { plane::flip(m, *p, address)?; }
-    Ok(())
+/// Arm the same vsync flip on every pipe under the OTG's master update lock,
+/// as amdgpu programs a stream's planes, so ODM halves latch on the same vupdate.
+fn flip_all(m: &mut impl Mmio, asic: &Asic, otg_index: u32, pipes: &[Option<u32>; MAX_PIPES], address: u64) -> Result<(), Error> {
+    plane::otg_lock(m, asic, otg_index);
+    let r = pipes.iter().flatten().try_for_each(|p| plane::flip(m, *p, address));
+    plane::otg_unlock(m, asic, otg_index);
+    r
 }
 
 fn all_done(m: &mut impl Mmio, pipes: &[Option<u32>; MAX_PIPES]) -> bool {
@@ -113,23 +115,33 @@ pub fn wait_latched(m: &mut impl Mmio, asic: &Asic, otg_index: u32, pipes: &[Opt
     Err(Error::Timeout(hubp(pipes[0].unwrap_or(0), HUBPREQ_FLIP_CONTROL)))
 }
 
+/// Check, before anything is written, that firmware's boot head scans a
+/// `width` x `height` surface at `stride_bytes` and that none of `ranges`
+/// (display address, bytes) touches it. Call it before filling buffers in the
+/// carve-out, so a refusal leaves firmware's picture intact.
+pub fn precheck(m: &mut impl Mmio, asic: &Asic, width: u32, height: u32, stride_bytes: u32, ranges: &[(u64, u64)]) -> Result<BootHead, Refusal> {
+    let head = boot_head(m, asic, width, height)?;
+    let first = head.first();
+    if first.stride_bytes() != stride_bytes { return Err(Refusal::Pitch); }
+    let fw = (first.address, first.address + stride_bytes as u64 * height as u64);
+    if ranges.iter().any(|&(b, len)| b < fw.1 && b + len > fw.0) { return Err(Refusal::Overlap); }
+    Ok(head)
+}
+
 impl Chain {
     /// Repoint the boot head at buffer 0. The caller has already copied the
     /// boot picture into it, so the switch is invisible. Neither buffer may
     /// overlap firmware's surface, which a fallback shows again.
     pub fn take(m: &mut impl Mmio, asic: &Asic, width: u32, height: u32, buffers: [u64; 2], stride_bytes: u32, budget: u32) -> Result<Chain, Refusal> {
-        let head = boot_head(m, asic, width, height)?;
-        let first = head.first();
-        if first.stride_bytes() != stride_bytes { return Err(Refusal::Pitch); }
-        let fw = (first.address, first.address + stride_bytes as u64 * height as u64);
         let span = stride_bytes as u64 * height as u64;
-        if buffers.iter().any(|b| *b < fw.1 && b + span > fw.0) { return Err(Refusal::Overlap); }
+        let head = precheck(m, asic, width, height, stride_bytes, &[(buffers[0], span), (buffers[1], span)])?;
+        let first = head.first();
         if buffers.iter().any(|b| b & 0xFF != 0) { return Err(Refusal::Surface); }
         let mut pipes = [None; MAX_PIPES];
         for (slot, h) in pipes.iter_mut().zip(head.pipes.iter()) { *slot = h.map(|h| h.pipe); }
-        flip_all(m, &pipes, buffers[0]).map_err(Refusal::Device)?;
+        flip_all(m, asic, head.otg.otg, &pipes, buffers[0]).map_err(Refusal::Device)?;
         if wait_latched(m, asic, head.otg.otg, &pipes, budget).is_err() {
-            let _ = flip_all(m, &pipes, first.address);
+            let _ = flip_all(m, asic, head.otg.otg, &pipes, first.address);
             return Err(Refusal::NoLatch);
         }
         Ok(Chain { otg: head.otg.otg, pipes, buffers, stride_bytes, front: 0, pending: false, flips: 0, waits: 0, firmware: first.address })
@@ -148,9 +160,9 @@ impl Chain {
     }
 
     /// Show the back buffer from the next vsync on.
-    pub fn flip(&mut self, m: &mut impl Mmio) -> Result<(), Error> {
+    pub fn flip(&mut self, m: &mut impl Mmio, asic: &Asic) -> Result<(), Error> {
         let back = 1 - self.front;
-        flip_all(m, &self.pipes, self.buffers[back])?;
+        flip_all(m, asic, self.otg, &self.pipes, self.buffers[back])?;
         self.front = back;
         self.pending = true;
         self.flips += 1;
@@ -160,7 +172,7 @@ impl Chain {
     /// Hand the panel back to firmware's surface (fallback path).
     pub fn release(&self, m: &mut impl Mmio, asic: &Asic) {
         for p in self.pipes.iter().flatten() { cursor_off(m, asic, *p); }
-        let _ = flip_all(m, &self.pipes, self.firmware);
+        let _ = flip_all(m, asic, self.otg, &self.pipes, self.firmware);
     }
 }
 

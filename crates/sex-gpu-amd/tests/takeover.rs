@@ -161,18 +161,19 @@ fn takeover_flips_at_vsync_and_paces_to_the_panel() {
     let mut c = Chain::take(&mut f, &asic, W, H, buffers, PITCH, 100).unwrap();
     assert_eq!((c.otg, c.pipes, c.front, c.firmware), (0, [Some(0), None], 0, DISPLAY_BASE));
     assert_eq!(read_hubp(&mut f, 0).address, buffers[0]);
-    // Only surface addresses and flip control were written: no timing, no link.
+    // Only surface addresses, flip control and the OTG update lock were written: no timing, no link.
     let touched: Vec<u32> = f.log.iter().map(|(o, _)| *o).collect();
-    assert!(touched.iter().all(|o| [hubp(0, HUBPREQ_FLIP_CONTROL), hubp(0, HUBPREQ_PRIMARY_SURFACE_ADDRESS), hubp(0, HUBPREQ_PRIMARY_SURFACE_ADDRESS_HIGH)].contains(o)));
+    let (lock, sel) = (otg(0, 0x1B89), otg(0, 0x1B8E));
+    assert!(touched.iter().all(|o| [hubp(0, HUBPREQ_FLIP_CONTROL), hubp(0, HUBPREQ_PRIMARY_SURFACE_ADDRESS), hubp(0, HUBPREQ_PRIMARY_SURFACE_ADDRESS_HIGH), lock, sel].contains(o)));
     assert_eq!(f.get(hubp(0, HUBPREQ_FLIP_CONTROL)) & SURFACE_FLIP_TYPE, 0, "vsync flip, not immediate");
     assert_eq!(c.back(&mut f, &asic, 10), Ok(1));
-    c.flip(&mut f).unwrap();
+    c.flip(&mut f, &asic).unwrap();
     assert!(c.pending);
     assert_eq!(read_hubp(&mut f, 0).address, buffers[1]);
     // Drawing again waits for that flip: buffer 0 is free only after vsync.
     assert_eq!(c.back(&mut f, &asic, 10), Ok(0));
     assert_eq!(c.waits, 1);
-    c.flip(&mut f).unwrap();
+    c.flip(&mut f, &asic).unwrap();
     assert_eq!((c.front, c.flips), (0, 2));
     c.release(&mut f, &asic);
     assert_eq!(read_hubp(&mut f, 0).address, DISPLAY_BASE, "firmware's surface again");
@@ -187,8 +188,18 @@ fn odm_combine_flips_both_halves_together() {
     let mut c = Chain::take(&mut f, &asic, W, H, buffers, PITCH, 100).unwrap();
     assert_eq!(c.pipes, [Some(0), Some(1)]);
     c.back(&mut f, &asic, 10).unwrap();
-    c.flip(&mut f).unwrap();
+    c.flip(&mut f, &asic).unwrap();
     assert_eq!((read_hubp(&mut f, 0).address, read_hubp(&mut f, 1).address), (buffers[1], buffers[1]));
+    // Both halves were programmed under one OTG master update lock (amdgpu's optc1_lock),
+    // so they latch on the same vupdate.
+    let lock = otg(0, 0x1B89);
+    let last: Vec<(u32, u32)> = f.log.iter().rev().take(8).rev().copied().collect();
+    let on = last.iter().position(|&(o, v)| o == lock && v == 1).unwrap();
+    let off = last.iter().rposition(|&(o, v)| o == lock && v == 0).unwrap();
+    for pipe in [0, 1] {
+        let at = last.iter().position(|&(o, _)| o == hubp(pipe, HUBPREQ_PRIMARY_SURFACE_ADDRESS)).unwrap();
+        assert!(on < at && at < off, "pipe {pipe} armed inside the lock");
+    }
     // Viewports stay as firmware split them.
     assert_eq!((read_hubp(&mut f, 1).x, read_hubp(&mut f, 1).width), (W / 2, W / 2));
     // ODM heads draw the pointer in software.
@@ -215,6 +226,12 @@ fn takeover_refusals_leave_firmware_showing() {
     // Buffers over firmware's surface.
     let mut f = a14(false);
     assert_eq!(Chain::take(&mut f, &asic, W, H, [DISPLAY_BASE + 4096, buffers[1]], PITCH, 10), Err(Refusal::Overlap));
+    // The precheck Display runs before filling any buffer also covers the cursor image,
+    // and only reads registers.
+    let writes = f.log.len();
+    assert_eq!(sex_gpu_amd::takeover::precheck(&mut f, &asic, W, H, PITCH, &[(buffers[0], 4096), (DISPLAY_BASE + 8192, 256 * 1024)]).err(), Some(Refusal::Overlap));
+    assert!(sex_gpu_amd::takeover::precheck(&mut f, &asic, W, H, PITCH, &[(buffers[0], 4096)]).is_ok());
+    assert_eq!(f.log.len(), writes);
     // Nothing lit.
     let mut f = Fake::default();
     assert_eq!(Chain::take(&mut f, &asic, W, H, buffers, PITCH, 10), Err(Refusal::NoHead));

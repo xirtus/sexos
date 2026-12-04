@@ -34,3 +34,10 @@ amdgpu sends the encoder/transmitter/pixel-clock tables to DMUB on DCN 3.5
 `amdgpu_atom_execute_table` path only as the fallback. Whether Strix Halo's ROM still
 carries full bytecode for them is unknown until the board is read, so the receipt now
 lists each modeset table (`[display.amd.vbios.table]` index, revision, size).
+
+## Review fixes (Codex review on #1063)
+- ODM flips: both halves are now armed under the OTG master update lock, as amdgpu's
+  `optc1_lock`/`optc1_unlock` hold a stream's planes (GLOBAL_CONTROL0 lock select,
+  0x1B8E/0x1B8F/0x1B90), so they latch on the same vupdate.
+- Display checks firmware's surface against both frames and the cursor image
+  (`takeover::precheck`) before writing anything into the carve-out.

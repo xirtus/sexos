@@ -249,6 +249,10 @@ pub fn take_over(width: u32, height: u32, boot_fb: u64, boot_pitch_px: u32) -> R
     let pitch = boot_pitch_px as u64 * 4;
     let place = Placement::from_region(&ap, physical, so.length, width as u64, height as u64, pitch).ok_or("placement")?;
     let (w, h, stride) = (width as usize, height as usize, place.stride as usize);
+    // Refuse before writing a byte if firmware's surface lies under our frames or cursor.
+    let span = place.stride * height as u64;
+    sex_gpu_amd::takeover::precheck(&mut bar, &asic, width, height, place.stride as u32,
+        &[(place.display_at(0), span), (place.display_at(1), span), (place.display_at(2), scanout::CURSOR_BYTES)]).map_err(|r| r.name())?;
     for buffer in 0..2u64 {
         let base = so.virtual_address + place.offset(buffer);
         for y in 0..h {
@@ -321,7 +325,7 @@ impl Amd {
         let back = 1 - self.chain.front;
         let end = end.min(self.height);
         if end > first { flush(self.buffer(back) + first as u64 * self.place.stride, (end - first) as u64 * self.place.stride); }
-        self.chain.flip(&mut self.bar).map_err(|_| "flip")?;
+        self.chain.flip(&mut self.bar, &self.asic).map_err(|_| "flip")?;
         self.behind = (first, end);
         let n = self.chain.flips;
         if n <= 4 || n % 256 == 0 {
