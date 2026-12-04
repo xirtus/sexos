@@ -31,10 +31,13 @@ The existing compiled Mesa-versus-Satin QMD receipt remains
    machine program or metadata receipt.
 2. Preserve the exact 256-byte QMD and root table produced for that program,
    and byte-compare their decoded fields and VAs with the SexOS fixture.
-3. Provide owned backing for NVK's local-memory area. Mesa rounds the stride
-   to 32 KiB per TPC. The present eight-page child layout has only one 4 KiB
-   scratch page, so the host fixture deliberately names an external future
-   32 KiB mapping and cannot be submitted.
+3. **Host ownership closed by the follow-up slice:** `ScratchPages` owns a
+   distinct retained allocation of exactly `TPC count × 32 KiB`, checks every
+   bus/VA multiplication and end address, and applies a 16 MiB diagnostic
+   budget. Shader staging requires the draft's complete scratch range to equal
+   that owner's range. Hardware mapping and TPC-count discovery remain part of
+   the eventual diagnostic admission; the command-page scratch placeholder is
+   no longer accepted for shader staging.
 4. Provide the source-derived C7C0 push and its producer-to-EXEC-to-GPFIFO
    join, or an equivalent direct source fixture whose complete referenced
    mappings are owned by SexOS. No proprietary packet field may be inferred.
@@ -46,3 +49,31 @@ The existing compiled Mesa-versus-Satin QMD receipt remains
 
 Until all five items are satisfied, the correct hardware status is
 **blocked before publication**, not a failed shader execution.
+
+## Pinned NAK build result on the development host
+
+The public Mesa 25.0.3 compiler source is present and its release archive is
+pinned, but this macOS ARM64 host cannot currently produce the requested
+artifact reproducibly. A clean Meson setup with only the Nouveau Vulkan
+driver reaches the Rust compiler and then fails because the required
+`bindgen` executable is absent. `libdrm_nouveau` is also absent from
+`pkg-config`; NAK's Meson target declares both generated bindgen output and
+`dep_libdrm` through `src/nouveau/compiler/meson.build`. There is no existing
+Mesa build directory, `libnak`, NVK ICD, `bindgen`, `glslc`, or `spirv2nir`
+binary on this host. Installing one missing command would therefore not make
+the Darwin build equivalent to the pinned Linux producer.
+
+The exact setup stopped at:
+
+```text
+Program bindgen found: NO
+meson.build:815:20: ERROR: Program 'bindgen' not found or not executable
+```
+
+Consequently no machine bytes, header, register count, or scratch metadata
+are committed by this slice. The reproducible go gate remains the existing
+pinned Linux Mesa build/producer path: compile the checked 720-byte SPIR-V
+through Mesa 25.0.3 NIR/NAK for `sm=86`, export `code_ptr/code_size`, header,
+`num_gprs`, control barriers, SLM, CRS and shared-memory metadata, and hash the
+compiler, input and every output. Until that receipt exists, the staged test
+program is deliberately synthetic and publication remains unreachable.
