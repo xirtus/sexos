@@ -824,7 +824,9 @@ impl<'a> Layout<'a> {
             if let Some(base) = first_baseline { self.marker(n, s, cx, base); }
         }
         if s.hidden { self.items.truncate(bg_index); }
-        if !s.hidden { self.boxes.push((n, [bx, by, used, height])); }
+        // visibility:hidden still takes room and has a box (pages measure it: YouTube's
+        // thumbnails stay hidden until they load, and load only once they have a size).
+        self.boxes.push((n, [bx, by, used, height]));
         BlockResult { height, margin_top: mt, margin_bottom: mb, first_baseline, width: used + ml + mr }
     }
 
@@ -1139,11 +1141,15 @@ impl<'a> Layout<'a> {
                     (None, Some(h), _) => (if tag == "img" { h } else { 300 }, h),
                     _ => if tag == "img" { (0, 0) } else { (300, 150) },
                 };
+                // min-width/min-height hold for replaced elements too (YouTube's
+                // thumbnails: min-height:1px, so they count as in view and load).
+                let w = w.max(s.min_width.resolve(cw).unwrap_or(0));
+                let h = h.max(match s.min_height { Len::Pct(_) | Len::Mix(..) => self.def_h.and_then(|d| s.min_height.resolve(d)).unwrap_or(0), m => m.resolve(0).unwrap_or(0) });
                 let alt = String::from(self.dom.attr(n, "alt").unwrap_or(""));
                 if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt }); }
                 (w + s.border[LEFT] + s.border[RIGHT], h + s.border[TOP] + s.border[BOTTOM])
             }
-            "input" | "select" | "textarea" if s.display != Display::None => self.control(n, s, tag),
+            "input" | "select" | "textarea" if s.display != Display::None => self.control(n, s, tag, Some(cw)),
             _ => {
                 let (min, max) = self.intrinsic(n);
                 let (_, bp, _) = sum_h(s, 0);
@@ -1159,7 +1165,6 @@ impl<'a> Layout<'a> {
         let mut boxes = core::mem::replace(&mut self.boxes, saved_boxes);
         if !boxes.iter().any(|(b, _)| *b == n) { boxes.push((n, [0, 0, w, h])); }
         for (_, r) in &mut boxes { r[0] += m_l; r[1] += m_t; }
-        if s.hidden { boxes.clear(); }
         for i in &mut items { i.offset(m_l, m_t); }
         let mut links = links;
         for l in &mut links { l.x += m_l; l.y += m_t; }
@@ -1176,7 +1181,9 @@ impl<'a> Layout<'a> {
         }
     }
 
-    fn control(&mut self, n: NodeId, s: &Style, tag: &str) -> (i32, i32) {
+    /// `cw` is the containing block's width (None while measuring, where a percentage
+    /// width counts as auto).
+    fn control(&mut self, n: NodeId, s: &Style, tag: &str, cw: Option<i32>) -> (i32, i32) {
         let font = font_of(s);
         let kind = self.dom.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
         if matches!(kind.as_str(), "checkbox" | "radio") {
@@ -1208,7 +1215,14 @@ impl<'a> Layout<'a> {
         let button = matches!(kind.as_str(), "submit" | "button" | "reset") || tag == "select";
         let chars: i32 = self.dom.attr(n, "size").and_then(|v| v.trim().parse().ok()).unwrap_or(20);
         let text_w = self.host.text_width(&label, font);
-        let inner_w = match s.width.resolve(0) { Some(w) => w, None => if button { text_w } else { (chars * s.font_size / 2).max(text_w.min(400)) } };
+        // A percentage is of the containing block and sizes the whole box (YouTube's search
+        // field is width:100%; resolved against 0 it had no room and showed nothing).
+        let width = match (s.width, cw) {
+            (Len::Pct(_) | Len::Mix(..), None) => None,
+            (Len::Pct(_) | Len::Mix(..), Some(cw)) => s.width.resolve(cw).map(|w| (w - 2 * pad - 2).max(0)),
+            (w, _) => w.resolve(0),
+        };
+        let inner_w = match width { Some(w) => w, None => if button { text_w } else { (chars * s.font_size / 2).max(text_w.min(400)) } };
         let rows = if tag == "textarea" { self.dom.attr(n, "rows").and_then(|v| v.trim().parse().ok()).unwrap_or(2) } else { 1 };
         let inner_h = match s.height.resolve(0) { Some(h) => h, None => (asc + desc + 2) * rows };
         let (w, h) = (inner_w + 2 * pad + 2, inner_h + 6);
@@ -1876,7 +1890,7 @@ impl<'a> Layout<'a> {
                 }
                 if matches!(tag, "input" | "select" | "textarea") {
                     let saved = core::mem::take(&mut self.items);
-                    let (w, _) = self.control(n, s, tag);
+                    let (w, _) = self.control(n, s, tag, None);
                     self.items = saved;
                     return (w + m, w + m);
                 }

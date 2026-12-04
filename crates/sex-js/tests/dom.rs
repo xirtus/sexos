@@ -569,6 +569,8 @@ fn everyday_web_apis_are_there() {
         dispatchEvent(new Event('custom'));
         console.log(btoa('hello'), atob('aGVsbG8='), atob(btoa('\xff\x00')).length);
         console.log(new TextDecoder().decode(new TextEncoder().encode('héllo €')));
+        const bytes = new Uint8Array([0xEF, 0xBB, 0xBF, 0x61, 0xFF, 0x62, 0xF0, 0x9F, 0x98, 0x80]);
+        console.log(new TextDecoder().decode(bytes.subarray(3)) === 'a\uFFFDb\u{1F600}', new TextDecoder().decode(bytes).charCodeAt(0), Array.from(new TextEncoder().encode('x\uD800')).join(','));
         const img = new Image(4, 5);
         console.log(img instanceof HTMLImageElement, img.getAttribute('width'));
         const input = document.createElement('input');
@@ -599,7 +601,7 @@ fn everyday_web_apis_are_there() {
     s.dispatch("tick").unwrap();
     let l = logs(&mut s);
     assert_eq!(l, [
-        "0:bare custom", "0:aGVsbG8= hello 2", "0:héllo €", "0:true 4", "0:checkbox number 1", "0:true true true",
+        "0:bare custom", "0:aGVsbG8= hello 2", "0:héllo €", "0:true 97 120,239,191,189", "0:true 4", "0:checkbox number 1", "0:true true true",
         "0:[1,{\"b\":2}] 2", "0:aborted", "0:attr title hi", "0:connected c true", "0:true true", "0:my-card",
         "0:connected  true", "0:36 function true", "0:blob abc", "0:seen true a",
     ]);
@@ -890,8 +892,12 @@ fn scripts_the_page_inserts_run() {
 /// (wasmi's limit), without overflowing the native stack.
 #[test]
 fn deep_recursion_traps_cleanly() {
-    let mut s = page("");
-    assert!(matches!(s.eval("function f(n) { return f(n + 1) + 1 } f(0)", "deep.js"), Err(sex_js::Error::Trapped(_))));
+    // On the 8 MiB stack Kaleidoscope runs scripts on (apps/web/build.rs), not a test
+    // thread's 2 MiB: the native tier's call depth is sized for that.
+    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        let mut s = page("");
+        assert!(matches!(s.eval("function f(n) { return f(n + 1) + 1 } f(0)", "deep.js"), Err(sex_js::Error::Trapped(_))));
+    }).unwrap().join().unwrap();
 }
 
 /// A small CPU benchmark; prints which tier ran and how long it took.

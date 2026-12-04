@@ -36,7 +36,11 @@ fn failed_nested_private_rhs_preserves_exception_and_next_eval() {
 
 #[test]
 fn runtime_recursion_is_still_bounded() {
-    let mut s = page();
-    let r = s.eval("function recursive(){return recursive()} recursive()", "recursive.js");
-    assert!(matches!(r, Err(Error::Trapped(_)) | Err(Error::Thrown)), "{r:?}");
+    // On Kaleidoscope's 8 MiB script stack (apps/web/build.rs), which the native tier's
+    // call depth is sized for; a test thread has 2 MiB.
+    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        let mut s = page();
+        let r = s.eval("function recursive(){return recursive()} recursive()", "recursive.js");
+        assert!(matches!(r, Err(Error::Trapped(_)) | Err(Error::Thrown)), "{r:?}");
+    }).unwrap().join().unwrap();
 }

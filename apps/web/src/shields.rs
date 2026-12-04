@@ -66,6 +66,12 @@ impl Shields {
     /// Whether Shields are up for pages of `page`'s site.
     pub fn up(&self, page: &str) -> bool { host_of(page).is_none_or(|h| !self.off.contains(&h)) }
 
+    /// Whether [`Shields::blocks`] would stop the request, without logging or counting
+    /// it (a look ahead; the request itself is judged when it goes out).
+    pub fn would_block(&self, url: &str, page: &str, kind: Kind) -> bool {
+        page.starts_with("http") && self.up(page) && matches!(self.engine.check(&Request { url, page, kind }), Verdict::Block(_))
+    }
+
     /// Judges a request from `page`. True when it must not go out.
     pub fn blocks(&mut self, url: &str, page: &str, kind: Kind) -> bool {
         if !page.starts_with("http") || !self.up(page) { return false; }

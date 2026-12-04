@@ -35,6 +35,24 @@ pub static QUICKJS_WASM: &[u8] = include_bytes!("../quickjs.wasm");
 /// The DOM and browser API, written in JavaScript over `__host`.
 pub static PRELUDE: &str = concat!(include_str!("prelude.js"), "\n", include_str!("indexeddb.js"), "\n", include_str!("extensions.js"));
 
+/// A prelude.js given at run time (Kaleidoscope's test builds read one from disk) in
+/// place of the built-in one, so a DOM fix can be tried on a machine without a rebuild.
+static PRELUDE_OVERRIDE: core::sync::atomic::AtomicPtr<String> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Uses `prelude_js` instead of the built-in prelude.js for every engine started after
+/// this (indexeddb.js and extensions.js stay the built-in ones).
+pub fn set_prelude_js(prelude_js: &str) {
+    let full = format!("{prelude_js}\n{}\n{}", include_str!("indexeddb.js"), include_str!("extensions.js"));
+    let leaked: &'static mut String = alloc::boxed::Box::leak(alloc::boxed::Box::new(full));
+    PRELUDE_OVERRIDE.store(leaked, core::sync::atomic::Ordering::SeqCst);
+}
+
+fn prelude() -> &'static str {
+    let p = PRELUDE_OVERRIDE.load(core::sync::atomic::Ordering::SeqCst);
+    // SAFETY: set only from a leaked Box that is never freed.
+    if p.is_null() { PRELUDE } else { unsafe { (*p).as_str() } }
+}
+
 /// Page operations, `__host`'s first argument. Node ids travel as decimal strings.
 pub mod op {
     /// (level 0..=2, text): console output.
@@ -201,6 +219,11 @@ pub mod op {
     /// dispatches `recorder\tID\tstart`, `recorder\tID\tdata\tBYTES` (a piece to take),
     /// `recorder\tID\terror\tNAME` and `recorder\tID\tstop` (after the last piece).
     pub const RECORDER: u32 = 80;
+    /// (src): load the picture an `<img>` not in the document asks for (`new Image()`);
+    /// pictures in the document are found by the browser itself. The browser then
+    /// dispatches `pictures\n` + one `SRC\tOK\tWIDTH\tHEIGHT` line per picture that
+    /// landed or failed, and their elements hear `load` or `error`.
+    pub const PICTURE: u32 = 81;
 }
 
 /// What scripts act on. A `None` result is JavaScript `null`.
@@ -242,6 +265,33 @@ impl Default for Limits {
 
 /// The first op whose arguments are bytes rather than text.
 pub const BYTE_OPS: u32 = 64;
+
+/// Engine ops, answered here for every page: UTF-8 bytes to text (`TextDecoder`,
+/// `Response.text()`) and text to UTF-8 bytes (`TextEncoder`). Done byte by byte in
+/// script they took seconds on a large response.
+pub const OP_UTF8_DECODE: u32 = 90;
+pub const OP_UTF8_ENCODE: u32 = 91;
+
+/// The engine's own ops; `None` when `op` is the page's.
+fn engine_op(op: u32, args: &[&[u8]]) -> Option<Option<Vec<u8>>> {
+    match op {
+        // Invalid sequences become U+FFFD, as TextDecoder's replacement mode does.
+        OP_UTF8_DECODE => Some(Some(String::from_utf8_lossy(args.first().copied().unwrap_or(b"")).into_owned().into_bytes())),
+        // The engine hands text over as WTF-8: a lone surrogate (ED A0..BF xx) becomes U+FFFD.
+        OP_UTF8_ENCODE => {
+            let b = args.first().copied().unwrap_or(b"");
+            let mut out = Vec::with_capacity(b.len());
+            let mut i = 0;
+            while i < b.len() {
+                if b[i] == 0xED && i + 2 < b.len() && b[i + 1] >= 0xA0 {
+                    out.extend_from_slice("\u{FFFD}".as_bytes()); i += 3;
+                } else { out.push(b[i]); i += 1; }
+            }
+            Some(Some(out))
+        }
+        _ => None,
+    }
+}
 
 /// Opt-in elapsed-time attribution. Slot 127 collects unknown operations.
 /// This is wall time, including preemption, not a CPU sampling profile.
@@ -377,7 +427,7 @@ impl<P: Page + 'static> Script<P> {
         // The prelude is ours: no time budget, which a slow machine could exceed.
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(false);
-        script.eval(PRELUDE, "prelude.js")?;
+        script.eval(prelude(), "prelude.js")?;
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(true);
         script.budget_ms = limits.budget_ms as i32;
@@ -520,7 +570,7 @@ impl<P: Page + 'static> Script<P> {
             1 => {
                 self.worlds |= 1 << (world & 15);
                 prepare(self.vm.page_mut());
-                let r = self.eval(PRELUDE, "prelude.js");
+                let r = self.eval(prelude(), "prelude.js");
                 if let Err(e) = r { let _ = self.vm.world(0); return Err(e); }
                 true
             }
@@ -605,7 +655,7 @@ fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::e
         let Some(args) = args_of(data, ptr, len) else { return -1 };
         #[cfg(feature = "jit-profile")]
         let before = state.page.profile_ns();
-        let r = if op as u32 >= BYTE_OPS { state.page.call_bytes(op as u32, &args) } else {
+        let r = if let Some(r) = engine_op(op as u32, &args) { r } else if op as u32 >= BYTE_OPS { state.page.call_bytes(op as u32, &args) } else {
             let Some(text) = args.iter().map(|a| core::str::from_utf8(a).ok()).collect::<Option<Vec<&str>>>() else { return -1 };
             state.page.call(op as u32, &text).map(String::into_bytes)
         };

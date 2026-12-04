@@ -104,30 +104,57 @@ pub struct Timeline {
     transitions: style::TransitionState,
     /// When animations found by the first styling start; the time of that styling if None.
     pub begun: Option<u64>,
+    /// Style sheets parsed by the last styling, by (text hash, length, viewport width):
+    /// a page's sheets rarely change between stylings, and parsing YouTube's 3 MB of
+    /// CSS took ~70 ms of each one.
+    parsed: Vec<(u64, usize, i32, alloc::rc::Rc<css::Sheet>)>,
+}
+
+fn sheet_hash(text: &str) -> u64 {
+    let b = text.as_bytes();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut chunks = b.chunks_exact(8);
+    for c in &mut chunks { h = (h ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(0x100_0000_01b3).rotate_left(29); }
+    for &x in chunks.remainder() { h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3); }
+    h
+}
+
+impl Timeline {
+    /// `text` parsed, from the last styling's sheets when it was among them.
+    fn sheet(&self, text: &str, width: i32, kept: &mut Vec<(u64, usize, i32, alloc::rc::Rc<css::Sheet>)>) -> alloc::rc::Rc<css::Sheet> {
+        let key = (sheet_hash(text), text.len(), width);
+        let found = kept.iter().chain(self.parsed.iter()).find(|e| (e.0, e.1, e.2) == key).map(|e| e.3.clone());
+        let sheet = found.unwrap_or_else(|| alloc::rc::Rc::new(css::parse_sheet(text, width)));
+        if !kept.iter().any(|e| (e.0, e.1, e.2) == key) { kept.push((key.0, key.1, key.2, sheet.clone())); }
+        sheet
+    }
 }
 
 impl Timeline {
     /// Animations that apply when first styled count from `ms`.
-    pub fn starting_at(ms: u64) -> Self { Timeline { starts: Default::default(), transitions: Default::default(), begun: Some(ms) } }
+    pub fn starting_at(ms: u64) -> Self { Timeline { starts: Default::default(), transitions: Default::default(), begun: Some(ms), parsed: Vec::new() } }
 }
 
 /// [`styles`] at `now_ms`, with CSS animations at that moment: each runs from when it
 /// first applied to its element (as `timeline` remembers). The flag is true while an
 /// animation is still running (style again soon).
 pub fn styles_at(dom: &Dom, extra_css: &[&str], width: i32, height: i32, now_ms: u64, timeline: &mut Timeline) -> (Vec<Option<Style>>, bool) {
-    let ua = css::parse_sheet(style::USER_AGENT_CSS, width);
-    let mut author: Vec<css::Sheet> = extra_css.iter().map(|c| css::parse_sheet(c, width)).collect();
+    let mut kept = Vec::new();
+    let ua = timeline.sheet(style::USER_AGENT_CSS, width, &mut kept);
+    let mut author: Vec<alloc::rc::Rc<css::Sheet>> = extra_css.iter().map(|c| timeline.sheet(c, width, &mut kept)).collect();
     for (text, media) in page_styles(dom) {
-        if media.map_or(true, |m| css::media_matches(&m, width)) { author.push(css::parse_sheet(&text, width)); }
+        if media.map_or(true, |m| css::media_matches(&m, width)) { author.push(timeline.sheet(&text, width, &mut kept)); }
     }
+    // Adopted sheets carry their scope, so they are parsed each time.
     for (&root, text) in &dom.adopted_styles {
         let mut sheet = css::parse_sheet(text, width);
         sheet.scope = Some(root);
-        author.push(sheet);
+        author.push(alloc::rc::Rc::new(sheet));
     }
+    timeline.parsed = kept;
     let mut sheets: Vec<&css::Sheet> = Vec::with_capacity(author.len() + 1);
     sheets.push(&ua);
-    sheets.extend(author.iter());
+    sheets.extend(author.iter().map(|s| &**s));
     let mut cascade = style::Cascade::new(sheets);
     cascade.now_ms = now_ms;
     cascade.start_default = timeline.begun.take().unwrap_or(now_ms);
