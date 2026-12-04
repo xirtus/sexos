@@ -8793,8 +8793,8 @@ name = "splicy"
 version = "0.1.0"
 dependencies = [
  "sex-app",
+ "sex-font",
  "sex-media",
- "sex-office",
  "sex-pdx",
  "sex-splice",
 ]
@@ -9495,8 +9495,11 @@ dependencies = [
 name = "term"
 version = "0.1.0"
 dependencies = [
+ "rustybuzz",
  "sex-app",
+ "sex-font",
  "sex-pdx",
+ "sex-shape",
  "sex-vt",
  "sex-wasm",
  "spindle-panes",

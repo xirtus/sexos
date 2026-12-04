@@ -292,7 +292,7 @@ fn timeline_shows_filmstrips_waveforms_ruler_and_playhead() {
 
     // Sound track: the waveform is lighter than its clip and taller where it is louder.
     let sound_top = a.tracks.y + 4 + view::row_height(sex_splice::TrackKind::Video, 2, a.tracks.h - 8);
-    let wave = |x: usize| (sound_top..sound_top + 46).filter(|y| row(*y)[x] == sex_office::mix(view::SOUND_COLOURS[0], 0xffffff, 110)).count();
+    let wave = |x: usize| (sound_top..sound_top + 46).filter(|y| row(*y)[x] == crate::canvas::mix(view::SOUND_COLOURS[0], 0xffffff, 110)).count();
     assert!(wave(x_at(500 * MS)) > wave(x_at(10 * MS)) + 10, "louder mid-second than at its start");
 
     // Ruler labels and the playhead.

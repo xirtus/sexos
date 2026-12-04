@@ -11,7 +11,10 @@ path = "src/main.rs"
 [dependencies]
 sex-pdx = { path = "../../crates/sex-pdx" }
 sex-app = { path = "../../crates/sex-app" }
-sex-vt = { path = "../../crates/sex-vt", features = ["render", "ligatures"] }
+sex-font = { path = "../../crates/sex-font", default-features = false }
+sex-shape = { path = "../../crates/sex-shape" }
+sex-vt = { path = "../../crates/sex-vt" }
+rustybuzz = { version = "0.20", default-features = false }
 sex-wasm = { path = "../../crates/sex-wasm" }
 spindle-panes = { path = "../../crates/spindle-panes" }
 spindle-shell = { path = "../../crates/spindle-shell" }

@@ -36,7 +36,8 @@ use sex_app::{files, Event, Nav, Window};
 use sex_pdx::app_pointer::Kind;
 use sex_pdx::stream::{Side, Stream};
 use sex_vt::keys::{self, Key, Mods};
-use sex_vt::render::{cell_for_height, Cache, Faces, Family, Glide, Painter};
+mod render;
+use render::{cell_for_height, Cache, Faces, Family, Glide, Painter};
 use sex_vt::{Parser, Screen};
 mod shell_host;
 use spindle_panes::{Divider, PaneId, Rect, Split, Tabs, Toward};
@@ -137,14 +138,15 @@ fn ssh_domain_args(args: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
 fn painter(cw: usize, ch: usize) -> Painter {
     // SAFETY: one thread; a slot is written once, before its state says it is parsed.
     unsafe {
+        let pool = sex_font::FontPoolClient::unmapped();
         let family = FAMILY;
         let i = family as usize;
         if FACES_STATE[i] == 0 {
-            let ok = Faces::family_into(&mut (*core::ptr::addr_of_mut!(FACES))[i], family);
+            let ok = Faces::family_into(&mut (*core::ptr::addr_of_mut!(FACES))[i], family, &pool);
             FACES_STATE[i] = if ok { 1 } else { 2 };
             sex_pdx::serial_record!("[term.faces] font={} parsed={}", family.name(), ok as u8);
         }
-        let p = Painter::new(cw, ch);
+        let p = Painter::new(cw, ch, &pool);
         if FACES_STATE[i] == 1 { p.with_faces((*core::ptr::addr_of!(FACES))[i].assume_init_ref()) } else { p }
     }
 }
