@@ -428,6 +428,14 @@ pub extern "C" fn _start() -> ! {
                 serial_println!("[sexusb.sleep] asleep={} devices={} ports={}", m.arg0, usb.summary().slots, ports);
                 continue;
             }
+            // A controller's rumble or light, from Shell only (it checked the program has focus).
+            if m.type_id == sex_pdx::app_pad::OP_PAD_OUT {
+                match sex_pdx::app_pad::Output::decode(m.arg0, m.arg1).filter(|_| m.caller_pd == sex_pdx::shell_ready::SHELL_PD_ID) {
+                    Some(o) => usb.pad_output(o),
+                    None => serial_println!("[sexusb.pad.out.refused] caller={}", m.caller_pd),
+                }
+                continue;
+            }
             if m.caller_pd != files || region == 0 {
                 serial_println!("[sexusb.disks.refused] caller={} op={:#x}", m.caller_pd, m.type_id);
                 let _ = sex_pdx::pdx_reply(m.caller_pd, sex_pdx::usb_disk::INVALID);

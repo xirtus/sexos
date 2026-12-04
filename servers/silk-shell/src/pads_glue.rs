@@ -7,8 +7,11 @@
 //! go, and the one it reached hears which controllers are there and how they stand
 //! now. While a controller's states wait for a busy program, only the newest is kept.
 //!
+//! A program may rumble or light a controller (`app_pad::OP_PAD_OUT`) only while it
+//! has focus; when focus leaves it, every controller's motors stop.
+//!
 //! Serial record: `[shell.pad] pad=.. event=connected|gone`, `[shell.pad.focus] ...`.
-use sex_pdx::app_pad::{Outbox, Pad, Table};
+use sex_pdx::app_pad::{Outbox, Output, Pad, Table, OP_PAD_OUT, SHELL_USB_SLOT};
 use sex_pdx::clipboard::Participant;
 
 static mut TABLE: Table = Table::new();
@@ -52,6 +55,8 @@ unsafe fn refocus() {
         for p in table.releases() {
             let [a, b, c] = p.wire();
             let _ = sex_pdx::pdx_call(old.route, crate::OP_HID_EVENT, a, b, c);
+            let [a, b] = Output::stop(p.pad()).wire();
+            let _ = sex_pdx::pdx_call(SHELL_USB_SLOT, OP_PAD_OUT, a, b, 0);
         }
     }
     let outbox = unsafe { &mut *core::ptr::addr_of_mut!(OUTBOX) };
@@ -76,4 +81,17 @@ pub unsafe fn poll() {
         if status == sex_pdx::ERR_SERVICE_NOT_READY { return; }
         outbox.pop();
     }
+}
+
+/// A program's rumble or light (`app_pad::OP_PAD_OUT`): passed to SexUSB only from the
+/// program window that has focus.
+pub unsafe fn program_output(msg: &sex_pdx::PdxMessage) {
+    unsafe { refocus(); }
+    let focused = unsafe { DEST }.is_some_and(|d| d.subject.pd == msg.caller_pd && d.subject.task == msg.caller_task);
+    let Some(o) = Output::decode(msg.arg0, msg.arg1).filter(|_| focused) else {
+        sex_pdx::serial_record!("[shell.pad.out.denied] pd={} task={} focused={}", msg.caller_pd, msg.caller_task, focused as u8);
+        return;
+    };
+    let [a, b] = o.wire();
+    let _ = sex_pdx::pdx_call(SHELL_USB_SLOT, OP_PAD_OUT, a, b, 0);
 }

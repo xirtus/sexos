@@ -60,3 +60,17 @@ pub fn take() -> Option<Pad> {
 /// Controller `pad` now: what it is, its input, and its battery (`app_pad::NO_BATTERY`
 /// or percentage | `app_pad::CHARGING`).
 pub fn get(pad: u8) -> Option<(Info, Input, u8)> { state().pads.get(pad as usize).copied().flatten() }
+
+/// Rumble or light a controller (`app_pad::Output`). The Shell passes it on only while
+/// this program's window has focus. False when it could not be sent.
+pub fn output(o: sex_pdx::app_pad::Output) -> bool {
+    let [a, b] = o.wire();
+    for _ in 0..64 {
+        match sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, sex_pdx::app_pad::OP_PAD_OUT, a, b, 0) {
+            Ok(_) => return true,
+            Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
+            Err(_) => return false,
+        }
+    }
+    false
+}

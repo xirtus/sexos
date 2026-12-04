@@ -48,6 +48,9 @@ struct sex_sdl_pad {
 };
 /* 1 and the oldest controller event, or 0 when none waits. */
 int32_t sex_sdl_pad_take(struct sex_sdl_pad *out);
+/* Rumble (0..65535 each motor) or light controller `pad`; 1 when sent, 0 when not. */
+int32_t sex_sdl_pad_rumble(int32_t pad, uint16_t low, uint16_t high);
+int32_t sex_sdl_pad_light(int32_t pad, uint8_t red, uint8_t green, uint8_t blue);
 
 /* Sound: stereo i16 frames at `rate` into the program's sound ring. */
 int32_t sex_sdl_audio_open(uint32_t rate);

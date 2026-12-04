@@ -235,12 +235,15 @@ static int SEXOS_JoystickOpen(SDL_Joystick *joystick, int device_index)
     return 0;
 }
 
+/* Rumble and the light bar go to the Shell, which passes them on only while this
+   program has focus. SDL itself sends zero when a timed rumble ends. */
 static int SEXOS_JoystickRumble(SDL_Joystick *joystick, Uint16 low, Uint16 high)
 {
-    (void)joystick;
-    (void)low;
-    (void)high;
-    return SDL_Unsupported();
+    Pad *p = (Pad *)joystick->hwdata;
+    if (!p || !p->present) {
+        return SDL_SetError("Controller gone");
+    }
+    return sex_sdl_pad_rumble((int32_t)(p - pads), low, high) ? 0 : SDL_SetError("Rumble not delivered");
 }
 
 static int SEXOS_JoystickRumbleTriggers(SDL_Joystick *joystick, Uint16 left, Uint16 right)
@@ -253,17 +256,27 @@ static int SEXOS_JoystickRumbleTriggers(SDL_Joystick *joystick, Uint16 left, Uin
 
 static Uint32 SEXOS_JoystickGetCapabilities(SDL_Joystick *joystick)
 {
-    (void)joystick;
-    return 0;
+    Pad *p = (Pad *)joystick->hwdata;
+    if (!p) {
+        return 0;
+    }
+    switch (p->kind) {
+    case 1: case 2: return SDL_JOYCAP_RUMBLE;
+    case 3: case 4: return SDL_JOYCAP_RUMBLE | SDL_JOYCAP_LED;
+    default: return 0; /* other HID gamepads: no output yet */
+    }
 }
 
 static int SEXOS_JoystickSetLED(SDL_Joystick *joystick, Uint8 red, Uint8 green, Uint8 blue)
 {
-    (void)joystick;
-    (void)red;
-    (void)green;
-    (void)blue;
-    return SDL_Unsupported();
+    Pad *p = (Pad *)joystick->hwdata;
+    if (!p || !p->present) {
+        return SDL_SetError("Controller gone");
+    }
+    if (p->kind != 3 && p->kind != 4) {
+        return SDL_Unsupported();
+    }
+    return sex_sdl_pad_light((int32_t)(p - pads), red, green, blue) ? 0 : SDL_SetError("Light not delivered");
 }
 
 static int SEXOS_JoystickSendEffect(SDL_Joystick *joystick, const void *data, int size)

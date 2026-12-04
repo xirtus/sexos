@@ -24,6 +24,13 @@ pub const OP_USB_PAD: u64 = 0x262;
 /// Input to Shell.
 pub const OP_PAD: u64 = 0x263;
 pub const MAX_PADS: u8 = 8;
+/// Program to Shell, and Shell to SexUSB: rumble or light a controller ([`Output`]).
+/// Shell passes it on only from the program that has focus, on its route
+/// [`SHELL_USB_SLOT`]; SexUSB takes it only from Shell, and hands a Bluetooth
+/// controller's to Cufflinks (`bt_hci::Shared::pad_out_push`).
+pub const OP_PAD_OUT: u64 = 0x264;
+/// Shell's route to SexUSB (a static genesis grant, kernel `init.rs`).
+pub const SHELL_USB_SLOT: u64 = 265;
 /// [`Pad::State::battery`] when the controller reports none.
 pub const NO_BATTERY: u8 = 0x7F;
 /// [`Pad::State::battery`] bit: charging. The low seven bits are the percentage.
@@ -174,8 +181,49 @@ impl Table {
     }
 }
 
+/// What a program asks of a controller: motors (`low` the heavy left one, `high` the
+/// light right one, 0..=65535, as SDL's rumble) and the light bar colour. Each is
+/// changed only when given; SexUSB remembers the rest. SDL stops a timed rumble
+/// itself by sending zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output { pub pad: u8, pub rumble: Option<(u16, u16)>, pub rgb: Option<[u8; 3]> }
+
+impl Output {
+    /// Turn the motors off (Shell sends it to every controller when focus leaves a program).
+    pub const fn stop(pad: u8) -> Output { Output { pad, rumble: Some((0, 0)), rgb: None } }
+    /// The two message words.
+    pub fn wire(&self) -> [u64; 2] {
+        let (low, high) = self.rumble.unwrap_or((0, 0));
+        let rgb = self.rgb.unwrap_or([0; 3]);
+        [low as u64 | (high as u64) << 16 | (rgb[0] as u64) << 32 | (rgb[1] as u64) << 40 | (rgb[2] as u64) << 48
+            | (self.rumble.is_some() as u64) << 56 | (self.rgb.is_some() as u64) << 57,
+         (self.pad & 0xF) as u64]
+    }
+    pub fn decode(a0: u64, a1: u64) -> Option<Output> {
+        if a1 >= MAX_PADS as u64 || a0 >> 58 != 0 || a0 >> 56 == 0 { return None; }
+        Some(Output {
+            pad: a1 as u8,
+            rumble: (a0 >> 56 & 1 == 1).then_some((a0 as u16, (a0 >> 16) as u16)),
+            rgb: (a0 >> 57 & 1 == 1).then_some([(a0 >> 32) as u8, (a0 >> 40) as u8, (a0 >> 48) as u8]),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn output_words_round_trip() {
+        use super::Output;
+        for o in [Output { pad: 3, rumble: Some((0xFFFF, 0x1234)), rgb: None },
+                  Output { pad: 7, rumble: None, rgb: Some([1, 2, 3]) },
+                  Output { pad: 0, rumble: Some((0, 0)), rgb: Some([255, 0, 128]) }] {
+            let [a, b] = o.wire();
+            assert_eq!(Output::decode(a, b), Some(o));
+        }
+        assert_eq!(Output::decode(1 << 56, 8), None);
+        assert_eq!(Output::decode(0, 0), None);
+    }
+
     use super::*;
     #[test]
     fn round_trips() {

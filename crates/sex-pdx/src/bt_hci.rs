@@ -82,6 +82,19 @@ const HID_RING: usize = 512;
 /// HID records the mailbox holds.
 pub const HID_SLOTS: u32 = 32;
 const HID_RECORD: usize = 16;
+/// Controller output (rumble, light bar) from SexUSB for Cufflinks: a ring of
+/// [`PAD_OUT_SLOTS`] records after the HID mailbox.
+const W_PAD_OUT_PROD: usize = 56;
+const W_PAD_OUT_CONS: usize = 60;
+const PAD_OUT_RING: usize = HID_RING + HID_SLOTS as usize * HID_RECORD;
+pub const PAD_OUT_SLOTS: u32 = 16;
+const PAD_OUT_RECORD: usize = 8;
+const _: () = assert!(PAD_OUT_RING + PAD_OUT_SLOTS as usize * PAD_OUT_RECORD <= HEADER);
+
+/// What a Bluetooth controller should do now: both motors (0..=255 each, `low` the
+/// heavy one), its light bar and its player number. Every record is whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadOut { pub device: u8, pub low: u8, pub high: u8, pub rgb: [u8; 3], pub player: u8 }
 
 /// One input report from a Bluetooth keyboard or mouse, already decoded by Cufflinks.
 /// `device` names the device (Cufflinks's own small number) so SexUSB keeps each
@@ -156,7 +169,7 @@ impl Shared {
     /// SexUSB: a controller is ready (`Some((vendor, product))`) or gone (`None`). Rings start empty.
     pub fn set_link(&self, ids: Option<(u16, u16)>) {
         self.store(W_LINK, 0);
-        for w in [W_RX_PROD, W_RX_CONS, W_TX_PROD, W_TX_CONS, W_SCO_WANTED, W_SCO_ALT] { self.store(w, 0); }
+        for w in [W_RX_PROD, W_RX_CONS, W_TX_PROD, W_TX_CONS, W_SCO_WANTED, W_SCO_ALT, W_PAD_OUT_PROD, W_PAD_OUT_CONS] { self.store(w, 0); }
         if let Some((vendor, product)) = ids {
             self.store(W_IDS, vendor as u32 | (product as u32) << 16);
             self.store(W_GENERATION, self.load(W_GENERATION).wrapping_add(1));
@@ -233,6 +246,26 @@ impl Shared {
             if let Some(i) = HidInput::decode(&r) { return Some(i); }
         }
     }
+    /// SexUSB: a controller output for Cufflinks. False when the ring is full.
+    pub fn pad_out_push(&self, o: PadOut) -> bool {
+        let (p, c) = (self.load(W_PAD_OUT_PROD), self.load(W_PAD_OUT_CONS));
+        if p.wrapping_sub(c) >= PAD_OUT_SLOTS { return false; }
+        let r = [o.device, o.low, o.high, o.rgb[0], o.rgb[1], o.rgb[2], o.player, 0];
+        let at = PAD_OUT_RING + (p % PAD_OUT_SLOTS) as usize * PAD_OUT_RECORD;
+        unsafe { core::ptr::copy_nonoverlapping(r.as_ptr(), self.base.add(at), PAD_OUT_RECORD); }
+        self.store(W_PAD_OUT_PROD, p.wrapping_add(1));
+        true
+    }
+    /// Cufflinks: the next controller output.
+    pub fn pad_out_pop(&self) -> Option<PadOut> {
+        let (p, c) = (self.load(W_PAD_OUT_PROD), self.load(W_PAD_OUT_CONS));
+        if p == c { return None; }
+        let at = PAD_OUT_RING + (c % PAD_OUT_SLOTS) as usize * PAD_OUT_RECORD;
+        let mut r = [0u8; PAD_OUT_RECORD];
+        unsafe { core::ptr::copy_nonoverlapping(self.base.add(at), r.as_mut_ptr(), PAD_OUT_RECORD); }
+        self.store(W_PAD_OUT_CONS, c.wrapping_add(1));
+        Some(PadOut { device: r[0], low: r[1], high: r[2], rgb: [r[3], r[4], r[5]], player: r[6] })
+    }
     /// Cufflinks: how many HID devices are connected.
     pub fn set_hid_links(&self, n: u32) { self.store(W_HID_LINKS, n); }
     /// SexUSB: whether Bluetooth input may arrive (poll the mailbox often).
@@ -281,6 +314,15 @@ mod tests {
         assert_eq!((s.sco_wanted(), s.sco_alt()), (0, 0), "a new link starts without audio");
         s.set_link(Some((0x8087, 0x0026)));
         assert_eq!(s.link().unwrap().1, 2);
+    }
+    #[test]
+    fn pad_out_ring() {
+        let mut mem = vec![0u32; BYTES as usize / 4];
+        let s = unsafe { Shared::at(mem.as_mut_ptr() as *mut u8) };
+        for n in 0..PAD_OUT_SLOTS { assert!(s.pad_out_push(PadOut { device: n as u8, low: 1, high: 2, rgb: [3, 4, 5], player: 1 })); }
+        assert!(!s.pad_out_push(PadOut { device: 99, low: 0, high: 0, rgb: [0; 3], player: 0 }));
+        for n in 0..PAD_OUT_SLOTS { assert_eq!(s.pad_out_pop(), Some(PadOut { device: n as u8, low: 1, high: 2, rgb: [3, 4, 5], player: 1 })); }
+        assert_eq!(s.pad_out_pop(), None);
     }
     #[test]
     fn hid_mailbox() {

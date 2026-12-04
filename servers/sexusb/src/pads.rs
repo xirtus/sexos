@@ -28,6 +28,10 @@ pub(super) struct PadDev {
     layout: Layout,
     gip: GipPad,
     last: (State, u8),
+    /// What its motors and light do now (programs change one at a time), and the
+    /// DualSense's Bluetooth report counter.
+    out_now: sex_gamepad::Out,
+    seq: u8,
 }
 const NO_OUT: u8 = 0xFF;
 /// `PadDev::dev` bit: a Bluetooth controller (USB device indexes stay below it).
@@ -43,6 +47,9 @@ pub(super) struct Pads {
 impl Pads {
     pub(super) const fn new() -> Pads { Pads { devs: [None; app_pad::MAX_PADS as usize], outbox: Outbox::new() } }
 }
+
+/// A controller at rest: motors off, the light bar its default, its player number shown.
+fn rest(n: u8) -> sex_gamepad::Out { sex_gamepad::Out { low: 0, high: 0, rgb: None, player: n % 4 + 1 } }
 
 fn battery_byte(b: Option<Battery>) -> u8 {
     match b { Some(b) => b.percent.min(100) | if b.charging { app_pad::CHARGING } else { 0 }, None => app_pad::NO_BATTERY }
@@ -64,7 +71,7 @@ impl Usb {
         };
         let (vendor, product) = (self.dev[i].vendor, self.dev[i].product);
         self.pads.devs[n] = Some(PadDev { dev: i as u8 + 1, k: k as u8, out: out.map_or(NO_OUT, |o| o as u8), proto, layout,
-            gip: GipPad::new(), last: (State::default(), app_pad::NO_BATTERY) });
+            gip: GipPad::new(), last: (State::default(), app_pad::NO_BATTERY), out_now: rest(n as u8), seq: 0 });
         self.dev[i].intr[k].role = Role::Pad;
         if let Some(o) = out { self.dev[i].intr[o].role = Role::PadOut; }
         let kind = proto.kind() as u8;
@@ -176,7 +183,7 @@ impl Usb {
         let Some(n) = self.pads.devs.iter().position(|d| d.is_none()) else { log!("[sexusb.pad.skip] bt={} reason=max_pads", device); return };
         let proto = match kind { 3 => Protocol::DualSense, 4 => Protocol::DualShock4, 1 => Protocol::X360, 2 => Protocol::Gip, _ => Protocol::Hid };
         self.pads.devs[n] = Some(PadDev { dev: BT | (device & 0x7F), k: 0, out: NO_OUT, proto, layout: Layout::default(),
-            gip: GipPad::new(), last: (State::default(), app_pad::NO_BATTERY) });
+            gip: GipPad::new(), last: (State::default(), app_pad::NO_BATTERY), out_now: rest(n as u8), seq: 0 });
         self.pads.outbox.push(Pad::Connected { pad: n as u8, kind, vendor, product, bluetooth: true });
         log!("[sexusb.pad.bind] pad={} bt={} vendor={:#06x} product={:#06x} kind={}", n, device, vendor, product, kind);
     }
@@ -202,6 +209,34 @@ impl Usb {
                 self.pads.outbox.push(Pad::Gone { pad: n as u8 });
                 log!("[sexusb.pad.gone] pad={} bt={}", n, device);
             }
+        }
+    }
+
+    /// Shell's `app_pad::OP_PAD_OUT` for the focused program: rumble or light controller `pad`.
+    pub fn pad_output(&mut self, o: app_pad::Output) {
+        let n = o.pad as usize;
+        let Some(mut d) = self.pads.devs.get(n).copied().flatten() else { return };
+        if let Some((low, high)) = o.rumble { d.out_now.low = low; d.out_now.high = high; }
+        if o.rgb.is_some() { d.out_now.rgb = o.rgb; }
+        let out = d.out_now;
+        if d.dev & BT != 0 {
+            if self.bt_region != 0 {
+                let shared = unsafe { sex_pdx::bt_hci::Shared::at(self.bt_region as *mut u8) };
+                let ok = shared.pad_out_push(sex_pdx::bt_hci::PadOut { device: d.dev & !BT, low: (out.low >> 8) as u8, high: (out.high >> 8) as u8,
+                    rgb: out.rgb.unwrap_or([0, 0, 64]), player: out.player });
+                if !ok { log!("[sexusb.pad.out.drop] pad={} reason=bt_full", n); }
+            }
+            self.pads.devs[n] = Some(d);
+            return;
+        }
+        let i = (d.dev - 1) as usize;
+        let (k, ep_out) = (d.k as usize, (d.out != NO_OUT).then_some(d.out as usize));
+        match d.proto {
+            Protocol::Gip => { let (p, len) = d.gip.rumble(out); self.pads.devs[n] = Some(d); self.pad_send(i, ep_out, &p[..len]); }
+            Protocol::X360 => { self.pads.devs[n] = Some(d); self.pad_send(i, ep_out, &xbox::x360_rumble(out)); }
+            Protocol::DualSense => { self.pads.devs[n] = Some(d); let (r, len) = sony::dualsense_out(out, false, 0, false); self.pad_set_report(i, k, &r[..len]); }
+            Protocol::DualShock4 => { self.pads.devs[n] = Some(d); let (r, len) = sony::dualshock4_out(out, false); self.pad_set_report(i, k, &r[..len]); }
+            Protocol::Hid => self.pads.devs[n] = Some(d),
         }
     }
 

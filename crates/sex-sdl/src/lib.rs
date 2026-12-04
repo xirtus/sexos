@@ -168,6 +168,20 @@ mod shim {
         1
     }
 
+    /// Rumble controller `pad` (SDL's two motors): 1 when the Shell took it.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_pad_rumble(pad: i32, low: u16, high: u16) -> i32 {
+        let Ok(pad) = u8::try_from(pad) else { return 0 };
+        sex_app::pad::output(sex_std::sex_pdx::app_pad::Output { pad, rumble: Some((low, high)), rgb: None }) as i32
+    }
+
+    /// Light controller `pad`'s light bar: 1 when the Shell took it.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_pad_light(pad: i32, red: u8, green: u8, blue: u8) -> i32 {
+        let Ok(pad) = u8::try_from(pad) else { return 0 };
+        sex_app::pad::output(sex_std::sex_pdx::app_pad::Output { pad, rumble: None, rgb: Some([red, green, blue]) }) as i32
+    }
+
     /// The sound ring, shared by SDL's audio thread and the main task. The ring is
     /// memory the whole program maps, so any of its tasks may write it; the mutex
     /// keeps them from writing it at once.

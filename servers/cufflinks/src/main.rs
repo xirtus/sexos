@@ -683,6 +683,13 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
         if applies != headset_volume { headset_volume = applies; sound.headset_volume(applies); }
         if sound.pump(&mut h, now) { moved = true; }
         if mic.pump(ring, &mut h, now) { moved = true; }
+        // Controller rumble and lights, from the focused program through Shell and SexUSB.
+        while let Some(o) = ring.pad_out_pop() {
+            moved = true;
+            let Some(handle) = o.device.checked_sub(1).and_then(|d| hid.slots.get(d as usize).copied().flatten()) else { continue };
+            let out = sex_gamepad::Out { low: (o.low as u16) << 8 | o.low as u16, high: (o.high as u16) << 8 | o.high as u16, rgb: Some(o.rgb), player: o.player };
+            h.pad_output(handle, out, false);
+        }
         if !moved { serve(); let _ = sex_pdx::sys_wait_self_ticks(1); }
     }
     if let Some(handle) = sound.handle() { sound.gone(handle); }

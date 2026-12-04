@@ -3,8 +3,9 @@
  * quarters and a white middle with SDL_FillRect + SDL_UpdateWindowSurface. It plays
  * one second of a 440 Hz tone through SDL_OpenAudio + SDL_QueueAudio, checks the
  * timer, waits for a key and reports each step on standard output. Game controllers
- * are opened as they arrive and their buttons and sticks reported; releasing a
- * controller button ends the wait as a key does. */
+ * are opened as they arrive and their buttons and sticks reported; pressing a
+ * button rumbles the controller and turns a light bar pink, and releasing it ends
+ * the wait as a key does. */
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -142,8 +143,11 @@ int main(int argc, char **argv)
             printf("[sdltest] controller removed id=%d\n", (int)e.cdevice.which);
         }
         if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            printf("[sdltest] controller button down id=%d button=%s\n", (int)e.cbutton.which,
-                   SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button));
+            SDL_GameController *c = SDL_GameControllerFromInstanceID(e.cbutton.which);
+            int rumble = c ? SDL_GameControllerRumble(c, 0xC000, 0xC000, 300) : -1;
+            int light = c && SDL_GameControllerHasLED(c) ? SDL_GameControllerSetLED(c, 255, 40, 140) : -1;
+            printf("[sdltest] controller button down id=%d button=%s rumble=%d light=%d\n", (int)e.cbutton.which,
+                   SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button), rumble == 0, light == 0);
         }
         if (e.type == SDL_CONTROLLERAXISMOTION && (e.caxis.value > 16000 || e.caxis.value < -16000)) {
             printf("[sdltest] controller axis id=%d axis=%s value=%d\n", (int)e.caxis.which,
@@ -152,6 +156,7 @@ int main(int argc, char **argv)
         if (e.type == SDL_CONTROLLERBUTTONUP) {
             printf("[sdltest] controller button up id=%d button=%s\n", (int)e.cbutton.which,
                    SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button));
+            SDL_Delay(300); /* let the rumble be felt */
             break;
         }
     }
