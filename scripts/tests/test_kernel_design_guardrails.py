@@ -6,16 +6,21 @@ compatibility layer, and every Linux-code bridge has a row in docs/BRIDGE_LEDGER
 """
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 KERNEL = ROOT / "kernel"
 
-# Non-blank lines of Rust under kernel/src. Raising it is allowed: say why in the
-# budget table of docs/DESIGN_GUARDRAILS.md in the same PR.
-KERNEL_LINE_BUDGET = 24_700
+# Code lines of Rust under kernel/src, counted after rustfmt lays the code out its
+# standard way. Comments and blank lines are free, and so is readable layout: joining
+# statements on one line or deleting comments does not lower the count. Raising it is
+# allowed: say why in the budget table of docs/DESIGN_GUARDRAILS.md in the same PR.
+# The goal is 17,000 (half of the 2026-12-04 kernel); each shrink stage lowers it.
+KERNEL_CODE_BUDGET = 34_400
 
 # Compatibility layers and userspace stacks: libraries a program links, never the kernel.
 COMPAT_CRATES = {
@@ -32,6 +37,39 @@ LINUX_SHAPED = re.compile(
 
 def kernel_sources():
     return sorted(p for p in (KERNEL / "src").rglob("*") if p.is_file())
+
+
+def code_lines(text):
+    """Lines that hold code: not blank, not only a comment."""
+    count, in_block = 0, False
+    for line in text.splitlines():
+        s = line.strip()
+        if in_block:
+            in_block = "*/" not in s
+        elif s.startswith("/*"):
+            in_block = "*/" not in s
+        elif s and not s.startswith("//"):
+            count += 1
+    return count
+
+
+def formatted_kernel_code_lines():
+    """kernel/src copied aside, laid out by rustfmt, then counted."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "src"
+        shutil.copytree(KERNEL / "src", copy)
+        files = sorted(str(p) for p in copy.rglob("*.rs"))
+        try:
+            done = subprocess.run(
+                ["rustfmt", "--edition", "2021", "--config", "skip_children=true,max_width=100", *files],
+                cwd=ROOT, capture_output=True, text=True)
+        except FileNotFoundError:
+            done = None
+        if done is None or done.returncode != 0:
+            raise AssertionError(
+                "the kernel code budget needs rustfmt: run `rustup component add rustfmt` "
+                "in the repository folder\n" + (done.stderr[-2000:] if done else ""))
+        return sum(code_lines(Path(f).read_text(errors="replace")) for f in files)
 
 
 class KernelGuardrails(unittest.TestCase):
@@ -56,14 +94,15 @@ class KernelGuardrails(unittest.TestCase):
                if ".bak" in p.name or p.suffix == ".patch" or ":" in p.name]
         self.assertEqual(bad, [], "backups and editor leftovers do not live in kernel/src")
 
-    def test_kernel_line_budget(self):
-        lines = 0
-        for p in kernel_sources():
-            if p.suffix == ".rs":
-                lines += sum(1 for line in p.read_text(errors="replace").splitlines() if line.strip())
-        self.assertLessEqual(lines, KERNEL_LINE_BUDGET,
-                             f"kernel/src has {lines} non-blank lines; over budget. Move the feature "
-                             "to a server, or raise the budget with a reason in docs/DESIGN_GUARDRAILS.md")
+    def test_kernel_code_budget(self):
+        lines = formatted_kernel_code_lines()
+        self.assertLessEqual(lines, KERNEL_CODE_BUDGET,
+                             f"kernel/src has {lines} formatted code lines; over budget. Move the feature "
+                             "to a server, or raise the budget with a reason in docs/DESIGN_GUARDRAILS.md. "
+                             "Comments do not count, so keep them.")
+
+    def test_code_lines_skip_comments(self):
+        self.assertEqual(code_lines("// a\n\nlet x = 1; // b\n/* c\n d */\n/// e\nfn f() {}\n"), 2)
 
 
     def test_kernel_never_runs_firmware_aml(self):

@@ -24,8 +24,11 @@ do from ring 3. When a feature needs a little ring-0 help, add the smallest mech
 
 - New kernel code is named in its PR as kernel growth, with the reason it cannot be a
   server.
-- The kernel's non-blank line count has a budget (`KERNEL_LINE_BUDGET` in the host test).
-  Raising it is allowed, but the PR that raises it says why in this file's table below.
+- The kernel's code has a budget (`KERNEL_CODE_BUDGET` in the host test): code lines under
+  `kernel/src` after rustfmt lays the code out its standard way. Comments and blank lines
+  are free, and joining statements on one line does not lower the count, so write the
+  kernel to be read. Raising it is allowed, but the PR that raises it says why in this
+  file's table below. Rows before 2026-12-04 count non-blank lines as written.
 - Firmware is untrusted input. Running it in ring 0 (where PKU does not apply) is a
   kernel-growth decision that needs Andreas's OK, not a default.
 
@@ -50,6 +53,7 @@ do from ring 3. When a feature needs a little ring-0 help, add the smallest mech
 | 2026-11-21 | 24,500 | Landing the open PR sweep before the first x17 R1 bare-metal run (Andreas, 2026-11-21: every open PR merged on green before the USB image). #466 (DF clear on interrupt entry, PKU gates P6.2b-d, K2 lifecycle) meets the 2026-11-21 master at 23,056 lines, and #457 (I/O lanes), #459 (driver restart), #478 (SMAP K7a), #396 (Denim D3-D5) and #426 (IPC v2 counters) still add mechanism. All of it is mechanism; policy stays in servers and host-tested crates. The raise is temporary: K1's deletions (old mailbox path, about 900 lines, kernel pass 2 plan) bring the kernel back under 22,700, and that PR lowers the budget again. |
 | 2026-11-27 | 24,600 | Live work on the x17 without reboots (Andreas, 2026-11-27: update, hot-swap and restart over the tether, never Ventoy again). The kernel gathers a hot-swap image in parts (`OP_HOTSWAP_PART`), so Spindle, which has no heap, never holds 8 MiB; and Spindle's BOOT power grant gains `RESTART_ONLY` so a tethered update can be tried. About 15 lines of mechanism; the K1 deletions still bring the budget down. |
 | 2026-11-28 | 24,700 | The x17's built-in trackpad (Andreas, 2026-11-28: fix the internal trackpad). Firmware leaves the touchpad's Serial IO I2C controller (00:15.0) with an empty 64-bit BAR, so no driver can reach the pad. BOOT discovery now gives such a BAR an address above firmware's own 64-bit assignments on that bus (`PciDevice::assign_boot_bar64`, about 80 lines of mechanism, BOOT-only). It has to be in the kernel because BARs are placed before leases are granted. The K1 deletions still bring the budget down. |
+| 2026-12-04 | 34,400 formatted code lines | A new measure, not growth (Andreas, 2026-12-04: make the kernel half its size, with all of its functions kept; are comments counted?). The old count took every non-blank line, comments included, and was met partly by squeezing code: master at 24,251 counted lines is 20,426 code lines as written and 33,686 once rustfmt lays them out. The budget now counts those formatted code lines, with the same headroom as before (about 700). The goal is 17,000, and each stage of the shrink plan lowers this number. |
 | 2026-11-20 | 22,700 | Unchanged. Generic device leases for Saddle (the Harness driver SDK's host service) add about 25 net kernel lines, all mechanism: a `Generic` lease kind beside HDA/AHCI/Wi-Fi/Serial IO (BAR0 view, memory and bus-master bits, its own DMA pool; the lease carries a marker bit so the command path knows its kind), BOOT spawning Saddle as domain 54, and Saddle in the restart table. Which devices Saddle gets is data (`sex_hwdb::manifest::SADDLE`, exact ids only, consulted last); every driver decision is in `servers/saddle` and the driver crates. |
 
 ## 2. No Linux-shaped kernel API
