@@ -28,18 +28,7 @@ const _: () = assert!(core::mem::offset_of!(TaskContext, kstack_top) == 0xC0);
 const _: () = assert!(core::mem::offset_of!(TaskContext, fs_base) == 0xC8);
 const _: () = assert!(core::mem::offset_of!(TaskContext, gate_aux) == 0xD0);
 
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskState {
-    Ready = 0,
-    Running = 1,
-    Blocked = 2,
-    Exited = 3,
-}
 
-pub const STATE_READY: u32 = 0;
-pub const STATE_RUNNING: u32 = 1;
-pub const STATE_BLOCKED: u32 = 2;
 
 #[path = "task_ownership.rs"]
 pub mod task_ownership;

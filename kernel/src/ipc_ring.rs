@@ -125,7 +125,6 @@ impl<T, const N: usize> RingBuffer<T, N> {
     }
 }
 
-pub type SpscRing<T> = RingBuffer<T, 256>;
 
 #[cfg(test)]mod tests{
     use super::*;

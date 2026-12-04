@@ -243,27 +243,7 @@ pub unsafe fn map_irq(irq: u8, vector: u8, dest_lapic_id: u8, physical_memory_of
         gsi, io_apic.id, vector, dest_lapic_id, low_val);
 }
 
-pub unsafe fn send_ipi(lapic_id: u8, vector: u8, delivery_mode: u32) {
-    let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
-    if lapic_vaddr == 0 { return; }
-    let lapic_ptr = lapic_vaddr as *mut u32;
-    let icr_high = lapic_ptr.offset(0x310 / 4);
-    let icr_low = lapic_ptr.offset(0x300 / 4);
-    while (icr_low.read_volatile() & (1 << 12)) != 0 {}
-    icr_high.write_volatile((lapic_id as u32) << 24);
-    let cmd = (delivery_mode << 8) | (vector as u32);
-    icr_low.write_volatile(cmd);
-}
 
-pub unsafe fn broadcast_sipi(vector: u8) {
-    let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
-    if lapic_vaddr == 0 { return; }
-    let lapic_ptr = lapic_vaddr as *mut u32;
-    let icr_low = lapic_ptr.offset(0x300 / 4);
-    while (icr_low.read_volatile() & (1 << 12)) != 0 {}
-    let cmd = (0b11 << 18) | (0b110 << 8) | (vector as u32);
-    icr_low.write_volatile(cmd);
-}
 
 /// Initializes the LAPIC timer for pre-emptive scheduling (Vector 0x20): one tick a
 /// millisecond, at whatever rate this machine's timer counts.

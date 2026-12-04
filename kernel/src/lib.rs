@@ -129,8 +129,6 @@ pub mod keyboard;
 // See Sex_ArmV9/docs/ARM_S1POE_PORT_PLAN_V1.md §D.
 pub mod arch;
 
-pub const MAP_MEMORY_SYSCALL_NUM: u64 = 30;
-pub const ALLOCATE_MEMORY_SYSCALL_NUM: u64 = 31;
 
 
 #[cfg(target_arch = "x86_64")]
@@ -402,10 +400,6 @@ pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
     0
 }
 
-#[cfg(target_arch = "x86_64")]
-pub fn bootstrap_advanced_services() {
-    serial_println!("SexOS: Advanced interaction suite initialized via standalone PDs.");
-}
 
 #[cfg(test)]
 use core::panic::PanicInfo;

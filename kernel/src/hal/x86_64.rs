@@ -60,9 +60,6 @@ impl X86Hal {
         self.paging_ready.load(Ordering::Acquire)
     }
 
-    pub fn get_paging_cr3(&self) -> u64 {
-        self.paging_cr3.load(Ordering::Acquire)
-    }
 }
 
 impl HardwareAbstractionLayer for X86Hal {
