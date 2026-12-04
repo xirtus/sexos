@@ -4,7 +4,7 @@
 //! `crates/sex-std` and `crates/sex-libc` already provide the C/POSIX guest layer inside
 //! the program's own folder and authority grants. This wrapper crate supplies the small
 //! remaining musl/Unix surface `libLLVMSupport` and `libc++` reference (`sigaction` no-ops,
-//! `getrlimit`/`getrusage`, `uname`, `realpath`, `statvfs`, `strerror_r`, `writev`/`readv`,
+//! `getrlimit`/`getrusage`, `uname`, `realpath`, `statvfs`, `writev`/`readv`,
 //! `wait4`, `__cxa_thread_atexit`) without touching `crates/sex-libc` or `crates/sex-std`.
 #![allow(clippy::missing_safety_doc)]
 #![allow(non_camel_case_types)]
@@ -579,31 +579,7 @@ mod unix_shims {
 
     // ---- String / error / dlopen / C++ thread-exit shims ---------------------------------
 
-    #[no_mangle]
-    pub unsafe extern "C" fn strerror_r(errnum: c_int, buf: *mut c_char, buflen: usize) -> c_int {
-        if buf.is_null() || buflen == 0 {
-            return ERANGE;
-        }
-        let msg = unsafe { sex_libc::string::strerror(errnum) };
-        let bytes = if msg.is_null() {
-            &b"Unknown error"[..]
-        } else {
-            unsafe { CStr::from_ptr(msg) }.to_bytes()
-        };
-        if bytes.len() + 1 > buflen {
-            let copy_len = buflen - 1;
-            unsafe {
-                core::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, copy_len);
-                *buf.add(copy_len) = 0;
-            }
-            return ERANGE;
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, bytes.len());
-            *buf.add(bytes.len()) = 0;
-        }
-        0
-    }
+    // `strerror_r` (XSI) and `dladdr` come from sex-libc.
 
     #[no_mangle]
     pub unsafe extern "C" fn __xpg_strerror_r(
@@ -611,7 +587,7 @@ mod unix_shims {
         buf: *mut c_char,
         buflen: usize,
     ) -> c_int {
-        unsafe { strerror_r(errnum, buf, buflen) }
+        unsafe { sex_libc::string::strerror_r(errnum, buf, buflen) }
     }
 
     #[no_mangle]
@@ -632,11 +608,6 @@ mod unix_shims {
     #[no_mangle]
     pub extern "C" fn dlerror() -> *mut c_char {
         b"dynamic loading disabled on SexOS\0".as_ptr() as *mut c_char
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn dladdr(_addr: *const c_void, _info: *mut c_void) -> c_int {
-        0
     }
 
     #[no_mangle]
@@ -707,13 +678,13 @@ mod unix_shims {
             ^ (lockf as *const () as usize)
             ^ (pipe as *const () as usize)
             ^ (pipe2 as *const () as usize)
-            ^ (strerror_r as *const () as usize)
+            ^ (sex_libc::string::strerror_r as *const () as usize)
             ^ (__xpg_strerror_r as *const () as usize)
             ^ (dlopen as *const () as usize)
             ^ (dlsym as *const () as usize)
             ^ (dlclose as *const () as usize)
             ^ (dlerror as *const () as usize)
-            ^ (dladdr as *const () as usize)
+            ^ (sex_libc::cxx::dladdr as *const () as usize)
             ^ (__cxa_thread_atexit as *const () as usize)
             ^ (__cxa_thread_atexit_impl as *const () as usize)
     }
