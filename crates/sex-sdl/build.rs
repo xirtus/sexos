@@ -14,7 +14,7 @@ use std::{env, fs, path::{Path, PathBuf}, process::Command, sync::Mutex};
 /// nothing in this configuration).
 const FOLDERS: &[&str] = &[
     "", "atomic", "audio", "cpuinfo", "dynapi", "events", "file", "filesystem/dummy",
-    "haptic", "haptic/dummy", "libm", "loadso/dummy", "locale", "locale/dummy", "misc",
+    "haptic", "haptic/dummy", "joystick", "libm", "loadso/dummy", "locale", "locale/dummy", "misc",
     "misc/dummy", "power", "render", "render/software", "sensor", "sensor/dummy",
     "stdlib", "timer", "timer/unix", "video", "video/yuv2rgb",
 ];
@@ -23,7 +23,7 @@ const FILES: &[&str] = &[
     "thread/SDL_thread.c", "thread/pthread/SDL_systhread.c", "thread/pthread/SDL_sysmutex.c",
     "thread/pthread/SDL_syscond.c", "thread/pthread/SDL_systls.c", "thread/generic/SDL_syssem.c",
 ];
-const BACKENDS: &[&str] = &["SDL_sexosvideo.c", "SDL_sexosaudio.c", "SDL_sexosstubs.c"];
+const BACKENDS: &[&str] = &["SDL_sexosvideo.c", "SDL_sexosaudio.c", "SDL_sexosjoystick.c", "SDL_sexosstubs.c"];
 
 fn c_files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path()))

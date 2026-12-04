@@ -707,6 +707,8 @@ pub extern "C" fn _start() -> ! {
     let mut pointer_outbox = PointerOutbox::new();
     let mut keyboard_outbox = KeyboardOutbox::new();
     let mut gesture_outbox = GestureOutbox::new();
+    // Game controller words from SexUSB, on their way to Shell (sex_pdx::app_pad).
+    let mut pad_outbox = sex_pdx::app_pad::Outbox::new();
     let mut input_arrival = InputArrival::new();
     let mut tick: u64 = 0;
     let mut drag_proof_stage: u8 = 0;
@@ -770,6 +772,13 @@ pub extern "C" fn _start() -> ! {
             if req.type_id == sex_pdx::touchpad::OP_FOUND {
                 if req.caller_pd == sex_pdx::power::ACPI_SERVICE_PD { touchpad::found([req.arg0, req.arg1, req.arg2]); }
                 else { sex_pdx::serial_record!("[sexinput.touchpad.reject] caller={} reason=sender", req.caller_pd); }
+                break 'input_message;
+            }
+            if req.type_id == sex_pdx::app_pad::OP_USB_PAD {
+                match (usb_report_sender(&req), sex_pdx::app_pad::Pad::decode(req.arg0, req.arg1, req.arg2)) {
+                    (true, Some(p)) => { if !pad_outbox.push(p) { sex_pdx::serial_record!("[sexinput.pad.rejected] reason=outbox_full"); } }
+                    (sender, _) => sex_pdx::serial_record!("[sexinput.pad.reject] caller={} reason={}", req.caller_pd, if sender { "words" } else { "sender" }),
+                }
                 break 'input_message;
             }
             MOUSE_REPORTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -1458,12 +1467,17 @@ pub extern "C" fn _start() -> ! {
             });
         }
         gesture_outbox.flush();
+        while let Some(p) = pad_outbox.front() {
+            let [a, b, c] = p.wire();
+            if pdx_call_checked(SLOT_SHELL, sex_pdx::app_pad::OP_PAD, a, b, c).is_err() { break; }
+            pad_outbox.pop();
+        }
 
         // Every source wakes this task: messages (USB reports from the USB service)
         // and PS/2 scancodes (the kernel wakes the input ring's listener). So once
         // boot's timed proofs are over and nothing waits to go to Shell, sleep long;
         // the deadline only bounds a lost wake.
-        let idle=tick>IDLE_AFTER_TICKS&&keyboard_outbox.len==0&&pointer_outbox.len==0&&!gesture_outbox.pending();
+        let idle=tick>IDLE_AFTER_TICKS&&keyboard_outbox.len==0&&pointer_outbox.len==0&&!gesture_outbox.pending()&&!pad_outbox.pending();
         // Never sleep past the touchpad's next timed read; its line wakes this task itself.
         let _=sex_pdx::sys_wait_self_ticks(if idle {touchpad::wait_bound(sex_pdx::get_ticks(),IDLE_WAIT_TICKS)} else {1});
     }

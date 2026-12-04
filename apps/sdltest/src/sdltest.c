@@ -2,7 +2,9 @@
 /* sdltest: an ordinary SDL2 program. It opens a window and draws four coloured
  * quarters and a white middle with SDL_FillRect + SDL_UpdateWindowSurface. It plays
  * one second of a 440 Hz tone through SDL_OpenAudio + SDL_QueueAudio, checks the
- * timer, waits for a key and reports each step on standard output. */
+ * timer, waits for a key and reports each step on standard output. Game controllers
+ * are opened as they arrive and their buttons and sticks reported; releasing a
+ * controller button ends the wait as a key does. */
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -33,13 +35,15 @@ int main(int argc, char **argv)
     Uint32 start, t0, t1, left;
     int i, seconds = argc > 1 ? atoi(argv[1]) : 120;
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0) {
         printf("[sdltest] SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
     SDL_GetVersion(&v);
     printf("[sdltest] init version=%d.%d.%d video=%s audio=%s\n", v.major, v.minor, v.patch,
            SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
+
+    printf("[sdltest] controllers=%d\n", SDL_NumJoysticks());
 
     window = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);
     if (!window) {
@@ -127,6 +131,27 @@ int main(int argc, char **argv)
         }
         if (e.type == SDL_KEYUP) {
             printf("[sdltest] key up scancode=%d\n", (int)e.key.keysym.scancode);
+            break;
+        }
+        if (e.type == SDL_CONTROLLERDEVICEADDED) {
+            SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which);
+            printf("[sdltest] controller added index=%d name=%s type=%d\n", (int)e.cdevice.which,
+                   c ? SDL_GameControllerName(c) : "?", c ? (int)SDL_GameControllerGetType(c) : -1);
+        }
+        if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+            printf("[sdltest] controller removed id=%d\n", (int)e.cdevice.which);
+        }
+        if (e.type == SDL_CONTROLLERBUTTONDOWN) {
+            printf("[sdltest] controller button down id=%d button=%s\n", (int)e.cbutton.which,
+                   SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button));
+        }
+        if (e.type == SDL_CONTROLLERAXISMOTION && (e.caxis.value > 16000 || e.caxis.value < -16000)) {
+            printf("[sdltest] controller axis id=%d axis=%s value=%d\n", (int)e.caxis.which,
+                   SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)e.caxis.axis), (int)e.caxis.value);
+        }
+        if (e.type == SDL_CONTROLLERBUTTONUP) {
+            printf("[sdltest] controller button up id=%d button=%s\n", (int)e.cbutton.which,
+                   SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button));
             break;
         }
     }

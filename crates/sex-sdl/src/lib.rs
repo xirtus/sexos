@@ -9,8 +9,11 @@
 //! * audio: the program's sound ring, which Bell mixes into the sound card. SDL's
 //!   mixing thread is a sex-libc pthread, so it runs on one of the program's workers.
 //! * timers: sex-libc's `clock_gettime` and `nanosleep`.
+//! * joysticks and game controllers: the controllers Shell tells the focused window
+//!   about (`sex_app::pad`), already in SDL's standard layout, so every one is a game
+//!   controller with SDL's real type (Xbox, PS4, PS5) from its USB ids.
 //!
-//! Joysticks, haptics, sensors, HIDAPI, OpenGL/Vulkan and shared objects are off.
+//! Haptics, sensors, HIDAPI, OpenGL/Vulkan and shared objects are off.
 //!
 //! The C side (crates/sex-sdl/c) calls the `extern "C"` functions below. Nothing here
 //! goes past the program's own window and sound ring, so SDL holds only the authority
@@ -115,8 +118,51 @@ mod shim {
                 e.x = width as i32;
                 e.y = height as i32;
             }
+            Event::KeyUp(key) => {
+                e.kind = 5;
+                e.code = key.code as i32;
+            }
             // SDL games take no drops.
-            Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => return 0,
+            Event::Drop { .. } | Event::DragEnded { .. } => return 0,
+        }
+        unsafe { out.write(e) };
+        1
+    }
+
+    #[repr(C)]
+    pub struct SexSdlPad {
+        op: i32,
+        pad: i32,
+        kind: i32,
+        vendor: i32,
+        product: i32,
+        bluetooth: i32,
+        buttons: u32,
+        /// Left X, left Y, right X, right Y, left trigger, right trigger.
+        axes: [i16; 6],
+        battery: i32,
+    }
+
+    /// The oldest controller event: 1 and the event, or 0 when none waits. Controller
+    /// words arrive with the window's events, so `sex_sdl_poll` runs first.
+    #[no_mangle]
+    pub unsafe extern "C" fn sex_sdl_pad_take(out: *mut SexSdlPad) -> i32 {
+        use sex_std::sex_pdx::app_pad::Pad;
+        let Some(p) = sex_app::pad::take() else { return 0 };
+        let mut e = SexSdlPad { op: 0, pad: p.pad() as i32, kind: 0, vendor: 0, product: 0, bluetooth: 0, buttons: 0, axes: [0; 6], battery: 0 };
+        match p {
+            Pad::Connected { kind, vendor, product, bluetooth, .. } => {
+                e.op = 1; e.kind = kind as i32; e.vendor = vendor as i32; e.product = product as i32; e.bluetooth = bluetooth as i32;
+                sex_std::record(&format!("[sdl.pad] pad={} event=connected kind={kind} vendor={vendor:#06x} product={product:#06x}", e.pad));
+            }
+            Pad::State { input: i, battery, .. } => {
+                e.op = 2; e.buttons = i.buttons; e.battery = battery as i32;
+                e.axes = [i.left_x, i.left_y, i.right_x, i.right_y, i.left_trigger, i.right_trigger];
+            }
+            Pad::Gone { .. } => {
+                e.op = 3;
+                sex_std::record(&format!("[sdl.pad] pad={} event=gone", e.pad));
+            }
         }
         unsafe { out.write(e) };
         1

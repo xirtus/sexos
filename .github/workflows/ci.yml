@@ -339,6 +339,10 @@ jobs:
       run: cargo test --locked -p sex-laptop
     - name: Touchpad model (I2C HID, report descriptors, contacts, gestures)
       run: cargo test --locked -p sex-hid-touch
+    - name: Game controllers (Xbox GIP and 360, DualSense, DualShock 4, HID gamepads) and their program words
+      run: |
+        cargo test --locked -p sex-gamepad
+        rustc --edition=2021 --test crates/sex-pdx/src/app_pad.rs --crate-name app_pad -o "$RUNNER_TEMP/app-pad" && "$RUNNER_TEMP/app-pad"
     - name: DesignWare I2C bus (simulated controller)
       run: cargo test --locked -p sex-i2c-dw
     - name: PCIe power management (ASPM, L1 substates, LTR, D-states on a simulated config space)

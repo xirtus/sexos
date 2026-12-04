@@ -11,6 +11,7 @@ enum {
     SEX_SDL_POINTER = 2, /* x, y, buttons, kind (1 move 2 down 3 up 4 wheel 5 leave), detail */
     SEX_SDL_CLOSE = 3,
     SEX_SDL_RESIZE = 4,  /* x = width, y = height */
+    SEX_SDL_KEYUP = 5,   /* code: the key a press delivered went up */
 };
 
 struct sex_sdl_event {
@@ -33,6 +34,20 @@ void sex_sdl_window_present(int32_t w, int32_t h);
 void sex_sdl_window_title(const char *title);
 /* 1 and the event, or 0 when nothing is waiting. */
 int32_t sex_sdl_poll(struct sex_sdl_event *out);
+
+/* Game controllers (sex_app::pad), in SDL's standard layout. */
+enum { SEX_SDL_PAD_CONNECTED = 1, SEX_SDL_PAD_STATE = 2, SEX_SDL_PAD_GONE = 3 };
+struct sex_sdl_pad {
+    int32_t op;
+    int32_t pad;         /* 0..7, for as long as the controller stays */
+    int32_t kind;        /* 1 Xbox 360, 2 Xbox One/Series, 3 DualSense, 4 DualShock 4, 5 other */
+    int32_t vendor, product, bluetooth;
+    uint32_t buttons;    /* bit n: SDL_GameControllerButton n */
+    int16_t axes[6];     /* LX LY RX RY (-32768..32767, Y down), LT RT (0..32767) */
+    int32_t battery;     /* percent | 0x80 charging, or 0x7F: none reported */
+};
+/* 1 and the oldest controller event, or 0 when none waits. */
+int32_t sex_sdl_pad_take(struct sex_sdl_pad *out);
 
 /* Sound: stereo i16 frames at `rate` into the program's sound ring. */
 int32_t sex_sdl_audio_open(uint32_t rate);

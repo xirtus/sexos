@@ -151,15 +151,15 @@ static int SEXOS_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Re
     return 0;
 }
 
-static void send_key(const struct sex_sdl_event *e)
+static SDL_Scancode key_scancode(int32_t raw)
 {
     /* Shell passes PS/2 set-1 codes; below 0x59 set-1 and Linux codes
      * agree, so Linux's table maps them. */
-    SDL_Scancode code = e->code >= 0 && e->code < (int)SDL_arraysize(linux_scancode_table)
-                            ? linux_scancode_table[e->code] : SDL_SCANCODE_UNKNOWN;
+    SDL_Scancode code = raw >= 0 && raw < (int)SDL_arraysize(linux_scancode_table)
+                            ? linux_scancode_table[raw] : SDL_SCANCODE_UNKNOWN;
     /* Shell passes the grey movement keys as their set-1 codes without the E0 prefix,
      * which the Linux table reads as the keypad: report them as the movement keys. */
-    switch (e->code) {
+    switch (raw) {
     case 0x47: code = SDL_SCANCODE_HOME; break;
     case 0x48: code = SDL_SCANCODE_UP; break;
     case 0x49: code = SDL_SCANCODE_PAGEUP; break;
@@ -172,12 +172,22 @@ static void send_key(const struct sex_sdl_event *e)
     case 0x53: code = SDL_SCANCODE_DELETE; break;
     default: break;
     }
-    /* Shell sends presses only, with the modifiers held at the time. */
-    if (e->shift) {
-        SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_LSHIFT);
+    return code;
+}
+
+/* A press: Shell sends modifiers only as flags on the keys they change (and their
+ * releases as key-ups), so a flagged modifier goes down first. The key stays held
+ * until its key-up: games read held keys. */
+static void send_key(const struct sex_sdl_event *e)
+{
+    const Uint8 *held = SDL_GetKeyboardState(NULL);
+    SDL_Scancode code = key_scancode(e->code);
+    /* The flags say how the modifiers stand now: follow them both ways. */
+    if (!e->shift != !held[SDL_SCANCODE_LSHIFT]) {
+        SDL_SendKeyboardKey(e->shift ? SDL_PRESSED : SDL_RELEASED, SDL_SCANCODE_LSHIFT);
     }
-    if (e->control) {
-        SDL_SendKeyboardKey(SDL_PRESSED, SDL_SCANCODE_LCTRL);
+    if (!e->control != !held[SDL_SCANCODE_LCTRL]) {
+        SDL_SendKeyboardKey(e->control ? SDL_PRESSED : SDL_RELEASED, SDL_SCANCODE_LCTRL);
     }
     if (code != SDL_SCANCODE_UNKNOWN) {
         SDL_SendKeyboardKey(SDL_PRESSED, code);
@@ -186,14 +196,23 @@ static void send_key(const struct sex_sdl_event *e)
         char text[2] = { (char)e->text, 0 };
         SDL_SendKeyboardText(text);
     }
+}
+
+static void send_key_up(const struct sex_sdl_event *e)
+{
+    switch (e->code) {
+    case 0x2a: case 0x36:
+        SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_LSHIFT);
+        return;
+    case 0x1d:
+        SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_LCTRL);
+        return;
+    default:
+        break;
+    }
+    SDL_Scancode code = key_scancode(e->code);
     if (code != SDL_SCANCODE_UNKNOWN) {
         SDL_SendKeyboardKey(SDL_RELEASED, code);
-    }
-    if (e->control) {
-        SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_LCTRL);
-    }
-    if (e->shift) {
-        SDL_SendKeyboardKey(SDL_RELEASED, SDL_SCANCODE_LSHIFT);
     }
 }
 
@@ -244,6 +263,9 @@ static void SEXOS_PumpEvents(_THIS)
         switch (e.kind) {
         case SEX_SDL_KEY:
             send_key(&e);
+            break;
+        case SEX_SDL_KEYUP:
+            send_key_up(&e);
             break;
         case SEX_SDL_POINTER:
             if (shown_window) {

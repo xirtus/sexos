@@ -412,6 +412,7 @@ pub extern "C" fn _start() -> ! {
         busy |= usb.bt_hid_pump();
         busy |= usb.audio_pump();
         busy |= usb.uvc_pump();
+        busy |= usb.pads_pump();
         if usb.changed && files != 0 {
             usb.changed = false;
             let (status, _) = sex_pdx::pdx_call(sex_pdx::usb_disk::SLOT, sex_pdx::usb_disk::OP_CHANGED, usb.generation, 0, 0);

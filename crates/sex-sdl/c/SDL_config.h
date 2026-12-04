@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* SDL2's build configuration for SexOS programs (x86_64-sex-std.json). It replaces
  * include/SDL_config.h in the copy of the headers that build.rs makes. The C library
- * is sex-libc, over musl's headers. Video, audio and input are the SexOS backends in
+ * is sex-libc, over musl's headers. Video, audio, input and joysticks are the SexOS backends in
  * crates/sex-sdl/c. They take the slots SDL names "dummy", so SDL's own sources stay
  * unmodified. Everything else is off. */
 #ifndef SDL_config_h_
@@ -119,7 +119,8 @@
 #define SDL_VIDEO_DRIVER_DUMMY 1
 #define SDL_AUDIO_DRIVER_DUMMY 1
 
-#define SDL_JOYSTICK_DISABLED 1
+/* Game controllers: crates/sex-sdl/c/SDL_sexosjoystick.c, in the dummy driver's slot. */
+#define SDL_JOYSTICK_DUMMY 1
 #define SDL_HAPTIC_DISABLED 1
 #define SDL_SENSOR_DISABLED 1
 #define SDL_HIDAPI_DISABLED 1

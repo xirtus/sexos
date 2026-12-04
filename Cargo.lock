@@ -7650,6 +7650,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-gamepad"
+version = "0.1.0"
+
+[[package]]
 name = "sex-gate"
 version = "0.1.0"
 dependencies = [
@@ -8398,6 +8402,7 @@ dependencies = [
 name = "sexusb"
 version = "0.1.0"
 dependencies = [
+ "sex-gamepad",
  "sex-pdx",
  "sex-rt",
  "sex-thunderbolt",

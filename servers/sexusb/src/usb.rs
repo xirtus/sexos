@@ -34,6 +34,8 @@ mod uvc_stream;
 mod uvc;
 #[path = "sleep.rs"]
 mod sleep;
+#[path = "pads.rs"]
+mod pads;
 
 use crate::{send_report_to_sexinput, record_device_wheel, OP_USB_KEYBOARD_REPORT, OP_USB_MOUSE_REPORT};
 
@@ -47,7 +49,9 @@ const IN_FLIGHT: u32 = 4;
 const REPORT: u64 = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Role { None, Keyboard, Pointer, Hub, Media, PointerMedia }
+pub enum Role { None, Keyboard, Pointer, Hub, Media, PointerMedia,
+    /// A game controller's input reports (`pads.rs`), and its interrupt OUT endpoint.
+    Pad, PadOut }
 
 /// A USB mass storage device (bulk-only transport, SCSI commands): a stick, a card
 /// reader, an external disk. Files sees it as disk `disk`.
@@ -98,6 +102,10 @@ struct Interrupt {
     /// Brightness keys held (keyboard usages 0xED/0xEE, one per byte).
     bright: u64,
     media_held: u8,
+    /// The interface the endpoint belongs to.
+    iface: u8,
+    /// OUT transfers queued and not finished (interrupt OUT endpoints only).
+    outstanding: u32,
 }
 impl Interrupt {
     const fn empty() -> Self {
@@ -106,7 +114,7 @@ impl Interrupt {
                 x: crate::hid::Field { bit: 0, size: 0, signed: false, min: 0, max: 0 },
                 y: crate::hid::Field { bit: 0, size: 0, signed: false, min: 0, max: 0 },
                 wheel: crate::hid::Field { bit: 0, size: 0, signed: false, min: 0, max: 0 }, absolute: false },
-            errors: 0, keys: 0, modifiers: 0, buttons: 0, media_held: 0, report_kbd: 0, typed: 0, bright: 0 }
+            errors: 0, keys: 0, modifiers: 0, buttons: 0, media_held: 0, report_kbd: 0, typed: 0, bright: 0, iface: 0, outstanding: 0 }
     }
 }
 
@@ -208,6 +216,8 @@ pub struct Usb {
     media: [(u8, u8, crate::hid::MediaLayout); 8],
     /// Root ports suspended while the machine sleeps (bit per port, per controller).
     suspended: [u64; MAX_CTL],
+    /// Game controllers (`pads.rs`).
+    pads: pads::Pads,
 }
 
 const BOUNCE: u64 = sex_pdx::usb_disk::BUFFER_BYTES + 8192;
@@ -229,7 +239,8 @@ impl Usb {
             generation: 0, changed: false, freed: 0, ether: None, net_region: 0, ether_buffers: ((0, 0), (0, 0)),
             bt: None, bt_region: 0, bt_buffers: ((0, 0), (0, 0), (0, 0)), bt_sco_mem: ((0, 0), (0, 0), (0, 0)), bt_keys: [(0, 0, 0); 8], bt_buttons: [(0, 0); 8],
             audio: None, audio_region: 0, audio_buffers: (0, 0), audio_ring: (0, 0), mic: None, mic_buffers: (0, 0),
-            uvc: None, uvc_region: 0, uvc_ring: (0, 0), uvc_buffers: (0, 0), media: [(0, 0, crate::hid::MediaLayout { fields: [crate::hid::MediaField { report_id: 0, bit: 0, size: 0, key: 0, array: false, umin: 0, umax: 0, lmin: 0 }; crate::hid::MEDIA_FIELDS], n: 0, ids: false }); 8], suspended: [0; MAX_CTL] }
+            uvc: None, uvc_region: 0, uvc_ring: (0, 0), uvc_buffers: (0, 0), media: [(0, 0, crate::hid::MediaLayout { fields: [crate::hid::MediaField { report_id: 0, bit: 0, size: 0, key: 0, array: false, umin: 0, umax: 0, lmin: 0 }; crate::hid::MEDIA_FIELDS], n: 0, ids: false }); 8], suspended: [0; MAX_CTL],
+            pads: pads::Pads::new() }
     }
 
     /// Adds another controller; Ok(its index).
@@ -405,8 +416,10 @@ impl Usb {
             }
         }
 
-        // Choose interfaces we drive: HID with an interrupt IN endpoint, or a hub.
-        struct Pick { iface: u8, sub: u8, proto: u8, ep: u8, mps: u16, interval: u8, report_len: u16, hub: bool }
+        // Choose interfaces we drive: HID with an interrupt IN endpoint, a hub, or a game
+        // controller on a vendor interface (Xbox: interrupt IN and OUT).
+        struct Pick { iface: u8, sub: u8, proto: u8, ep: u8, mps: u16, interval: u8, report_len: u16, hub: bool,
+            vendor_pad: Option<sex_gamepad::identify::Protocol>, out: bool }
         let mut picks: [Option<Pick>; MAX_INTR] = [None, None, None];
         let mut n = 0usize;
         let (mut iface, mut iclass, mut isub, mut iproto, mut alt, mut report_len) = (0u8, 0u8, 0u8, 0u8, 0u8, 0u16);
@@ -440,8 +453,16 @@ impl Usb {
                     let mps = u16::from_le_bytes([cfg[at + 4], cfg[at + 5]]);
                     let interval = cfg[at + 6];
                     let hub = iclass == 9 || class == 9;
-                    if addr & 0x80 != 0 && attr & 3 == 3 && (iclass == 3 || hub) && n < MAX_INTR {
-                        picks[n] = Some(Pick { iface, sub: isub, proto: iproto, ep: addr & 0xf, mps, interval, report_len, hub });
+                    // Xbox One controllers list three FF/47/D0 interfaces: input is on the first.
+                    let vendor_pad = sex_gamepad::identify::usb(self.dev[i].vendor, self.dev[i].product, iclass, isub, iproto)
+                        .filter(|p| iclass == 0xFF && (*p != sex_gamepad::identify::Protocol::Gip || iface == 0));
+                    if attr & 3 == 3 && vendor_pad.is_some() && n < MAX_INTR {
+                        picks[n] = Some(Pick { iface, sub: isub, proto: iproto, ep: addr & 0xf, mps, interval, report_len, hub: false,
+                            vendor_pad, out: addr & 0x80 == 0 });
+                        n += 1;
+                    } else if addr & 0x80 != 0 && attr & 3 == 3 && (iclass == 3 || hub) && n < MAX_INTR {
+                        picks[n] = Some(Pick { iface, sub: isub, proto: iproto, ep: addr & 0xf, mps, interval, report_len, hub,
+                            vendor_pad: None, out: false });
                         n += 1;
                     } else if addr & 0x80 != 0 && attr & 3 == 3 && iclass == 3 {
                         log!("[sexusb.hid.skip] slot={} iface={} sub={} proto={} reason=max_intr", self.dev[i].slot, iface, isub, iproto);
@@ -477,15 +498,16 @@ impl Usb {
         self.input_context(i, 0, 0);
         for (k, p) in picks.iter().enumerate() {
             let Some(p) = p else { continue };
-            let dci = p.ep as u32 * 2 + 1;
+            let dci = p.ep as u32 * 2 + if p.out { 0 } else { 1 };
             let ring_mem = mem.rings[k];
             let mut ring = Ring::empty();
             ring.init(ring_mem.0, ring_mem.1, INTR_TRBS);
             let len = (p.mps & 0x7ff).min(REPORT as u16) as u32;
             self.dev[i].intr[k] = Interrupt { active: true, dci, ring, bufs: mem.reports[k].0, bufs_va: mem.reports[k].1,
-                len, role: if p.hub { Role::Hub } else { Role::None }, ..Interrupt::empty() };
+                len, role: if p.hub { Role::Hub } else if p.out { Role::PadOut } else { Role::None }, iface: p.iface, ..Interrupt::empty() };
             let interval = interval_exponent(speed, p.interval);
-            self.endpoint_context(i, dci, 7, p.mps & 0x7ff, interval, ring.dequeue_pointer(), len, len);
+            // Endpoint type 7 interrupt IN, 3 interrupt OUT.
+            self.endpoint_context(i, dci, if p.out { 3 } else { 7 }, p.mps & 0x7ff, interval, ring.dequeue_pointer(), len, len);
             add |= 1 << dci;
             last_dci = last_dci.max(dci);
         }
@@ -517,12 +539,22 @@ impl Usb {
             }
         }
 
+        let mut vendor_pad: Option<(usize, sex_gamepad::identify::Protocol)> = None;
         for k in 0..MAX_INTR {
             let Some(p) = &picks[k] else { continue };
             if p.hub {
                 self.start_hub(i, k)?;
+            } else if let Some(proto) = p.vendor_pad {
+                if !p.out { vendor_pad = Some((k, proto)); }
             } else {
                 self.start_hid(i, k, p.iface, p.sub, p.proto, p.report_len);
+            }
+        }
+        // A controller on a vendor interface starts once its OUT endpoint is there too.
+        if let Some((k, proto)) = vendor_pad {
+            let out = picks.iter().position(|p| p.as_ref().is_some_and(|p| p.out && p.iface == picks[k].as_ref().unwrap().iface));
+            if !self.pad_bind(i, k, out, proto, sex_gamepad::generic::Layout::default()) {
+                self.dev[i].intr[k].active = false;
             }
         }
         Ok(i)
@@ -613,8 +645,21 @@ impl Usb {
             let len = report_len.clamp(1, 4096);
             let mut pointer = false;
             let mut media = false;
+            let sony = sex_gamepad::identify::sony(self.dev[i].vendor, self.dev[i].product);
+            if let Some(proto) = sony {
+                // A DualSense or DualShock 4: its own decoder, not its descriptor.
+                if self.pad_bind(i, k, None, proto, sex_gamepad::generic::Layout::default()) { self.stats.hid += 1; return; }
+            }
             if let Ok(got) = self.get(i, 0x81, 6, 0x2200, iface as u16, buf.0, len) {
                 let desc = unsafe { core::slice::from_raw_parts(buf.1 as *const u8, got as usize) };
+                // A gamepad or joystick. Its absolute X/Y would read as a tablet; a
+                // relative pointer in the same descriptor is a mouse, and stays one.
+                if let Some(pad) = sex_gamepad::generic::parse(desc) {
+                    if crate::hid::parse_pointer(desc).is_none_or(|p| p.absolute) && crate::hid::parse_media(desc).is_none() {
+                        let _ = self.set(i, 0x21, 0x0B, 1, iface as u16); // report protocol
+                        if self.pad_bind(i, k, None, sex_gamepad::identify::Protocol::Hid, pad) { self.stats.hid += 1; return; }
+                    }
+                }
                 if let Some(layout) = crate::hid::parse_pointer(desc) {
                     self.dev[i].intr[k].layout = layout;
                     pointer = true;
@@ -801,6 +846,7 @@ impl Usb {
             e.active = false;
         }
         if keys_changed { self.send_keys(); }
+        self.pads_gone(i);
         self.ether_gone(i);
         self.bt_gone(i);
         self.audio_gone(i);
@@ -879,6 +925,18 @@ impl Usb {
         let Some(k) = self.dev[i].intr.iter().position(|x| x.active && x.dci == dci) else { return };
         let Some(pos) = self.dev[i].intr[k].ring.index_of(e.pointer()) else { return };
         let code = e.code();
+        if self.dev[i].intr[k].role == Role::PadOut {
+            self.pad_out_done(i, k);
+            if code != CC_SUCCESS && code != CC_SHORT_PACKET {
+                let slot = self.dev[i].slot;
+                let mut ring = self.dev[i].intr[k].ring;
+                log!("[sexusb.pad.out.error] slot={} dci={} code={}", slot, dci, code);
+                self.x.recover(slot, dci, &mut ring);
+                self.dev[i].intr[k].ring = ring;
+                self.dev[i].intr[k].outstanding = 0;
+            }
+            return;
+        }
         if code != CC_SUCCESS && code != CC_SHORT_PACKET {
             let slot = self.dev[i].slot;
             let x = &mut self.dev[i].intr[k];
@@ -912,7 +970,8 @@ impl Usb {
                 for (b, byte) in report.iter().enumerate().take(4) { bits |= (*byte as u32) << (8 * b); }
                 self.dev[i].hub_pending |= bits & !1;
             }
-            Role::None => {}
+            Role::Pad => self.pad_report(i, k, report),
+            Role::None | Role::PadOut => {}
         }
         self.arm(i, k, 1);
     }
