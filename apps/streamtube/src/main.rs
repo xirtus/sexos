@@ -21,6 +21,7 @@ use ui::{Action, ChatMode, DetailTab, PlaybackState, SearchFilter, Ui};
 const DEMO: &str = "aqz-KE-bpKQ";
 const MAX_QUERY: usize = 150;
 const MAX_LIBRARY: usize = 32;
+const SEGMENT_MS: u64 = 30_000;
 const TOPICS: &[(&str, &str)] = &[
     ("Popular", "popular youtube videos this week"),
     ("Music", "official music videos new releases"),
@@ -121,8 +122,37 @@ struct PendingMedia {
     next_check: u64,
     deadline: u64,
     download: bool,
-    preview: bool,
+    stream: Option<StreamPosition>,
     quality: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+struct StreamPosition {
+    at: u64,
+    total: u64,
+    fullscreen: bool,
+    muted: bool,
+    paused: bool,
+}
+
+impl StreamPosition {
+    fn segment(self) -> u64 {
+        self.at / SEGMENT_MS
+    }
+    fn offset(self) -> u64 {
+        self.segment() * SEGMENT_MS
+    }
+    fn next(self) -> Option<u64> {
+        let next = self.offset() + SEGMENT_MS;
+        (next < self.total).then_some(next)
+    }
+}
+
+struct ActiveStream {
+    video: Video,
+    position: StreamPosition,
+    quality: u16,
+    prefetch_at: Option<u64>,
 }
 
 struct Transfer {
@@ -188,6 +218,7 @@ struct App {
     transfer: Option<Transfer>,
     engine: Option<player::Playback>,
     playing_video: Option<Video>,
+    stream: Option<ActiveStream>,
     inline_frame: Option<sex_image::Image>,
     inline_playback: Option<PlaybackState>,
     last_player_paint: u64,
@@ -260,7 +291,7 @@ impl App {
             quality: [240, 360, 480, 720, 1080]
                 .get(settings[3].wrapping_sub(b'0') as usize)
                 .copied()
-                .unwrap_or(360),
+                .unwrap_or(720),
             detail: None,
             detail_back: Page::Home,
             metadata: Vec::new(),
@@ -274,6 +305,7 @@ impl App {
             transfer: None,
             engine: None,
             playing_video: None,
+            stream: None,
             inline_frame: None,
             inline_playback: None,
             last_player_paint: 0,
@@ -452,10 +484,16 @@ impl App {
     }
 
     fn start(&mut self, video: Video, download: bool) {
-        self.start_media(video, download, false);
+        self.start_media(video, download, self.quality, None);
     }
 
-    fn start_media(&mut self, video: Video, download: bool, preview: bool) {
+    fn start_media(
+        &mut self,
+        video: Video,
+        download: bool,
+        quality: u16,
+        stream: Option<StreamPosition>,
+    ) {
         if download && (video.live || self.transfer.is_some()) {
             self.status = if video.live {
                 "Live broadcasts cannot be downloaded."
@@ -466,8 +504,8 @@ impl App {
             return;
         }
         let now = sex_pdx::get_ticks();
-        self.status = if preview {
-            format!("Preparing 30-second preview of {}...", video.title)
+        self.status = if stream.is_some() {
+            format!("Buffering stream for {}...", video.title)
         } else {
             format!("Preparing {}...", video.title)
         };
@@ -476,8 +514,8 @@ impl App {
             next_check: now,
             deadline: now + 120_000,
             download,
-            preview,
-            quality: self.quality,
+            stream,
+            quality,
         });
     }
 
@@ -494,7 +532,7 @@ impl App {
             self.status = "Video preparation timed out.".into();
             return true;
         }
-        if !pending.download && !pending.preview {
+        if !pending.download && pending.stream.is_none() {
             let audio = media_path(&pending.video.id, true);
             let video = media_path(&pending.video.id, false);
             if let Some(local) = [
@@ -509,14 +547,17 @@ impl App {
                 return true;
             }
         }
-        let options = format!(
-            "quality={}&skip={}&audio={}&live={}&preview={}",
-            pending.quality,
-            u8::from(self.sponsorblock && !pending.video.live && !pending.preview),
-            u8::from(self.audio_only && !pending.preview),
-            u8::from(pending.video.live),
-            u8::from(pending.preview)
-        );
+        let options = if let Some(stream) = pending.stream {
+            segment_options(pending.quality, stream.segment())
+        } else {
+            format!(
+                "quality={}&skip={}&audio={}&live={}",
+                pending.quality,
+                u8::from(self.sponsorblock && !pending.video.live),
+                u8::from(self.audio_only),
+                u8::from(pending.video.live)
+            )
+        };
         let route = format!("/prepare/{}?{options}", pending.video.id);
         match self.request(window, &route) {
             Ok((200, _)) if pending.download => {
@@ -534,19 +575,59 @@ impl App {
                     "Could not create the download file.".into()
                 };
             }
-            Ok((200, _)) => {
+            Ok((200, body)) => {
+                let stream = if let Some(mut position) = pending.stream {
+                    let total = core::str::from_utf8(body)
+                        .ok()
+                        .and_then(|value| value.parse().ok());
+                    let Some(total) = total.filter(|total| *total > position.at) else {
+                        self.status = "The bridge did not return a valid stream duration.".into();
+                        return true;
+                    };
+                    position.total = total;
+                    Some(ActiveStream {
+                        video: pending.video.copy_metadata(),
+                        position,
+                        quality: pending.quality,
+                        prefetch_at: Some(now),
+                    })
+                } else {
+                    None
+                };
                 let media = if pending.video.live {
                     format!("{}/live/{}.webm?{options}", self.bridge, pending.video.id)
                 } else {
                     format!(
                         "{}/video/{}?{options}",
                         self.bridge,
-                        media_path(&pending.video.id, self.audio_only && !pending.preview)
+                        media_path(&pending.video.id, self.audio_only && stream.is_none())
                     )
                 };
                 self.open_player(window, pending.video, &media, true);
+                if let (Some(engine), Some(state), Some(stream)) =
+                    (&mut self.engine, &mut self.inline_playback, stream)
+                {
+                    let position = stream.position;
+                    engine.seek(position.at - position.offset());
+                    engine.set_muted(position.muted);
+                    if position.paused {
+                        engine.toggle_pause();
+                    }
+                    state.position_ms = position.at;
+                    state.duration_ms = position.total;
+                    state.fullscreen = position.fullscreen;
+                    state.paused = position.paused;
+                    state.muted = position.muted;
+                    sex_pdx::serial_record!(
+                        "[streamtube.segment] n={} at_ms={} total_ms={}",
+                        position.segment(),
+                        position.at,
+                        position.total
+                    );
+                    self.stream = Some(stream);
+                }
             }
-            Ok((202, _)) => {
+            Ok((202 | 503, _)) => {
                 self.pending = Some(PendingMedia {
                     next_check: sex_pdx::get_ticks() + 900,
                     ..pending
@@ -593,6 +674,7 @@ impl App {
             engine.cancel(window);
         }
         self.playing_video = None;
+        self.stream = None;
         self.inline_playback = None;
         self.inline_frame = None;
         self.playback_ended = false;
@@ -617,7 +699,11 @@ impl App {
         self.stop_engine(window);
     }
 
-    fn toggle_pause(&mut self) {
+    fn toggle_pause(&mut self, window: &mut Window) {
+        if self.playback_ended && self.stream.is_some() {
+            self.jump_stream(window, 0, false);
+            return;
+        }
         if let Some(engine) = &mut self.engine {
             if self.playback_ended {
                 engine.seek(0);
@@ -634,13 +720,22 @@ impl App {
         }
     }
 
-    fn seek(&mut self, time_ms: u64) {
+    fn seek(&mut self, window: &mut Window, time_ms: u64) {
+        let mut offset = 0;
+        if let Some(stream) = &self.stream {
+            let at = time_ms.min(stream.position.total - 1);
+            offset = stream.position.offset();
+            if at / SEGMENT_MS != stream.position.segment() {
+                self.jump_stream(window, at, true);
+                return;
+            }
+        }
         if let (Some(engine), Some(state)) = (&mut self.engine, &mut self.inline_playback)
             && state.seekable
             && state.duration_ms > 0
         {
             let time_ms = time_ms.min(state.duration_ms);
-            engine.seek(time_ms);
+            engine.seek(time_ms.saturating_sub(offset));
             state.position_ms = time_ms;
             self.playback_ended = false;
         }
@@ -651,6 +746,43 @@ impl App {
             state.muted = !state.muted;
             engine.set_muted(state.muted);
         }
+    }
+
+    fn jump_stream(&mut self, window: &mut Window, at: u64, keep_pause: bool) {
+        if let (Some(stream), Some(state)) = (self.stream.take(), self.inline_playback.as_ref()) {
+            let position = StreamPosition {
+                at,
+                total: stream.position.total,
+                fullscreen: state.fullscreen,
+                muted: state.muted,
+                paused: keep_pause && state.paused,
+            };
+            self.stop_engine(window);
+            self.start_media(stream.video, false, stream.quality, Some(position));
+        }
+    }
+
+    fn prefetch_segment(&mut self, window: &mut Window) {
+        let now = sex_pdx::get_ticks();
+        let Some(stream) = &self.stream else {
+            return;
+        };
+        if !stream.prefetch_at.is_some_and(|at| now >= at) {
+            return;
+        }
+        let Some(next) = stream.position.next() else {
+            return;
+        };
+        let options = segment_options(stream.quality, next / SEGMENT_MS);
+        let route = format!("/prepare/{}?{options}", stream.video.id);
+        let retry = !matches!(self.request(window, &route), Ok((200 | 202, _)));
+        if let Some(stream) = &mut self.stream {
+            stream.prefetch_at = retry.then_some(now + 2_000);
+        }
+    }
+
+    fn source_quality(&self) -> Option<(u32, u32)> {
+        self.engine.as_ref()?.source_quality()
     }
 
     fn fullscreen(&mut self) {
@@ -728,7 +860,7 @@ impl App {
     fn open_detail(&mut self, window: &mut Window, ui: &mut Ui, index: usize) {
         if self.detail == Some(index) {
             if self.engine.is_some() {
-                self.toggle_pause();
+                self.toggle_pause(window);
             } else {
                 self.start_selected(false);
             }
@@ -1019,7 +1151,7 @@ impl App {
             self.captions_on = !self.captions_on;
             return;
         }
-        if self.sponsorblock {
+        if self.sponsorblock && self.stream.is_none() {
             self.status = "Captions require the original timeline. Disable SponsorBlock and reopen the video.".into();
             return;
         }
@@ -1116,8 +1248,14 @@ impl App {
         let update = engine.step(window);
         let now = sex_pdx::get_ticks();
         let state = self.inline_playback.as_mut().unwrap();
-        state.position_ms = engine.position_ms();
-        state.duration_ms = engine.duration_ms();
+        if let Some(stream) = &self.stream {
+            state.position_ms =
+                (stream.position.offset() + engine.position_ms()).min(stream.position.total);
+            state.duration_ms = stream.position.total;
+        } else {
+            state.position_ms = engine.position_ms();
+            state.duration_ms = engine.duration_ms();
+        }
         state.paused = engine.paused() || self.playback_ended;
         let mut dirty = false;
         match update {
@@ -1151,6 +1289,14 @@ impl App {
                 return true;
             }
             player::Update::Ended if !self.playback_ended => {
+                if let Some(next) = self
+                    .stream
+                    .as_ref()
+                    .and_then(|stream| stream.position.next())
+                {
+                    self.jump_stream(window, next, false);
+                    return true;
+                }
                 self.status = "Playback finished.".into();
                 state.paused = true;
                 self.playback_ended = true;
@@ -1158,7 +1304,7 @@ impl App {
             }
             _ => {}
         }
-        if (self.inline_frame.is_some() || state.position_ms > 0)
+        if (self.inline_frame.is_some() || engine.position_ms() > 0)
             && let Some(video) = self.playing_video.take()
         {
             let _ = store_video(window, b"history", &video, false);
@@ -1341,7 +1487,7 @@ impl App {
                     self.submit(window, ui);
                 } else if self.page == Page::Detail {
                     if self.engine.is_some() {
-                        self.toggle_pause();
+                        self.toggle_pause(window);
                     } else {
                         self.start_selected(false);
                     }
@@ -1349,7 +1495,7 @@ impl App {
                     self.open_detail(window, ui, self.selected);
                 }
             }
-            0x39 if self.engine.is_some() && !self.editing => self.toggle_pause(),
+            0x39 if self.engine.is_some() && !self.editing => self.toggle_pause(window),
             0x32 if self.engine.is_some() && !self.editing => self.mute(),
             0x21 if self.engine.is_some() && !self.editing => self.fullscreen(),
             0x2e if self.engine.is_some() && !self.editing => self.toggle_captions(window),
@@ -1371,12 +1517,12 @@ impl App {
             }
             0x4b | 0x69 if self.engine.is_some() && !self.editing => {
                 if let Some(state) = self.inline_playback.as_ref() {
-                    self.seek(state.position_ms.saturating_sub(5000));
+                    self.seek(window, state.position_ms.saturating_sub(5000));
                 }
             }
             0x4d | 0x6a if self.engine.is_some() && !self.editing => {
                 if let Some(state) = self.inline_playback.as_ref() {
-                    self.seek(state.position_ms.saturating_add(5000));
+                    self.seek(window, state.position_ms.saturating_add(5000));
                 }
             }
             0x0e if self.editing => {
@@ -1457,16 +1603,16 @@ impl App {
             }
             Action::Play => {
                 if self.engine.is_some() {
-                    self.toggle_pause();
+                    self.toggle_pause(window);
                 } else {
                     self.start_selected(false);
                 }
             }
-            Action::Preview => {
+            Action::Stream => {
                 if let Some(video) = self.videos.get(self.selected).filter(|video| !video.live) {
                     let video = video.copy_metadata();
                     self.stop_engine(window);
-                    self.start_media(video, false, true);
+                    self.start_media(video, false, self.quality, Some(StreamPosition::default()));
                 }
             }
             Action::Save => self.save_selected(window, b"watch-later", "Watch later updated."),
@@ -1478,8 +1624,8 @@ impl App {
             Action::ToggleCommentSort => self.change_comment_sort(window),
             Action::Download => self.start_selected(true),
             Action::Back => self.back(window),
-            Action::PauseResume => self.toggle_pause(),
-            Action::SeekTo(ms) => self.seek(ms),
+            Action::PauseResume => self.toggle_pause(window),
+            Action::SeekTo(ms) => self.seek(window, ms),
             Action::ToggleMute => self.mute(),
             Action::ToggleCaptions => self.toggle_captions(window),
             Action::ToggleFullscreen => self.fullscreen(),
@@ -1500,7 +1646,11 @@ impl App {
                     _ => 240,
                 };
                 self.save_settings(window);
-                if self.page == Page::Detail {
+                if let (Some(stream), Some(state)) = (&mut self.stream, &self.inline_playback) {
+                    stream.quality = self.quality;
+                    let at = state.position_ms.min(stream.position.total - 1);
+                    self.jump_stream(window, at, true);
+                } else if self.page == Page::Detail {
                     self.status = format!("Next online playback: up to {}p", self.quality);
                 }
             }
@@ -1509,6 +1659,10 @@ impl App {
         }
         true
     }
+}
+
+fn segment_options(quality: u16, segment: u64) -> String {
+    format!("quality={quality}&segment={segment}")
 }
 
 fn read_library(window: &mut Window, path: &[u8]) -> Vec<Video> {
@@ -1694,6 +1848,7 @@ extern "C" fn run() -> ! {
             Some(Event::Resize { .. }) => true,
             Some(_) => false,
             None => {
+                app.prefetch_segment(&mut window);
                 let status = app.status.clone();
                 let auxiliary = app.check_auxiliary(&mut window, &ui);
                 let player = app.check_player(&mut window, &ui);

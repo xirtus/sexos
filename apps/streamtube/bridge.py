@@ -25,7 +25,8 @@ MEDIA_RANGE = re.compile(r"bytes=(\d{0,12})-(\d{0,12})", re.ASCII)
 PLAYLIST_ID = re.compile(r"[a-zA-Z0-9_-]{12,80}")
 CAPTION_LANG = re.compile(r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,10}){0,3}")
 MAX_SOURCE_MIB = 96
-PREVIEW_SECONDS = 30
+SEGMENT_SECONDS = 30
+MAX_SEGMENTS = 24 * 60 * 60 // SEGMENT_SECONDS
 MAX_VIDEO = 128 * 1024 * 1024
 MAX_CACHE = 768 * 1024 * 1024
 MAX_SUBTITLES = 2 * 1024 * 1024
@@ -46,14 +47,14 @@ class Media:
     quality: int = 360
     audio: bool = False
     skip: bool = False
-    preview: bool = False
+    segment: int | None = None
 
     @property
     def filename(self):
         quality = f"-{self.quality}p" if not self.audio and self.quality != 360 else ""
         sponsor = "-sponsorblock" if self.skip else ""
-        preview = "-preview" if self.preview else ""
-        return f"{self.video_id}{quality}{sponsor}{preview}.{'m4a' if self.audio else 'mp4'}"
+        piece = f"-segment-{self.segment}" if self.segment is not None else ""
+        return f"{self.video_id}{quality}{sponsor}{piece}.{'m4a' if self.audio else 'mp4'}"
 
     @property
     def watch_url(self):
@@ -64,7 +65,7 @@ class Media:
         # Skip known oversized formats before selecting the best resolution.
         # Keep formats without a size estimate eligible for the download guard.
         size = f"[filesize<=?{MAX_SOURCE_MIB}MiB][filesize_approx<=?{MAX_SOURCE_MIB}MiB]"
-        if self.preview:
+        if self.segment is not None:
             size = ""
         aac = f"ba[ext=m4a][acodec^=mp4a][protocol=https]{size}"
         if self.audio:
@@ -78,6 +79,10 @@ class Media:
 
 
 class MediaTooLarge(ValueError):
+    pass
+
+
+class SegmentUnavailable(ValueError):
     pass
 
 
@@ -117,11 +122,15 @@ def media_for(resource, item, params):
     audio = extension == "m4a" or params.get("audio") == ["1"]
     if resource in ("video", "download") and extension != ("m4a" if audio else "mp4"):
         return None
-    preview = params.get("preview") == ["1"]
-    if preview and (resource not in ("prepare", "video") or audio or params.get("live") == ["1"]):
-        return None
+    segment = None
+    if "segment" in params:
+        value = params["segment"][0]
+        if (resource not in ("prepare", "video") or audio or params.get("live") == ["1"]
+                or not re.fullmatch(r"[0-9]{1,4}", value) or int(value) >= MAX_SEGMENTS):
+            return None
+        segment = int(value)
     return Media(video_id, 360 if audio else int(quality), audio,
-                 not preview and params.get("skip") == ["1"], preview)
+                 segment is None and params.get("skip") == ["1"], segment)
 
 
 def run_ytdlp(*args, timeout=20):
@@ -335,8 +344,16 @@ class Bridge(ThreadingHTTPServer):
         dest = self.cache / media.filename
         with self.lock:
             if dest.is_file():
-                dest.touch()
-                return 200, b"Ready"
+                if media.segment is None:
+                    dest.touch()
+                    return 200, b"Ready"
+                try:
+                    duration = dest.with_suffix(".duration").read_bytes()
+                except FileNotFoundError:
+                    dest.unlink()
+                else:
+                    dest.touch()
+                    return 200, duration
             now = monotonic()
             self.jobs = {key: entry for key, entry in self.jobs.items()
                          if not entry[0].done() or now - entry[1] < 30}
@@ -345,6 +362,8 @@ class Bridge(ThreadingHTTPServer):
                 if not job.done():
                     return 202, b"Preparing media on the Mac..."
                 if error := job.exception():
+                    if isinstance(error, SegmentUnavailable):
+                        return 416, b"This segment is outside the video duration."
                     if isinstance(error, MediaTooLarge):
                         return 413, b"Prepared media exceeds 128 MiB. Try lower quality or audio only."
                     if isinstance(error, OSError):
@@ -375,17 +394,29 @@ class Bridge(ThreadingHTTPServer):
                 kind.extend(("--merge-output-format", "mp4"))
             sponsor = ["--sponsorblock-remove", SPONSOR_CATEGORIES] if media.skip else []
             limits = ["--max-filesize", f"{MAX_SOURCE_MIB}M"]
-            if media.preview:
-                limits = ["--download-sections", f"*0-{PREVIEW_SECONDS}",
+            report = "after_move:filepath"
+            if media.segment is not None:
+                start = media.segment * SEGMENT_SECONDS
+                limits = ["--download-sections", f"*{start}-{start + SEGMENT_SECONDS}",
                           "--downloader-args", f"ffmpeg_o:-fs {MAX_SOURCE_MIB * 1024 * 1024}"]
+                report = "after_move:%(filepath)s\t%(duration)j"
             result = run_ytdlp("--no-playlist", "--no-progress", *limits,
                                "-f", media.formats, *kind, *sponsor,
-                               "--print", "after_move:filepath", "--no-simulate",
+                               "--print", report, "--no-simulate",
                                "-o", output_pattern, "--", media.watch_url, timeout=95)
             paths = result.decode().strip().splitlines()
             if not paths:
                 raise ValueError("Media extraction returned no file")
-            source = Path(paths[-1])
+            duration = None
+            if media.segment is not None:
+                path, _, source_duration = paths[-1].rpartition("\t")
+                seconds = json.loads(source_duration)
+                if not isinstance(seconds, (int, float)) or not start < seconds <= MAX_SEGMENTS * SEGMENT_SECONDS:
+                    raise SegmentUnavailable("Segment offset is outside the video")
+                duration = str(round(seconds * 1000))
+            else:
+                path = paths[-1]
+            source = Path(path)
             ready = Path(temp) / ("ready.m4a" if media.audio else "ready.mp4")
             tracks = ["-map", "0:a:0"] if media.audio else ["-map", "0:v:0", "-map", "0:a:0"]
             codec = ["-c", "copy"] if media.audio else ["-c:v", "copy", "-c:a", "aac", "-b:a", "128k"]
@@ -411,6 +442,11 @@ class Bridge(ThreadingHTTPServer):
                         break
                     total -= path.stat().st_size
                     path.unlink()
+                    path.with_suffix(".duration").unlink(missing_ok=True)
+                if duration is not None:
+                    marker = Path(temp) / "duration"
+                    marker.write_text(duration, encoding="ascii")
+                    marker.rename(dest.with_suffix(".duration"))
                 ready.rename(dest)
                 print(f"ready {media.filename} {dest.stat().st_size} bytes", flush=True)
 

@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::RefCell;
-use sex_app::{files, net, Window};
+use sex_app::{Window, files, net};
 use sex_media::{Decoder, Player, Source, Step};
 
 const PIECE: u64 = 256 * 1024;
@@ -319,6 +319,8 @@ pub struct Playback {
     speed: u32,
     open_at: u64,
     open_wait: Option<u64>,
+    source_quality: Option<(u32, u32)>,
+    queued_seek: Option<u64>,
 }
 
 impl Playback {
@@ -335,6 +337,8 @@ impl Playback {
             speed: 100,
             open_at: if live { LIVE_START } else { VIDEO_START },
             open_wait: None,
+            source_quality: None,
+            queued_seek: None,
         }
     }
 
@@ -413,18 +417,33 @@ impl Playback {
             Ok(decoder) => {
                 let info = &decoder.info;
                 let (width, height) = if info.width > 0 && info.height > 0 {
+                    let (numerator, denominator) = info.fps;
+                    let fps = numerator
+                        .saturating_add(denominator / 2)
+                        .checked_div(denominator)
+                        .unwrap_or(0);
+                    self.source_quality = Some((info.height, fps));
                     sex_media::fit(info.width as usize, info.height as usize, 960, 540)
                 } else {
                     (0, 0)
                 };
                 sex_pdx::serial_record!(
                     "[streamtube.player.opened] format={} video={} w={} h={} audio={} hz={} live={}",
-                    info.format, info.video_codec, width, height, info.audio_codec, info.sample_rate, live as u8
+                    info.format,
+                    info.video_codec,
+                    width,
+                    height,
+                    info.audio_codec,
+                    info.sample_rate,
+                    live as u8
                 );
                 let mut player = Player::new(decoder, width, height, true, self.pause);
                 player.set_volume(self.volume);
                 player.set_muted(self.muted);
                 player.set_speed(self.speed);
+                if let Some(ms) = self.queued_seek.take().filter(|ms| *ms != 0) {
+                    player.seek(ms);
+                }
                 self.player = Some(player);
                 Ok(true)
             }
@@ -524,8 +543,14 @@ impl Playback {
         if !self.cache.borrow().live {
             if let Some(player) = self.player.as_mut() {
                 player.seek(ms);
+            } else {
+                self.queued_seek = Some(ms);
             }
         }
+    }
+
+    pub fn source_quality(&self) -> Option<(u32, u32)> {
+        self.source_quality
     }
 
     pub fn set_volume(&mut self, volume: u8) {

@@ -79,7 +79,7 @@ pub enum Action {
     Video(usize),
     Related(usize),
     Play,
-    Preview,
+    Stream,
     PauseResume,
     SeekTo(u64),
     ToggleMute,
@@ -804,19 +804,27 @@ impl Ui {
         self.button(canvas, back, "Back", Action::Back, false);
         let mut toolbar_end = bounds.right();
         if bounds.w >= 130 && !app.audio_only {
-            let quality = Rect::new(toolbar_end - 61, back.y, 61, back.h);
-            self.button(
-                canvas,
-                quality,
-                &format!("≤{}p", app.quality),
-                Action::CycleQuality,
-                false,
-            );
+            let requested = format!("≤{}p", app.quality);
+            let label =
+                if let Some((height, fps)) = app.source_quality().filter(|_| bounds.w >= 420) {
+                    let separator = if bounds.w >= 540 { " / " } else { "/" };
+                    if fps > 0 {
+                        format!("{height}p{fps}{separator}{requested}")
+                    } else {
+                        format!("{height}p{separator}{requested}")
+                    }
+                } else {
+                    requested
+                };
+            let width = self.ink.measure(Face::Medium, 12, &label).max(43)
+                + if bounds.w >= 540 { 18 } else { 10 };
+            let quality = Rect::new(toolbar_end - width, back.y, width, back.h);
+            self.button(canvas, quality, &label, Action::CycleQuality, false);
             toolbar_end = quality.x - 8;
-            if bounds.w >= 230 && !video.live {
-                let preview = Rect::new(toolbar_end - 88, back.y, 88, back.h);
-                self.button(canvas, preview, "Preview 30s", Action::Preview, false);
-                toolbar_end = preview.x - 8;
+            if bounds.w >= 320 && !video.live {
+                let stream = Rect::new(toolbar_end - 63, back.y, 63, back.h);
+                self.button(canvas, stream, "Stream", Action::Stream, false);
+                toolbar_end = stream.x - 8;
             }
         }
         let top = back.bottom() + 10;
