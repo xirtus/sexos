@@ -14,6 +14,7 @@
 mod delta_patch;
 mod graft_resolver;
 mod noir_ui;
+pub mod sbom_store_ui;
 mod sig_verify;
 
 extern crate alloc;
