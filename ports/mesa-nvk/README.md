@@ -84,6 +84,9 @@ until the reply is drained or the inbox is replaced. The reply has no request
 ID, so starting a new query early could consume a stale response.
 
 On `COMPLETE`, call `sexos_nvk_query_snapshot` to read the observed inventory.
+The [device admission planner](DEVICE_ADMISSION.md) checks the separate
+GA104 create-device memory and operation requirements.
+
 Use `sexos_nvk_discovery_ready` before creating a Mesa 25.0.3 physical device.
 It requires a protocol version, nonzero epoch, NVIDIA identity, graphics,
 compute and copy engines, timeline sync, accessible VRAM and GART, and at
