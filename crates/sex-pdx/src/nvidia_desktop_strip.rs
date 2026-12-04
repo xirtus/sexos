@@ -37,7 +37,7 @@ pub fn hash_opaque_pixels(mut hash: u64, pixels: &[u32]) -> u64 {
     hash
 }
 
-const MAGIC: u32 = 0x4453_4652; // DSFR
+const MAGIC: u32 = 0x4453_4632; // DSF2, includes the retired-image strip mask
 const _: () = assert!(size_of::<Header>() <= DATA_OFFSET);
 
 #[repr(C)]
@@ -55,6 +55,8 @@ pub struct Frame {
     pub qualification_hash: u64,
     pub capture_ticks: u64,
     pub published_ticks: u64,
+    /// Bit i certifies strip i matches the snapshot two requests earlier.
+    pub retained_strips: u32,
 }
 
 pub struct Producer {
@@ -232,6 +234,7 @@ mod tests {
             generation: 7,
             qualification_hash: 99,
             capture_ticks: 42,
+            retained_strips: 0,
             published_ticks: 43,
         };
         assert_eq!(producer.pending_request(), None);

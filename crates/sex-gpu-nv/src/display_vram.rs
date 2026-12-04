@@ -759,17 +759,20 @@ impl DisplayVram {
     /// and the current front's notifier. The channel can target only these
     /// two retained images. A partial DMA failure permanently poisons the back.
     /// # Safety
-    /// Retain this display and CE2 epoch and exclude other writers.
+    /// Retain this display and CE2 epoch and exclude other writers. Set
+    /// retained only for a strip proven identical in this retired extent.
     pub unsafe fn stage_retired_desktop_ce2(&mut self, uploader: &mut crate::copy_probe::desktop::Upload<'_>,
         io: &mut impl crate::Mmio, clock: &mut impl crate::Clock, verify: Option<&mut [u8; 4096]>, generation: u64,
-        first_row: u16, rows: u16, pixels: &[u32]) -> Result<bool, Error> {
+        first_row: u16, rows: u16, pixels: &[u32], retained: bool) -> Result<bool, Error> {
         if self.staged_desktop_layout().is_none() || !self.instance.as_ref().is_some_and(|i| i.channels_reserved) {
             return Err(Error::Gsp("CE2 upload needs active desktop"));
         }
         let back = self.second_scanout.as_mut().ok_or(Error::Gsp("missing retired desktop"))?;
         let (start, _, _, _) = Self::desktop_row_range(back, generation, first_row, rows, pixels)?;
         back.content = ScanoutContent::Incomplete;
-        unsafe { uploader.write(io, clock, back.extent.addr, start, pixels) }?;
+        if !retained || verify.is_some() {
+            unsafe { uploader.write(io, clock, back.extent.addr, start, pixels) }?;
+        }
         if let Some(page) = verify {
             for (index, chunk) in pixels.chunks_exact(1024).enumerate() {
                 let address = back.extent.addr + start + index as u64 * 4096;
