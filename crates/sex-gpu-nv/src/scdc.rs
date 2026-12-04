@@ -62,10 +62,13 @@ pub fn rm_i2c_read_params(port: u32, address: u32, register: u8, bytes: u8)
 pub fn rm_i2c_read_reply<'a>(request: &[u8; RM_I2C_RW_REG_BYTES], reply: &'a [u8])
     -> Result<&'a [u8], Error>
 {
-    if reply.len() != request.len() || reply[4..18] != request[4..18] {
+    if reply.len() != request.len() || reply[4..17] != request[4..17] {
         return Err(Error::Gsp("uncorrelated R535 I2C read reply"));
     }
-    let size = usize::from(request[17]);
+    let size = usize::from(reply[17]);
+    if size > usize::from(request[17]) {
+        return Err(Error::Gsp("oversized R535 I2C register reply"));
+    }
     reply.get(18..18 + size).ok_or(Error::Gsp("short R535 I2C register reply"))
 }
 
@@ -143,6 +146,21 @@ mod tests {
         reply[4] ^= 1;
         assert!(rm_i2c_read_reply(&request, &reply).is_err());
         assert!(rm_i2c_read_params(0, 0x50, 0, 1).is_err());
+    }
+
+    #[test]
+    fn accepts_bounded_zero_short_and_full_returned_counts() {
+        let request = rm_i2c_read_params(5, 0x50, 0, 16).unwrap();
+        let mut reply = request;
+        reply[18..34].copy_from_slice(b"0123456789abcdef");
+        reply[17] = 0;
+        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"");
+        reply[17] = 8;
+        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"01234567");
+        reply[17] = 16;
+        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"0123456789abcdef");
+        reply[17] = 17;
+        assert!(rm_i2c_read_reply(&request, &reply).is_err());
     }
 
     #[test]

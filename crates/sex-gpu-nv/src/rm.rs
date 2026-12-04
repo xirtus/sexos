@@ -581,7 +581,7 @@ impl<'m, 'a> Session<'m, 'a> {
     /// control. This exposes no write command and makes no port assumption.
     pub fn i2c_read_register(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
                              port: u32, address: u32, register: u8, out: &mut [u8])
-        -> Result<(), Error>
+        -> Result<usize, Error>
     {
         let mut telemetry = crate::scdc::RmI2cReadTelemetry::default();
         self.i2c_read_register_observed(m, c, port, address, register, out, &mut telemetry)
@@ -592,7 +592,7 @@ impl<'m, 'a> Session<'m, 'a> {
     pub fn i2c_read_register_observed(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
                              port: u32, address: u32, register: u8, out: &mut [u8],
                              telemetry: &mut crate::scdc::RmI2cReadTelemetry)
-        -> Result<(), Error>
+        -> Result<usize, Error>
     {
         let size = u8::try_from(out.len()).ok().filter(|size| *size != 0)
             .ok_or(Error::Gsp("R535 I2C read must contain 1..255 bytes"))?;
@@ -621,8 +621,9 @@ impl<'m, 'a> Session<'m, 'a> {
             _ => return Err(Error::Gsp("invalid R535 I2C control reply size")),
         }
         let params = &reply[CONTROL_HDR..];
-        out.copy_from_slice(crate::scdc::rm_i2c_read_reply(&request, params)?);
-        Ok(())
+        let data = crate::scdc::rm_i2c_read_reply(&request, params)?;
+        out[..data.len()].copy_from_slice(data);
+        Ok(data.len())
     }
 
     /// R535 internal GR context-buffer inventory. The public 512-byte

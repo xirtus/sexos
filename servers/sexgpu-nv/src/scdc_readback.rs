@@ -50,14 +50,15 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
             match session.i2c_read_register_observed(bar0, &mut Tsc, port,
                 address.encode(EDID_ADDRESS), 0, &mut prefix, &mut telemetry)
             {
-                Ok(()) if prefix == monitor.edid_prefix => {
+                Ok(16) if prefix == monitor.edid_prefix => {
                     let candidate = Bus { port, address };
                     log!("{} edid_match port={:#x} address={:?}", LABEL, port, address);
                     if matched.replace(candidate).is_some() {
                         return Err(Error::Gsp("ambiguous R535 I2C ports match HDMI EDID"));
                     }
                 }
-                Ok(()) => {}
+                Ok(count) => log!("{} candidate_miss port={:#x} address={:?} returned_count={}",
+                    LABEL, port, address, count),
                 Err(Error::Rm { .. }) => {}
                 Err(error) => {
                     log!("{} codec_error port={:#x} address={:?} change_mask={:#06x} telemetry={:?}",
@@ -69,8 +70,12 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
     }
     let bus = matched.ok_or(Error::Gsp("no R535 I2C port matches HDMI EDID"))?;
     let mut prefix = [0; 16];
-    session.i2c_read_register(bar0, &mut Tsc, bus.port,
+    let count = session.i2c_read_register(bar0, &mut Tsc, bus.port,
         bus.address.encode(EDID_ADDRESS), 0, &mut prefix)?;
+    if count != prefix.len() {
+        log!("{} recheck_count_mismatch returned_count={} expected={}", LABEL, count, prefix.len());
+        return Err(Error::Gsp("short HDMI EDID identity recheck"));
+    }
     if prefix != monitor.edid_prefix {
         return Err(Error::Gsp("HDMI EDID changed after R535 I2C discovery"));
     }
@@ -78,7 +83,11 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
         return Err(Error::Gsp("HDMI HPD lost before SCDC readback"));
     }
     let mut value = [0];
-    session.i2c_read_register(bar0, &mut Tsc, bus.port,
+    let count = session.i2c_read_register(bar0, &mut Tsc, bus.port,
         bus.address.encode(scdc::I2C_ADDRESS), scdc::TMDS_CONFIG, &mut value)?;
+    if count != value.len() {
+        log!("{} scdc_count_mismatch returned_count={} expected={}", LABEL, count, value.len());
+        return Err(Error::Gsp("short SCDC TMDS_CONFIG readback"));
+    }
     Ok((bus, value[0]))
 }
