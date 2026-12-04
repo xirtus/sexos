@@ -766,7 +766,7 @@ static mut BT_ON: bool = false;
 static mut GA104_ELD_VERIFIED: bool = false;
 struct DisplayRoute {
     hda: crate::hda::Hda, slot: u64, view: m::RegionView, wanted: bool,
-    gpu_epoch: u64, last_peer: u64, last_sense: u64,
+    gpu_epoch: u64, last_peer: u64, logged_peer_retry: bool, last_sense: u64,
 }
 static mut GA104_ROUTE: Option<DisplayRoute> = None;
 static mut GA104_TEST_PERIOD: [u8; crate::hda::PERIOD_BYTES] = [0; crate::hda::PERIOD_BYTES];
@@ -893,7 +893,7 @@ pub fn open_ga104_route() -> Result<u64, &'static str> {
             hda.arm(false);
             let now = sex_pdx::get_ticks();
             unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = Some(DisplayRoute {
-                hda, slot, view, wanted: false, gpu_epoch: peer.epoch, last_peer: now, last_sense: now,
+                hda, slot, view, wanted: false, gpu_epoch: peer.epoch, last_peer: now, logged_peer_retry: false, last_sense: now,
             }); }
             sex_pdx::serial_record!("[bell.hdmi.route] state=ready slot={} selected=0 irq={} gpu_epoch={}",
                 slot, irq as u8, peer.epoch);
@@ -950,9 +950,24 @@ fn display_poll() {
         let Some(route) = display_route() else { return };
         if now.wrapping_sub(route.last_peer) >= 50 {
             route.last_peer = now;
-            let live = sex_pdx::crash_log::peer_state(sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT)
-                .is_ok_and(|peer| peer.live() && peer.epoch == route.gpu_epoch);
-            if !live { Some("gpu_epoch_lost") } else { None }
+            use crate::hdmi_route::{check_peer, PeerPoll};
+            let peer = sex_pdx::crash_log::peer_state(sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT);
+            match check_peer(peer, route.gpu_epoch) {
+                PeerPoll::Live => None,
+                PeerPoll::Retry => {
+                    if !route.logged_peer_retry {
+                        sex_pdx::serial_record!("[bell.hdmi.route] state=peer_retry gpu_epoch={}", route.gpu_epoch);
+                        route.logged_peer_retry = true;
+                    }
+                    None
+                }
+                PeerPoll::Lost => Some("gpu_epoch_lost"),
+                PeerPoll::Unavailable(status) => {
+                    sex_pdx::serial_record!("[bell.hdmi.route] state=peer_unavailable status={} gpu_epoch={}",
+                        status, route.gpu_epoch);
+                    Some("gpu_peer_unavailable")
+                }
+            }
         } else { None }
         .or_else(|| {
             if now.wrapping_sub(route.last_sense) < 500 { return None; }
