@@ -18,6 +18,9 @@ use alloc::vec::Vec;
 #[path = "kaleidoscope_transport.rs"]
 pub mod kaleidoscope_transport;
 
+#[path = "hotswap_state.rs"]
+pub mod hotswap_state;
+
 #[cfg(not(test))]
 use super::{doh_doq, qos_shaper, wireguard_fast};
 
