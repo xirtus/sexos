@@ -468,7 +468,7 @@ fn run_once(
                 prepared.channels.crc_probe_trace());
             check_events(session, bar0, &mut clock)?;
             let progress = crc_snapshot(owner, bar0, &mut clock,
-                "first_image", CrcProgress::default(), None)?;
+                "first_image", CrcProgress::default(), window, false)?;
             check_events(session, bar0, &mut clock)?;
             progress
         };
@@ -499,13 +499,14 @@ fn run_once(
             {
                 check_events(session, bar0, &mut clock)?;
                 let post = crc_snapshot(owner, bar0, &mut clock,
-                    "second_image", crc_progress, Some(window))?;
-                log!("{} phase=crc_compare baseline={:08x?} latest={:08x?} changed={} fresh_after_flip={} alt_finished={} frontier={} conclusion={}",
+                    "second_image", crc_progress, window, true)?;
+                log!("{} phase=crc_compare baseline={:08x?} latest={:08x?} changed={} fresh_after_flip={} alt_begun={} frontier={} conclusion={}",
                     LABEL, crc_progress.latest, post.latest,
                     post.changed_from_baseline, post.next.saturating_sub(crc_progress.next),
-                    post.alt_finished, post.next,
-                    if post.alt_finished && post.next > crc_progress.next {
-                        "post_flip_crc_observed"
+                    post.alt_begun, post.next,
+                    if post.alt_begun && post.next > crc_progress.next {
+                        if post.changed_from_baseline { "crc_changed_after_accepted_flip" }
+                        else { "crc_unchanged_after_accepted_flip" }
                     } else { "inconclusive" });
                 check_events(session, bar0, &mut clock)?;
             }
@@ -546,13 +547,13 @@ struct CrcProgress {
     latest: Option<[u32; 3]>,
     baseline: Option<[u32; 3]>,
     changed_from_baseline: bool,
-    alt_finished: bool,
+    alt_begun: bool,
 }
 
 #[cfg(feature = "diagnostic-hdmi-live-crc")]
 fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
     clock: &mut GuardClock, image: &str, mut progress: CrcProgress,
-    second_window: Option<u8>) -> Result<CrcProgress, Error> {
+    window: u8, second_window: bool) -> Result<CrcProgress, Error> {
     let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
     for sample in 0..10 {
         // The selected EDID mode is 60 Hz; 50 ms spans at least two frames.
@@ -577,19 +578,36 @@ fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
             }
             progress.next += 1;
         }
-        let alt = second_window.and_then(|window| owner.sync_page().map(|sync| unsafe {
+        let alt = second_window.then(|| owner.sync_page()).flatten().map(|sync| unsafe {
             sync.status(bar0, sex_gpu_nv::display_notifier::Record::Window {
                 id: window, alternate: true,
             })
-        }));
-        progress.alt_finished |= matches!(&alt, Some(Ok(sex_gpu_nv::display_notifier::Status::Finished)));
-        log!("{} phase=crc_snapshot image={} sample={} header={:08x} new_range={}..{} first_crc={:08x?} latest={:08x?} first_changed={:?} alt_notifier={:?} core_put={} core_get={}",
+        });
+        // Nouveau's C67E path deliberately waits for BEGUN, not FINISHED.
+        // The observed 0x40000000 is the expected accepted-update receipt.
+        progress.alt_begun |= matches!(&alt, Some(Ok(
+            sex_gpu_nv::display_notifier::Status::Begun |
+            sex_gpu_nv::display_notifier::Status::Finished)));
+        // GA102's documented, read-only FE state and IHUB window request
+        // line show whether the selected window is still processing methods
+        // and issuing surface fetches after each flip. A 1 ms pair avoids
+        // treating a static line sampled once per three frames as inactivity.
+        let window_fe = bar0.read(0x610664 + u32::from(window) * 4);
+        let request_register = 0x628078 + u32::from(window) * 512;
+        let request_before = bar0.read(request_register);
+        clock.delay_us(1_000);
+        let request_after = bar0.read(request_register);
+        let exception_register = 0x611020 + (1 + u32::from(window)) * 12;
+        let window_exception = bar0.read(exception_register);
+        log!("{} phase=crc_snapshot image={} sample={} header={:08x} new_range={}..{} first_crc={:08x?} latest={:08x?} first_changed={:?} alt_notifier={:?} core_put={} core_get={} fe_window={:08x} ihub_request_line={:04x}->{:04x} window_exception={:08x}",
             LABEL, image, sample, status, first_new, progress.next,
             first_crc, progress.latest, first_changed, alt,
             sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680000)),
-            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
+            sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)),
+            window_fe, request_before & 0xffff, request_after & 0xffff,
+            window_exception);
     }
-    if second_window.is_none() { progress.baseline = progress.latest; }
+    if !second_window { progress.baseline = progress.latest; }
     Ok(progress)
 }
 
