@@ -266,3 +266,22 @@ fn suspend_masks_the_jack_and_resume_unmasks_it() {
     rt.resume().unwrap();
     assert_eq!((rt.bus.regs[&0x5c], rt.bus.regs[&0x5d]), (1, 1));
 }
+
+#[test]
+fn a_reset_part_gets_its_mixer_back() {
+    let mut rt = attached(0x10, true);
+    rt.set_mics_boost([2; 4]).unwrap();
+    // The part resets: its registers go back to power-on values.
+    rt.detach();
+    rt.bus.regs.retain(|a, _| *a == index(VENDOR_REG, JD_PRODUCT_NUM) || *a == mbq(index(VENDOR_REG, JD_PRODUCT_NUM)));
+    rt.attach().unwrap();
+    let c = &rt.bus;
+    // UCM's routing, gains and volume and the later boost are all written back.
+    assert_eq!(c.get16(index(HDA_SDCA_FLOAT, HDA_LEGACY_MUX_CTL0)), Some(0x00e4));
+    assert_eq!(c.get16(ctl(FUNC_MIC_ARRAY, ENT_USER_FU1E, CTL_FU_VOLUME, 3)), Some(0x1e00));
+    assert_eq!(c.get16(ctl(FUNC_AMP, ENT_USER_FU06, CTL_FU_VOLUME, CH_L)), Some(0xe500));
+    assert_eq!(c.get16(ctl(FUNC_MIC_ARRAY, ENT_FU15, CTL_FU_CH_GAIN, 4)), Some(0x1400));
+    // A mute still at its default (muted until the stream starts) is the part's
+    // power-on value, so like Linux it is not rewritten.
+    assert_eq!(c.regs.get(&ctl(FUNC_MIC_ARRAY, ENT_USER_FU1E, CTL_FU_MUTE, 1)), None);
+}

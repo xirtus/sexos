@@ -5,7 +5,8 @@
 //! A stream is set up the way the SoundWire spec asks, so it never glitches
 //! what already plays: everything is written into the bank the bus is not using,
 //! a broadcast bank switch makes it live at a frame boundary, and the same is done
-//! once more to turn the channels on ([`Stream::prepare`], [`Stream::enable`]).
+//! once more to turn the channels on ([`Streams::prepare`], [`Streams::enable`]). Every
+//! change re-writes the whole link into that bank, so other streams keep playing.
 //!
 //! Register facts: AMD's manager header (`amd_manager.h`, GPL-2.0 OR BSD-3-Clause)
 //! and `sdw_registers.h` (GPL-2.0 OR BSD-3-Clause); the order of steps follows
@@ -105,6 +106,7 @@ impl Config {
 }
 
 /// A stream being set up or running. `bank` is the bank the bus plays from now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stream { pub config: Config, pub transport: Transport }
 
 fn ack(r: Reply) -> Result<(), Error> { if matches!(r, Reply::Ack(_)) { Ok(()) } else { Err(Error::Nak) } }
@@ -161,18 +163,14 @@ impl Stream {
         Ok(())
     }
 
-    /// Places the stream in the frame (manager and peripheral, inactive bank), makes
-    /// it live with a bank switch, and prepares the peripheral's port the way the
+    /// Asks a full port to prepare (or de-prepare) and waits for it, the way the
     /// SoundWire bus does (Linux `sdw_prep_deprep_slave_ports`): a simplified port
-    /// needs nothing; a full port is asked through PREPARECTRL and is ready once
-    /// PREPARESTATUS (its "not finished" bits) reads 0 for the channels.
-    pub fn prepare(&self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link) -> Result<(), Error> {
-        self.program_manager(mgr, m);
-        self.program_peripheral(mgr, m, mgr.bank ^ 1)?;
-        Self::bank_switch(mgr, m, link)?;
+    /// needs nothing; a full port is ready once PREPARESTATUS ("not finished"
+    /// bits) reads 0 for its channels.
+    fn port_prepare(&self, mgr: &Manager, m: &mut impl Mmio, prepare: bool) -> Result<(), Error> {
         if self.config.simple_prepare { return Ok(()); }
         let (d, n, mask) = (self.config.device, self.config.port, self.transport.channel_mask);
-        ack(mgr.write(m, d, dpn(n, DPN_PREPARECTRL), mask)?)?;
+        ack(mgr.write(m, d, dpn(n, DPN_PREPARECTRL), if prepare { mask } else { 0 })?)?;
         // Linux polls every SDW_PORT_PREP_POLL_USEC (1 ms) up to the timeout.
         for _ in 0..=self.config.prepare_timeout_ms {
             match mgr.read(m, d, dpn(n, DPN_PREPARESTATUS))? {
@@ -184,29 +182,105 @@ impl Stream {
         Err(Error::Timeout(dpn(n, DPN_PREPARESTATUS)))
     }
 
-    /// Turns the channels on in the inactive bank (with the shape mirrored there)
-    /// and switches banks. The port's samples flow once its DMA starts
-    /// (`dma::Ring::start`).
-    pub fn enable(&self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link) -> Result<(), Error> {
-        let next = mgr.bank ^ 1;
-        self.program_peripheral(mgr, m, next)?;
-        let (d, n, mask) = (self.config.device, self.config.port, self.transport.channel_mask);
-        ack(mgr.write(m, d, dpn(n, DPN_CHANNELEN + if next == 1 { BANK1 } else { 0 }), mask)?)?;
-        let p = self.manager_port();
-        let ce = mgr.read_reg(m, p.channel_enable) & !(0xff << 3);
-        mgr.write_reg(m, p.channel_enable, ce | (mask as u32) << 3);
-        Self::bank_switch(mgr, m, link)
+    /// The peripheral port's channels on or off in `bank`.
+    fn channels(&self, mgr: &Manager, m: &mut impl Mmio, bank: u32, on: bool) -> Result<(), Error> {
+        let (d, n) = (self.config.device, self.config.port);
+        let v = if on { self.transport.channel_mask } else { 0 };
+        ack(mgr.write(m, d, dpn(n, DPN_CHANNELEN + if bank == 1 { BANK1 } else { 0 }), v)?)
     }
 
-    /// Turns the channels off at the next bank switch (stop the port's DMA first).
-    pub fn disable(&self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link) -> Result<(), Error> {
+    /// The manager port's channels on or off.
+    fn manager_channels(&self, mgr: &Manager, m: &mut impl Mmio, on: bool) {
         let p = self.manager_port();
-        mgr.write_reg(m, p.channel_enable, 0);
+        let ce = mgr.read_reg(m, p.channel_enable) & !(0xff << 3);
+        let mask = if on { (self.transport.channel_mask as u32) << 3 } else { 0 };
+        mgr.write_reg(m, p.channel_enable, ce | mask);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State { Prepared, Enabled, Disabled }
+
+/// Every stream on one link. The bank the bus switches to must hold all of
+/// them, not just the one being changed, or a switch silences what already
+/// plays. So each change first writes every stream's shape, and every running
+/// stream's channels, into the inactive bank (Linux `sdw_program_params`), then
+/// switches. Indices returned by [`Streams::prepare`] name the streams.
+pub struct Streams {
+    slots: [Option<(Stream, State)>; 6],
+    /// Devices with the SDCA clock-scale registers and the scale index for them
+    /// (`sdw::clock_scale`): written into the inactive bank before each switch.
+    pub scaled: [Option<(u8, u8)>; 4],
+}
+
+impl Default for Streams { fn default() -> Self { Self::new() } }
+
+impl Streams {
+    pub const fn new() -> Streams { Streams { slots: [None; 6], scaled: [None; 4] } }
+
+    pub fn get(&self, i: usize) -> Option<&Stream> { self.slots.get(i)?.as_ref().map(|s| &s.0) }
+
+    /// Writes the whole link's state into the bank after the current one.
+    fn program(&self, mgr: &Manager, m: &mut impl Mmio) -> Result<u32, Error> {
         let next = mgr.bank ^ 1;
-        let (d, n) = (self.config.device, self.config.port);
-        ack(mgr.write(m, d, dpn(n, DPN_CHANNELEN + if next == 1 { BANK1 } else { 0 }), 0)?)?;
-        Self::bank_switch(mgr, m, link)?;
-        if self.config.simple_prepare { return Ok(()); }
-        ack(mgr.write(m, d, dpn(n, DPN_PREPARECTRL), 0)?)
+        let scale_reg = if next == 1 { crate::sdw::SCP_BUSCLOCK_SCALE_B1 } else { crate::sdw::SCP_BUSCLOCK_SCALE_B0 };
+        for &(dev, index) in self.scaled.iter().flatten() {
+            ack(mgr.write(m, dev, scale_reg, index)?)?;
+        }
+        for (st, state) in self.slots.iter().flatten() {
+            st.program_manager(mgr, m);
+            st.program_peripheral(mgr, m, next)?;
+            if *state == State::Enabled { st.channels(mgr, m, next, true)?; }
+        }
+        Ok(next)
+    }
+
+    /// Adds a stream: placed in the frame with every other stream, made live by
+    /// a bank switch, then its peripheral port prepared (Linux `_sdw_prepare_stream`).
+    pub fn prepare(&mut self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link, st: Stream) -> Result<usize, Error> {
+        if self.slots.iter().flatten().any(|(o, _)| o.config.manager_port == st.config.manager_port
+            || (o.config.device == st.config.device && o.config.port == st.config.port)) {
+            return Err(Error::Unsupported(st.config.port));
+        }
+        let i = self.slots.iter().position(|s| s.is_none()).ok_or(Error::Unsupported(st.config.port))?;
+        self.slots[i] = Some((st, State::Prepared));
+        self.program(mgr, m)?;
+        Stream::bank_switch(mgr, m, link)?;
+        if let Err(e) = st.port_prepare(mgr, m, true) { self.slots[i] = None; return Err(e); }
+        Ok(i)
+    }
+
+    /// Turns a stream's channels on (Linux `_sdw_enable_stream`). Its samples flow
+    /// once its DMA starts (`dma::Ring::start`).
+    pub fn enable(&mut self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link, i: usize) -> Result<(), Error> {
+        let Some((st, state)) = self.slots.get_mut(i).and_then(|s| s.as_mut()) else { return Err(Error::Unsupported(0)) };
+        *state = State::Enabled;
+        let st = *st;
+        self.program(mgr, m)?;
+        st.manager_channels(mgr, m, true);
+        Stream::bank_switch(mgr, m, link)
+    }
+
+    /// Turns a stream's channels off, leaving the others running (Linux
+    /// `_sdw_disable_stream`): off in the next bank, switch, then off in the
+    /// bank just left too. Stop the port's DMA first.
+    pub fn disable(&mut self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link, i: usize) -> Result<(), Error> {
+        let Some((st, state)) = self.slots.get_mut(i).and_then(|s| s.as_mut()) else { return Err(Error::Unsupported(0)) };
+        *state = State::Disabled;
+        let st = *st;
+        st.manager_channels(mgr, m, false);
+        st.channels(mgr, m, mgr.bank ^ 1, false)?;
+        self.program(mgr, m)?;
+        Stream::bank_switch(mgr, m, link)?;
+        st.channels(mgr, m, mgr.bank ^ 1, false)
+    }
+
+    /// Removes a stopped stream (Linux `_sdw_deprepare_stream`): port
+    /// de-prepared, the rest of the link re-programmed and switched to.
+    pub fn deprepare(&mut self, mgr: &mut Manager, m: &mut impl Mmio, link: &Link, i: usize) -> Result<(), Error> {
+        let Some((st, _)) = self.slots.get_mut(i).and_then(|s| s.take()) else { return Err(Error::Unsupported(0)) };
+        st.port_prepare(mgr, m, false)?;
+        self.program(mgr, m)?;
+        Stream::bank_switch(mgr, m, link)
     }
 }

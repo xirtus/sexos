@@ -24,6 +24,18 @@ pub const SRAM_PTE_BASE: u32 = 0x0380_0400;
 pub const DMA_SIZE: u32 = 0x40;
 pub const FIFO_SIZE: u32 = 0x100;
 
+/// Where a port's FIFO sits in ACP memory: Linux's layout exactly
+/// (`ACP_SDW_FIFO_OFFSET(i) + id * SDW_FIFO_OFFSET`, from ACP 6.3, where manager 1
+/// had two ports). On ACP 7.x manager 0's port 5 lands on manager 1's port 0, so
+/// those two must not run at the same time; [`fifos_overlap`] says so. The A14 uses manager 1 only.
+pub const fn fifo_addr(instance: u32, id: u32) -> u32 { 0x100 + instance * 0x500 + id * 0x100 }
+
+/// Two ports' FIFOs share memory.
+pub const fn fifos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
+    let (x, y) = (fifo_addr(a.0, a.1), fifo_addr(b.0, b.1));
+    (a.0 != b.0 || a.1 != b.1) && x < y + FIFO_SIZE && y < x + FIFO_SIZE
+}
+
 /// The register block of one stream's DMA (offsets from BAR0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block { pub ring_addr: u32, pub ring_size: u32, pub fifo_addr: u32, pub fifo_size: u32, pub dma_size: u32, pub pos_high: u32, pub pos_low: u32, pub watermark: u32 }
@@ -73,7 +85,7 @@ impl Ring {
         let b = block(instance, id);
         m.write(b.ring_size, bytes);
         m.write(b.ring_addr, 0x0480_0000 + instance * 0xc_0000 + id * 128 * 1024);
-        m.write(b.fifo_addr, 0x100 + instance * 0x500 + id * 0x100);
+        m.write(b.fifo_addr, fifo_addr(instance, id));
         m.write(b.dma_size, DMA_SIZE);
         m.write(b.fifo_size, FIFO_SIZE);
         m.write(b.watermark, period_bytes);

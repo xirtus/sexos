@@ -99,7 +99,7 @@ const DP0_SDCA_CASCADE: u8 = 1 << 3;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Map { Byte, Mbq }
 
-const CACHE_SLOTS: usize = 256;
+const CACHE_SLOTS: usize = 384;
 
 /// Linux keeps one maple-tree cache per register map: defaults first, then every
 /// value written or read from a non-volatile register.
@@ -124,6 +124,18 @@ impl Cache {
         if self.used == CACHE_SLOTS { self.slots.copy_within(BYTE_DEFAULTS.len() + MBQ_DEFAULTS.len() + 1.., BYTE_DEFAULTS.len() + MBQ_DEFAULTS.len()); self.used -= 1; }
         self.slots[self.used] = (a, v, t);
         self.used += 1;
+    }
+    fn default_of(m: Map, a: u32) -> Option<u16> {
+        let table = if m == Map::Byte { BYTE_DEFAULTS } else { MBQ_DEFAULTS };
+        table.iter().find(|d| d.0 == a).map(|d| d.1)
+    }
+    /// The cached registers `regcache_sync` would write back, in address order
+    /// after `after`: those whose value differs from the default.
+    fn next_dirty(&self, m: Map, after: Option<u32>) -> Option<(u32, u16)> {
+        self.slots[..self.used].iter()
+            .filter(|s| s.2 == Self::tag(m) && after.is_none_or(|a| s.0 > a) && Self::default_of(m, s.0) != Some(s.1))
+            .min_by_key(|s| s.0)
+            .map(|s| (s.0, s.1))
     }
 }
 
@@ -262,7 +274,22 @@ impl<B: Bus> Rt721<B> {
         if self.hw_init { return Ok(()); }
         let first = !self.first_hw_init;
         self.io_init()?;
-        if first { self.ucm_boot()?; }
+        if first { self.ucm_boot() } else { self.sync() }
+    }
+
+    /// After the part lost its state (reset, re-attach), writes back every
+    /// cached setting that differs from its default, 8-bit map first, then the
+    /// 16-bit map (Linux marks both caches dirty in `io_init` and runs
+    /// `regcache_sync` on them in `rt721_sdca_dev_resume`). This brings back the
+    /// mixer: mic routing, gains, volumes and mutes.
+    pub fn sync(&mut self) -> Result<(), Error> {
+        for m in [Map::Byte, Map::Mbq] {
+            let mut after = None;
+            while let Some((a, v)) = self.cache.next_dirty(m, after) {
+                self.hw_write(m, a, v)?;
+                after = Some(a);
+            }
+        }
         Ok(())
     }
 

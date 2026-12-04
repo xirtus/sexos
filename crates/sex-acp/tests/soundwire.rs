@@ -189,7 +189,7 @@ fn a_silent_manager_times_out() {
 
 #[test]
 fn a_speaker_stream_is_placed_prepared_and_enabled() {
-    use sex_acp::stream::{self, dpn, rt721, Config, Stream, MANAGER_PORTS};
+    use sex_acp::stream::{self, dpn, rt721, Config, Stream, Streams, MANAGER_PORTS};
     let mut bus = Bus::new(1);
     bus.parts.push(Part { id: rt721_id(), number: 1, regs: HashMap::new(), page1: 0, page2: 0 });
     let link = Link::amd_default(1);
@@ -199,8 +199,9 @@ fn a_speaker_stream_is_placed_prepared_and_enabled() {
     let cfg = Config { manager_port: 0, device: 1, port: rt721::SPEAKERS, rate: 48_000, bits: 16, channels: 2,
         simple_prepare: false, prepare_timeout_ms: 10 };
     let st = Stream::new(cfg, &link).unwrap();
+    let mut set = Streams::new();
     assert_eq!((st.transport.sample_interval, st.transport.block_offset, st.transport.hstart, st.transport.hstop, st.transport.channel_mask), (500, 1, 1, 9, 3));
-    st.prepare(&mut m, &mut bus, &link).unwrap();
+    let sp = set.prepare(&mut m, &mut bus, &link, st).unwrap();
     assert_eq!(bus.parts[0].regs.get(&dpn(3, stream::DPN_PREPARECTRL)), Some(&3));
     let b = sdw::manager_base(1);
     let p = MANAGER_PORTS[0];
@@ -217,7 +218,7 @@ fn a_speaker_stream_is_placed_prepared_and_enabled() {
     assert_eq!(r.get(&dpn(3, stream::DPN_BLOCKCTRL1)), Some(&15));
     assert_eq!(r.get(&stream::SCP_FRAMECTRL_B1), Some(&0x0c));
     assert_eq!(m.bank, 1);
-    st.enable(&mut m, &mut bus, &link).unwrap();
+    set.enable(&mut m, &mut bus, &link, sp).unwrap();
     let r = &bus.parts[0].regs;
     // Channels on in bank 0 with the shape mirrored, then back to bank 0.
     assert_eq!(r.get(&dpn(3, stream::DPN_CHANNELEN)), Some(&3));
@@ -225,8 +226,26 @@ fn a_speaker_stream_is_placed_prepared_and_enabled() {
     assert_eq!(r.get(&stream::SCP_FRAMECTRL_B0), Some(&0x0c));
     assert_eq!(m.bank, 0);
     assert_eq!(bus.get(b + p.channel_enable), 3 << 3);
-    st.disable(&mut m, &mut bus, &link).unwrap();
-    assert_eq!((bus.get(b + p.channel_enable), bus.parts[0].regs.get(&dpn(3, stream::DPN_CHANNELEN + stream::BANK1))), (0, Some(&0)));
+    // A second stream (mics, port 6 from manager port 3) joins while the speakers
+    // play: the bank it switches to keeps the speakers' channels on.
+    let mics = Stream::new(Config { manager_port: 3, port: rt721::MICS, ..cfg }, &link).unwrap();
+    let mp = set.prepare(&mut m, &mut bus, &link, mics).unwrap();
+    assert_eq!(m.bank, 1);
+    assert_eq!(bus.parts[0].regs.get(&dpn(3, stream::DPN_CHANNELEN + stream::BANK1)), Some(&3));
+    assert_eq!(bus.parts[0].regs.get(&dpn(6, stream::DPN_HCTRL + stream::BANK1)), Some(&0x19));
+    // The same manager port or peripheral port twice is refused.
+    assert!(set.prepare(&mut m, &mut bus, &link, st).is_err());
+    set.enable(&mut m, &mut bus, &link, mp).unwrap();
+    set.disable(&mut m, &mut bus, &link, sp).unwrap();
+    // Speakers off in both banks; the mics still on in the live bank.
+    let r = &bus.parts[0].regs;
+    assert_eq!((r[&dpn(3, stream::DPN_CHANNELEN)], r[&dpn(3, stream::DPN_CHANNELEN + stream::BANK1)]), (0, 0));
+    let live = if m.bank == 1 { stream::BANK1 } else { 0 };
+    assert_eq!(r[&dpn(6, stream::DPN_CHANNELEN + live)], 3);
+    assert_eq!(bus.get(b + p.channel_enable), 0);
+    set.deprepare(&mut m, &mut bus, &link, sp).unwrap();
+    assert_eq!(bus.parts[0].regs.get(&dpn(3, stream::DPN_PREPARECTRL)), Some(&0));
+    assert!(set.get(sp).is_none() && set.get(mp).is_some());
     // Ports out of range and rates the bus cannot carry are refused.
     assert!(Stream::new(Config { manager_port: 6, ..cfg }, &link).is_err());
     assert!(Stream::new(Config { rate: 44_100, ..cfg }, &link).is_err());
@@ -236,9 +255,11 @@ fn a_speaker_stream_is_placed_prepared_and_enabled() {
     let mut m = Manager::new(Generation::Acp70, 1).unwrap();
     m.start(&mut bus, &link).unwrap();
     let st = Stream::new(Config { simple_prepare: true, ..cfg }, &link).unwrap();
-    st.prepare(&mut m, &mut bus, &link).unwrap();
-    st.enable(&mut m, &mut bus, &link).unwrap();
-    st.disable(&mut m, &mut bus, &link).unwrap();
+    let mut set = Streams::new();
+    let i = set.prepare(&mut m, &mut bus, &link, st).unwrap();
+    set.enable(&mut m, &mut bus, &link, i).unwrap();
+    set.disable(&mut m, &mut bus, &link, i).unwrap();
+    set.deprepare(&mut m, &mut bus, &link, i).unwrap();
     assert_eq!(bus.parts[0].regs.get(&dpn(3, stream::DPN_PREPARECTRL)), None);
 }
 
@@ -336,4 +357,12 @@ fn a_numbered_peripheral_gets_its_clock_scale_and_interrupts() {
     // The clash flag was cleared (written back); parity was left for the quirk.
     assert_eq!(r[&sdw::SCP_INT1], sdw::SCP_INT1_BUS_CLASH);
     assert!(!r.contains_key(&sdw::DP0_INTMASK));
+}
+
+#[test]
+fn fifo_layout_is_linux_and_its_overlaps_are_known() {
+    use sex_acp::dma::{fifo_addr, fifos_overlap};
+    assert_eq!((fifo_addr(0, 0), fifo_addr(0, 5), fifo_addr(1, 0)), (0x100, 0x600, 0x600));
+    assert!(fifos_overlap((0, 5), (1, 0)) && !fifos_overlap((0, 4), (1, 1)));
+    assert!(!fifos_overlap((1, 0), (1, 3)) && !fifos_overlap((0, 0), (1, 0)));
 }
