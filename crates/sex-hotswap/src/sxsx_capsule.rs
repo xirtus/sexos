@@ -1226,11 +1226,17 @@ impl QuiesceGate {
         })
     }
 
-    /// Drains `held_queue` in exact FIFO order and updates replay counters.
+    /// Drains `held_queue` in FIFO order, registers each call as in flight, and
+    /// updates replay counters.
     fn drain_held_fifo(&mut self) -> Vec<HeldIpcCall> {
         let count = self.held_queue.len();
         let mut out = Vec::with_capacity(count);
         while let Some(call) = self.held_queue.pop_front() {
+            // Replayed calls are dispatched now, so they count as in flight: a
+            // later quiesce must wait for them, and their completions must match.
+            if !self.in_flight.contains(&call.call_id) {
+                self.in_flight.push(call.call_id);
+            }
             out.push(call);
         }
         self.stats.total_calls_replayed = self
@@ -1697,6 +1703,29 @@ mod tests {
     }
 
     #[test]
+    fn replayed_calls_are_in_flight_until_completed() {
+        let gen1 = sample_generation(1, 0x20);
+        let mut gate = QuiesceGate::with_defaults(gen1.clone());
+        assert_eq!(gate.begin_quiesce(1_000).unwrap(), GatePhase::Quiesced);
+        gate.on_ipc_call(3, 901, 1, b"held".to_vec(), 1_100).unwrap();
+
+        let wire = encode_capsule(&build_sample_capsule(&gen1, 2)).unwrap();
+        let target = SwapTarget {
+            target_elf_digest: sha256(b"elf-v2"),
+            target_schema_ver: 2,
+            target_capability_mask_hash: gen1.capability_mask_hash,
+        };
+        gate.begin_hydrate(wire, target).unwrap();
+        let replayed = gate.commit_swap_and_replay(true).unwrap();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(gate.in_flight_count(), 1);
+
+        // A new quiesce must wait for the replayed call, whose completion is known.
+        assert_eq!(gate.begin_quiesce(2_000).unwrap(), GatePhase::Draining);
+        assert_eq!(gate.on_ipc_complete(901, 2_100).unwrap(), GatePhase::Quiesced);
+    }
+
+    #[test]
     fn quiesce_gate_multi_generation_sequential_hotswaps() {
         let gen1 = sample_generation(1, 0x10);
         let mut gate = QuiesceGate::with_defaults(gen1);
@@ -1725,6 +1754,12 @@ mod tests {
             assert_eq!(replayed.len(), 2);
             assert_eq!(replayed[0].call_id, step * 100 + 1);
             assert_eq!(replayed[1].call_id, step * 100 + 2);
+            // The replayed calls run on the new generation; they finish before
+            // the next swap can quiesce.
+            assert_eq!(gate.in_flight_count(), 2);
+            for call in &replayed {
+                gate.on_ipc_complete(call.call_id, step * 10_000 + 50).unwrap();
+            }
         }
 
         assert_eq!(gate.active_generation().generation_epoch, 4);

@@ -155,6 +155,8 @@ pub enum VirtioError {
     UsedRingFull,
     /// Used ring completion referenced a head descriptor that is not in-flight.
     UnknownCompletionHead(u16),
+    /// A completion for this head is already in the used ring and not yet consumed.
+    DuplicateCompletion(u16),
     /// Invalid device-specific command parameter (e.g. zero sectors or zero dimensions).
     InvalidCommandParameter,
 }
@@ -699,6 +701,8 @@ pub struct SplitVirtqueue {
     num_free: u16,
     in_use: Vec<bool>,
     in_flight_heads: Vec<bool>,
+    /// Heads whose completion is published in the used ring but not yet popped.
+    completed_heads: Vec<bool>,
 }
 
 impl SplitVirtqueue {
@@ -732,6 +736,7 @@ impl SplitVirtqueue {
             num_free: queue_size,
             in_use: vec![false; n],
             in_flight_heads: vec![false; n],
+            completed_heads: vec![false; n],
         })
     }
 
@@ -949,6 +954,11 @@ impl SplitVirtqueue {
         if !self.in_flight_heads[head as usize] {
             return Err(VirtioError::UnknownCompletionHead(head));
         }
+        // A second completion would later free the head again after it has been
+        // reused by a new request.
+        if self.completed_heads[head as usize] {
+            return Err(VirtioError::DuplicateCompletion(head));
+        }
         self.validate_chain(head)?;
 
         let pending_used = self.used_idx.wrapping_sub(self.last_used_idx);
@@ -962,6 +972,7 @@ impl SplitVirtqueue {
             len: bytes_written,
         };
         self.used_idx = self.used_idx.wrapping_add(1);
+        self.completed_heads[head as usize] = true;
         Ok(())
     }
 
@@ -1015,6 +1026,7 @@ impl SplitVirtqueue {
         }
 
         self.in_flight_heads[head as usize] = false;
+        self.completed_heads[head as usize] = false;
         for idx in to_free.into_iter().rev() {
             self.free_desc(idx);
         }
@@ -1883,6 +1895,30 @@ mod tests {
             assert_eq!(vq.queue_size(), valid);
             assert_eq!(vq.num_free(), valid);
         }
+    }
+
+    #[test]
+    fn test_split_virtqueue_rejects_duplicate_completion_before_pop() {
+        let mut vq = SplitVirtqueue::new(8).unwrap();
+        let buf = [VirtqBuffer {
+            addr: 0x4200_0000,
+            len: 64,
+            device_writable: true,
+        }];
+        let head = vq.submit_chain(&buf).unwrap();
+        vq.complete_chain(head, 64).unwrap();
+        assert_eq!(
+            vq.complete_chain(head, 64),
+            Err(VirtioError::DuplicateCompletion(head))
+        );
+        assert_eq!(vq.pop_used().unwrap(), Some(VirtqUsedElem { id: head as u32, len: 64 }));
+        assert!(!vq.has_used());
+
+        // The freed head can be reused and completed once more as a new request.
+        let again = vq.submit_chain(&buf).unwrap();
+        assert_eq!(again, head);
+        vq.complete_chain(again, 32).unwrap();
+        assert_eq!(vq.pop_used().unwrap(), Some(VirtqUsedElem { id: head as u32, len: 32 }));
     }
 
     #[test]

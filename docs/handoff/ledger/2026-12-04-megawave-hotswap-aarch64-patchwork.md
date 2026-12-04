@@ -38,6 +38,23 @@ Changed on the way:
   `#[path]` includes and now depend on the crates.
 - SPDX headers added to the four files that lacked them.
 
+Review fixes (Codex):
+- `virtio_mmio`: `complete_chain` accepted a second completion for a head
+  before `pop_used`, which could later free a reused head. Published
+  completions are tracked separately and a duplicate returns
+  `VirtioError::DuplicateCompletion`.
+- `quiesce_coordinator`: servers resumed one by one as they passed, so a later
+  target's failure rolled back state a resumed server had already acted on.
+  Servers now stay quiesced until every target passes; a server that resumed
+  (when a later resume fails at commit) is quiesced again before its rollback,
+  and rolled-back servers are resumed afterwards. The simulated backend gains
+  `ResumeFailureOnce`.
+- `sxsx_capsule`: replayed held calls were not registered as in flight, so their
+  completions failed and the next quiesce did not wait for them. They are now
+  registered; the sequential-hotswap test, which relied on the old behaviour,
+  completes its replayed calls before the next round.
+Each fix has a test.
+
 Reworded:
 - sex-hotswap: "zero-drop", "guaranteeing zero capability inflation" and the
   "< 4 ms" quiesce claims now describe what the code checks (reported quiesce

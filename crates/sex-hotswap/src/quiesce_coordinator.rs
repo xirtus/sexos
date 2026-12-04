@@ -505,6 +505,7 @@ pub enum HotswapStepError {
     HydrationFailed(&'static str),
     CanaryExecutionFailed(&'static str),
     RollbackStepFailed(&'static str),
+    ResumeFailed(&'static str),
 }
 
 impl fmt::Display for HotswapStepError {
@@ -516,6 +517,7 @@ impl fmt::Display for HotswapStepError {
             Self::HydrationFailed(msg) => write!(f, "SXSX hydration failed: {msg}"),
             Self::CanaryExecutionFailed(msg) => write!(f, "canary probe execution failed: {msg}"),
             Self::RollbackStepFailed(msg) => write!(f, "rollback step failed: {msg}"),
+            Self::ResumeFailed(msg) => write!(f, "resume failed: {msg}"),
         }
     }
 }
@@ -878,6 +880,12 @@ impl HotswapCoordinator {
         let mut attempted_order: Vec<String> = Vec::with_capacity(execution_order.len());
         let mut total_quiesce_us: u64 = 0;
         let mut max_server_quiesce_us: u64 = 0;
+        // Servers that passed every check, still quiesced: (id, generation,
+        // digest, restored clients, payload). They resume only once the whole
+        // transaction has passed, so a later failure cannot roll back work a
+        // resumed server already acknowledged.
+        let mut passed: Vec<(String, u64, [u8; 32], u32, Vec<u8>)> =
+            Vec::with_capacity(execution_order.len());
 
         for server_id in &execution_order {
             attempted_order.push(server_id.clone());
@@ -1099,26 +1107,14 @@ impl HotswapCoordinator {
                 );
             }
 
-            // Commit this server's new generation & resume normal dispatch.
-            if let Err(err) = backend.resume(server_id) {
-                return self.abort_and_rollback(
-                    tx.tx_id,
-                    server_id.clone(),
-                    HotswapFailure::BackendError(err),
-                    attempted_order,
-                    journal,
-                    0,
-                    backend,
-                );
-            }
-
-            if let Some(node) = self.servers.get_mut(server_id) {
-                node.generation = target.target_generation;
-                node.binary_digest = target.target_binary_digest;
-                node.active_clients = hydrate_res.restored_clients;
-                node.state_payload = capsule.payload;
-                node.quiesced = false;
-            }
+            // This server passed; keep it quiesced until every target has.
+            passed.push((
+                server_id.clone(),
+                target.target_generation,
+                target.target_binary_digest,
+                hydrate_res.restored_clients,
+                capsule.payload,
+            ));
 
             total_quiesce_us = total_quiesce_us.saturating_add(quiesce_res.quiesce_us);
             if quiesce_res.quiesce_us > max_server_quiesce_us {
@@ -1136,6 +1132,28 @@ impl HotswapCoordinator {
                 active_clients: hydrate_res.restored_clients,
                 dropped_clients: 0,
             });
+        }
+
+        // Every target passed: commit and resume normal dispatch, in order.
+        for (server_id, generation, digest, clients, payload) in passed {
+            if let Err(err) = backend.resume(&server_id) {
+                return self.abort_and_rollback(
+                    tx.tx_id,
+                    server_id,
+                    HotswapFailure::BackendError(err),
+                    attempted_order,
+                    journal,
+                    0,
+                    backend,
+                );
+            }
+            if let Some(node) = self.servers.get_mut(&server_id) {
+                node.generation = generation;
+                node.binary_digest = digest;
+                node.active_clients = clients;
+                node.state_payload = payload;
+                node.quiesced = false;
+            }
         }
 
         Ok(TransactionOutcome::Committed {
@@ -1163,12 +1181,23 @@ impl HotswapCoordinator {
         let mut rollback_order: Vec<String> = Vec::with_capacity(journal.len());
 
         for entry in journal.reverse_iter() {
-            backend
-                .rollback_server(entry)
-                .map_err(|reason| CoordinatorError::RollbackFailed {
-                    server_id: entry.server_id.clone(),
-                    reason,
-                })?;
+            let failed = |reason| CoordinatorError::RollbackFailed {
+                server_id: entry.server_id.clone(),
+                reason,
+            };
+            // A server that already resumed (only possible when a later resume
+            // failed at commit) is quiesced again before its state is restored.
+            if let Some(node) = self.servers.get(&entry.server_id) {
+                if !node.quiesced {
+                    let node = node.clone();
+                    backend.quiesce(&node).map_err(&failed)?;
+                    if let Some(n) = self.servers.get_mut(&entry.server_id) {
+                        n.quiesced = true;
+                    }
+                }
+            }
+            backend.rollback_server(entry).map_err(&failed)?;
+            backend.resume(&entry.server_id).map_err(&failed)?;
 
             if let Some(node) = self.servers.get_mut(&entry.server_id) {
                 node.generation = entry.prior_generation;
@@ -1209,6 +1238,8 @@ pub enum SimulatedFault {
     HydrationFailure,
     /// Return a failing shadow canary sample (latency spike, client drop, or invariant bit loss).
     CanarySampleOverride(CanarySample),
+    /// Fail the first `resume` of this server (later resumes succeed).
+    ResumeFailureOnce,
 }
 
 /// Deterministic in-memory [`HotswapBackend`] for dry-runs, telemetry verification,
@@ -1266,6 +1297,11 @@ impl HotswapBackend for SimulatedHotswapBackend {
     }
 
     fn resume(&mut self, server_id: &str) -> Result<(), HotswapStepError> {
+        if let Some(SimulatedFault::ResumeFailureOnce) = self.faults.get(server_id) {
+            self.faults.remove(server_id);
+            self.event_log.push(alloc::format!("resume-failed:{server_id}"));
+            return Err(HotswapStepError::ResumeFailed("injected resume failure"));
+        }
         self.event_log.push(alloc::format!("resume:{server_id}"));
         Ok(())
     }
@@ -1750,6 +1786,74 @@ mod tests {
         assert_eq!(coord.server("sexfiles").unwrap().generation, 10);
         assert_eq!(coord.server("sexfiles").unwrap().binary_digest, digest(0x30));
         assert_eq!(coord.server("sexnet").unwrap().generation, 10);
+    }
+
+    fn log_pos(log: &[String], entry: &str) -> usize {
+        log.iter()
+            .position(|e| e == entry)
+            .unwrap_or_else(|| panic!("missing event {entry} in {log:?}"))
+    }
+
+    #[test]
+    fn test_no_server_resumes_before_every_target_passes() {
+        let mut coord = build_seven_server_boot_dag();
+        let mut backend = SimulatedHotswapBackend::new();
+        backend.inject_fault(
+            "sexdrive",
+            SimulatedFault::CanarySampleOverride(CanarySample {
+                latency_us: 450,
+                observed_clients: 0,
+                passed_invariants_mask: 0,
+            }),
+        );
+        let tx = HotswapTransaction::new(4100)
+            .add_target(ServerSwapTarget::new("collar", 11, digest(0xD1)))
+            .add_target(ServerSwapTarget::new("sexdrive", 11, digest(0xD2)));
+        let outcome = coord.execute_transaction(&tx, &mut backend).unwrap();
+        assert!(outcome.is_rolled_back());
+
+        // collar passed but never served requests on the new generation: its
+        // only resume comes after its rollback.
+        let log = &backend.event_log;
+        assert_eq!(log.iter().filter(|e| *e == "resume:collar").count(), 1);
+        assert!(log_pos(log, "rollback:collar:gen10") < log_pos(log, "resume:collar"));
+        assert!(log_pos(log, "rollback:sexdrive:gen10") < log_pos(log, "resume:sexdrive"));
+        assert!(!coord.server("collar").unwrap().quiesced);
+
+        // On success, resumes happen only after the last canary.
+        let mut coord = build_seven_server_boot_dag();
+        let mut backend = SimulatedHotswapBackend::new();
+        let outcome = coord.execute_transaction(&tx, &mut backend).unwrap();
+        assert!(outcome.is_committed());
+        let log = &backend.event_log;
+        assert!(log_pos(log, "canary:sexdrive") < log_pos(log, "resume:collar"));
+        assert_eq!(coord.server("collar").unwrap().generation, 11);
+    }
+
+    #[test]
+    fn test_resume_failure_at_commit_requiesces_before_rollback() {
+        let mut coord = build_seven_server_boot_dag();
+        let mut backend = SimulatedHotswapBackend::new();
+        backend.inject_fault("sexdrive", SimulatedFault::ResumeFailureOnce);
+        let tx = HotswapTransaction::new(4101)
+            .add_target(ServerSwapTarget::new("collar", 11, digest(0xE1)))
+            .add_target(ServerSwapTarget::new("sexdrive", 11, digest(0xE2)));
+        let outcome = coord.execute_transaction(&tx, &mut backend).unwrap();
+        assert!(outcome.is_rolled_back());
+
+        // collar had resumed on the new generation; it is quiesced again before
+        // its prior state is restored, then resumed.
+        let log = &backend.event_log;
+        let first_resume = log_pos(log, "resume:collar");
+        let requiesce = log[first_resume..]
+            .iter()
+            .position(|e| e.starts_with("quiesce:collar:"))
+            .map(|i| i + first_resume)
+            .expect("collar re-quiesced");
+        assert!(requiesce < log_pos(log, "rollback:collar:gen10"));
+        assert_eq!(coord.server("collar").unwrap().generation, 10);
+        assert_eq!(coord.server("sexdrive").unwrap().generation, 10);
+        assert!(!coord.server("collar").unwrap().quiesced);
     }
 
     #[test]
