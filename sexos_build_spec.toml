@@ -1187,6 +1187,12 @@ id = "splicy_studio"
 action = "splicy_studio"
 artifacts = ["iso_root/programs/splicy-studio"]
 
+# Sound Open Firmware for Tiger Lake's audio DSP (Bell, built-in microphones).
+[[stage]]
+id = "sof_firmware"
+action = "sof_firmware"
+artifacts = ["iso_root/firmware/sof.pack"]
+
 [[stage]]
 id = "boot_image"
 action = "boot_image"
