@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Caller-facing gate for the private, fixed Mesa add-one diagnostic.
 use super::nvk_inbox;
+use core::cell::Cell;
 use sex_pdx::{nvidia_gpu::submit as s, PdxMessage};
+
+const ACK_RETRY_TICKS: u64 = 10;
+
+#[derive(Clone, Copy)]
+enum DispatchAck {
+    Unissued,
+    Owed(u64),
+    Delivered,
+}
 
 pub(super) struct Queue {
     context: s::Context,
     caller_pd: u32,
+    dispatch_ack: Cell<DispatchAck>,
     #[cfg(feature = "nvk-resource-service")]
     caller_task: u32,
 }
@@ -31,6 +42,7 @@ impl Queue {
         Ok(Self {
             context: s::Context::create(epoch, sender(&m), m.arg1, m.arg2)?,
             caller_pd: m.caller_pd,
+            dispatch_ack: Cell::new(DispatchAck::Unissued),
             #[cfg(feature = "nvk-resource-service")]
             caller_task: m.caller_task,
         })
@@ -65,12 +77,40 @@ impl Queue {
     }
 
     pub(super) fn acknowledge(&self, published: bool) {
-        // A full inbox cannot undo publication. The owner can poll the known
-        // single point after draining its inbox.
-        let _ = sex_pdx::pdx_reply(self.caller_pd, if published { s::POINT } else { s::LOST });
+        if matches!(self.dispatch_ack.get(), DispatchAck::Unissued) {
+            self.dispatch_ack.set(DispatchAck::Owed(if published {
+                s::POINT
+            } else {
+                s::LOST
+            }));
+        }
+        self.retry_ack();
     }
 
-    pub(super) fn service_one(&mut self) {
+    // A full inbox refunds the reply obligation. Keep the original response
+    // so the client can clear its pending DISPATCH before issuing POLL.
+    pub(super) fn retry_ack(&self) {
+        if let DispatchAck::Owed(value) = self.dispatch_ack.get() {
+            if sex_pdx::pdx_reply(self.caller_pd, value) == 0 {
+                self.dispatch_ack.set(DispatchAck::Delivered);
+            }
+        }
+    }
+
+    pub(super) fn wait_for_activity(&self) {
+        if matches!(self.dispatch_ack.get(), DispatchAck::Owed(_)) {
+            // Space becoming available in the caller's inbox does not wake
+            // this service. Use a timed wait even when no new calls arrive.
+            if sex_pdx::sys_wait_self_ticks(ACK_RETRY_TICKS).is_err() {
+                sex_pdx::sys_yield();
+            }
+        } else {
+            sex_pdx::sys_wait_self();
+        }
+    }
+
+    pub(super) fn service_one(&self) {
+        self.retry_ack();
         if let Some(m) = nvk_inbox::poll_for(s::OP) {
             self.respond_after_dispatch(m);
         }
@@ -80,10 +120,10 @@ impl Queue {
         self.context.finish(verified);
     }
 
-    pub(super) fn serve_terminal(&mut self) -> ! {
+    pub(super) fn serve_terminal(&self) -> ! {
         loop {
-            let m = nvk_inbox::wait_for(s::OP);
-            self.respond_after_dispatch(m);
+            self.service_one();
+            self.wait_for_activity();
         }
     }
 
