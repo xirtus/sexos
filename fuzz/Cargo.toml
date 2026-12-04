@@ -53,6 +53,9 @@ sex-torrent = { path = "../crates/sex-torrent" }
 splicy = { path = "../apps/splicy", default-features = false }
 sex-ssh = { path = "../crates/sex-ssh" }
 sex-pkg = { path = "../crates/sex-pkg" }
+sex-wifi = { path = "../crates/sex-wifi" }
+sex-thunderbolt = { path = "../crates/sex-thunderbolt", features = ["alloc"] }
+sex-kms = { path = "../crates/sex-kms" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -273,5 +276,17 @@ doc = false
 [[bin]]
 name = "fuzz_pkg_ssh_archive"
 path = "fuzz_targets/fuzz_pkg_ssh_archive.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wifi_protocol"
+path = "fuzz_targets/fuzz_wifi_protocol.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wifi_tbt_kms_edid"
+path = "fuzz_targets/fuzz_wifi_tbt_kms_edid.rs"
 test = false
 doc = false
