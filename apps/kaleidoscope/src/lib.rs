@@ -6,6 +6,9 @@ extern crate alloc;
 
 pub mod browser_session;
 pub mod cinema_bridge;
+pub mod local_ai_copilot;
 pub mod site_compat_harness;
 pub mod top20_conquest_harness;
+pub mod unified_conquest_engine;
 pub mod x9_sync_vault;
+pub mod x9_tab_teleport;
