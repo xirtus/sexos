@@ -70,7 +70,7 @@ Host dispatcher tests cover zero capabilities, an eligible snapshot, owner rejec
 
 `nvkmd_sexos_try_create_pdev` clears its output before reading the task-owned dispatcher. After authenticating the service sender and matching both epoch reads, the candidate holds the actual `nv_device_info` chipset, PCI device ID, bus/device/function and VRAM bytes. It retains epoch, engine mask, GART/VA sizes and sync bits separately. Its zero-initialized class and topology members carry no hardware claim. A zero-capability response returns `VK_ERROR_INCOMPATIBLE_DRIVER` internally, which the native enumerator maps to the successful empty list. Missing identity, malformed replies, partial nonzero capabilities and eligible v1 responses return `VK_ERROR_INITIALIZATION_FAILED` without installing physical-device or queue operations.
 
-A future versioned, epoch-bound device-info query needs the following information for admission. No selector or wire version has been allocated by this port.
+The userspace v2 codec defines an epoch-bound query for these fields. Native enumeration continues to use v1 while service facts and NVKMD operations are incomplete. [Device-info v2 contract](../DEVICE_INFO_V2.md)
 
 | Mesa consumer | Missing authoritative input |
 | --- | --- |

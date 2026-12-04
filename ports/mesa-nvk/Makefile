@@ -14,7 +14,7 @@ $(OUT):
 $(OUT)/%.o: %.c identity.h | $(OUT)
 	$(TARGET_CC) $(WARN) $(TARGET_FLAGS) -c $< -o $@
 
-$(OUT)/libsexos_nvk_discovery.a: $(OUT)/identity.o $(OUT)/device_admission.o $(OUT)/request.o $(OUT)/query.o $(OUT)/bound_memory.o $(OUT)/dispatcher.o $(OUT)/memory_object.o $(OUT)/memory_pool.o $(OUT)/runtime.o $(OUT)/listen.o $(OUT)/resource.o $(OUT)/resource_reply.o $(OUT)/submit.o $(OUT)/submit_reply.o
+$(OUT)/libsexos_nvk_discovery.a: $(OUT)/identity.o $(OUT)/device_info_v2.o $(OUT)/device_admission.o $(OUT)/request.o $(OUT)/query.o $(OUT)/bound_memory.o $(OUT)/dispatcher.o $(OUT)/memory_object.o $(OUT)/memory_pool.o $(OUT)/runtime.o $(OUT)/listen.o $(OUT)/resource.o $(OUT)/resource_reply.o $(OUT)/submit.o $(OUT)/submit_reply.o
 	$(TARGET_AR) rcs $@ $^
 
 $(OUT)/presentation.o: presentation.c presentation.h | $(OUT)
@@ -55,7 +55,12 @@ $(OUT)/test_dispatcher: test_dispatcher.c mesa-port/sexos-enumerate.c mesa-port/
 $(OUT)/test_device_admission: test_device_admission.c device_admission.c device_admission.h identity.c identity.h | $(OUT)
 	$(HOST_CC) $(WARN) test_device_admission.c device_admission.c identity.c -o $@
 
-check: all $(OUT)/test_device_admission $(OUT)/test_dispatcher $(OUT)/test_bound_memory $(OUT)/test_submit $(OUT)/test_identity $(OUT)/test_query $(OUT)/test_presentation $(OUT)/test_resource
+$(OUT)/device_info_v2.o: device_info_v2.h
+$(OUT)/test_device_info_v2: test_device_info_v2.c device_info_v2.c device_info_v2.h identity.h | $(OUT)
+	$(HOST_CC) $(WARN) test_device_info_v2.c device_info_v2.c -o $@
+
+check: all $(OUT)/test_device_info_v2 $(OUT)/test_device_admission $(OUT)/test_dispatcher $(OUT)/test_bound_memory $(OUT)/test_submit $(OUT)/test_identity $(OUT)/test_query $(OUT)/test_presentation $(OUT)/test_resource
+	$(OUT)/test_device_info_v2
 	$(OUT)/test_device_admission
 	$(OUT)/test_dispatcher
 	$(OUT)/test_bound_memory
