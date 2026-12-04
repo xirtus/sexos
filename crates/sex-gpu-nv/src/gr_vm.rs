@@ -5,7 +5,7 @@
 
 use core::{ops::Range, sync::atomic::{fence, Ordering}};
 use crate::{
-    compute_owned::{PreparedPlan, ScratchPages},
+    compute_owned::{ExternalAddOne, PreparedPlan, ScratchPages},
     display_vram::{CopyVramReservation, GrVramReservation},
     gr_channel_context::ChannelPlan,
     pde, pte::{self, Access, Aperture},
@@ -236,7 +236,7 @@ impl<'a> ExecutionResource<'a> {
 /// GPU epoch for VRAM reservations and that device's DMA domain for coherent
 /// leases. All VAs share one 512 MiB R535 region outside the server's reserved
 /// slot. Translate resource handles and access permissions before building.
-/// The pinned scalar shader continues to access its original storage page.
+/// Use `build_external_add_one` for the dedicated external storage fixture.
 ///
 /// Stage into the reserved directory backing, construct
 /// [`crate::r535_vas::R535Vas::from_local_image`], and verify the staged
@@ -259,7 +259,7 @@ impl<'a> ExecutionMappings<'a> {
         command: &'a Dma<'_>,
         scratch: &'a ScratchPages<'_>,
         context: &'a ChannelPlan,
-        resources: &'a [ExecutionResource<'a>],
+        resources: &[ExecutionResource<'a>],
     ) -> Result<Self, Error> {
         if !plan.matches_mesa_command(command) || !plan.retains_scratch(scratch) {
             return Err(Error::Gsp("GR execution plan uses different compute leases"));
@@ -284,6 +284,14 @@ impl<'a> ExecutionMappings<'a> {
         }
         validate_spans(&spans[..count], None, MAX_EXECUTION_SPANS)?;
         Ok(Self { spans, count, _leases: core::marker::PhantomData })
+    }
+
+    /// Map the exact typed writable slot-15 page named by the staged shader.
+    pub fn build_external_add_one(
+        external: &'a ExternalAddOne<'a>, command: &'a Dma<'_>,
+        scratch: &'a ScratchPages<'_>, context: &'a ChannelPlan,
+    ) -> Result<Self, Error> {
+        Self::build(&external.plan, command, scratch, context, &[external.mapping()?])
     }
 
     /// Construct the CPU comparison image for the caller's reserved VRAM
@@ -551,6 +559,36 @@ mod tests {
         bytes.fill(0xa5);
         assert!(mappings.stage(&mut bytes, &aliased_tables).is_err());
         assert!(bytes.iter().all(|&byte| byte == 0xa5));
+    }
+
+    #[test]
+    fn external_add_one_plan_maps_exact_writable_slot15_page() {
+        use crate::compute_owned::{ComputePages, COMMAND_BYTES, EXTERNAL_ADD_ONE_VA, MESA_FIXTURE_VA, SLM_TPC_STRIDE};
+        #[repr(align(8))]
+        struct Command([u8; COMMAND_BYTES]);
+        let mut command = Command([0; COMMAND_BYTES]);
+        let mut scratch_bytes = [0; SLM_TPC_STRIDE];
+        let scratch = ScratchPages::new(Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1)
+            .unwrap();
+        let batch = CopyVramReservation::modeled(0x0500_0000, 8 * PAGE);
+        let mut pages = ComputePages::new(Dma::new(&mut command.0, 0x5100_0000), MESA_FIXTURE_VA).unwrap();
+        let external = pages.stage_external_add_one(&[0xc56f, 0xc7c0], 19, 1, &scratch, &batch).unwrap();
+        let command = pages.into_dma().unwrap();
+        let mut context = modeled_context();
+        let original = context.spans[0].backing.clone();
+        context.spans[0].backing = 0x0500_0000..0x0500_1000;
+        assert!(ExecutionMappings::build_external_add_one(&external, &command, &scratch, &context).is_err());
+        context.spans[0].backing = original;
+        let mappings = ExecutionMappings::build_external_add_one(&external, &command, &scratch, &context).unwrap();
+        let table = GrVramReservation::modeled(0x0400_0000, TABLE_PAGES as u64 * PAGE);
+        let mut bytes = std::vec![0; TABLE_PAGES * PAGE as usize];
+        let image = mappings.stage(&mut bytes, &table).unwrap();
+        let slot15 = (EXTERNAL_ADD_ONE_VA / WINDOW * PAGE) as usize;
+        assert_eq!(word(image.bytes(), slot15),
+            pte::copy_leaf(Aperture::LocalVideo, 0x0500_0000..0x0500_1000, 0x0500_0000, Access::ReadWrite)
+                .unwrap());
+        assert_eq!(word(image.bytes(), slot15 + 8), 0);
+        assert_eq!(word(image.bytes(), 16 * PAGE as usize) & (1 << 5), 1 << 5);
     }
 
     #[test]
