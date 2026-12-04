@@ -13,6 +13,8 @@ pub enum Error {
     Absent,
     /// The capture ring is not usable: empty, not whole pages, or too many pages.
     Ring,
+    /// A SoundWire peripheral refused a command or did not answer.
+    Nak,
 }
 
 /// The ACP generation, from the PCI revision of `1022:15e2`.

@@ -149,6 +149,8 @@ const STEP_US: u32 = 10;
 /// One SoundWire manager of the ACP.
 pub struct Manager {
     pub instance: u32,
+    /// The bank the bus plays from (0 after reset).
+    pub bank: u32,
     base: u32,
     /// Device numbers handed out (bit n = number n).
     numbers: u16,
@@ -159,10 +161,13 @@ impl Manager {
         // ACP 6.3 and 7.x both have two managers.
         let _ = generation;
         if instance > 1 { return Err(Error::Unsupported(instance as u8)); }
-        Ok(Manager { instance, base: manager_base(instance), numbers: 0 })
+        Ok(Manager { instance, bank: 0, base: manager_base(instance), numbers: 0 })
     }
 
     fn r(&self, m: &mut impl Mmio, o: u32) -> u32 { m.read(self.base + o) }
+    /// A register of this manager's block (offset from its base).
+    pub fn read_reg(&self, m: &mut impl Mmio, o: u32) -> u32 { m.read(self.base + o) }
+    pub fn write_reg(&self, m: &mut impl Mmio, o: u32, v: u32) { m.write(self.base + o, v) }
     fn w(&self, m: &mut impl Mmio, o: u32, v: u32) { m.write(self.base + o, v) }
     fn wait(&self, m: &mut impl Mmio, o: u32, done: impl Fn(u32) -> bool) -> Result<u32, Error> {
         poll(m, self.base + o, TRIES, STEP_US, done)
@@ -203,6 +208,7 @@ impl Manager {
         self.w(m, EN, 1);
         self.wait(m, EN_STATUS, |v| v != 0)?;
         self.w(m, FRAMESIZE, framesize);
+        self.bank = 0;
         Ok(())
     }
 

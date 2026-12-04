@@ -39,6 +39,12 @@ impl Bus {
             for p in &self.parts { st |= 1 << (p.number as u64 * 2); }
             return (st & 0xff) << 7 | (st >> 8 & 0xffff) << 24;
         }
+        if dev == 15 && cmd == 3 {
+            // Broadcast: every attached part takes the write.
+            let mut any = false;
+            for p in self.parts.iter_mut().filter(|p| p.number != 0) { p.regs.insert(addr, data); any = true; }
+            return any as u64;
+        }
         // Device 0 is the first unnumbered part only (the others wait their turn).
         let Some(p) = self.parts.iter_mut().find(|p| p.number == dev) else { return 0 };
         let full = if addr & 0x8000 != 0 { (p.page1 as u32) << 23 | (p.page2 as u32) << 15 | (addr & 0x7fff) } else { addr };
@@ -49,6 +55,8 @@ impl Bus {
             (3, a) => { p.regs.insert(a, data); 1 }
             (2, a) if (0x50..0x56).contains(&a) => 1 | (p.id[(a - 0x50) as usize] as u64) << 7,
             (2, 0x9999) => 2, // a register the part refuses
+            // A full port reports its channels prepared once asked.
+            (2, a) if a & 0xff == 0x04 => 1 | (*p.regs.get(&(a + 1)).unwrap_or(&0) as u64) << 7,
             (2, a) => 1 | (*p.regs.get(&a).unwrap_or(&0) as u64) << 7,
             _ => 0,
         }
@@ -168,4 +176,48 @@ fn a_silent_manager_times_out() {
     bus.deaf = true;
     let m = Manager::new(Generation::Acp70, 0).unwrap();
     assert!(matches!(m.ping(&mut bus), Err(sex_acp::Error::Timeout(_))));
+}
+
+#[test]
+fn a_speaker_stream_is_placed_prepared_and_enabled() {
+    use sex_acp::stream::{self, dpn, rt721, Config, Stream, MANAGER_PORTS};
+    let mut bus = Bus::new(1);
+    bus.parts.push(Part { id: rt721_id(), number: 1, regs: HashMap::new(), page1: 0, page2: 0 });
+    let link = Link::amd_default(1);
+    let mut m = Manager::new(Generation::Acp70, 1).unwrap();
+    m.start(&mut bus, &link).unwrap();
+    // 48 kHz, 16-bit stereo from manager port 0 to the RT721's speaker port 3.
+    let cfg = Config { manager_port: 0, device: 1, port: rt721::SPEAKERS, rate: 48_000, bits: 16, channels: 2 };
+    let st = Stream::new(cfg, &link).unwrap();
+    assert_eq!((st.transport.sample_interval, st.transport.block_offset, st.transport.hstart, st.transport.hstop, st.transport.channel_mask), (500, 1, 1, 9, 3));
+    assert!(st.prepare(&mut m, &mut bus, &link).unwrap());
+    let b = sdw::manager_base(1);
+    let p = MANAGER_PORTS[0];
+    assert_eq!(bus.get(b + stream::SSP_COUNTER), 3);
+    assert_eq!(bus.get(b + p.frame_format), 15 << 7);
+    assert_eq!(bus.get(b + p.sample_interval), 499);
+    assert_eq!(bus.get(b + p.hctrl), 0x19);
+    assert_eq!(bus.get(b + p.offset), 1);
+    let r = &bus.parts[0].regs;
+    // The shape went into bank 1 (the inactive one), then the bus switched to it.
+    assert_eq!(r.get(&dpn(3, stream::DPN_SAMPLECTRL1 + stream::BANK1)), Some(&0xf3u8));
+    assert_eq!(r.get(&dpn(3, stream::DPN_SAMPLECTRL2 + stream::BANK1)), Some(&1u8));
+    assert_eq!(r.get(&dpn(3, stream::DPN_HCTRL + stream::BANK1)), Some(&0x19));
+    assert_eq!(r.get(&dpn(3, stream::DPN_BLOCKCTRL1)), Some(&15));
+    assert_eq!(r.get(&stream::SCP_FRAMECTRL_B1), Some(&0x0c));
+    assert_eq!(m.bank, 1);
+    st.enable(&mut m, &mut bus, &link).unwrap();
+    let r = &bus.parts[0].regs;
+    // Channels on in bank 0 with the shape mirrored, then back to bank 0.
+    assert_eq!(r.get(&dpn(3, stream::DPN_CHANNELEN)), Some(&3));
+    assert_eq!(r.get(&dpn(3, stream::DPN_HCTRL)), Some(&0x19));
+    assert_eq!(r.get(&stream::SCP_FRAMECTRL_B0), Some(&0x0c));
+    assert_eq!(m.bank, 0);
+    assert_eq!(bus.get(b + p.channel_enable), 3 << 3);
+    assert_eq!(bus.get(b + p.en), 1);
+    st.disable(&mut m, &mut bus, &link).unwrap();
+    assert_eq!((bus.get(b + p.en), bus.parts[0].regs.get(&dpn(3, stream::DPN_CHANNELEN + stream::BANK1))), (0, Some(&0)));
+    // Ports out of range and rates the bus cannot carry are refused.
+    assert!(Stream::new(Config { manager_port: 6, ..cfg }, &link).is_err());
+    assert!(Stream::new(Config { rate: 44_100, ..cfg }, &link).is_err());
 }
