@@ -48,6 +48,7 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+splicy = { path = "../apps/splicy", default-features = false }
 
 [[bin]]
 name = "fuzz_archive"
@@ -229,4 +230,20 @@ path = "fuzz_targets/fuzz_swingers_rpc.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_splicy_proxy"
+path = "fuzz_targets/fuzz_splicy_proxy.rs"
+test = false
+doc = false
 
+[[bin]]
+name = "fuzz_splicy_scarlet"
+path = "fuzz_targets/fuzz_splicy_scarlet.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_track_dub"
+path = "fuzz_targets/fuzz_splicy_track_dub.rs"
+test = false
+doc = false
