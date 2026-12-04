@@ -51,8 +51,13 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
 
     let mut matched = None;
     for port in scdc::RM_I2C_FIRST_PORT..=scdc::RM_I2C_LAST_PORT {
-        for address in [RmI2cAddress::SevenBit, RmI2cAddress::Wire] {
-            match read_edid_identity(session, bar0, &mut clock, port, address)? {
+        let seven = read_edid_identity(session, bar0, &mut clock, port, RmI2cAddress::SevenBit)?;
+        let wire = read_edid_identity(session, bar0, &mut clock, port, RmI2cAddress::Wire)?;
+        if let (Some(seven), Some(wire)) = (seven, wire) {
+            log!("{} address_compare port={:#x} same_data={}", LABEL, port, seven == wire);
+        }
+        for (address, identity) in [(RmI2cAddress::SevenBit, seven), (RmI2cAddress::Wire, wire)] {
+            match identity {
                 Some(identity) if identity == monitor.edid_prefix => {
                     let candidate = Bus { port, address };
                     log!("{} edid_match port={:#x} address={:?}", LABEL, port, address);
@@ -60,8 +65,13 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
                         return Err(Error::Gsp("ambiguous R535 I2C ports match HDMI EDID"));
                     }
                 }
-                Some(_) => log!("{} candidate_miss port={:#x} address={:?} returned_count=8+8",
-                    LABEL, port, address),
+                Some(identity) => {
+                    let summary = scdc::edid_identity_summary(&identity);
+                    log!("{} candidate_miss port={:#x} address={:?} returned_count=8+8 fnv64={:016x} first_fnv64={:016x} second_fnv64={:016x} header={} all_zero={} repeated_chunk={}",
+                        LABEL, port, address, summary.fnv64, summary.first_fnv64,
+                        summary.second_fnv64, summary.header, summary.all_zero,
+                        summary.repeated_chunk);
+                }
                 None => {}
             }
         }

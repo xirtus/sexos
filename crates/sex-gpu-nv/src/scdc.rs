@@ -76,6 +76,35 @@ pub fn edid_identity(first: &[u8], second: &[u8]) -> Result<[u8; 16], Error> {
     Ok(identity)
 }
 
+/// Redacted classification of a returned EDID identity. Hashes permit
+/// equality comparisons between candidates without retaining or printing
+/// vendor, product, or serial bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdidIdentitySummary {
+    pub fnv64: u64,
+    pub first_fnv64: u64,
+    pub second_fnv64: u64,
+    pub header: bool,
+    pub all_zero: bool,
+    pub repeated_chunk: bool,
+}
+
+pub fn edid_identity_summary(identity: &[u8; 16]) -> EdidIdentitySummary {
+    fn fnv64(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+    EdidIdentitySummary {
+        fnv64: fnv64(identity),
+        first_fnv64: fnv64(&identity[..8]),
+        second_fnv64: fnv64(&identity[8..]),
+        header: identity[..8] == [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00],
+        all_zero: identity.iter().all(|&byte| byte == 0),
+        repeated_chunk: identity[..8] == identity[8..],
+    }
+}
+
 pub fn rm_i2c_read_reply<'a>(request: &[u8; RM_I2C_RW_REG_BYTES], reply: &'a [u8])
     -> Result<&'a [u8], Error>
 {
@@ -179,6 +208,19 @@ mod tests {
         assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"01234567");
         reply[17] = 9;
         assert!(rm_i2c_read_reply(&request, &reply).is_err());
+    }
+
+    #[test]
+    fn redacted_edid_summary_classifies_without_bytes() {
+        let identity = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
+            0x1e, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let summary = edid_identity_summary(&identity);
+        assert!(summary.header);
+        assert!(!summary.all_zero);
+        assert!(!summary.repeated_chunk);
+        assert_eq!(summary.fnv64, 0xef74_74be_42c1_85ff);
+        assert_ne!(summary.first_fnv64, summary.second_fnv64);
+        assert!(edid_identity_summary(&[0; 16]).all_zero);
     }
 
     #[test]
