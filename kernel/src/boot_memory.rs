@@ -1012,7 +1012,7 @@ pub fn init_screen_share(display: u32) {
 
 /// CPU-only desktop mirror handoff. The data grant is Display-write/GPU-read;
 /// the distinct acknowledgment page is GPU-write/Display-read. No DMA grant.
-/// The NVIDIA service must copy a received strip into its private VT-d pool.
+/// PD53 copies each strip into private CPU memory before staging it in VRAM.
 pub fn init_nvidia_desktop_strip(display: u32, gpu: u32) {
     use sex_pdx::nvidia_desktop_strip as s;
     require_boot();

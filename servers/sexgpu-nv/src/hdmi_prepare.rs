@@ -15,8 +15,7 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 #[cfg(feature = "diagnostic-hdmi-scanout")]
 use sex_gpu_nv::hdmi::SinkCaps;
 use sex_gpu_nv::pramin;
-#[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
-use alloc::vec::Vec;
+
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
 
@@ -183,7 +182,9 @@ fn run_once(
         // LG's visible 1080p frame used 0x4200000 after a 4K startup. This
         // comparator keeps the ONN 1080p window-only second packet; it does
         // not reproduce the LG 4K-to-1080 C67D/C67E paired modeset.
-        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-lg-second-address") {
+        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-desktop-snapshot") {
+            None
+        } else if cfg!(feature = "diagnostic-hdmi-lg-second-address") {
             Some(0x420_0000)
         } else if cfg!(feature = "diagnostic-hdmi-onn-two-image") {
             Some(0x2a0_0000)
@@ -199,7 +200,7 @@ fn run_once(
     // `owner` stays live through the diverging probe/park path on all results.
     #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
     let mut prepared = unsafe { request.prepare_with_image(owner, session, bar0, &mut clock,
-        info, &mut scratch, core_page, window_page, stage_desktop_or_bars) }?;
+        info, &mut scratch, core_page, window_page, stage_desktop_snapshot) }?;
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
     let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
@@ -476,7 +477,14 @@ fn run_once(
             check_events(session, bar0, &mut clock)?;
             progress
         };
-        #[cfg(feature = "diagnostic-hdmi-same-mode-second-pass")]
+        #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+        {
+            let (image, _, _, generation) = owner.staged_desktop_layout()
+                .ok_or(Error::Gsp("committed desktop backing missing"))?;
+            log!("{} phase=desktop_committed generation={} image={:#x} crc_records={} crc={:08x?}",
+                LABEL, generation, image.addr, crc_progress.next, crc_progress.latest);
+        }
+        #[cfg(all(feature = "diagnostic-hdmi-same-mode-second-pass", not(feature = "diagnostic-hdmi-desktop-snapshot")))]
         {
             session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
                 monitor.edid_bytes, monitor.edid_fingerprint)?;
@@ -703,7 +711,8 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
         log!("{} phase=crc_ramht_readback skipped=missing_instance", LABEL);
         return;
     };
-    let Some((image, _, _)) = owner.staged_scanout_layout() else {
+    let Some(image) = owner.staged_scanout_layout().map(|layout| layout.0)
+        .or_else(|| owner.staged_desktop_layout().map(|layout| layout.0)) else {
         log!("{} phase=crc_ramht_readback skipped=missing_image", LABEL);
         return;
     };
@@ -748,61 +757,59 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
         expected.entry, entry);
 }
 
-/// Collect one generation through the CPU-only PD1→PD53 strip bank before
-/// image/RAMHT/channel binding. A missing or slow producer leaves the proven
-/// opaque-bar path. Once a PRAMIN write fails, return the fault and retain the
-/// partial GPU owner; never try to publish or reuse that allocation.
+/// Collect a single PD1 generation before publishing an image context.
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
-fn stage_desktop_or_bars(
+fn stage_desktop_snapshot(
     owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
     scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode,
 ) -> Result<(), Error> {
-    use sex_pdx::nvidia_desktop_strip::{Consumer, MAX_PIXELS};
+    use sex_pdx::nvidia_desktop_strip::{hash_opaque_pixels, Consumer, HASH_SEED,
+        MAX_HEIGHT, MAX_PIXELS, MAX_ROWS, MAX_WIDTH};
     if mode != sex_gpu_nv::scanout::HdmiMode::P1080p60 {
-        log!("{} phase=desktop_snapshot fallback=bars reason=mode", LABEL);
-        return unsafe { owner.stage_scanout_test_pattern(bar0, scratch) };
+        return Err(Error::Gsp("desktop snapshot requires 1080p60"));
     }
-    let Some(bank) = Consumer::open() else {
-        log!("{} phase=desktop_snapshot fallback=bars reason=no_cpu_handoff", LABEL);
-        return unsafe { owner.stage_scanout_test_pattern(bar0, scratch) };
-    };
-    let mut pixels = Vec::new();
-    pixels.try_reserve_exact(MAX_PIXELS)
-        .map_err(|_| Error::Gsp("desktop strip CPU buffer unavailable"))?;
-    pixels.resize(MAX_PIXELS, 0u32);
-    let begin = sex_pdx::get_ticks();
-    let mut generation = 0u64;
+    let bank = Consumer::open().ok_or(Error::Gsp("desktop snapshot CPU grants unavailable"))?;
+    // One-shot path on the exclusive service thread. A strip exceeds PD53's
+    // 64 KiB heap. The ELF loader backs this .bss independently of that heap.
+    static mut PIXELS: [u32; MAX_PIXELS] = [0; MAX_PIXELS];
+    let pixels = unsafe { &mut *core::ptr::addr_of_mut!(PIXELS) };
+    let mut hash = HASH_SEED;
+    let mut generation = None;
     let mut next_row = 0usize;
-    while sex_pdx::get_ticks().wrapping_sub(begin) < 5000 {
-        let Some(strip) = bank.take(&mut pixels) else {
-            clock.delay_us(1000);
+    bank.request_snapshot();
+    let mut progress_at = sex_pdx::get_ticks();
+    while next_row < MAX_HEIGHT {
+        let Some(strip) = bank.take(pixels) else {
+            if sex_pdx::get_ticks().wrapping_sub(progress_at) >= 5000 {
+                log!("{} phase=desktop_snapshot timeout rows={}", LABEL, next_row);
+                return Err(Error::Gsp("desktop snapshot producer timed out"));
+            }
+            clock.pause()?;
             continue;
         };
-        if strip.width != 1920 || strip.height != 1080 { continue; }
-        if strip.first_row == 0 && strip.generation != generation {
-            if next_row != 0 { owner.discard_partial_desktop()?; }
-            generation = strip.generation;
-            next_row = 0;
+        if strip.width != MAX_WIDTH || strip.height != MAX_HEIGHT || strip.first_row != next_row
+            || strip.rows != (MAX_HEIGHT - next_row).min(MAX_ROWS)
+            || *generation.get_or_insert(strip.generation) != strip.generation {
+            return Err(Error::Gsp("desktop snapshot strip discontinuity"));
         }
-        if strip.generation != generation || strip.first_row != next_row { continue; }
-        let count = strip.width * strip.rows;
+        let copied = &pixels[..strip.width * strip.rows];
         let complete = unsafe { owner.stage_scanout_desktop_strip(
-            bar0, scratch, generation, strip.first_row as u16, strip.rows as u16,
-            &pixels[..count],
+            bar0, scratch, strip.generation, strip.first_row as u16, strip.rows as u16, copied,
         ) }?;
+        hash = hash_opaque_pixels(hash, copied);
         next_row += strip.rows;
+        clock.check()?;
+        progress_at = sex_pdx::get_ticks();
         if complete {
-            if owner.staged_desktop_layout().map(|(_, _, _, value)| value) != Some(generation) {
-                return Err(Error::Gsp("desktop scanout completion mismatch"));
+            if next_row != MAX_HEIGHT || owner.staged_desktop_layout().map(|(_, _, _, g)| g) != generation {
+                return Err(Error::Gsp("desktop snapshot completion mismatch"));
             }
-            log!("{} phase=desktop_snapshot complete generation={} rows={} source=cpu_handoff vram=owned", LABEL,
-                generation, next_row);
+            log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified",
+                LABEL, strip.generation, next_row, hash);
             return Ok(());
         }
     }
-    if next_row != 0 { owner.discard_partial_desktop()?; }
-    log!("{} phase=desktop_snapshot fallback=bars reason=timeout rows={}", LABEL, next_row);
-    unsafe { owner.stage_scanout_test_pattern(bar0, scratch) }
+    Err(Error::Gsp("desktop scanout incomplete"))
 }
 
 /// Optional observation after source qualification. Failures are logged rather
@@ -900,6 +907,9 @@ fn post_commit_health(
         });
         log!("{} phase=post_health_pixels base={:#x} pitch={} width={} rgb_bar_centers={:?}",
             LABEL, extent.addr, pitch, width, pixels);
+    } else if let Some((image, pitch, width, generation)) = owner.staged_desktop_layout() {
+        log!("{} phase=post_health_pixels source=desktop base={:#x} pitch={} width={} generation={}",
+            LABEL, image.addr, pitch, width, generation);
     } else {
         log!("{} phase=post_health_pixels skipped=no_complete_owned_scanout", LABEL);
     }
