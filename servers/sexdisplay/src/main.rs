@@ -6955,8 +6955,10 @@ pub extern "C" fn _start() -> ! {
         if let (Some(mirror), Some(store)) = (nvidia_snapshot.as_mut(), unsafe { FRAME_OUTPUT.as_ref() }) {
             if let Some(front) = store.front_pixels() {
                 let layout = store.layout();
-                if let Some((generation, hash)) = mirror.step(store.generation(), layout.width(), layout.height(), front) {
-                    sex_pdx::serial_record!("[display.nvidia.snapshot] generation={} rows=1080 argb_fnv64={:016x}", generation, hash);
+                let cursor = unsafe { (*core::ptr::addr_of!(INTEL)).as_ref() }.and_then(intel::Intel::snapshot_cursor);
+                if let Some((generation, hash)) = mirror.step(store.generation(), store.last_damage(), layout.width(), layout.height(), front, cursor) {
+                    sex_pdx::serial_record!("[display.nvidia.snapshot] generation={} rows=1080 argb_fnv64={:016x} intel_cursor={:?}",
+                        generation, hash, mirror.captured_plane());
                 }
             }
         }

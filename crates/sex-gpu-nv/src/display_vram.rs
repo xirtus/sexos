@@ -581,7 +581,7 @@ impl DisplayVram {
     pub fn require_complete_second_scanout(&self) -> Result<Range, Error> {
         let surface = self.second_scanout.as_ref()
             .ok_or(Error::Gsp("missing second scanout"))?;
-        if surface.content != ScanoutContent::TestBars {
+        if !matches!(surface.content, ScanoutContent::TestBars | ScanoutContent::DesktopComplete { .. }) {
             return Err(Error::Gsp("second scanout incomplete before binding"));
         }
         Ok(surface.extent)
@@ -643,14 +643,37 @@ impl DisplayVram {
         &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
         generation: u64, first_row: u16, rows: u16, pixels: &[u32],
     ) -> Result<bool, Error> {
-        use crate::{copy_vm::PAGE_BYTES, pramin};
-        const WIDTH: u16 = 1920;
-        const HEIGHT: u16 = 1080;
-        const CHUNK: u16 = 32;
         if self.instance.as_ref().is_some_and(|i| i.ramht_attempted || i.channels_reserved) {
             return Err(Error::Gsp("desktop scanout already bound"));
         }
         let surface = self.scanout.as_mut().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        unsafe { Self::stage_desktop_rows(surface, m, scratch, generation, first_row, rows, pixels) }
+    }
+
+    /// Fill the exclusively reserved B image once, while A is scanning. The
+    /// first completed B surface and any failed write permanently end staging.
+    /// # Safety
+    /// Hold the same GPU epoch and PRAMIN ownership as initial staging. Only
+    /// A has been submitted; B must remain unreachable from all submitted work.
+    pub unsafe fn stage_unpublished_second_desktop_strip(
+        &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
+        generation: u64, first_row: u16, rows: u16, pixels: &[u32],
+    ) -> Result<bool, Error> {
+        if !self.instance.as_ref().is_some_and(|i| i.channels_reserved)
+            || self.staged_desktop_layout().is_none() {
+            return Err(Error::Gsp("second desktop requires retained first desktop and channels"));
+        }
+        let surface = self.second_scanout.as_mut().ok_or(Error::Gsp("missing second desktop reservation"))?;
+        unsafe { Self::stage_desktop_rows(surface, m, scratch, generation, first_row, rows, pixels) }
+    }
+
+    unsafe fn stage_desktop_rows(surface: &mut LinearScanout, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], generation: u64,
+        first_row: u16, rows: u16, pixels: &[u32]) -> Result<bool, Error> {
+        use crate::{copy_vm::PAGE_BYTES, pramin};
+        const WIDTH: u16 = 1920;
+        const HEIGHT: u16 = 1080;
+        const CHUNK: u16 = 32;
         let expected_row = match surface.content {
             ScanoutContent::Unstaged => 0,
             ScanoutContent::DesktopRows { generation: staged, next_row } if staged == generation => next_row,
@@ -1104,6 +1127,29 @@ mod gr_context_tests {
             8, 0, 32, &pixels) }, Ok(false));
         assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
             7, 0, 32, &pixels) }, Err(Error::Gsp("desktop scanout staging unavailable")));
+
+        let second = Range { addr: 0x4200000, size: 0x7f0000 };
+        owner.second_scanout = Some(LinearScanout { extent: second, pitch_bytes: 7680,
+            width: 1920, height: 1080, content: ScanoutContent::Unstaged });
+        assert!(unsafe { owner.stage_unpublished_second_desktop_strip(&mut aperture,
+            &mut scratch, 7, 0, 32, &pixels) }.is_err());
+        owner.instance = Some(DisplayInstance { address: 0x2080000, ramht_attempted: true,
+            channels_reserved: true, tmds_attempted: true, registration: crate::display::CommonStage::Open });
+        assert!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
+            7, 0, 32, &pixels) }.is_err());
+        assert!(owner.require_complete_second_scanout().is_err());
+        for row in (0..1080).step_by(32) {
+            let rows = (1080 - row).min(32);
+            assert_eq!(unsafe { owner.stage_unpublished_second_desktop_strip(&mut aperture, &mut scratch,
+                7, row, rows, &pixels[..usize::from(rows)*1920]) }, Ok(row + rows == 1080));
+            assert!((second.addr..second.end()).contains(&aperture.page));
+        }
+        assert_eq!(owner.require_complete_second_scanout(), Ok(second));
+        let written = aperture.pages;
+        assert!(unsafe { owner.stage_unpublished_second_desktop_strip(&mut aperture,
+            &mut scratch, 7, 0, 32, &pixels) }.is_err());
+        assert_eq!(aperture.pages, written);
+        assert_eq!(owner.staged_desktop_layout(), Some((extent, 7680, 1920, 7)));
 
         let mut failed = DisplayVram::default();
         failed.scanout = Some(LinearScanout { extent, pitch_bytes: 7680,

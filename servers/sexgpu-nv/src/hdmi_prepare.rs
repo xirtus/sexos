@@ -182,7 +182,9 @@ fn run_once(
         // LG's visible 1080p frame used 0x4200000 after a 4K startup. This
         // comparator keeps the ONN 1080p window-only second packet; it does
         // not reproduce the LG 4K-to-1080 C67D/C67E paired modeset.
-        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-desktop-snapshot") {
+        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-desktop-refresh") {
+            Some(0x420_0000)
+        } else if cfg!(feature = "diagnostic-hdmi-desktop-snapshot") {
             None
         } else if cfg!(feature = "diagnostic-hdmi-lg-second-address") {
             Some(0x420_0000)
@@ -199,8 +201,13 @@ fn run_once(
     // coherent pages are within the BOOT-pinned, IOMMU-mapped runtime pool.
     // `owner` stays live through the diverging probe/park path on all results.
     #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+    let mut first_snapshot = None;
+    #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
     let mut prepared = unsafe { request.prepare_with_image(owner, session, bar0, &mut clock,
-        info, &mut scratch, core_page, window_page, stage_desktop_snapshot) }?;
+        info, &mut scratch, core_page, window_page, |owner, bar0, clock, scratch, mode| {
+            first_snapshot = Some(stage_desktop_snapshot(owner, bar0, clock, scratch, mode, false)?);
+            Ok(())
+        }) }?;
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
     let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
@@ -440,6 +447,17 @@ fn run_once(
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
             &topology, &post_heads, &monitor, path, source.head, window, &mut scratch);
+        // Qualify A first. PRAMIN verification of an entire second frame can
+        // outlast the bounded CRC reader, so arm its capture after staging B.
+        #[cfg(feature = "diagnostic-hdmi-desktop-refresh")]
+        let second_snapshot = {
+            let fresh = stage_desktop_snapshot(owner, bar0, &mut clock, &mut scratch, source.mode, true)?;
+            if first_snapshot.is_none_or(|(_, hash)| hash == fresh.1) {
+                return Err(Error::Gsp("desktop refresh pixels unchanged"));
+            }
+            check_events(session, bar0, &mut clock)?;
+            fresh
+        };
         #[cfg(feature = "diagnostic-hdmi-live-crc")]
         let crc_progress = {
             if source.sor != 0 || source.head != 0 {
@@ -481,8 +499,37 @@ fn run_once(
         {
             let (image, _, _, generation) = owner.staged_desktop_layout()
                 .ok_or(Error::Gsp("committed desktop backing missing"))?;
-            log!("{} phase=desktop_committed generation={} image={:#x} crc_records={} crc={:08x?}",
-                LABEL, generation, image.addr, crc_progress.next, crc_progress.latest);
+            let (_, hash) = first_snapshot.ok_or(Error::Gsp("missing first desktop receipt"))?;
+            log!("{} phase=desktop_committed generation={} image={:#x} crc_records={} crc={:08x?} argb_fnv64={:016x}",
+                LABEL, generation, image.addr, crc_progress.next, crc_progress.latest, hash);
+        }
+        #[cfg(feature = "diagnostic-hdmi-desktop-refresh")]
+        {
+            let baseline = crc_progress.latest.ok_or(Error::Gsp("desktop A CRC unavailable"))?;
+            if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                return Err(Error::Gsp("desktop refresh lost HPD"));
+            }
+            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            check_events(session, bar0, &mut clock)?;
+            let sync = owner.sync_page().ok_or(Error::Gsp("desktop refresh sync unavailable"))?;
+            let address = owner.require_complete_second_scanout()?.addr;
+            let crc = owner.crc_page().ok_or(Error::Gsp("desktop refresh CRC unavailable"))?;
+            if unsafe { crc.status_word(bar0) }? & 0x7f != 0 {
+                return Err(Error::Gsp("desktop refresh CRC context ended or overflowed"));
+            }
+            prepared.channels.check_window_exception(bar0)?;
+            let put = unsafe { prepared.channels.commit_same_mode_second_window_at(
+                bar0, &mut clock, sync, &prepared.plan, request.sync_handle, Some(address)) }?;
+            let post = crc_snapshot(owner, bar0, &mut clock, "desktop_refresh", crc_progress, window, true)?;
+            check_events(session, bar0, &mut clock)?;
+            prepared.channels.check_window_exception(bar0)?;
+            if post.next <= crc_progress.next || !post.alt_begun || post.latest.is_none_or(|v| v[2] == baseline[2])
+                || unsafe { crc.status_word(bar0) }? & 0x7f != 0 {
+                return Err(Error::Gsp("second desktop missing fresh changed output CRC"));
+            }
+            log!("{} phase=desktop_refresh generation={} argb_fnv64={:016x} image={:#x} put={} crc_first={:08x?} crc_second={:08x?}",
+                LABEL, second_snapshot.0, second_snapshot.1, address, put, baseline, post.latest);
         }
         #[cfg(all(feature = "diagnostic-hdmi-same-mode-second-pass", not(feature = "diagnostic-hdmi-desktop-snapshot")))]
         {
@@ -761,8 +808,8 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
 fn stage_desktop_snapshot(
     owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
-    scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode,
-) -> Result<(), Error> {
+    scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode, refresh: bool,
+) -> Result<(u64, u64), Error> {
     use sex_pdx::nvidia_desktop_strip::{hash_opaque_pixels, Consumer, HASH_SEED,
         MAX_HEIGHT, MAX_PIXELS, MAX_ROWS, MAX_WIDTH};
     if mode != sex_gpu_nv::scanout::HdmiMode::P1080p60 {
@@ -776,7 +823,11 @@ fn stage_desktop_snapshot(
     let mut hash = HASH_SEED;
     let mut generation = None;
     let mut next_row = 0usize;
-    bank.request_snapshot();
+    if refresh {
+        if !bank.request_refresh() { return Err(Error::Gsp("desktop refresh already requested")); }
+    } else if !bank.request_snapshot() {
+        return Err(Error::Gsp("desktop snapshot already requested"));
+    }
     let mut progress_at = sex_pdx::get_ticks();
     while next_row < MAX_HEIGHT {
         let Some(strip) = bank.take(pixels) else {
@@ -793,20 +844,24 @@ fn stage_desktop_snapshot(
             return Err(Error::Gsp("desktop snapshot strip discontinuity"));
         }
         let copied = &pixels[..strip.width * strip.rows];
-        let complete = unsafe { owner.stage_scanout_desktop_strip(
-            bar0, scratch, strip.generation, strip.first_row as u16, strip.rows as u16, copied,
-        ) }?;
+        let complete = if refresh {
+            unsafe { owner.stage_unpublished_second_desktop_strip(bar0, scratch, strip.generation,
+                strip.first_row as u16, strip.rows as u16, copied) }?
+        } else {
+            unsafe { owner.stage_scanout_desktop_strip(bar0, scratch, strip.generation,
+                strip.first_row as u16, strip.rows as u16, copied) }?
+        };
         hash = hash_opaque_pixels(hash, copied);
         next_row += strip.rows;
         clock.check()?;
         progress_at = sex_pdx::get_ticks();
         if complete {
-            if next_row != MAX_HEIGHT || owner.staged_desktop_layout().map(|(_, _, _, g)| g) != generation {
+            if next_row != MAX_HEIGHT || (!refresh && owner.staged_desktop_layout().map(|(_, _, _, g)| g) != generation) {
                 return Err(Error::Gsp("desktop snapshot completion mismatch"));
             }
-            log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified",
-                LABEL, strip.generation, next_row, hash);
-            return Ok(());
+            log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified refresh={}",
+                LABEL, strip.generation, next_row, hash, refresh);
+            return Ok((strip.generation, hash));
         }
     }
     Err(Error::Gsp("desktop scanout incomplete"))

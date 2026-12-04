@@ -573,7 +573,14 @@ impl HdmiDiagnostic<'_> {
         window_page: Dma<'static>,
     ) -> Result<PreparedHdmi, Error> {
         unsafe { self.prepare_with_image(owner, session, m, c, info, scratch, core_page,
-            window_page, |owner, m, _, scratch, _| owner.stage_scanout_test_pattern(m, scratch)) }
+            window_page, |owner, m, _, scratch, _| {
+                owner.stage_scanout_test_pattern(m, scratch)?;
+                if self.second_scanout_override.is_some() {
+                    owner.stage_second_scanout_test_pattern(m, scratch)?;
+                    owner.require_complete_second_scanout()?;
+                }
+                Ok(())
+            }) }
     }
 
     /// Same fresh-epoch preparation, with one caller-supplied unpublished
@@ -703,10 +710,6 @@ impl HdmiDiagnostic<'_> {
 
         stage(owner, m, c, scratch, mode)?;
         owner.require_complete_scanout()?;
-        if second_extent.is_some() {
-            unsafe { owner.stage_second_scanout_test_pattern(m, scratch) }?;
-            owner.require_complete_second_scanout()?;
-        }
         #[cfg(feature = "diag-r535-identity-luts")]
         let lut_offsets = unsafe { owner.stage_identity_luts(info, limit, live, m, scratch) }?;
         #[cfg(not(feature = "diag-r535-live-crc"))]

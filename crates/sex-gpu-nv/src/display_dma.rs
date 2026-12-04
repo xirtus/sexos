@@ -683,7 +683,8 @@ impl DisplayChannels {
         Err(Error::Gsp("same-mode window notifier timeout"))
     }
 
-    fn check_window_exception(&self, m: &mut impl crate::Mmio) -> Result<(), Error> {
+    /// Validate the retained window FE exception receipt before or after a flip.
+    pub fn check_window_exception(&self, m: &mut impl crate::Mmio) -> Result<(), Error> {
         let base = 0x611020 + (1 + u32::from(self.window)) * 12;
         if !crc_fe_clear([m.read(base), m.read(base + 4), m.read(base + 8)]) {
             return Err(Error::Gsp("return flip window FE exception"));

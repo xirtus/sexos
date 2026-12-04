@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! One-shot desktop snapshot over two CPU-only BOOT grants. PD53 requests
+//! Bounded desktop capture over two CPU-only BOOT grants. PD53 requests
 //! a frame in the reverse-direction ack page. PD1 publishes up to 32 rows
 //! at a time; PD53 acknowledges only after copying them into private memory.
 
@@ -129,9 +129,9 @@ impl Producer {
         })
     }
 
-    pub fn snapshot_requested(&self) -> bool {
-        // The second aligned word of the ack page is PD53's one-shot request.
-        unsafe { &*self.ack.add(1) }.load(Ordering::Acquire) == 1
+    pub fn snapshot_request(&self) -> u64 {
+        // 0 = idle, 1 = initial snapshot, 2 = a single refresh.
+        unsafe { &*self.ack.add(1) }.load(Ordering::Acquire)
     }
 
     pub fn publish(
@@ -214,8 +214,16 @@ impl Consumer {
     }
 
     /// Request a committed front from PD1 using word one of the ack page.
-    pub fn request_snapshot(&self) {
-        unsafe { &*self.ack.add(1) }.store(1, Ordering::Release);
+    pub fn request_snapshot(&self) -> bool {
+        unsafe { &*self.ack.add(1) }
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Called by the same consumer after it has accepted and staged all rows
+    /// of the first image. A duplicate request cannot restart the publisher.
+    pub fn request_refresh(&self) -> bool {
+        unsafe { &*self.ack.add(1) }
+            .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     /// Copy the strip into caller-owned CPU memory before acknowledging it.
