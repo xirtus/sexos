@@ -26,6 +26,8 @@ pub mod render_offload;
 pub mod fabric_session;
 #[allow(dead_code)]
 pub mod continuity_dnd;
+#[allow(dead_code)]
+pub mod continuity_ui;
 
 use alloc::format;
 use alloc::string::String;
