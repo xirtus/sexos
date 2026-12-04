@@ -1,0 +1,37 @@
+# Stream Tube for SexOS
+
+Stream Tube is a native Rust YouTube client for SexOS. This port uses the Apple Silicon branch of Stream Tube Desktop at `4866ef2ca57ae767c643a24439e626c93ba6e03d` as its feature reference. Silk draws the interface and SexOS decodes, presents, and plays the media in the watch view. A small LAN bridge handles YouTube discovery, thumbnails, stream preparation, and optional public services. [Upstream Apple Silicon branch](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/tree/community/macos-apple-silicon)
+
+## Run on the x17
+
+```text
+run +net streamtube
+run +net streamtube https://www.youtube.com/watch?v=aqz-KE-bpKQ
+run +net streamtube rust programming
+```
+
+The first launch can take the bridge address as its first argument, for example `run +net streamtube http://MAC-IP:8797`. Stream Tube saves that address to its own data folder.
+
+Use Enter or click a card to watch. While playing, Space pauses, Left and Right seek, Up and Down change volume, M mutes, C toggles English captions, brackets change speed, and F fills the app window. Ctrl+S saves to Watch later, Ctrl+B toggles Favorites, Ctrl+U follows the creator locally, Ctrl+D downloads to the app's SexOS data folder, and Ctrl+T saves an English transcript from the watch view. Ctrl+F focuses search.
+
+## Build and run the bridge
+
+Build with a current SexOS SDK checkout that provides `x86_64-sex-app.json`, `sex-media`, and the higher-level SDK window and networking APIs. The x17 build used SDK commit `a195c7679` and the playback profile of the SDK's FFmpeg archives. Install Clang, LLVM, and the SDK Rust toolchain, then build the FFmpeg archives with the SDK's `scripts/build_ffmpeg.sh`.
+
+```sh
+SEXOS_FFMPEG=/path/to/sexos/target/ffmpeg apps/streamtube/build.sh /path/to/sexos
+```
+
+The build output is `target/streamtube/x86_64-sex-app/release/streamtube`. Install that ELF as `/bin/streamtube` on the device. The build includes the SexOS loader's executable scan.
+
+On the Mac, install Python 3, yt-dlp, FFmpeg, and a yt-dlp-supported JavaScript runtime such as Deno. Bind the bridge to the Mac's LAN IP and allow the x17's current IP:
+
+```sh
+python3 apps/streamtube/bridge.py --bind MAC_IP --allow X17_IP --cache target/streamtube-cache
+```
+
+## Feature coverage
+
+The port includes discovery feeds, search and suggestions, public playlist links, video details and comments, related recommendations, public read-only live chat, local history, Watch later, Favorites, creator following, quality and audio-only settings, and inline video. SponsorBlock can prepare a copy with supported segment categories removed. DeArrow and Return YouTube Dislike are optional public lookups. Captions and transcripts currently use English. Cold videos may need to be prepared and cached on the Mac before playback. The bridge uses bounded jobs and media sizes.
+
+Full upstream parity remains open. Google sign-in and account sync, posting to live chat, picture-in-picture, independent tabs, customizable captions, and import/export are among the missing features. The public discovery topics use YouTube search and local subscriptions use public channel feeds.
