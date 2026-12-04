@@ -525,7 +525,9 @@ impl FontFaceRule {
 }
 
 fn strip_css_comments(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    // Bytes, not chars: comment markers are ASCII, so whatever is kept is still
+    // whole UTF-8 sequences, and pushing `b as char` would re-encode each byte.
+    let mut out: Vec<u8> = Vec::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
     let mut quote: Option<u8> = None;
@@ -533,10 +535,10 @@ fn strip_css_comments(input: &str) -> String {
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
-            out.push(b as char);
+            out.push(b);
             if b == b'\\' && i + 1 < bytes.len() {
                 i += 1;
-                out.push(bytes[i] as char);
+                out.push(bytes[i]);
             } else if b == q {
                 quote = None;
             }
@@ -546,7 +548,7 @@ fn strip_css_comments(input: &str) -> String {
 
         if b == b'\'' || b == b'"' {
             quote = Some(b);
-            out.push(b as char);
+            out.push(b);
             i += 1;
         } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             i += 2;
@@ -555,11 +557,25 @@ fn strip_css_comments(input: &str) -> String {
             }
             i = (i + 2).min(bytes.len());
         } else {
-            out.push(b as char);
+            out.push(b);
             i += 1;
         }
     }
-    out
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+#[cfg(test)]
+mod strip_comments_utf8 {
+    use super::strip_css_comments;
+
+    #[test]
+    fn keeps_non_ascii_text_whole() {
+        let css = "font-family: 'Caf\u{e9}' /* note */; src: url('caf\u{e9}.woff2')";
+        assert_eq!(
+            strip_css_comments(css),
+            "font-family: 'Caf\u{e9}' ; src: url('caf\u{e9}.woff2')"
+        );
+    }
 }
 
 fn extract_font_face_body(input: &str) -> Result<&str, FontFaceParseError> {

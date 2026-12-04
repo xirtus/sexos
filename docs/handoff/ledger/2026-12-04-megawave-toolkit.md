@@ -15,8 +15,7 @@ f45a459b, b3193cf0, 77baa888, 217995e7, c117cf74, b770062d (Weft); 56794a44 (sil
   WCAG contrast check, focus ring, code editor model, chart widget, command bar, split view,
   drag and drop with its overlay, breadcrumbs and context menus, virtual list / data table,
   theme presets, shortcut registry and toast queue.
-- silk-client (`silkclient`): `batch_codec` (CRC-checked frame batches) and `zc_transport`
-  (SPSC descriptor ring).
+- silk-client (`silkclient`): `batch_codec` (CRC-checked frame batches).
 - Fuzz targets `fuzz_sexfont_atlas_shaper`, `fuzz_weft_widgets`, `fuzz_weft_editor_chart`.
 
 ## Left out
@@ -27,7 +26,12 @@ f45a459b, b3193cf0, 77baa888, 217995e7, c117cf74, b770062d (Weft); 56794a44 (sil
   those apps would draw no text. The pool code is here for when a server publishes one.
 
 ## Changed while porting
-- `zc_transport` tests: added `extern crate std` so the crate's tests build.
+- `zc_transport` (SPSC descriptor ring) taken out after review: the channel is `Sync` with `&self`
+  push/pop, so safe code could run two producers on one slot (data race), and the doorbell can be
+  lost when the consumer drains while the producer publishes. Nothing uses it yet; it stays on
+  backup/megawave/integrated until it gets owned producer/consumer handles and a wakeup handshake.
+- `webfont_woff2::strip_css_comments` kept bytes as `char`s, which mangled non-ASCII names
+  (`Café` -> `CafÃ©`); it now keeps UTF-8 bytes whole (test added).
 
 ## Tests
 `cargo test -p sex-font`, `-p weft`, `-p silkclient`; `cargo check` of the three fuzz targets;
