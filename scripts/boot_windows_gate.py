@@ -5,9 +5,9 @@ import argparse,os,re,shutil,sys
 from pathlib import Path
 from quil_autosave_gate import boot
 
-def run(iso,disk,out,tag,cpu):
+def run(iso,disk,out,tag,cpu,quiet):
  os.environ['SEXOS_GATE_CPU']=cpu
- g=boot(iso,disk,out,tag,'1280x800',ready_pattern=r'\[silkshell.ready\]')
+ g=boot(iso,disk,out,tag,'1280x800',ready_pattern=r'\[silkshell.ready\]',disk_pattern=None if quiet else r'\[linen.disk.publish.done\]')
  try:
   timer=g['wait'](r'\[timer\.source\] source=(\w+) per_ms=(\d+)',0,60)
   windows=g['wait'](r'\[shell\.boot\.windows\] [^\n]*',0,120)
@@ -20,7 +20,7 @@ def main():
  p.add_argument('--out',required=True,type=Path);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
  base=os.environ.get('SEXOS_GATE_CPU','max,+pku,+rdseed')
  disk=a.out/'metal.img';shutil.copyfile(a.source_disk,disk)
- g,timer,windows=run(a.iso,disk,a.out,'metal',base+',hypervisor=off')
+ g,timer,windows=run(a.iso,disk,a.out,'metal',base+',hypervisor=off',True)
  try:
   print(f'[boot.windows.gate] metal timer={timer[0]!r} windows={windows[0]!r}',flush=True)
   assert timer[1]!='none' and int(timer[2])>0,f'timer had no clock: {timer[0]}'
@@ -42,7 +42,7 @@ def main():
  finally:
   g['stop']()
  disk=a.out/'vm.img';shutil.copyfile(a.source_disk,disk)
- g,timer,windows=run(a.iso,disk,a.out,'vm',base)
+ g,timer,windows=run(a.iso,disk,a.out,'vm',base,False)
  try:
   g['wait'](r'\[bootgraph\.boot\.handoff\] target=kaleidoscope id=15 ',0,90)
  finally:
