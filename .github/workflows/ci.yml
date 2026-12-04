@@ -162,7 +162,7 @@ jobs:
     - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
       run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
-      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features
+      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features && cargo test --locked -p sexport --no-default-features
     - name: Signed package format and store catalog
       run: cargo test --locked -p sex-pkg
     - name: Spreadeagle workbook engine and office painting (host)
