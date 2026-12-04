@@ -30,6 +30,25 @@ pub struct HdmiForumCaps {
     pub vrr_min_hz: Option<u8>,
     pub vrr_max_hz: Option<u16>,
     pub vrr_supported: bool,
+    /// Highest YCbCr 4:2:0 deep-colour depth advertised by HF-VSDB/HF-SCDB.
+    pub y420_max_bpc: u8,
+}
+
+/// CTA HDR Static Metadata Data Block. Values are the source bytes; no output
+/// EOTF, mastering metadata, colourspace, or infoframe is implied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct HdrStaticMetadata {
+    pub eotf_mask: u8,
+    pub metadata_type_mask: u8,
+    pub desired_content_max_luminance: Option<u8>,
+    pub desired_content_max_frame_average_luminance: Option<u8>,
+    pub desired_content_min_luminance: Option<u8>,
+}
+
+impl HdrStaticMetadata {
+    pub fn pq(&self) -> bool { self.eotf_mask & (1 << 2) != 0 }
+    pub fn hlg(&self) -> bool { self.eotf_mask & (1 << 3) != 0 }
+    pub fn type1(&self) -> bool { self.metadata_type_mask & 1 != 0 }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -50,9 +69,13 @@ pub struct Edid {
     /// Every timing the monitor offers, preferred first, duplicates removed.
     pub modes: Vec<Mode>,
     pub hdmi: bool,
+    /// Highest RGB and optional YCbCr 4:4:4 depth in the HDMI VSDB.
+    pub hdmi_rgb_max_bpc: u8,
+    pub hdmi_y444_max_bpc: u8,
     /// Maximum TMDS character rate advertised in CTA HDMI data, in kHz.
     pub max_tmds_clock_khz: Option<u32>,
     pub hdmi_forum: Option<HdmiForumCaps>,
+    pub hdr_static_metadata: Option<HdrStaticMetadata>,
     pub audio: bool,
     /// Extension blocks the header announced.
     pub extensions: u8,
@@ -157,6 +180,14 @@ impl Edid {
                     let oui = body[0] as u32 | (body[1] as u32) << 8 | (body[2] as u32) << 16;
                     if oui == 0x000C03 {
                         self.hdmi = true;
+                        self.hdmi_rgb_max_bpc = 8;
+                        let deep = body.get(5).copied().unwrap_or(0);
+                        for (bit, bpc) in [(4, 10), (5, 12), (6, 16)] {
+                            if deep & (1 << bit) != 0 { self.hdmi_rgb_max_bpc = bpc; }
+                        }
+                        if deep & (1 << 3) != 0 {
+                            self.hdmi_y444_max_bpc = self.hdmi_rgb_max_bpc;
+                        }
                         if let Some(&rate) = body.get(6).filter(|&&rate| rate != 0) {
                             self.max_tmds_clock_khz = Some(u32::from(rate) * 5_000);
                         }
@@ -168,6 +199,15 @@ impl Edid {
                     }
                 }
                 _ => {}
+            }
+            if tag == 7 && body.len() >= 3 && body[0] == 0x06 {
+                self.hdr_static_metadata = Some(HdrStaticMetadata {
+                    eotf_mask: body[1] & 0x0f,
+                    metadata_type_mask: body[2] & 1,
+                    desired_content_max_luminance: body.get(3).copied(),
+                    desired_content_max_frame_average_luminance: body.get(4).copied(),
+                    desired_content_min_luminance: body.get(5).copied(),
+                });
             }
             // The Forum vendor block and extended sink capability block put
             // Max_TMDS_Character_Rate at the same payload offset. Linux DRM
@@ -218,6 +258,10 @@ fn forum_caps(body: &[u8]) -> HdmiForumCaps {
         vrr_max_hz: vrr_max,
         vrr_supported: vrr_min.is_some_and(|min| min > 0 && min <= 48)
             && vrr_max.is_none_or(|max| max == 0 || max >= 100),
+        y420_max_bpc: if body.get(6).is_some_and(|byte| byte & 4 != 0) { 16 }
+            else if body.get(6).is_some_and(|byte| byte & 2 != 0) { 12 }
+            else if body.get(6).is_some_and(|byte| byte & 1 != 0) { 10 }
+            else { 8 },
     }
 }
 

@@ -47,7 +47,7 @@ fn hdmi_forum_capabilities_are_sink_receipts() {
     // ALLM, and 40..144 Hz VRR. No source support follows from these bytes.
     {
         let cta = &mut bytes[128..256];
-        cta[4..15].copy_from_slice(&[0x6a, 0xd8, 0x5d, 0xc4, 1, 120, 0x88, 0x60, 0x02, 40, 144]);
+        cta[4..15].copy_from_slice(&[0x6a, 0xd8, 0x5d, 0xc4, 1, 120, 0x88, 0x61, 0x02, 40, 144]);
         cta[2] = 15;
         cta[15..127].fill(0);
         fixtures::fix(cta);
@@ -57,6 +57,7 @@ fn hdmi_forum_capabilities_are_sink_receipts() {
     assert_eq!(edid.max_tmds_clock_khz, Some(600_000));
     assert!(caps.scdc && caps.scrambling && caps.scramble_low_rates);
     assert_eq!(caps.max_frl_rate_code, 6);
+    assert_eq!(caps.y420_max_bpc, 10);
     assert!(caps.allm && caps.vrr_supported);
     assert_eq!((caps.vrr_min_hz, caps.vrr_max_hz), (Some(40), Some(144)));
 
@@ -81,6 +82,36 @@ fn hdmi_forum_capabilities_are_sink_receipts() {
     let malformed = Edid::parse(&bytes).unwrap();
     assert!(malformed.hdmi_forum.is_none());
     assert!(!malformed.hdmi);
+}
+
+#[test]
+fn hdmi_deep_color_and_hdr_are_sink_receipts_only() {
+    let mut bytes = tv_edid();
+    {
+        let cta = &mut bytes[128..256];
+        // HDMI VSDB: RGB 10/12 bpc and YCbCr 4:4:4 deep colour.
+        cta[4..12].copy_from_slice(&[0x67, 0x03, 0x0c, 0x00, 0, 0, 0x38, 120]);
+        // CTA HDR Static Metadata: SDR + PQ + HLG, type 1, luminance bytes.
+        cta[12..19].copy_from_slice(&[0xe6, 0x06, 0x0d, 0x01, 100, 50, 1]);
+        cta[2] = 19;
+        cta[19..127].fill(0);
+        fixtures::fix(cta);
+    }
+    let edid = Edid::parse(&bytes).unwrap();
+    assert_eq!((edid.hdmi_rgb_max_bpc, edid.hdmi_y444_max_bpc), (12, 12));
+    let hdr = edid.hdr_static_metadata.unwrap();
+    assert!(hdr.pq() && hdr.hlg() && hdr.type1());
+    assert_eq!(hdr.desired_content_max_luminance, Some(100));
+    assert_eq!(hdr.desired_content_max_frame_average_luminance, Some(50));
+    assert_eq!(hdr.desired_content_min_luminance, Some(1));
+
+    // A truncated HDR block cannot become an affirmative capability.
+    let cta = &mut bytes[128..256];
+    cta[12] = 0xe2;
+    cta[2] = 15;
+    cta[15..127].fill(0);
+    fixtures::fix(cta);
+    assert!(Edid::parse(&bytes).unwrap().hdr_static_metadata.is_none());
 }
 
 #[test]
