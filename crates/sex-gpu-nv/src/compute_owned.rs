@@ -21,7 +21,12 @@ const OUTPUT_OFFSET: usize = 4 * PAGE;
 pub(crate) const PUSH_OFFSET: usize = 5 * PAGE;
 pub(crate) const FENCE_OFFSET: usize = 6 * PAGE;
 pub(crate) const RING_OFFSET: usize = 7 * PAGE;
-const OUTPUT_SENTINEL: u32 = 0xdead_beef;
+// Match the pinned R535/NVK compute_add_one workload's scalar words. This
+// aligns the application-level witness; its captured root/QMD/program bytes
+// are still required before a SexOS dispatch may be published.
+pub const R535_ORACLE_INPUT: u32 = 0xa5a5_5a59;
+const OUTPUT_SENTINEL: u32 = 0xdeca_fbad;
+pub const R535_ORACLE_OUTPUT: u32 = R535_ORACLE_INPUT.wrapping_add(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase { New, Prepared }
@@ -86,6 +91,12 @@ impl<'a> ComputePages<'a> {
             cpu_address: self.dma.cpu.as_ptr() as usize, windows,
             ring: va(RING_OFFSET)..va(COMMAND_BYTES), spans, input_va: page(1) + 0x300,
             input, expected: input.wrapping_add(1), token })
+    }
+
+    /// Prepare the exact scalar input and output sentinel used by the pinned
+    /// Linux R535 no-dispatch/dispatch pair. This does not install a shader.
+    pub fn prepare_r535_oracle(&mut self, token: u32) -> Result<PreparedPlan, Error> {
+        self.prepare(R535_ORACLE_INPUT, token)
     }
 
     /// Transfer the prepared, pinned pages to the existing GR child owner.
@@ -227,5 +238,25 @@ mod tests {
             0x0060_0000).unwrap();
         assert!(owner.prepare(OUTPUT_SENTINEL.wrapping_sub(1), 42).is_err());
         assert!(owner.dma.cpu.iter().all(|&value| value == 0xa5));
+    }
+
+    #[test]
+    fn pinned_r535_scalar_witness_matches_control_and_dispatch() {
+        let mut bytes = [0xa5u8; COMMAND_BYTES];
+        let dma = Dma::new(&mut bytes, 0x5100_0000);
+        let mut owner = ComputePages::new(dma, 0x0060_0000).unwrap();
+        let plan = owner.prepare_r535_oracle(0xc7c0_0001).unwrap();
+        assert_eq!(plan.input_word(), 0xa5a5_5a59);
+        assert_eq!(plan.expected_word(), 0xa5a5_5a5a);
+        let dma = owner.into_dma().unwrap();
+        assert_eq!(word(dma.cpu, INPUT_OFFSET), 0xa5a5_5a59);
+        assert_eq!(word(dma.cpu, OUTPUT_OFFSET), 0xdeca_fbad);
+        assert_eq!(plan.observe(&dma), Ok(Observation::Pending));
+        dma.cpu[FENCE_OFFSET..FENCE_OFFSET + 4]
+            .copy_from_slice(&0xc7c0_0001u32.to_le_bytes());
+        assert_eq!(plan.observe(&dma), Ok(Observation::Mismatch));
+        dma.cpu[OUTPUT_OFFSET..OUTPUT_OFFSET + 4]
+            .copy_from_slice(&R535_ORACLE_OUTPUT.to_le_bytes());
+        assert_eq!(plan.observe(&dma), Ok(Observation::Complete));
     }
 }
