@@ -10102,8 +10102,7 @@ unsafe fn send_cursor_checked(x: i32, y: i32, source: &str) {
 
 /// Apply relative pointer movement with gain reduction and bounds clamping,
 /// then send cursor surface update to sexdisplay.
-/// Returns the filtered (dx, dy) actually applied, so callers can reuse
-/// the same filtered deltas for drag movement.
+/// Returns the accepted displacement after both filtering and clipping.
 unsafe fn apply_rel_pointer(dx_raw: i32, dy_raw: i32) -> (i32, i32) {
     // Mark that real relative input has been seen.
     REAL_POINTER_SEEN = true;
@@ -10177,14 +10176,12 @@ unsafe fn apply_rel_pointer(dx_raw: i32, dy_raw: i32) -> (i32, i32) {
 
     let old_x = POINTER_X;
     let old_y = POINTER_Y;
-    let raw_new_x = POINTER_X.wrapping_add(dx);
-    let raw_new_y = POINTER_Y.wrapping_add(dy);
-    POINTER_X = raw_new_x;
-    POINTER_Y = raw_new_y;
-
-    // Clamp to display bounds.
-    let new_x = POINTER_X.clamp(0, desktop_width() - 1);
-    let new_y = POINTER_Y.clamp(0, desktop_height() - 1);
+    let raw_new_x = old_x.saturating_add(dx);
+    let raw_new_y = old_y.saturating_add(dy);
+    let motion = wm::PointerMotion::to(
+        Some((old_x, old_y)), raw_new_x, raw_new_y, desktop_width(), desktop_height(),
+    );
+    let (new_x, new_y) = (motion.x, motion.y);
     let clamped = ((raw_new_x != new_x) || (raw_new_y != new_y)) as u8;
     let in_bounds = (new_x >= 0 && new_x < desktop_width() && new_y >= 0 && new_y < desktop_height()) as u8;
     if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
@@ -10229,7 +10226,7 @@ unsafe fn apply_rel_pointer(dx_raw: i32, dy_raw: i32) -> (i32, i32) {
     INPUT_TRACE_SEQ = INPUT_TRACE_SEQ.wrapping_add(1);
     INPUT_TRACE_APPLIES = INPUT_TRACE_APPLIES.wrapping_add(1);
     SHELL_APPLY_TICK = SHELL_APPLY_TICK.wrapping_add(1);
-    let jump = dx.abs().max(dy.abs());
+    let jump = motion.dx.abs().max(motion.dy.abs());
     if jump > INPUT_TRACE_MAX_JUMP { INPUT_TRACE_MAX_JUMP = jump; }
     {
         static mut INPUT_TRACE_APPLY_BUDGET: u32 = 32;
@@ -10237,7 +10234,7 @@ unsafe fn apply_rel_pointer(dx_raw: i32, dy_raw: i32) -> (i32, i32) {
             INPUT_TRACE_APPLY_BUDGET -= 1;
             serial_println!(
                 "[input.trace.shell.apply] seq={} tick={} x={} y={} dx={} dy={} source=usb",
-                INPUT_TRACE_SEQ, SHELL_APPLY_TICK, new_x, new_y, dx, dy
+                INPUT_TRACE_SEQ, SHELL_APPLY_TICK, new_x, new_y, motion.dx, motion.dy
             );
             if INPUT_TRACE_APPLY_BUDGET == 0 { INPUT_TRACE_BUDGET_HIT = 1; }
         }
@@ -10252,7 +10249,7 @@ unsafe fn apply_rel_pointer(dx_raw: i32, dy_raw: i32) -> (i32, i32) {
     if INPUT_TRACE_APPLIES == 4 || INPUT_TRACE_APPLIES % 32 == 0 {
         input_trace_shell_summary();
     }
-    (dx, dy)
+    (motion.dx, motion.dy)
 }
 
 /// Process one HID event (EV_ABS, EV_REL, or EV_BTN) identically to the
@@ -10311,7 +10308,7 @@ unsafe fn process_abs_tablet(raw_x: i32, raw_y: i32) {
         {
             accepted = false;
             reason = "edge_poison_after_ready";
-        } else if sx == last_x && sy == last_y {
+        } else if sx == POINTER_X && sy == POINTER_Y {
             accepted = false;
             reason = "duplicate_sample";
         }
@@ -10321,8 +10318,9 @@ unsafe fn process_abs_tablet(raw_x: i32, raw_y: i32) {
         if !ABS_SEEN_VALID {
             serial_println!("[usb.tablet.abs.init] x={} y={} ok=1", sx, sy);
         }
-        let delta_x = if last_x >= 0 { sx - last_x } else { 0 };
-        let delta_y = if last_y >= 0 { sy - last_y } else { 0 };
+        let previous = (ABS_SEEN_VALID || POINTER_USB_STATE_INIT).then_some((POINTER_X, POINTER_Y));
+        let motion = wm::PointerMotion::to(previous, sx, sy, desktop_width(), desktop_height());
+        let (delta_x, delta_y) = (motion.dx, motion.dy);
         serial_println!(
             "[usb.tablet.abs.delta] dx={} dy={} buttons={} ok=1",
             delta_x,
@@ -10330,10 +10328,11 @@ unsafe fn process_abs_tablet(raw_x: i32, raw_y: i32) {
             buttons
         );
         ABS_SEEN_VALID = true;
+        POINTER_USB_STATE_INIT = true;
         LAST_VALID_ABS_X = sx;
         LAST_VALID_ABS_Y = sy;
-        POINTER_X = sx;
-        POINTER_Y = sy;
+        POINTER_X = motion.x;
+        POINTER_Y = motion.y;
         REAL_POINTER_SEEN = true;
         if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
             static mut CURSOR_MOTION_BOUNDS_ABS_BUDGET: u32 = 64;
@@ -25240,10 +25239,9 @@ unsafe fn silk_drag_end_mark(surface_id: u64) {
 /// Uses the Drag state's recorded surface_id, not FOCUSED_SURFACE_ID,
 /// so keyboard focus changes during drag do not corrupt the target.
 unsafe fn drag_move_focused(dx: i32, dy: i32) -> bool {
+    if dx == 0 && dy == 0 { return false; }
     if let InteractionState::Dragging { surface_id, .. } = INTERACTION {
-        if dx != 0 || dy != 0 {
-            let _ = space_slide_glue::maybe_unsnap_on_drag_move(surface_id, POINTER_X, POINTER_Y);
-        }
+        let _ = space_slide_glue::maybe_unsnap_on_drag_move(surface_id, POINTER_X, POINTER_Y);
         let move_result = move_surface_by(surface_id, dx, dy);
         let moved = move_result.is_some();
         if let Some((nx, ny, clamped)) = move_result {
@@ -28013,23 +28011,11 @@ pub extern "C" fn _start() -> ! {
                                 serial_println!("[shell.cursor.move] x={} y={}", POINTER_X, POINTER_Y);
                             }
                         }
-                        // ── USB drag movement: move drag target surface by delta while button held ──
-                        // clear_drag_if_dead() transitions to Idle if the drag target died,
-                        // so the next call will naturally skip movement.
-                        // Uses the Drag state's recorded surface_id (not FOCUSED_SURFACE_ID)
-                        // so focus changes during drag do not corrupt the target.
-                        clear_drag_if_dead();
-                        if drag_move_focused(dx as i32, dy as i32) {
-                            mutated = true;
-                        }
+                        // The normalized HID motion event already advances the seat,
+                        // captured surface and resize together. This legacy button
+                        // report carries no independent pointer displacement.
                         space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
-        meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
-                        if resize_accumulate_delta(dx as i32, dy as i32) {
-                            mutated = true;
-                        }
-                        if apply_resize_geometry(dx as i32, dy as i32) {
-                            mutated = true;
-                        }
+                        meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
                     }
                     // AP14: pointer producer done marker
                     unsafe {

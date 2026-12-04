@@ -279,6 +279,27 @@ impl Rect {
     }
 }
 
+/// One pointer update after clipping to the current logical desktop bounds.
+/// Captured window movement and resize use this same accepted displacement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerMotion {
+    pub x: i32,
+    pub y: i32,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+impl PointerMotion {
+    /// BOOT supplies positive dimensions. The first absolute sample establishes
+    /// the position without moving a captured surface.
+    pub fn to(previous: Option<(i32, i32)>, x: i32, y: i32, width: i32, height: i32) -> Self {
+        let x = x.clamp(0, width - 1);
+        let y = y.clamp(0, height - 1);
+        let (old_x, old_y) = previous.unwrap_or((x, y));
+        Self { x, y, dx: x - old_x, dy: y - old_y }
+    }
+}
+
 /// Per-workspace tiling settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tiling {
