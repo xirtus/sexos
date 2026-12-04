@@ -3,8 +3,9 @@
 This `no_std` Rust library models one GA104/SM86 device, one owner task
 and a bounded resource context with one pinned Mesa add-one launch. It
 uses the repository's resource v2 codec for context creation, allocation,
-binding, copies, unbinding, free, and close. Rust `Submit` and `Poll`
-describe the remaining resource-bound service operations. The client
+binding, copies, unbinding, free, and close. The
+[submit v2 codec](../../crates/sex-pdx/NVK_SUBMIT_V2.md) carries the
+same exact resource context, object and completion point. The client
 exports SexOS Rust types and calls. It has no NVIDIA CUDA loader, CUDA C
 symbols, or generic kernel entry point.
 
@@ -48,12 +49,12 @@ The pinned shader itself always uses the one local page at `VA_START`.
   V2 resource transactions and the consuming C56F/C7C0 channel must share
   the same retained VAS. In particular, the service must bind the exact
   live local object selected by submit into slot 15 with read/write access.
-- **Submission and retirement.** A resource-bound submit/poll wire contract
-  still needs to carry the context, object, pinned kernel and completion
-  identity represented by these client types. The service must pin the
-  exact object and staged command bytes through launch, validate the
-  initial page, and distinguish enqueue acceptance from verified queue
-  consumption, GR idle and a guarded full-page result. It must preserve
+- **Submission and retirement.** PD53 still needs to receive submit v2,
+  capture its fixed staging record and run the codec under the active
+  context's ownership lock. The service must pin the exact object and
+  staged command bytes through launch, validate the initial page, and
+  distinguish enqueue acceptance from verified queue consumption, GR
+  idle and a guarded full-page result. It must preserve
   late replies on inbox pressure, report a lost epoch as device loss, and
   keep uncertain mappings pinned until verified retirement or reset. The
   standalone v1 fixture context and private resource path are insufficient.
@@ -71,6 +72,6 @@ cargo test --locked --offline --manifest-path ports/sexos-compute/Cargo.toml
 cargo check --locked --offline --manifest-path ports/sexos-compute/Cargo.toml --target x86_64-unknown-none
 ```
 
-The fake service runs the canonical resource v2 transaction validator.
-Non-x86 hosts compile that architecture-neutral codec directly from its
-repository source. The SexOS target uses the codec exported by sex-pdx.
+The fake service runs the canonical resource and submit v2 validators.
+Non-x86 hosts compile those architecture-neutral codecs directly from
+their repository sources. The SexOS target uses the exports from sex-pdx.

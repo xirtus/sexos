@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use sexos_compute::resource::{self as wire, Action, Method, Wire};
+use sexos_compute::submit;
 use sexos_compute::{
-    Backend, BackendError, Device, Error, Exchange, Inventory, Kernel, Placement, PointState, Poll,
-    Submit, MAX_OBJECT, PAGE, VA_START,
+    Backend, BackendError, Device, Error, Exchange, Inventory, Placement, PointState, MAX_OBJECT,
+    PAGE, VA_START,
 };
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
@@ -32,9 +33,9 @@ struct FakeService {
     context: Option<wire::Context>,
     next_context: u16,
     objects: BTreeMap<u64, Backing>,
-    pending: Option<Submit>,
+    queue: Option<submit::Queue>,
+    pending: Option<submit::Submission>,
     polls: usize,
-    complete: bool,
     bound_add_one: bool,
     downloads: usize,
 }
@@ -49,9 +50,9 @@ impl FakeService {
                 context: None,
                 next_context: 1,
                 objects: BTreeMap::new(),
+                queue: None,
                 pending: None,
                 polls: 0,
-                complete: false,
                 bound_add_one: true,
                 downloads: 0,
             },
@@ -78,9 +79,9 @@ impl Backend for FakeService {
             let context = wire::Context::open(OWNER, epoch, self.next_context, request).unwrap();
             self.next_context += 1;
             let token = context.token();
+            self.queue = Some(submit::Queue::new(&context, OWNER, epoch).unwrap());
             self.context = Some(context);
             self.pending = None;
-            self.complete = false;
             self.polls = 0;
             return Ok(token);
         }
@@ -155,46 +156,64 @@ impl Backend for FakeService {
         Ok(result.unwrap_or_else(|error| error as u64))
     }
 
-    fn submit(&mut self, request: Submit) -> Result<u64, BackendError> {
+    fn submit(
+        &mut self,
+        request: submit::Wire,
+        record: &[u8; submit::MAX_RECORD_BYTES],
+    ) -> Result<u64, BackendError> {
         self.control.requests.set(self.control.requests.get() + 1);
-        assert_eq!(request.context, self.context.as_ref().unwrap().token());
-        assert_eq!(request.kernel, Kernel::MesaSm86AddOne);
-        let page = &self.objects[&request.object];
-        assert_eq!(page.va, Some(VA_START));
-        assert_eq!(page.placement, Placement::Local);
-        assert_eq!(page.bytes.len(), PAGE as usize);
-        let seed = read_word(&page.bytes, 0);
-        let sentinel = if seed.wrapping_add(1) == SENTINEL {
-            !SENTINEL
-        } else {
-            SENTINEL
-        };
-        assert_eq!(read_word(&page.bytes, 4), sentinel);
-        assert_eq!(read_word(&page.bytes, 8), GUARD);
-        assert!(page.bytes[12..].iter().all(|&byte| byte == 0));
-        assert!(self.pending.replace(request).is_none());
-        if self.control.lose_submit_reply.get() {
+        let epoch = self.control.epoch.get();
+        let result = self.queue.as_mut().unwrap().submit(
+            self.context.as_ref().unwrap(),
+            OWNER,
+            epoch,
+            request,
+            record,
+            |submission| {
+                let page = &self.objects[&submission.binding.handle];
+                assert_eq!(page.va, Some(VA_START));
+                assert_eq!(page.placement, Placement::Local);
+                assert_eq!(page.bytes.len(), PAGE as usize);
+                let seed = read_word(&page.bytes, 0);
+                let sentinel = if seed.wrapping_add(1) == SENTINEL {
+                    !SENTINEL
+                } else {
+                    SENTINEL
+                };
+                assert_eq!(read_word(&page.bytes, 4), sentinel);
+                assert_eq!(read_word(&page.bytes, 8), GUARD);
+                assert!(page.bytes[12..].iter().all(|&byte| byte == 0));
+                assert!(self.pending.replace(submission).is_none());
+                Ok(())
+            },
+        );
+        if result.is_ok() && self.control.lose_submit_reply.get() {
             return Err(BackendError::Uncertain);
         }
-        Ok(1)
+        Ok(result.unwrap_or_else(|error| error as u64))
     }
 
-    fn poll(&mut self, request: Poll) -> Result<PointState, BackendError> {
+    fn poll(&mut self, request: submit::Wire) -> Result<u64, BackendError> {
         self.control.requests.set(self.control.requests.get() + 1);
-        assert_eq!(request.context, self.context.as_ref().unwrap().token());
-        assert_eq!(request.point, 1);
-        assert!(!self.complete);
-        self.polls += 1;
-        if self.polls < 2 {
-            return Ok(PointState::Pending);
+        let epoch = self.control.epoch.get();
+        let queue = self.queue.as_mut().unwrap();
+        let context = self.context.as_ref().unwrap();
+        let status = queue.poll(context, OWNER, epoch, request);
+        if status == Ok(0) {
+            self.polls += 1;
+            if self.polls >= 2 {
+                let launch = self.pending.take().unwrap();
+                let page = &mut self.objects.get_mut(&launch.binding.handle).unwrap().bytes;
+                let output = read_word(page, 0).wrapping_add(1);
+                page[4..8].copy_from_slice(&output.to_le_bytes());
+                self.control.writes.set(self.control.writes.get() + 1);
+                queue
+                    .complete(OWNER, epoch, launch.token, launch.point, true)
+                    .unwrap();
+                return Ok(queue.poll(context, OWNER, epoch, request).unwrap());
+            }
         }
-        let launch = self.pending.take().unwrap();
-        let page = &mut self.objects.get_mut(&launch.object).unwrap().bytes;
-        let output = read_word(page, 0).wrapping_add(1);
-        page[4..8].copy_from_slice(&output.to_le_bytes());
-        self.control.writes.set(self.control.writes.get() + 1);
-        self.complete = true;
-        Ok(PointState::Complete)
+        Ok(status.unwrap_or_else(|error| error as u64))
     }
 }
 

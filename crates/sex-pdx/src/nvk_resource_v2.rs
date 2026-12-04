@@ -151,6 +151,15 @@ struct Object {
     handle: u64,
     bytes: u64,
     va: u64,
+    placement: Option<Placement>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoundResource {
+    pub handle: u64,
+    pub bytes: u64,
+    pub va: u64,
+    pub placement: Placement,
 }
 
 pub struct Context {
@@ -191,6 +200,45 @@ impl Context {
 
     pub fn token(&self) -> u64 {
         self.token
+    }
+
+    pub fn authenticate(&self, owner: (u32, u32), epoch: u32, token: u64) -> Result<(), Error> {
+        if self.owner != owner {
+            return Err(Error::Denied);
+        }
+        if self.dead || self.token >> 32 != u64::from(epoch) {
+            return Err(Error::Lost);
+        }
+        if self.token != token {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    /// Resolve exact live metadata in the activated context. The service
+    /// must still pin the backing and serialize bind/free against GPU use.
+    pub fn bound_resource(
+        &self,
+        owner: (u32, u32),
+        epoch: u32,
+        token: u64,
+        handle: u64,
+    ) -> Result<BoundResource, Error> {
+        self.authenticate(owner, epoch, token)?;
+        let object = self
+            .slots
+            .get((handle & 7) as usize)
+            .filter(|object| object.handle == handle && handle != 0)
+            .ok_or(Error::Stale)?;
+        if object.va == 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(BoundResource {
+            handle,
+            bytes: object.bytes,
+            va: object.va,
+            placement: object.placement.ok_or(Error::Lost)?,
+        })
     }
 
     /// Execute under exclusive context ownership. Callback errors other than
@@ -243,15 +291,16 @@ impl Context {
                         .ok_or(Error::Busy)?;
                     generation += 1;
                     reply = self.token | (u64::from(generation) << 3) | i as u64;
-                    slots[i] = Object {
-                        handle: reply,
-                        bytes: value,
-                        va: 0,
-                    };
                     let placement = if method == Method::AllocLocal {
                         Placement::Local
                     } else {
                         Placement::Gart
+                    };
+                    slots[i] = Object {
+                        handle: reply,
+                        bytes: value,
+                        va: 0,
+                        placement: Some(placement),
                     };
                     Action::Allocate {
                         handle: reply,
