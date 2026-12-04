@@ -69,4 +69,10 @@ echo "[sexfs.negative] rejected=no_separator_floor"
 SEXFS_WRITE_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/no_floor/t" --exact sexfs::overwrite_tests::overwrite_damage_image_is_written_when_asked >/dev/null
 SEXFS_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/tests" --exact sexfs::overwrite_tests::an_overwrite_damaged_volume_heals --nocapture 2>&1 | grep -E '^\[sexfs\.overwrite\.heal\]'
 SEXFS_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/tests" --exact sexfs::overwrite_tests::an_overwrite_damaged_volume_heals >/dev/null
+# Handles (sex_pdx::fs::OPEN): calls that start at a folder held by id stay inside it
+# and follow it through renames; Files' handle table; the request form.
+cargo test --locked --manifest-path "$ROOT_DIR/crates/sexfs/Cargo.toml" --test by_object --test handle_table 2>&1 | grep -E '^test result|FAILED|panicked|^error' | tee "$TEST_DIR/handles.txt"
+cargo test --locked --manifest-path "$ROOT_DIR/crates/sex-pdx/Cargo.toml" --test fs_handles 2>&1 | grep -E '^test result|FAILED|panicked|^error' | tee -a "$TEST_DIR/handles.txt"
+test "$(grep -c '^test result: ok' "$TEST_DIR/handles.txt")" = 3 && ! grep -qE 'FAILED|panicked|^error' "$TEST_DIR/handles.txt"
+echo "[sexfs.handles] by_object=ok handle_table=ok request_form=ok"
 echo "[sexfs.host.gate] PASS scope=model_crash_damage_host_not_real_disk"

@@ -169,6 +169,84 @@ impl ReadIoStats {
             device_bytes: self.device_bytes.checked_sub(before.device_bytes)? })
     }
 }
+/// Handles: a folder or file a run holds open, named by a number Files gave it.
+///
+/// A handle names the object itself, not a path: it follows the object through any
+/// rename, and a path used with it is walked down from that object, one plain name at
+/// a time (no `..`, no links), so it reaches the object or its contents and nothing
+/// else. A handle carries rights (`open::READ`, `WRITE`, `MODIFY`); one opened through
+/// another never has more than the one it came from. Handles are a run's own: they end
+/// with the run, with the volume they are on (eject, home lock), and with Files' own
+/// run ([`BAD_HANDLE`]).
+///
+/// OPEN and CLOSE, and any of STAT, LIST, MKDIR, CREATE, REMOVE, RENAME, READ, WRITE and
+/// TRUNCATE with [`AT`] set in the kind, carry in the path area a handle (u32 LE,
+/// [`HANDLE_BYTES`]) and then a path relative to it; RENAME carries both handles, then
+/// the two paths with a NUL between. An empty path is the handle's own object. The handle
+/// [`NAMESPACE`] stands for the run's names as path requests spell them (its own
+/// folder, `@/granted/path`), so a first OPEN starts there.
+///
+/// REMOVE with [`AT`]: `offset` may be `open::FILE` or `open::DIR`, to remove the entry
+/// only if it is that (IS_DIR or NOT_DIR otherwise).
+///
+/// OPEN: `offset` holds [`open`] flags and rights. The reply's value is the new handle
+/// and the data area holds the object's STAT answer. CREATE with EXCL makes the entry
+/// or answers EXISTS in the one request.
+pub const OPEN: u8 = 52;
+/// Gives a handle back. The path area holds only the handle.
+pub const CLOSE: u8 = 53;
+/// Set in a request's kind: the path area starts with a handle.
+pub const AT: u8 = 0x80;
+pub const HANDLE_BYTES: usize = 4;
+pub const NAMESPACE: u32 = 0;
+/// The most handles one run holds at a time.
+pub const HANDLES_MAX: usize = 1023;
+/// The handle is not one this run holds: closed, revoked with its volume, or from
+/// before Files restarted.
+pub const BAD_HANDLE: u8 = 63;
+/// The run already holds [`HANDLES_MAX`] handles.
+pub const TOO_MANY: u8 = 64;
+pub mod open {
+    /// Make the entry if nothing has the name (a folder with `DIR`, else a file).
+    pub const CREATE: u64 = 1;
+    /// With `CREATE`: answer EXISTS if something has the name.
+    pub const EXCL: u64 = 1 << 1;
+    /// Cut an existing file to nothing. Needs `WRITE`.
+    pub const TRUNC: u64 = 1 << 2;
+    /// The object must be a folder (NOT_DIR otherwise).
+    pub const DIR: u64 = 1 << 3;
+    /// The object must be a file (IS_DIR otherwise).
+    pub const FILE: u64 = 1 << 4;
+    /// Read a file's bytes, list a folder, open what is inside it.
+    pub const READ: u64 = 1 << 8;
+    /// Change a file's bytes or length.
+    pub const WRITE: u64 = 1 << 9;
+    /// Add, remove and rename a folder's entries.
+    pub const MODIFY: u64 = 1 << 10;
+    pub const RIGHTS: u64 = READ | WRITE | MODIFY;
+    pub const FLAGS: u64 = CREATE | EXCL | TRUNC | DIR | FILE;
+}
+/// A request's path area in the handle form: the handle, then the relative path.
+pub fn split_handle(area: &[u8]) -> Option<(u32, &[u8])> {
+    let (head, rest) = area.split_first_chunk::<HANDLE_BYTES>()?;
+    Some((u32::from_le_bytes(*head), rest))
+}
+/// A path relative to a handle, cleaned into `out` as plain names joined by `/`: empty
+/// parts and `.` drop out; `..`, a NUL or a result too long for `out` refuse it. The
+/// result is empty for the handle's own object.
+pub fn relative(path: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut n = 0;
+    for part in path.split(|b| *b == b'/') {
+        if part.is_empty() || part == b"." { continue; }
+        if part == b".." || part.contains(&0) { return None; }
+        let sep = (n > 0) as usize;
+        if n + sep + part.len() > out.len() { return None; }
+        if sep == 1 { out[n] = b'/'; }
+        out[n + sep..n + sep + part.len()].copy_from_slice(part);
+        n += sep + part.len();
+    }
+    Some(n)
+}
 pub const PICK_OPEN: u8 = 0;
 pub const PICK_SAVE: u8 = 1;
 pub const PICK_FOLDER: u8 = 2;
@@ -208,7 +286,7 @@ pub fn message(status: u8) -> &'static [u8] {
         OK => b"ok", UNAVAILABLE => b"no filesystem on this disk", NOT_FOUND => b"not found", EXISTS => b"already exists",
         NOT_DIR => b"not a directory", IS_DIR => b"is a directory", NOT_EMPTY => b"directory not empty", NAME => b"bad name",
         NO_SPACE => b"disk full", IO => b"disk error", CORRUPT => b"damaged data found", DENIED => b"not allowed",
-        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", _ => b"invalid request",
+        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", BAD_HANDLE => b"no longer open", TOO_MANY => b"too many open files", _ => b"invalid request",
     }
 }
 

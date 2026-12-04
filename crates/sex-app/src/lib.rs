@@ -1051,7 +1051,9 @@ pub mod files {
     }
     /// Requests that change nothing, so they can be sent again after Files restarts.
     fn idempotent(kind: u8) -> bool {
-        matches!(kind, w::STAT | w::LIST | w::READ | w::STATFS | w::ARGS | w::PING | w::READ_IO_STATS)
+        // A handle does not outlive Files' run, so one of these sent again after a
+        // restart is answered `BAD_HANDLE`: the right answer.
+        matches!(kind & !w::AT, w::STAT | w::LIST | w::READ | w::STATFS | w::ARGS | w::PING | w::READ_IO_STATS)
     }
     /// One request, answered before it returns. A busy or restarting Files refuses with
     /// not-ready, and the call waits for it as before. When Files restarts after taking
@@ -1499,11 +1501,12 @@ pub mod files {
             exchange(None, w::PREPARE, path, w::PREPARE_LAUNCH, args.len() as u64, |d| d[..args.len()].copy_from_slice(args), |ticket, _| ticket)
         }
         /// Everything in the folder `path` (`b""` for the program's own folder).
-        pub fn list(path: &[u8]) -> Result<alloc::vec::Vec<Entry>, Error> {
+        pub fn list(path: &[u8]) -> Result<alloc::vec::Vec<Entry>, Error> { list_request(w::LIST, path, 50) }
+        fn list_request(kind: u8, path: &[u8], retries: u32) -> Result<alloc::vec::Vec<Entry>, Error> {
             let mut all = alloc::vec::Vec::new();
             let mut cursor = 0u64;
             loop {
-                let next = exchange(None, w::LIST, path, cursor, 0, |_| {}, |used, d| {
+                let next = super::exchange_tries(None, kind, path, cursor, 0, retries, |_| {}, |used, d| {
                     let used = (used as usize).min(d.len());
                     let mut at = w::LIST_HEAD;
                     while at + w::ENTRY_HEAD <= used {
@@ -1517,6 +1520,103 @@ pub mod files {
                 })?;
                 if next == 0 { return Ok(all); }
                 cursor = next;
+            }
+        }
+
+        /// Folders and files held open (`sex_pdx::fs::OPEN`). A [`Handle`] names the
+        /// object itself: it goes on naming it when the object or a folder above it is
+        /// renamed, and a path used with it names only the object or what is inside
+        /// it (`..` is refused). A handle opened through another has no more rights
+        /// than that one. Dropping a handle closes it.
+        pub mod handle {
+            use super::{list_request, w, Entry, Error, Stat};
+            use super::super::exchange_tries;
+            pub use w::open::{CREATE, DIR, EXCL, FILE, MODIFY, READ, RIGHTS, TRUNC, WRITE};
+            #[derive(Debug)]
+            pub struct Handle(u32);
+            fn area(handle: u32, rel: &[u8]) -> alloc::vec::Vec<u8> {
+                let mut a = alloc::vec::Vec::with_capacity(w::HANDLE_BYTES + rel.len());
+                a.extend_from_slice(&handle.to_le_bytes());
+                a.extend_from_slice(rel);
+                a
+            }
+            /// A request on something a handle names. Asked once: a refusal stands (the
+            /// run was bound before it got the handle).
+            fn ask<R>(kind: u8, area: &[u8], offset: u64, length: u64, fill: impl Fn(&mut [u8]), take: impl FnOnce(u32, &[u8]) -> R) -> Result<R, Error> {
+                exchange_tries(None, kind, area, offset, length, 0, fill, take)
+            }
+            fn open_from(base: u32, path: &[u8], flags: u64) -> Result<(Handle, Stat), Error> {
+                // A first open may beat Shell's bind to Files, as any path request may.
+                let retries = if base == w::NAMESPACE { 50 } else { 0 };
+                exchange_tries(None, w::OPEN, &area(base, path), flags, 0, retries, |_| {}, |h, d| (Handle(h), Stat::decode(d)))
+            }
+            impl Handle {
+                /// Opens `path` as the program names paths (its own folder, or
+                /// `@/granted/path`). `flags`: what to hold it for (`READ`, `WRITE`,
+                /// `MODIFY`), and `CREATE`, `EXCL`, `TRUNC`, `DIR`, `FILE`.
+                pub fn open(path: &[u8], flags: u64) -> Result<(Handle, Stat), Error> { open_from(w::NAMESPACE, path, flags) }
+                /// Opens `rel` inside this folder (`b""`: this object again, with fewer
+                /// rights perhaps). With `CREATE | EXCL` the entry is made, or `EXISTS`
+                /// answered, in one step.
+                pub fn open_at(&self, rel: &[u8], flags: u64) -> Result<(Handle, Stat), Error> { open_from(self.0, rel, flags) }
+                /// The number Files knows it by.
+                pub fn raw(&self) -> u32 { self.0 }
+                pub fn stat(&self) -> Result<Stat, Error> { self.stat_at(b"") }
+                pub fn stat_at(&self, rel: &[u8]) -> Result<Stat, Error> { ask(w::STAT | w::AT, &area(self.0, rel), 0, 0, |_| {}, |_, d| Stat::decode(d)) }
+                /// Everything in this folder, or in the folder `rel` inside it.
+                pub fn list_at(&self, rel: &[u8]) -> Result<alloc::vec::Vec<Entry>, Error> { list_request(w::LIST | w::AT, &area(self.0, rel), 0) }
+                /// Reads this file from byte `offset`; fewer bytes than asked at its end.
+                pub fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+                    let a = area(self.0, b"");
+                    let mut done = 0;
+                    while done < out.len() {
+                        let want = (out.len() - done).min(w::IO_MAX);
+                        let piece = &mut out[done..done + want];
+                        let got = ask(w::READ | w::AT, &a, offset + done as u64, want as u64, |_| {}, |n, d| {
+                            let n = (n as usize).min(want);
+                            piece[..n].copy_from_slice(&d[..n]);
+                            n
+                        })?;
+                        done += got;
+                        if got < want { break; }
+                    }
+                    Ok(done)
+                }
+                /// Writes at byte `offset`; less than all only when the disk is full.
+                pub fn write_at(&self, offset: u64, data: &[u8]) -> Result<usize, Error> {
+                    let a = area(self.0, b"");
+                    let mut done = 0;
+                    while done < data.len() {
+                        let n = (data.len() - done).min(w::IO_MAX);
+                        let piece = &data[done..done + n];
+                        let wrote = ask(w::WRITE | w::AT, &a, offset + done as u64, n as u64, |d| d[..n].copy_from_slice(piece), |n, _| n as usize)?;
+                        done += wrote;
+                        if wrote < n { break; }
+                    }
+                    Ok(done)
+                }
+                /// Cuts or extends this file to `size` bytes.
+                pub fn truncate(&self, size: u64) -> Result<(), Error> { ask(w::TRUNCATE | w::AT, &area(self.0, b""), size, 0, |_| {}, |_, _| ()) }
+                pub fn mkdir_at(&self, rel: &[u8]) -> Result<(), Error> { ask(w::MKDIR | w::AT, &area(self.0, rel), 0, 0, |_| {}, |_, _| ()) }
+                /// Makes an empty file; `EXISTS` if something has the name.
+                pub fn create_at(&self, rel: &[u8]) -> Result<(), Error> { ask(w::CREATE | w::AT, &area(self.0, rel), 0, 0, |_| {}, |_, _| ()) }
+                /// Removes a file or an empty folder inside this folder. `only`: `FILE`
+                /// or `DIR` to remove it only if it is that (`IS_DIR`, `NOT_DIR`
+                /// otherwise), 0 for either.
+                pub fn remove_at(&self, rel: &[u8], only: u64) -> Result<(), Error> { ask(w::REMOVE | w::AT, &area(self.0, rel), only, 0, |_| {}, |_, _| ()) }
+            }
+            /// Moves `from` to `to`, replacing a file already there. Each path starts at
+            /// its folder; None: as the program names paths.
+            pub fn rename(from_dir: Option<&Handle>, from: &[u8], to_dir: Option<&Handle>, to: &[u8]) -> Result<(), Error> {
+                let raw = |d: Option<&Handle>| d.map_or(w::NAMESPACE, |h| h.0);
+                let mut a = area(raw(from_dir), &raw(to_dir).to_le_bytes());
+                a.extend_from_slice(from);
+                a.push(0);
+                a.extend_from_slice(to);
+                ask(w::RENAME | w::AT, &a, 0, 0, |_| {}, |_, _| ())
+            }
+            impl Drop for Handle {
+                fn drop(&mut self) { let _ = ask(w::CLOSE, &area(self.0, b""), 0, 0, |_| {}, |_, _| ()); }
             }
         }
     }

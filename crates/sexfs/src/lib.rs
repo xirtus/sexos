@@ -750,7 +750,9 @@ impl<'a, D: Device> Fs<'a, D> {
         Ok(())
     }
     /// The directory holding the last part of `path`, and that part.
-    fn parent<'p>(&mut self, path: &'p [u8]) -> Result<(u64, &'p [u8])> {
+    fn parent<'p>(&mut self, path: &'p [u8]) -> Result<(u64, &'p [u8])> { self.parent_from(ROOT, path) }
+    /// As `parent`, for a path that starts at the directory `base` instead of the root.
+    fn parent_from<'p>(&mut self, base: u64, path: &'p [u8]) -> Result<(u64, &'p [u8])> {
         let trimmed = trim(path);
         if trimmed.is_empty() { return Err(Error::Name); }
         let (head, name) = match trimmed.iter().rposition(|b| *b == b'/') {
@@ -758,12 +760,15 @@ impl<'a, D: Device> Fs<'a, D> {
             None => (&trimmed[..0], trimmed),
         };
         Self::valid_name(name)?;
-        let dir = self.walk(head)?;
+        let dir = self.walk_from(base, head)?;
         if self.inode(dir)?.0 != Kind::Dir { return Err(Error::NotDir); }
         Ok((dir, name))
     }
-    fn walk(&mut self, path: &[u8]) -> Result<u64> {
-        let mut at = ROOT;
+    /// The object `path` names from the object `base`. Every part is a plain name
+    /// (`valid_name` refuses `.` and `..`), and there are no links, so the walk only
+    /// goes down: what it finds is `base` or inside it.
+    fn walk_from(&mut self, base: u64, path: &[u8]) -> Result<u64> {
+        let mut at = base;
         for part in trim(path).split(|b| *b == b'/').filter(|p| !p.is_empty()) {
             Self::valid_name(part)?;
             if self.inode(at)?.0 != Kind::Dir { return Err(Error::NotDir); }
@@ -797,8 +802,9 @@ impl<'a, D: Device> Fs<'a, D> {
             off = next;
         }
     }
-    fn create_at(&mut self, path: &[u8], kind: Kind, now: u64) -> Result<u64> {
-        let (dir, name) = self.parent(path)?;
+    fn create_at(&mut self, path: &[u8], kind: Kind, now: u64) -> Result<u64> { self.create_from(ROOT, path, kind, now) }
+    fn create_from(&mut self, base: u64, path: &[u8], kind: Kind, now: u64) -> Result<u64> {
+        let (dir, name) = self.parent_from(base, path)?;
         if let Some((old, off)) = self.lookup_in(dir, name)? {
             // An entry whose object is gone (a cut-short write left it) is not in the way.
             if !self.dangling(old)? { return Err(Error::Exists); }
@@ -813,9 +819,20 @@ impl<'a, D: Device> Fs<'a, D> {
     }
     pub fn create(&mut self, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_at(path, Kind::File, now)) }
     pub fn mkdir(&mut self, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_at(path, Kind::Dir, now)) }
-    pub fn open(&mut self, path: &[u8]) -> Result<Stat> {
-        self.guarded(|f| { let id = f.walk(path)?; let (kind, size, mtime) = f.inode(id)?; Ok(Stat { id, kind, size, mtime }) })
+    pub fn open(&mut self, path: &[u8]) -> Result<Stat> { self.open_in(ROOT, path) }
+    // ---- by object: the same calls from a directory the caller holds by id ----
+    // An id names one object for the filesystem's whole life (`next_id` only grows), so
+    // a path walked from an id cannot be redirected by a rename above it, and reaches
+    // only that directory's contents.
+    /// The object `path` names from `base` (`path` empty: `base` itself).
+    pub fn open_in(&mut self, base: u64, path: &[u8]) -> Result<Stat> {
+        self.guarded(|f| { let id = f.walk_from(base, path)?; let (kind, size, mtime) = f.inode(id)?; Ok(Stat { id, kind, size, mtime }) })
     }
+    pub fn create_in(&mut self, base: u64, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_from(base, path, Kind::File, now)) }
+    pub fn mkdir_in(&mut self, base: u64, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_from(base, path, Kind::Dir, now)) }
+    /// The directory that would hold `path`'s last part, and that part: what a caller
+    /// checks before it changes an entry.
+    pub fn entry_in<'p>(&mut self, base: u64, path: &'p [u8]) -> Result<(u64, &'p [u8])> { self.guarded(|f| f.parent_from(base, path)) }
     pub fn stat(&mut self, id: u64) -> Result<Stat> {
         self.guarded(|f| { let (kind, size, mtime) = f.inode(id)?; Ok(Stat { id, kind, size, mtime }) })
     }
@@ -998,9 +1015,10 @@ impl<'a, D: Device> Fs<'a, D> {
     fn dir_is_empty(&mut self, id: u64) -> Result<bool> {
         Ok(!matches!(self.seek(Key { id, kind: K_DIRENT, off: 0 })?, Some(k) if k.id == id && k.kind == K_DIRENT))
     }
-    pub fn remove_path(&mut self, path: &[u8]) -> Result<()> {
+    pub fn remove_path(&mut self, path: &[u8]) -> Result<()> { self.unlink_in(ROOT, path) }
+    pub fn unlink_in(&mut self, base: u64, path: &[u8]) -> Result<()> {
         self.guarded(|f| {
-            let (dir, name) = f.parent(path)?;
+            let (dir, name) = f.parent_from(base, path)?;
             let (id, off) = f.lookup_in(dir, name)?.ok_or(Error::NotFound)?;
             // A name whose object is gone can still be removed: the name was all that was left.
             if f.dangling(id)? { f.drop_blocks(id, 0)?; return f.drop_entry(dir, off); }
@@ -1015,12 +1033,14 @@ impl<'a, D: Device> Fs<'a, D> {
         })
     }
     /// Atomic at the next commit. A file already at `to` is replaced.
-    pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<()> {
+    pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<()> { self.rename_in(ROOT, from, ROOT, to) }
+    /// `rename`, each path from a directory held by id.
+    pub fn rename_in(&mut self, from_base: u64, from: &[u8], to_base: u64, to: &[u8]) -> Result<()> {
         self.guarded(|f| {
-            let (src_dir, src_name) = f.parent(from)?;
+            let (src_dir, src_name) = f.parent_from(from_base, from)?;
             let (id, src_off) = f.lookup_in(src_dir, src_name)?.ok_or(Error::NotFound)?;
             let (kind, _, _) = f.inode(id)?;
-            let (dst_dir, dst_name) = f.parent(to)?;
+            let (dst_dir, dst_name) = f.parent_from(to_base, to)?;
             if kind == Kind::Dir {
                 // A directory can't move inside itself.
                 let mut at = dst_dir;

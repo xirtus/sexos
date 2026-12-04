@@ -56,8 +56,8 @@ os.environ.setdefault('SEXOS_GATE_BOUND','1500')
 ROOT=Path(__file__).resolve().parents[1]
 SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, target: (\d+), surface: (\d+)',(ROOT/'crates/sex-pdx/src/app_catalog.rs').read_text())}
 PROGRAMS=[
- ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',22),
- ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',32),
+ ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',28),
+ ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',40),
  ('cxxhello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[cxxhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',30),
 ]
 def main():
@@ -138,7 +138,7 @@ def main():
    if n==0:time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'stdnet.ppm')})
    close(r);runs.append(r)
   # The C library's sockets, in a run given the network.
-  r=started('chello',f'net 10.0.2.2 {ECHO_PORT}',r'\[std\.out\] arguments: \[net\] ',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',35,net=True)
+  r=started('chello',f'net 10.0.2.2 {ECHO_PORT}',r'\[std\.out\] arguments: \[net\] ',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',43,net=True)
   close(r);runs.append(r)
   text=t();assert 'KERNEL PANIC' not in text and '[std.abort]' not in text and 'KERNEL PAGE FAULT' not in text
   print({'ok':True,'runs':runs})

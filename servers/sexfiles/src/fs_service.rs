@@ -6,6 +6,9 @@ use sex_pdx::memory_region::{QUERY_VIEW, READ, WRITE};
 use sex_pdx::SLOT_BUF_LEND;
 use sexfs::{Device, Error, Fs, Kind, Memory, Slot, BLOCK};
 
+#[path = "handles.rs"]
+mod handles;
+
 const SECTORS: u64 = (BLOCK / 512) as u64;
 /// Blocks of tree cached in memory, once Files' memory has grown to hold them.
 const CACHE: usize = 1024;
@@ -668,6 +671,7 @@ pub(super) fn prepare_recording_root()->sex_pdx::desktop_recording::BindStatus {
 pub(super) fn install_recording_binding(task:Option<u32>){
     let Some(index)=program_index(sex_pdx::desktop_recording::TARGET)else{return;};
     let binding=task.and_then(recording_binding);
+    handles::forget(w::PROGRAM_INDEX_BASE+index);
     if let Some(cache)=client_cache(w::PROGRAM_INDEX_BASE+index){w::stat_cache::forget(cache,None);}
     unsafe{
         (*core::ptr::addr_of_mut!(BINDINGS))[index]=binding;
@@ -725,6 +729,7 @@ pub fn bind(target: u32, task: u32) {
     if crate::restricted_runtime::denied(target){return;}
     if sex_pdx::desktop_recording::ENABLED&&target==sex_pdx::desktop_recording::TARGET{return;}
     let Some(index) = program_index(target) else { return };
+    handles::forget(w::PROGRAM_INDEX_BASE + index);
     unsafe { READ_IO[w::PROGRAM_INDEX_BASE + index] = w::ReadIoStats::ZERO; }
     let loaded = unsafe { &mut *core::ptr::addr_of_mut!(LOADED) };
     let bindings = unsafe { &mut *core::ptr::addr_of_mut!(BINDINGS) };
@@ -793,8 +798,11 @@ pub fn revoke_under(prefix: &[u8]) -> usize {
     for b in bindings.iter_mut().flatten() {
         total += keep(&mut b.args, &mut b.args_len, prefix) + keep(&mut b.picked, &mut b.picked_len, prefix);
     }
-    // What any run was told about paths on that volume is stale now.
+    // What any run was told about paths on that volume is stale now, and what it held
+    // open there is closed.
     forget_stats(None);
+    let closed = handles::revoke_under(prefix);
+    if closed != 0 { sex_pdx::serial_record!("[files.handles.revoked] prefix={} handles={}", core::str::from_utf8(prefix).unwrap_or("?"), closed); }
     sex_pdx::serial_record!("[files.media.revoked] prefix={} grants={}", core::str::from_utf8(prefix).unwrap_or("?"), total);
     total
 }
@@ -1115,7 +1123,7 @@ pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -
     if r.kind == w::PING { return w::reply(r.seq, w::OK, 0); }
     let before = unsafe { (DEVICE_READ_CALLS, DEVICE_READ_BYTES) };
     let answer = handle_request(index, program, caller, r);
-    if r.kind == w::READ {
+    if r.kind & !w::AT == w::READ {
         unsafe {
             let own = &mut *core::ptr::addr_of_mut!(READ_IO).cast::<w::ReadIoStats>().add(index);
             own.requests = own.requests.saturating_add(1);
@@ -1224,6 +1232,12 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         return w::reply(r.seq, st, n);
     }
     let fs = match state { State::Ready(fs) => Some(fs), _ => None };
+    if r.kind & w::AT != 0 || matches!(r.kind, w::OPEN | w::CLOSE) {
+        // A program's handles are its run's (`handle` let only a bound run this far).
+        let binding = program.and_then(|k| unsafe { (*core::ptr::addr_of!(BINDINGS))[k].as_ref() });
+        if program.is_some() && binding.is_none() { return w::reply(r.seq, w::DENIED, 0); }
+        return handles::request(index, binding, r, region, fs);
+    }
     let mut path = [0u8; w::PATH_BYTES];
     let mut path_len = r.path_len as usize;
     path[..path_len].copy_from_slice(&region[..path_len]);
@@ -1430,10 +1444,7 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
     }
     match result {
         Ok(value) => {
-            if batched && value != 0 {
-                unsafe { UNCOMMITTED += value as u64; LAST_WRITE = sex_pdx::get_ticks(); }
-                if unsafe { UNCOMMITTED } >= COMMIT_BYTES { commit_writes(fs); }
-            }
+            if batched && value != 0 { wrote_some(fs, value as u64); }
             if r.kind == w::SYNC { unsafe { UNCOMMITTED = 0; } }
             if !read_only { crate::organize::after(fs, r.kind, path); }
             w::reply(r.seq, w::OK, value)
@@ -1444,6 +1455,12 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
             w::reply(r.seq, status(e), 0)
         }
     }
+}
+/// A WRITE took `bytes`: they wait for the next commit, which comes at once when
+/// enough wait.
+fn wrote_some(fs: &mut Fs<'static, Disk>, bytes: u64) {
+    unsafe { UNCOMMITTED += bytes; LAST_WRITE = sex_pdx::get_ticks(); }
+    if unsafe { UNCOMMITTED } >= COMMIT_BYTES { commit_writes(fs); }
 }
 /// One path waiting for Shell to ask for it, and the ticket that names it.
 static mut PREPARED: ([u8; w::PATH_BYTES], usize, u32) = ([0; w::PATH_BYTES], 0, 0);
@@ -1592,19 +1609,45 @@ fn run(fs: &mut Fs<'static, Disk>, r: w::Request, path: &[u8], data: &mut [u8], 
 }
 /// The requests every SexOS filesystem answers alike: the system disk's, and home's.
 pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[u8], data: &mut [u8]) -> Result<u32, Error> {
+    run_from(fs, r, sexfs::ROOT, path, sexfs::ROOT, data)
+}
+/// The same requests with `path` walked from the object `base`, which the caller holds
+/// by id (`handles`); a RENAME's second half is walked from `to_base`. `r.kind` is the
+/// plain kind (no `w::AT`), or `w::OPEN`.
+pub fn run_from<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, base: u64, path: &[u8], to_base: u64, data: &mut [u8]) -> Result<u32, Error> {
+    let stat_out = |st: sexfs::Stat, data: &mut [u8]| {
+        data[..8].copy_from_slice(&((st.kind == Kind::Dir) as u64).to_le_bytes());
+        data[8..16].copy_from_slice(&st.size.to_le_bytes());
+        data[16..24].copy_from_slice(&st.mtime.to_le_bytes());
+        data[24..32].copy_from_slice(&st.id.to_le_bytes());
+    };
     // Modification times: Unix seconds from the civil clock (0 if it is unknown).
     let now = sex_pdx::civil_time_ms().map(|ms| ms / 1000).unwrap_or(0);
     match r.kind {
-        w::STAT => {
-            let st = fs.open(path)?;
-            data[..8].copy_from_slice(&((st.kind == Kind::Dir) as u64).to_le_bytes());
-            data[8..16].copy_from_slice(&st.size.to_le_bytes());
-            data[16..24].copy_from_slice(&st.mtime.to_le_bytes());
-            data[24..32].copy_from_slice(&st.id.to_le_bytes());
+        w::STAT => { stat_out(fs.open_in(base, path)?, data); Ok(32) }
+        // Finds the object, or makes it, in this one request: nothing can take the name
+        // between a look and a create. The caller turns the answer into a handle.
+        w::OPEN => {
+            let flags = r.offset;
+            let dir = flags & w::open::DIR != 0;
+            let st = match fs.open_in(base, path) {
+                Ok(_) if flags & (w::open::CREATE | w::open::EXCL) == w::open::CREATE | w::open::EXCL => return Err(Error::Exists),
+                Ok(st) if dir && st.kind != Kind::Dir => return Err(Error::NotDir),
+                Ok(st) if st.kind == Kind::Dir && flags & (w::open::FILE | w::open::TRUNC) != 0 => return Err(Error::IsDir),
+                Ok(st) if flags & w::open::TRUNC != 0 && st.size != 0 => { fs.truncate(st.id, 0, now)?; fs.commit()?; fs.stat(st.id)? }
+                Ok(st) => st,
+                Err(Error::NotFound) if flags & w::open::CREATE != 0 => {
+                    let id = if dir { fs.mkdir_in(base, path, now)? } else { fs.create_in(base, path, now)? };
+                    fs.commit()?;
+                    fs.stat(id)?
+                }
+                Err(e) => return Err(e),
+            };
+            stat_out(st, data);
             Ok(32)
         }
         w::LIST => {
-            let id = fs.open(path)?.id;
+            let id = fs.open_in(base, path)?.id;
             let (mut cursor, mut used, mut name) = (r.offset, w::LIST_HEAD, [0u8; sexfs::NAME_MAX]);
             let mut next = 0;
             while let Some((len, kind, child, after)) = fs.read_dir(id, cursor, &mut name)? {
@@ -1620,17 +1663,17 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
             data[..8].copy_from_slice(&next.to_le_bytes());
             Ok(used as u32)
         }
-        w::MKDIR => { fs.mkdir(path, now)?; fs.commit()?; Ok(0) }
-        w::CREATE => { fs.create(path, now)?; fs.commit()?; Ok(0) }
-        w::REMOVE => { fs.remove_path(path)?; fs.commit()?; Ok(0) }
+        w::MKDIR => { fs.mkdir_in(base, path, now)?; fs.commit()?; Ok(0) }
+        w::CREATE => { fs.create_in(base, path, now)?; fs.commit()?; Ok(0) }
+        w::REMOVE => { fs.unlink_in(base, path)?; fs.commit()?; Ok(0) }
         w::RENAME => {
             let split = path.iter().position(|b| *b == 0).ok_or(Error::Name)?;
-            fs.rename(&path[..split], &path[split + 1..])?;
+            fs.rename_in(base, &path[..split], to_base, &path[split + 1..])?;
             fs.commit()?;
             Ok(0)
         }
         w::MOVE_IF_ID => {
-            if r.length != 0 { return Err(Error::Name); }
+            if r.length != 0 || base != sexfs::ROOT { return Err(Error::Name); }
             let split = path.iter().position(|b| *b == 0).ok_or(Error::Name)?;
             fs.move_file_if_id(&path[..split], &path[split + 1..], r.offset)?;
             fs.commit()?;
@@ -1639,7 +1682,7 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
         // Both go through private memory: the client can change its region at any time, and
         // checksums must be over the bytes we keep, not bytes it might still be changing.
         w::READ => {
-            let st = fs.open(path)?;
+            let st = fs.open_in(base, path)?;
             let own = unsafe { &mut *core::ptr::addr_of_mut!(OWN) };
             let want = (r.length as usize).min(data.len()).min(own.len());
             let n = fs.read(st.id, r.offset, &mut own[..want])?;
@@ -1650,13 +1693,13 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
             let total = r.length as usize;
             let own = unsafe { &mut *core::ptr::addr_of_mut!(OWN) };
             if total > data.len() || total > own.len() { return Err(Error::TooBig); }
-            let st = fs.open(path)?;
+            let st = fs.open_in(base, path)?;
             own[..total].copy_from_slice(&data[..total]);
             // sexfs ends the write short after progress, as Linux does, so the counted
             // prefix commits with the rest.
             Ok(fs.write(st.id, r.offset, &own[..total], now)? as u32)
         }
-        w::TRUNCATE => { let st = fs.open(path)?; fs.truncate(st.id, r.offset, now)?; fs.commit()?; Ok(0) }
+        w::TRUNCATE => { let st = fs.open_in(base, path)?; fs.truncate(st.id, r.offset, now)?; fs.commit()?; Ok(0) }
         w::SYNC => { fs.commit()?; Ok(0) }
         w::STATFS => {
             let s = fs.statfs();

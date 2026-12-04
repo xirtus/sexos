@@ -115,6 +115,9 @@ fn stage(op: Op, id: u64, path: &[u8]) {
 }
 
 /// After a commit: what was staged is durable now, so it becomes events.
+/// Something changed in a way `after` could not be told by path: look the organized
+/// folders over when next idle.
+pub fn scan_owed() { unsafe { if ENABLED != Some(false) { SCAN_OWED = true; } } }
 pub fn committed(fs: &mut F) {
     if fs.has_changes() { return; }
     unsafe { STALLED = false; }
