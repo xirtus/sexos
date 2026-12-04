@@ -522,6 +522,9 @@ fn run_once(
                     if pcm.type_id != 1 || pcm.arg0 & 0xffff_ff00_0000_0000
                         != sex_pdx::nvidia_gpu::HDA_PCM_QUALIFIED
                     { return Err(Error::Gsp("Bell GA104 PCM qualification failed")); }
+                    if mode == sex_pdx::nvidia_gpu::HDA_PCM_TONE && pcm.arg0 & (1 << 31) == 0 {
+                        return Err(Error::Gsp("Bell HDMI tone stream did not qualify"));
+                    }
                     log!("{} phase=hda_pcm complete mode={} reply={:#018x} teardown=1 bus_master=0",
                         LABEL, mode, pcm.arg0);
                 }
