@@ -321,6 +321,20 @@ fn side(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
     let (year, week) = app.selected.iso_week();
     c.text(&mut f.tiny, l.side_x + 10, 34, &format!("ISO week {week} of {year}"), DIM, side_w);
     let events = app.cal.on_day(app.selected);
+    let timed_agenda: Vec<crate::rrule::AgendaEvent> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(k, e)| {
+            let (start, end) = e.time?;
+            let end = if end > start { end } else { start.saturating_add(1) };
+            Some(crate::rrule::AgendaEvent {
+                id: k as u64,
+                start_min: start as i64,
+                end_min: end as i64,
+            })
+        })
+        .collect();
+    let conflict_ids = crate::rrule::conflicting_event_ids(&timed_agenda);
     let mut y = 60;
     if events.is_empty() { c.text(&mut f.small, l.side_x + 10, y, "No events", DIM, side_w); }
     for (k, e) in events.iter().enumerate() {
@@ -333,6 +347,7 @@ fn side(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
         let mut head = when(e);
         if e.rule.is_some() { head.push_str(" (repeats)"); }
         if !e.alarms.is_empty() { head.push_str(" (reminder)"); }
+        if conflict_ids.binary_search(&(k as u64)).is_ok() { head.push_str(" [conflict]"); }
         c.text(&mut f.tiny, l.side_x + 10, y, &head, DIM, side_w);
         y += f.tiny.h as i32;
         c.text(&mut f.small, l.side_x + 10, y, clip(&e.title, cols), color, side_w);
