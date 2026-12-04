@@ -138,6 +138,15 @@ fn the_directory_finds_names_and_nothing_else() {
     assert_eq!(program_store::fnv(b"a"), 0xaf63dc4c8601ec8c);
 }
 #[test]
+fn program_load_reply_carries_an_optional_network_grant() {
+    let granted = program_store::loaded_with_network(0x1234);
+    assert_eq!(program_store::decode_reply(granted), Some(Ok(0x1234)));
+    assert!(program_store::reply_network(granted));
+    assert!(!program_store::reply_network(program_store::loaded(0x1234)));
+    assert!(!program_store::reply_network(program_store::failed(4)));
+    assert!(!program_store::reply_network(0));
+}
+#[test]
 fn the_directory_spans_the_sectors_its_head_names() {
     use program_store::{ENTRY_BYTES, MAX_DIRECTORY_SECTORS, MAX_ENTRIES, SECTOR};
     let mut d = vec![0u8; SECTOR * 3];

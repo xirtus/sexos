@@ -127,6 +127,13 @@ pub fn note(fs: &mut F, program: &[u8]) -> Option<p::Note> {
     Some(p::Note { asked: m.grants, answered: answered & m.grants, allowed: allowed & answered & m.grants })
 }
 
+/// A local executable is unmanaged only when there is no package manifest.
+pub fn unmanaged(fs: &mut F, program: &[u8]) -> bool {
+    core::str::from_utf8(program).is_ok_and(|program| {
+        matches!(fs.open(&record(program, "manifest")), Err(Error::NotFound))
+    })
+}
+
 /// The person's default answers for questions not yet asked (`privacy.*_first_run`:
 /// 0 ask, 1 no, 2 yes), applied to a run's note only: nothing is recorded, so changing
 /// the default back to "ask" asks again.
