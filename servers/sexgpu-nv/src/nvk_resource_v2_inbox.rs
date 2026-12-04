@@ -3,11 +3,14 @@
 //! the inbox. An owed reply must be retried before the next v2 call is consumed.
 
 use super::nvk_resource_v2::{
-    Arenas, Engine, Execution, ExecutionOutcome, ExecutionTicket, HardwareOp,
+    Arenas, BoundLaunch, Engine, Execution, ExecutionOutcome, ExecutionTicket, HardwareOp, Region,
 };
 use sex_gpu_nv::gr_vm::MappedExtent;
 use sex_pdx::{
-    nvidia_gpu::resource_v2::{self as r, Error, Wire},
+    nvidia_gpu::{
+        resource_v2::{self as r, Error, Wire},
+        submit_v2 as s,
+    },
     PdxMessage,
 };
 
@@ -87,6 +90,22 @@ pub(super) unsafe trait Backend {
     fn retire(&mut self, scope: Scope, ticket: ExecutionTicket) -> Retirement;
 }
 
+/// # Safety
+/// Read only the authenticated staging grant, taking one owned snapshot
+/// while the caller's submit record is stable. Publish only the selected
+/// LOCAL binding in this same VAS. A failed publication with uncertain
+/// side effects must return Lost.
+pub(super) unsafe trait BoundBackend: Backend {
+    fn snapshot_submit(
+        &mut self,
+        scope: Scope,
+        owner: (u32, u32),
+        backing: Region,
+    ) -> Result<[u8; s::MAX_RECORD_BYTES], Error>;
+
+    fn launch_bound(&mut self, scope: Scope, launch: &BoundLaunch<'_>) -> Result<(), Error>;
+}
+
 pub(super) enum Route {
     Other(PdxMessage),
     Deferred(PdxMessage),
@@ -109,6 +128,7 @@ pub(super) struct Adapter<'a, B> {
     state: State,
     owed: Option<(u32, u64)>,
     execution: Option<ExecutionTicket>,
+    submit_queue: Option<s::Queue>,
 }
 
 impl<'a, B: Backend> Adapter<'a, B> {
@@ -124,6 +144,7 @@ impl<'a, B: Backend> Adapter<'a, B> {
             state: State::Unopened,
             owed: None,
             execution: None,
+            submit_queue: None,
         };
         adapter.check_scope()?;
         Ok(adapter)
@@ -145,6 +166,7 @@ impl<'a, B: Backend> Adapter<'a, B> {
             state: State::Open,
             owed: None,
             execution: None,
+            submit_queue: None,
         }
     }
 
@@ -257,6 +279,9 @@ impl<'a, B: Backend> Adapter<'a, B> {
         token: u64,
         native_spans: &[MappedExtent],
     ) -> Result<ExecutionTicket, Error> {
+        if self.submit_queue.is_some() {
+            return Err(Error::Busy);
+        }
         if owner != self.engine.owner_epoch().0 {
             return Err(Error::Denied);
         }
@@ -298,6 +323,13 @@ impl<'a, B: Backend> Adapter<'a, B> {
     }
 
     pub(super) fn observe_retirement(&mut self, ticket: ExecutionTicket) -> Result<bool, Error> {
+        if self.submit_queue.is_some() {
+            return Err(Error::Busy);
+        }
+        self.poll_execution_retirement(ticket)
+    }
+
+    fn poll_execution_retirement(&mut self, ticket: ExecutionTicket) -> Result<bool, Error> {
         if self.state == State::Lost {
             return Err(Error::Lost);
         }
@@ -323,6 +355,136 @@ impl<'a, B: Backend> Adapter<'a, B> {
                 Ok(true)
             }
         }
+    }
+}
+
+impl<B: BoundBackend> Adapter<'_, B> {
+    pub(super) fn enable_bound_submit(&mut self) -> Result<(), Error> {
+        if !self.layout_frozen
+            || self.state != State::Open
+            || self.execution.is_some()
+            || self.submit_queue.is_some()
+        {
+            return Err(Error::Busy);
+        }
+        let (owner, epoch) = self.engine.owner_epoch();
+        self.submit_queue = Some(s::Queue::new(self.engine.protocol(), owner, epoch)?);
+        Ok(())
+    }
+
+    /// Share the one reply obligation with the resource route. Poll remains
+    /// observational. The service advances verified retirement separately.
+    pub(super) fn route_bound(
+        &mut self,
+        message: PdxMessage,
+        native_spans: &[MappedExtent],
+        mut send: impl FnMut(u32, u64) -> bool,
+    ) -> Route {
+        if message.type_id != s::OP {
+            return self.route(message, send);
+        }
+        if !self.retry_reply(&mut send) {
+            return Route::Deferred(message);
+        }
+        let word = self
+            .bound_request(message, native_spans)
+            .unwrap_or_else(|error| error as u64);
+        self.owed = Some((message.caller_pd, word));
+        self.retry_reply(&mut send);
+        Route::Handled
+    }
+
+    fn bound_request(
+        &mut self,
+        message: PdxMessage,
+        native_spans: &[MappedExtent],
+    ) -> Result<u64, Error> {
+        let owner = (message.caller_pd, message.caller_task);
+        let (expected_owner, epoch) = self.engine.owner_epoch();
+        if owner != expected_owner {
+            return Err(Error::Denied);
+        }
+        if self.state != State::Open {
+            return Err(Error::Lost);
+        }
+        let token = self.engine.token();
+        let expected_submit = s::Wire::new(s::Method::Submit, token, s::POINT);
+        let expected_poll = s::Wire::new(s::Method::Poll, token, s::POINT);
+        if ![expected_submit.args[0], expected_poll.args[0]].contains(&message.arg0) {
+            return Err(Error::Unsupported);
+        }
+        if message.arg1 != token {
+            return Err(Error::Stale);
+        }
+        if message.arg2 != s::POINT {
+            return Err(Error::Invalid);
+        }
+        self.check_scope()?;
+        if message.arg0 == expected_poll.args[0] {
+            return self.submit_queue.as_mut().ok_or(Error::Unsupported)?.poll(
+                self.engine.protocol(),
+                owner,
+                epoch,
+                expected_poll,
+            );
+        }
+        if self.submit_queue.is_none() {
+            return Err(Error::Unsupported);
+        }
+
+        let staging =
+            match self
+                .backend
+                .snapshot_submit(self.scope, owner, self.engine.submit_staging())
+            {
+                Ok(staging) => staging,
+                Err(Error::Lost) => {
+                    self.lose();
+                    return Err(Error::Lost);
+                }
+                Err(error) => return Err(error),
+            };
+        self.check_scope()?;
+        let queue = self.submit_queue.as_mut().ok_or(Error::Unsupported)?;
+        let result = self.engine.submit_bound(
+            queue,
+            owner,
+            epoch,
+            expected_submit,
+            &staging,
+            native_spans,
+            |launch| self.backend.launch_bound(self.scope, launch),
+        );
+        if let Ok((_, Some(ticket))) = result {
+            self.execution = Some(ticket);
+        } else if result == Err(Error::Lost) {
+            self.lose();
+        }
+        self.check_scope()?;
+        result.map(|(point, _)| point)
+    }
+
+    /// Called by the single inbox owner, outside the read-only Poll path.
+    pub(super) fn advance_bound_retirement(&mut self) -> Result<bool, Error> {
+        if self.submit_queue.is_none() {
+            return Err(Error::Unsupported);
+        }
+        let ticket = self.execution.ok_or(Error::Stale)?;
+        let (owner, epoch) = self.engine.owner_epoch();
+        let token = self.engine.token();
+        let result = self.poll_execution_retirement(ticket);
+        if matches!(result, Ok(true) | Err(Error::Lost))
+            && self
+                .submit_queue
+                .as_mut()
+                .ok_or(Error::Unsupported)?
+                .complete(owner, epoch, token, s::POINT, result == Ok(true))
+                .is_err()
+        {
+            self.lose();
+            return Err(Error::Lost);
+        }
+        result
     }
 }
 

@@ -10,7 +10,10 @@ use sex_gpu_nv::{
     pte::{Access, Aperture},
     Dma,
 };
-use sex_pdx::nvidia_gpu::resource_v2::{self as r, Action, Error, Placement, Wire};
+use sex_pdx::nvidia_gpu::{
+    resource_v2::{self as r, Action, Error, Placement, Wire},
+    submit_v2 as s,
+};
 
 /// These are slices of caller-owned leases. Construction does not authorize
 /// the staging grant or qualify the DMA domain or host VRAM epoch.
@@ -185,6 +188,24 @@ impl Execution<'_> {
     }
 }
 
+pub(super) struct BoundLaunch<'a> {
+    pub(super) execution: Execution<'a>,
+    pub(super) binding: Binding,
+    pub(super) submission: s::Submission,
+}
+
+impl BoundLaunch<'_> {
+    /// The exact committed LOCAL subrange. A backend must use this lease,
+    /// rather than a separate fixture allocation, for the external page.
+    pub(super) fn local_lease(&self) -> (&GrVramReservation, Range<u64>) {
+        let backing = self.binding.backing;
+        (
+            self.execution.arenas.local,
+            backing.offset..backing.offset + backing.bytes,
+        )
+    }
+}
+
 pub(super) enum ExecutionOutcome {
     /// No work was published, or retirement was independently proved.
     Retired,
@@ -239,6 +260,72 @@ impl<'a> Engine<'a> {
 
     pub(super) fn token(&self) -> u64 {
         self.context.token()
+    }
+
+    pub(super) fn protocol(&self) -> &r::Context {
+        &self.context
+    }
+
+    pub(super) fn submit_staging(&self) -> Region {
+        Region {
+            start: self.arenas.staging.bus,
+            bytes: s::MAX_RECORD_BYTES as u64,
+        }
+    }
+
+    pub(super) fn submit_bound(
+        &mut self,
+        queue: &mut s::Queue,
+        owner: (u32, u32),
+        epoch: u32,
+        wire: s::Wire,
+        staging: &[u8; s::MAX_RECORD_BYTES],
+        native_spans: &[MappedExtent],
+        publish: impl FnOnce(&BoundLaunch<'_>) -> Result<(), Error>,
+    ) -> Result<(u64, Option<ExecutionTicket>), Error> {
+        self.authenticate(owner, epoch)?;
+        let mut started = None;
+        let token = self.token();
+        let point = queue.submit(&self.context, owner, epoch, wire, staging, |submission| {
+            if self.state != State::Ready {
+                return Err(Error::Busy);
+            }
+            let execution = execution_candidate(
+                &self.arenas,
+                &self.objects,
+                token,
+                self.execution_sequence,
+                native_spans,
+            )?;
+            let binding = execution
+                .bindings()
+                .find(|item| {
+                    let physical = item.backing.physical.bytes();
+                    item.handle == submission.binding.handle
+                        && item.va == submission.binding.va
+                        && physical.end - physical.start == submission.binding.bytes
+                        && item.backing.placement == submission.binding.placement
+                })
+                .ok_or(Error::Lost)?;
+            let ticket = execution.ticket;
+            self.execution_sequence = ticket.sequence;
+            self.state = State::Pending(ticket);
+            let result = publish(&BoundLaunch {
+                execution,
+                binding,
+                submission,
+            });
+            match result {
+                Ok(()) => started = Some(ticket),
+                Err(Error::Lost) => self.state = State::Lost,
+                Err(_) => self.state = State::Ready,
+            }
+            result
+        });
+        if point == Err(Error::Lost) {
+            self.state = State::Lost;
+        }
+        point.map(|point| (point, started))
     }
 
     pub(super) fn allocation_count(&self) -> usize {
@@ -326,23 +413,16 @@ impl<'a> Engine<'a> {
         if self.state != State::Ready {
             return Err(Error::Busy);
         }
-        validate_native_spans(&self.arenas, native_spans)?;
-        let bindings = self.objects.map(|entry| entry.and_then(Object::binding));
-        if bindings.iter().all(Option::is_none) {
-            return Err(Error::Invalid);
-        }
-        let sequence = self.execution_sequence.checked_add(1).ok_or(Error::Busy)?;
-        let ticket = ExecutionTicket {
-            token: self.token(),
-            sequence,
-        };
-        self.execution_sequence = sequence;
-        self.state = State::Pending(ticket);
-        Ok(Execution {
-            ticket,
-            bindings,
-            arenas: &self.arenas,
-        })
+        let execution = execution_candidate(
+            &self.arenas,
+            &self.objects,
+            self.token(),
+            self.execution_sequence,
+            native_spans,
+        )?;
+        self.execution_sequence = execution.ticket.sequence;
+        self.state = State::Pending(execution.ticket);
+        Ok(execution)
     }
 
     /// # Safety
@@ -370,6 +450,26 @@ impl<'a> Engine<'a> {
             _ => Err(Error::Stale),
         }
     }
+}
+
+fn execution_candidate<'a>(
+    arenas: &'a Arenas<'a>,
+    objects: &[Option<Object>; r::SLOTS],
+    token: u64,
+    previous_sequence: u64,
+    native_spans: &[MappedExtent],
+) -> Result<Execution<'a>, Error> {
+    validate_native_spans(arenas, native_spans)?;
+    let bindings = objects.map(|entry| entry.and_then(Object::binding));
+    if bindings.iter().all(Option::is_none) {
+        return Err(Error::Invalid);
+    }
+    let sequence = previous_sequence.checked_add(1).ok_or(Error::Busy)?;
+    Ok(Execution {
+        ticket: ExecutionTicket { token, sequence },
+        bindings,
+        arenas,
+    })
 }
 
 fn validate_native_spans(arenas: &Arenas<'_>, native_spans: &[MappedExtent]) -> Result<(), Error> {
@@ -532,6 +632,21 @@ pub(super) mod tests {
     }
 
     pub(crate) fn fixture_with_tables(test: impl FnOnce(Engine<'_>, &GrVramReservation)) {
+        fixture_with_arenas(|arenas, tables| {
+            let engine = Engine::open(
+                OWNER,
+                EPOCH,
+                1,
+                Wire::new(Method::Open, EPOCH.into(), 0),
+                &[native_span(0x0060_0000, 8)],
+                arenas,
+            )
+            .unwrap();
+            test(engine, tables);
+        });
+    }
+
+    pub(crate) fn fixture_with_arenas(test: impl FnOnce(Arenas<'_>, &GrVramReservation)) {
         let fb = 8u64 << 30;
         let base = 0x0208_0000u64;
         let mut bytes = [0; STATIC_INFO_SIZE];
@@ -572,16 +687,7 @@ pub(super) mod tests {
         let gart = Dma::new(&mut gart_bytes, 0x1000_0000);
         let staging = Dma::new(&mut staging_bytes, 0x2000_0000);
         let arenas = Arenas::new(&local, &gart, &staging).unwrap();
-        let engine = Engine::open(
-            OWNER,
-            EPOCH,
-            1,
-            Wire::new(Method::Open, EPOCH.into(), 0),
-            &[native_span(0x0060_0000, 8)],
-            arenas,
-        )
-        .unwrap();
-        test(engine, &tables);
+        test(arenas, &tables);
     }
 
     fn run(engine: &mut Engine<'_>, method: Method, target: u64, value: u64) -> Result<u64, Error> {

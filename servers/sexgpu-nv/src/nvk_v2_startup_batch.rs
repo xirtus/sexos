@@ -3,12 +3,12 @@
 //! Staged words are local bookkeeping. They are never PDX acknowledgements.
 
 use super::{
-    nvk_resource_v2::{Engine, Execution, ExecutionOutcome, HardwareOp},
-    nvk_resource_v2_inbox::{Adapter, Backend, Scope},
+    nvk_resource_v2::{Arenas, Engine, Execution, ExecutionOutcome, HardwareOp},
+    nvk_resource_v2_inbox::{Adapter, Backend, BoundBackend, Scope},
     nvk_v2_r535::RootReceipt,
 };
 use sex_gpu_nv::gr_vm::MappedExtent;
-use sex_pdx::nvidia_gpu::resource_v2::{self as r, Error, Placement, Wire};
+use sex_pdx::nvidia_gpu::resource_v2::{self as r, Error, Method, Placement, Wire};
 
 const RETAINED_KIB: [u64; 5] = [4, 32, 128, 4, 64];
 
@@ -30,18 +30,27 @@ impl StartupLayout {
         RETAINED_KIB.len() + usize::from(self.push_kib.is_some())
     }
 
+    fn entries(&self) -> impl Iterator<Item = (Placement, u64)> + '_ {
+        RETAINED_KIB
+            .into_iter()
+            .chain(self.push_kib)
+            .enumerate()
+            .map(|(index, kib)| {
+                let placement = if index < 4 {
+                    Placement::Local
+                } else {
+                    Placement::Gart
+                };
+                (placement, kib * 1024)
+            })
+    }
+
     fn check_bindings(&self, execution: &Execution<'_>) -> Result<(), Error> {
         if execution.bindings().count() != self.count() {
             return Err(Error::Busy);
         }
         let mut va = r::VA_START;
-        for (index, kib) in RETAINED_KIB.into_iter().chain(self.push_kib).enumerate() {
-            let bytes = kib * 1024;
-            let placement = if index < 4 {
-                Placement::Local
-            } else {
-                Placement::Gart
-            };
+        for (placement, bytes) in self.entries() {
             if !execution.bindings().any(|binding| {
                 let physical = binding.backing.physical.bytes();
                 binding.va == va
@@ -221,6 +230,95 @@ impl<'a> StartupBatch<'a> {
         self.state = State::Activated;
         // SAFETY: exact same-epoch root readback and staging grant succeeded.
         Ok(unsafe { Adapter::from_published_batch(engine, scope, backend) })
+    }
+}
+
+/// Produce the complete measured layout from already-owned same-epoch arenas.
+/// Tokens stay private until exact root readback and staging grant activation.
+pub(super) struct StartupProducer<'a> {
+    batch: StartupBatch<'a>,
+    token: u64,
+    handles: [u64; r::SLOTS],
+    count: usize,
+}
+
+pub(super) struct ActivatedStartup<'a, B> {
+    pub(super) adapter: Adapter<'a, B>,
+    pub(super) token: u64,
+    handles: [u64; r::SLOTS],
+    count: usize,
+}
+
+impl<B> ActivatedStartup<'_, B> {
+    pub(super) fn handles(&self) -> &[u64] {
+        &self.handles[..self.count]
+    }
+}
+
+impl<'a> StartupProducer<'a> {
+    pub(super) fn new(
+        owner: (u32, u32),
+        epoch: u32,
+        unique_id: u16,
+        layout: StartupLayout,
+        native_spans: &[MappedExtent],
+        arenas: Arenas<'a>,
+    ) -> Result<Self, Error> {
+        let open = Wire::new(Method::Open, epoch.into(), 0);
+        let mut batch = StartupBatch::new(
+            Engine::open(owner, epoch, unique_id, open, native_spans, arenas)?,
+            layout,
+        );
+        let mut sizes = [(Placement::Local, 0); r::SLOTS];
+        let count = batch.layout.count();
+        for (target, spec) in sizes.iter_mut().zip(batch.layout.entries()) {
+            *target = spec;
+        }
+        let token = batch.stage(owner, epoch, open)?.next_target();
+        let mut handles = [0; r::SLOTS];
+        let mut va = r::VA_START;
+        for ((placement, bytes), handle) in sizes[..count].iter().copied().zip(&mut handles) {
+            let method = match placement {
+                Placement::Local => Method::AllocLocal,
+                Placement::Gart => Method::AllocGart,
+            };
+            *handle = batch
+                .stage(owner, epoch, Wire::new(method, token, bytes))?
+                .next_target();
+            batch.stage(owner, epoch, Wire::new(Method::Bind, *handle, va))?;
+            va += bytes;
+        }
+        Ok(Self {
+            batch,
+            token,
+            handles,
+            count,
+        })
+    }
+
+    /// # Safety
+    /// The callback must obey StartupBatch::publish's unpublished-root and
+    /// failure-custody contract.
+    pub(super) unsafe fn publish(
+        &mut self,
+        native_spans: &[MappedExtent],
+        publish: impl FnOnce(&Execution<'_>) -> Result<RootReceipt, Error>,
+    ) -> Result<Scope, Error> {
+        unsafe { self.batch.publish(native_spans, publish) }
+    }
+
+    pub(super) fn activate<B: BoundBackend>(
+        &mut self,
+        backend: B,
+    ) -> Result<ActivatedStartup<'a, B>, Error> {
+        let mut adapter = self.batch.activate(backend)?;
+        adapter.enable_bound_submit()?;
+        Ok(ActivatedStartup {
+            adapter,
+            token: self.token,
+            handles: self.handles,
+            count: self.count,
+        })
     }
 }
 
@@ -501,6 +599,241 @@ mod tests {
                 assert!(matches!(batch.activate(fake()), Err(Error::Lost)));
             });
         }
+    }
+
+    #[test]
+    fn produced_startup_routes_one_exact_bound_launch_and_retries_its_reply() {
+        use crate::nvk_resource_v2::{tests::fixture_with_arenas, BoundLaunch, Region};
+        use sex_pdx::nvidia_gpu::submit_v2 as submit;
+
+        struct BoundFake<'a> {
+            scope: Scope,
+            grant: &'a Cell<usize>,
+            staging: &'a Cell<[u8; submit::MAX_RECORD_BYTES]>,
+            snapshots: &'a Cell<usize>,
+            launched: &'a Cell<usize>,
+            pending: &'a Cell<bool>,
+            refuse: &'a Cell<bool>,
+        }
+
+        // SAFETY: the host fake has no hardware side effects.
+        unsafe impl Backend for BoundFake<'_> {
+            fn observe_scope(&mut self) -> Result<Scope, Error> {
+                Ok(self.scope)
+            }
+
+            fn open(&mut self, scope: Scope, owner: (u32, u32), _: u64) -> Result<(), Error> {
+                assert_eq!((scope, owner), (self.scope, (8, 9)));
+                self.grant.set(self.grant.get() + 1);
+                Ok(())
+            }
+
+            fn apply(&mut self, _: Scope, _: HardwareOp, _: &Arenas<'_>) -> Result<(), Error> {
+                panic!("this fixture does not issue resource mutations")
+            }
+
+            fn launch(&mut self, _: Scope, _: &Execution<'_>) -> Result<(), Error> {
+                panic!("unbound launch path")
+            }
+
+            fn retire(&mut self, scope: Scope, _: ExecutionTicket) -> Retirement {
+                assert_eq!(scope, self.scope);
+                if self.pending.get() {
+                    Retirement::Pending
+                } else {
+                    Retirement::Verified
+                }
+            }
+        }
+
+        // SAFETY: emulate exact authenticated snapshots and publication.
+        unsafe impl BoundBackend for BoundFake<'_> {
+            fn snapshot_submit(
+                &mut self,
+                scope: Scope,
+                owner: (u32, u32),
+                backing: Region,
+            ) -> Result<[u8; submit::MAX_RECORD_BYTES], Error> {
+                assert_eq!((scope, owner), (self.scope, (8, 9)));
+                assert_eq!(backing.bytes(), 0x2000_0000..0x2000_00a8);
+                self.snapshots.set(self.snapshots.get() + 1);
+                Ok(self.staging.get())
+            }
+
+            fn launch_bound(
+                &mut self,
+                scope: Scope,
+                launch: &BoundLaunch<'_>,
+            ) -> Result<(), Error> {
+                assert_eq!(scope, self.scope);
+                assert_eq!(launch.submission.point, submit::POINT);
+                assert_eq!(launch.binding.va, r::VA_START);
+                let (lease, span) = launch.local_lease();
+                assert_eq!(span, 0..r::PAGE);
+                assert_eq!(
+                    launch.binding.backing.physical.bytes().start,
+                    lease.extent().addr
+                );
+                assert_eq!(launch.execution.bindings().count(), r::SLOTS);
+                if self.refuse.get() {
+                    return Err(Error::Busy);
+                }
+                self.launched.set(self.launched.get() + 1);
+                Ok(())
+            }
+        }
+
+        fn message(wire: submit::Wire, task: u32) -> PdxMessage {
+            PdxMessage {
+                type_id: wire.opcode,
+                arg0: wire.args[0],
+                arg1: wire.args[1],
+                arg2: wire.args[2],
+                caller_pd: 8,
+                caller_task: task,
+            }
+        }
+
+        fn call_bound(
+            adapter: &mut Adapter<'_, BoundFake<'_>>,
+            wire: submit::Wire,
+            task: u32,
+            native: &[MappedExtent],
+        ) -> u64 {
+            let mut reply = None;
+            assert!(matches!(
+                adapter.route_bound(message(wire, task), native, |pd, word| {
+                    assert_eq!(pd, 8);
+                    assert!(reply.replace(word).is_none());
+                    true
+                }),
+                Route::Handled
+            ));
+            reply.unwrap()
+        }
+
+        fixture_with_arenas(|arenas, tables| {
+            let owner = (8, 9);
+            let epoch = 3;
+            let scope = scope(epoch, tables);
+            let native = context().spans;
+            let mut producer = StartupProducer::new(
+                owner,
+                epoch,
+                17,
+                StartupLayout::new(Some(16)).unwrap(),
+                &native,
+                arenas,
+            )
+            .unwrap();
+            // SAFETY: the model derives a receipt for exactly this snapshot.
+            unsafe {
+                producer.publish(&native, |execution| {
+                    assert_eq!(execution.bindings().count(), r::SLOTS);
+                    Ok(RootReceipt::modeled(scope, execution.ticket))
+                })
+            }
+            .unwrap();
+
+            let grant = Cell::new(0);
+            let staging = Cell::new([0; submit::MAX_RECORD_BYTES]);
+            let snapshots = Cell::new(0);
+            let launched = Cell::new(0);
+            let pending = Cell::new(true);
+            let refuse = Cell::new(false);
+            let mut active = producer
+                .activate(BoundFake {
+                    scope,
+                    grant: &grant,
+                    staging: &staging,
+                    snapshots: &snapshots,
+                    launched: &launched,
+                    pending: &pending,
+                    refuse: &refuse,
+                })
+                .unwrap();
+            assert_eq!(grant.get(), 1);
+            let token = active.token;
+            let first = active.handles()[0];
+            let wrong_object = active.handles()[3];
+            let submit_wire = submit::Wire::new(submit::Method::Submit, token, submit::POINT);
+            let poll = submit::Wire::new(submit::Method::Poll, token, submit::POINT);
+            let record = |object| {
+                submit::Record::new(
+                    token,
+                    submit::POINT,
+                    submit::Kernel::MesaSm86AddOne,
+                    &[submit::Scatter {
+                        object,
+                        offset: 0,
+                        bytes: r::PAGE as u32,
+                        access: submit::Access::ReadWrite,
+                    }],
+                )
+                .unwrap()
+                .encode()
+            };
+
+            assert_eq!(
+                call_bound(&mut active.adapter, poll, owner.1, &native),
+                Error::Invalid as u64
+            );
+            assert_eq!(
+                call_bound(&mut active.adapter, submit_wire, 99, &native),
+                Error::Denied as u64
+            );
+            assert_eq!(snapshots.get(), 0);
+            staging.set(record(wrong_object));
+            assert_eq!(
+                call_bound(&mut active.adapter, submit_wire, owner.1, &native),
+                Error::Unsupported as u64
+            );
+            assert_eq!(launched.get(), 0);
+
+            staging.set(record(first));
+            refuse.set(true);
+            assert_eq!(
+                call_bound(&mut active.adapter, submit_wire, owner.1, &native),
+                Error::Busy as u64
+            );
+            assert_eq!(
+                call_bound(&mut active.adapter, poll, owner.1, &native),
+                Error::Invalid as u64
+            );
+            refuse.set(false);
+            assert!(matches!(
+                active
+                    .adapter
+                    .route_bound(message(submit_wire, owner.1), &native, |_, _| false),
+                Route::Handled
+            ));
+            let poll_message = message(poll, owner.1);
+            assert!(
+                matches!(active.adapter.route_bound(poll_message, &native, |_, _| false), Route::Deferred(m) if m == poll_message)
+            );
+            assert!(active.adapter.retry_reply(|pd, word| {
+                assert_eq!((pd, word), (owner.0, submit::POINT));
+                true
+            }));
+            assert_eq!(call_bound(&mut active.adapter, poll, owner.1, &native), 0);
+            assert_eq!(
+                call_bound(&mut active.adapter, submit_wire, owner.1, &native),
+                submit::POINT
+            );
+            assert_eq!(launched.get(), 1);
+            assert_eq!(active.adapter.advance_bound_retirement(), Ok(false));
+            pending.set(false);
+            assert_eq!(active.adapter.advance_bound_retirement(), Ok(true));
+            assert_eq!(
+                call_bound(&mut active.adapter, poll, owner.1, &native),
+                submit::POINT
+            );
+            assert_eq!(
+                call_bound(&mut active.adapter, submit_wire, owner.1, &native),
+                submit::POINT
+            );
+            assert_eq!(launched.get(), 1);
+        });
     }
 
     #[test]
