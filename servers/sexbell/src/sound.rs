@@ -436,6 +436,11 @@ impl Player {
         }
         let primary_count = mixer::outputs_count(self.card.outputs()) as usize;
         let hdmi_bit = 1u64 << primary_count;
+        // Spindle's `volume output all` sends 0xff for every card. Limit it
+        // to the outputs this Bell instance actually exposes.
+        let mask = if mask == 0xff {
+            (hdmi_bit << usize::from(display_route().is_some())) - 1
+        } else { mask };
         if mask == 0 || mask & !(hdmi_bit | (hdmi_bit - 1)) != 0 { return false; }
         let want_hdmi = mask & hdmi_bit != 0;
         if want_hdmi && display_route().is_none() { return false; }
