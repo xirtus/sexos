@@ -559,5 +559,14 @@ mod tests {
         assert_eq!(plan.encode_same_mode_second_window_at(&mut second, 37,
             0xf000_0000, Some(0x2a0_0001)),
             Err(Error::Gsp("invalid second HDMI image offset")));
+
+        // The LG address comparator keeps the ONN same-mode packet shape.
+        // Its only byte difference is SET_OFFSET_ORIGIN at method 0x260.
+        let mut lg = [0xa5; 4096];
+        assert_eq!(plan.encode_same_mode_second_window_at(&mut lg, 37,
+            0xf000_0000, Some(0x420_0000)), Ok(62));
+        let mut expected = *oracle;
+        expected[13 * 4..14 * 4].copy_from_slice(&0x42000u32.to_le_bytes());
+        assert_eq!(&lg[prior..62 * 4], &expected);
     }
 }

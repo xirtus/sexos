@@ -663,7 +663,8 @@ impl HdmiDiagnostic<'_> {
             .extent();
         let second_extent = if let Some(address) = self.second_scanout_override {
             if self.scanout_override != Some(0x220_0000)
-                || mode != HdmiMode::P1080p60 || address != 0x2a0_0000
+                || mode != HdmiMode::P1080p60
+                || ![0x2a0_0000, 0x420_0000].contains(&address)
             {
                 return Err(Error::Gsp("exact x17 second image comparator unavailable"));
             }
@@ -686,7 +687,9 @@ impl HdmiDiagnostic<'_> {
             return Err(Error::Gsp("x17 display comparator changed VRAM placement"));
         }
         if self.second_scanout_override.is_some()
-            && second_extent != Some(Range { addr: 0x2a0_0000, size: 0x7f_0000 })
+            && second_extent != self.second_scanout_override.map(|addr| Range {
+                addr, size: 0x7f_0000,
+            })
         {
             return Err(Error::Gsp("x17 second image placement changed"));
         }

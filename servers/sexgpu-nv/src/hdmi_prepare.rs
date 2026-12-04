@@ -180,7 +180,12 @@ fn run_once(
         scanout_override: if cfg!(feature = "diagnostic-hdmi-oracle-image-placement") {
             Some(0x220_0000)
         } else { None },
-        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-onn-two-image") {
+        // LG's visible 1080p frame used 0x4200000 after a 4K startup. This
+        // comparator keeps the ONN 1080p window-only second packet; it does
+        // not reproduce the LG 4K-to-1080 C67D/C67E paired modeset.
+        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-lg-second-address") {
+            Some(0x420_0000)
+        } else if cfg!(feature = "diagnostic-hdmi-onn-two-image") {
             Some(0x2a0_0000)
         } else { None },
         native_bar_flush: cfg!(feature = "diagnostic-hdmi-bar-flush"),

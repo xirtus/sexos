@@ -1138,6 +1138,17 @@ mod gr_context_tests {
         assert_eq!(oracle_owner.staged_second_scanout_layout(), None);
         assert!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length,
             Some(&low_guard), 1920, 1080, 0x2a0_0000).is_err());
+
+        let mut lg_owner = DisplayVram::default();
+        lg_owner.reserve_instance_at(&info, info.fb_length, Some(&low_guard),
+            0x1_f262_0000).unwrap();
+        lg_owner.reserve_linear_scanout_at(&info, info.fb_length, Some(&low_guard),
+            1920, 1080, 0x220_0000).unwrap();
+        assert_eq!(lg_owner.reserve_sync_page(&info, info.fb_length, Some(&low_guard))
+            .unwrap().extent(), Range { addr: 0x209_0000, size: 0x1000 });
+        assert_eq!(lg_owner.reserve_second_scanout_at(&info, info.fb_length,
+            Some(&low_guard), 1920, 1080, 0x420_0000).unwrap().extent(),
+            Range { addr: 0x420_0000, size: 0x7f_0000 });
     }
 
     #[test]
