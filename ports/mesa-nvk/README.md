@@ -2,7 +2,7 @@
 
 Build from this directory with `make check` (Clang, llvm-ar and a host C
 compiler). The static archive contains freestanding x86-64 SexOS objects.
-The host test executes the identity and capability message decoders.
+The host tests exercise the decoders and the asynchronous discovery query.
 
 A native domain holding a route to PD53 calls
 `sexos_nvk_request_identity(endpoint_slot)`. The return value is the kernel
@@ -30,35 +30,36 @@ refused. The selectors are:
 
 | Selector | Meaning | Current reply |
 |---|---|---|
-| 0 | Service incarnation epoch from `crash_log::self_epoch` | Actual epoch after identity observation |
+| 0 | Service epoch combining the PD incarnation and the GSP generation | Actual epoch once both are available |
 | 1 | Client-accessible engine class bitmask (NVKMD engine order) | 0 |
 | 2 | Client-accessible VRAM heap bytes | 0 |
 | 3 | Client-accessible GART heap bytes | 0 |
 | 4 | Client-accessible GPU VA bytes | 0 |
 | 5 | Client sync capability bitmask | 0 |
 
-The zero capability values are deliberate: current GPU allocations, VAS and
-channels are exclusive diagnostics, not client-owned resources. Do not create
-an `nvkmd_pdev` until the service implements memory, VA, context, submit and
-sync operations and these inventory values are backed by them. Recheck epoch
-before using a resource; stale handles after restart must be rejected by the
-future service contract. The reply lacks a request ID, so a caller must know
-which selector is outstanding and reject a mismatched reply. Query the epoch
-before and after the remaining selectors and discard a changed snapshot.
-`sexos_nvk_discovery_ready` gates Mesa's instance enumeration before physical
-device construction. Its requirements are a protocol version, nonzero epoch,
-NVIDIA identity, graphics/compute/copy engines, timeline sync, accessible
-VRAM and GART, and at least 4 GiB of VA. Current zero values keep it closed.
-A host decoder test is not a SexOS boot or
-request/reply integration receipt.
+The service reports zero client capabilities while its allocations, VAS and
+channels remain limited to diagnostics or bounded bring-up. Treat the epoch
+as an opaque value.
 
-For Mesa 25.0.3, consume this archive from the native instance enumeration
-path preceding nvkmd physical-device construction. An observed candidate
-still requires engine classes, topology, accessible heaps, synchronization
-and service generation before advertising a Vulkan physical device. The
-archive exports no ICD entry points. The immediate integration test is a
-single request/reply through a granted endpoint on a SexOS boot, compared
-with the service's PCI and BOOT0 receipts.
+The native enumeration caller zero-initializes a `sexos_nvk_query`, then calls
+`sexos_nvk_query_enqueue` with its GPU endpoint slot. On `WAIT`, forward inbox
+messages to `sexos_nvk_query_receive`. On `SEND`, enqueue the next step or
+handle the last kernel enqueue error. The query reads the epoch, PCI
+identity, all five capability values, and the epoch again. It accepts a
+snapshot only after matching epoch replies. Serialize the entire query with
+other PD53 requests on the domain inbox. On timeout, keep the query pending
+until the reply is drained or the inbox is replaced. The reply has no request
+ID, so starting a new query early could consume a stale response.
+
+On `COMPLETE`, call `sexos_nvk_query_snapshot` to read the observed inventory.
+Use `sexos_nvk_discovery_ready` before creating a Mesa 25.0.3 physical device.
+It requires a protocol version, nonzero epoch, NVIDIA identity, graphics,
+compute and copy engines, timeline sync, accessible VRAM and GART, and at
+least 4 GiB of VA. The present service inventory leaves that gate closed.
+A native NVK backend also needs the service's memory, VA, context, submit
+and sync operations and an audit of the capabilities Mesa derives from
+device data. The first on-device transport check should compare the
+snapshot with the service's PCI and BOOT0 receipts.
 
 ## Presentation contract v1
 

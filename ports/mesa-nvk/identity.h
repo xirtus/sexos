@@ -48,4 +48,28 @@ enum sexos_nvk_reply sexos_nvk_read_capability(uint64_t message_type,
 // Eligibility prerequisite for Mesa instance enumeration; not a device test.
 int sexos_nvk_discovery_ready(const struct sexos_nvk_discovery *discovery);
 
+/* Keep one query and one outstanding PD53 request per domain. After a
+ * timeout, drain the outstanding reply before starting a new query. */
+struct sexos_nvk_query {
+    struct sexos_nvk_identity identity;
+    uint64_t values[SEXOS_NVK_CAP_SYNC + 1];
+    uint8_t step;
+    uint8_t awaiting_reply;
+};
+
+enum sexos_nvk_query_status {
+    SEXOS_NVK_QUERY_SEND, SEXOS_NVK_QUERY_WAIT, SEXOS_NVK_QUERY_COMPLETE,
+    SEXOS_NVK_QUERY_UNAVAILABLE, SEXOS_NVK_QUERY_PROTOCOL_ERROR,
+    SEXOS_NVK_QUERY_EPOCH_CHANGED
+};
+
+/* Zero-initialize a query before use. A SEND result may be passed to enqueue
+ * again. A WAIT result has exactly one successfully queued request. */
+enum sexos_nvk_query_status sexos_nvk_query_enqueue(struct sexos_nvk_query *query,
+    uint64_t endpoint_slot, uint64_t *enqueue_status);
+enum sexos_nvk_query_status sexos_nvk_query_receive(struct sexos_nvk_query *query,
+    uint64_t message_type, uint32_t sender_pd, uint64_t word);
+int sexos_nvk_query_snapshot(const struct sexos_nvk_query *query,
+    struct sexos_nvk_discovery *out);
+
 #endif
