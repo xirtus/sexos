@@ -31,6 +31,17 @@ call it yet.
   `fuzz_splicy_polyamour_studio`, `fuzz_color_subd_wavetable_pdf`, `fuzz_studio_office_tether_ui`
   (Splicy, Polyamour, office, Tether).
 
+## Review fixes
+
+- `mastering_chain`: the limiter's true-peak detector is now the band-limited 4x polyphase FIR
+  that `LufsMeter` uses (BS.1770 style), aligned with the lookahead, instead of Catmull-Rom; a
+  test measures output true peak with `LufsMeter` (a 12 kHz sine at 1.2 used to come out at
+  +0.18 dBTP with a -1 dBTP ceiling).
+- `studio_pipeline`: a groove/jitter shift on a note-on moves its note-off too (no stuck
+  voices); an SXST import at another sample rate retunes the Sampler and keeps its zones.
+- `session_launcher`: an immediate launch, stop or scene launch cancels the track's queued
+  action and its queued visuals.
+
 ## Reworded
 
 - `project_template.rs`: "five production-ready templates" -> "five session templates";

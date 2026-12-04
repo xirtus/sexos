@@ -194,6 +194,9 @@ pub struct MoanStudioSession {
     humanize_config: HumanizeConfig,
     sampler: Sampler,
     pending_events: Vec<ScheduledSamplerEvent>,
+    /// Per arpeggiator pitch: the sounding note's output pitch, its scheduled note-on sample,
+    /// and the groove/jitter shift (samples) applied to it, so its note-off moves with it.
+    note_shifts: alloc::collections::BTreeMap<u8, (u8, u64, i64)>,
     last_triggered_pitches: Vec<u8>,
 
     // Effects & Mastering Lane
@@ -243,6 +246,7 @@ impl MoanStudioSession {
             humanize_config: HumanizeConfig::default(),
             sampler: Sampler::new(sr_f32),
             pending_events: Vec::with_capacity(64),
+            note_shifts: alloc::collections::BTreeMap::new(),
             last_triggered_pitches: Vec::with_capacity(64),
             // Aux reverb runs 100% wet on its parallel send bus.
             conv_reverb: ConvReverb::from_preset(ir_preset, sr_f32, 1.0),
@@ -545,46 +549,67 @@ impl MoanStudioSession {
         if !raw_events.is_empty() {
             let mut note_ons: Vec<MidiNote> = Vec::new();
             for ev in &raw_events {
+                if ev.kind == ArpEventKind::NoteOn {
+                    let abs_sample = block_start.saturating_add(ev.sample_offset as u64);
+                    let tick = ((abs_sample as f64) / spt + 0.5) as u64;
+                    note_ons.push(MidiNote::new(tick, 120, ev.pitch, ev.velocity));
+                }
+            }
+
+            // Derive a per-block deterministic seed so consecutive blocks get fresh
+            // yet reproducible jitter when jitter is enabled.
+            let humanized = if note_ons.is_empty() {
+                Vec::new()
+            } else {
+                let mut block_cfg = self.humanize_config.clone();
+                block_cfg.seed = block_cfg
+                    .seed
+                    .wrapping_add(block_start.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                humanize_notes(&note_ons, &block_cfg)
+            };
+
+            // Walk the raw events in order so each note-off pairs with the note-on before it,
+            // and gets the same displacement (`humanize_notes` keeps order and count).
+            let mut next_on = 0usize;
+            for ev in &raw_events {
                 let abs_sample = block_start.saturating_add(ev.sample_offset as u64);
                 match ev.kind {
                     ArpEventKind::NoteOn => {
-                        let tick = ((abs_sample as f64) / spt + 0.5) as u64;
-                        note_ons.push(MidiNote::new(tick, 120, ev.pitch, ev.velocity));
+                        let Some(note) = humanized.get(next_on) else { continue };
+                        next_on += 1;
+                        let target_sample = ((note.start_tick as f64) * spt + 0.5) as u64;
+                        // Clamp any negative groove/jitter pull to block_start so no event is dropped.
+                        let clamped_sample = target_sample.max(block_start);
+                        let shift = clamped_sample as i64 - abs_sample as i64;
+                        self.note_shifts
+                            .insert(ev.pitch, (note.pitch, clamped_sample, shift));
+                        self.pending_events.push(ScheduledSamplerEvent {
+                            sample_index: clamped_sample,
+                            pitch: note.pitch,
+                            velocity: note.velocity,
+                            is_note_on: true,
+                        });
                     }
                     ArpEventKind::NoteOff => {
-                        let pitch = self
-                            .humanize_config
-                            .scale_lock
-                            .map_or(ev.pitch, |lock| lock.snap_pitch(ev.pitch));
+                        let (pitch, sample_index) = match self.note_shifts.remove(&ev.pitch) {
+                            Some((pitch, on_sample, shift)) => {
+                                let moved = (abs_sample as i64).saturating_add(shift).max(0) as u64;
+                                (pitch, moved.max(on_sample.saturating_add(1)))
+                            }
+                            None => (
+                                self.humanize_config
+                                    .scale_lock
+                                    .map_or(ev.pitch, |lock| lock.snap_pitch(ev.pitch)),
+                                abs_sample,
+                            ),
+                        };
                         self.pending_events.push(ScheduledSamplerEvent {
-                            sample_index: abs_sample,
+                            sample_index,
                             pitch,
                             velocity: 0,
                             is_note_on: false,
                         });
                     }
-                }
-            }
-
-            if !note_ons.is_empty() {
-                // Derive a per-block deterministic seed so consecutive blocks get fresh
-                // yet 100% reproducible jitter when jitter is enabled.
-                let mut block_cfg = self.humanize_config.clone();
-                block_cfg.seed = block_cfg
-                    .seed
-                    .wrapping_add(block_start.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                let humanized = humanize_notes(&note_ons, &block_cfg);
-
-                for note in humanized {
-                    let target_sample = ((note.start_tick as f64) * spt + 0.5) as u64;
-                    // Clamp any negative groove/jitter pull to block_start so no event is dropped.
-                    let clamped_sample = target_sample.max(block_start);
-                    self.pending_events.push(ScheduledSamplerEvent {
-                        sample_index: clamped_sample,
-                        pitch: note.pitch,
-                        velocity: note.velocity,
-                        is_note_on: true,
-                    });
                 }
             }
         }
@@ -850,6 +875,8 @@ impl MoanStudioSession {
             let mut next_ir = ir_cfg;
             next_ir.sample_rate = sr_f32;
             self.conv_reverb = ConvReverb::new(next_ir, 1.0);
+            // Keep the loaded samples and zones; only the output rate changes.
+            self.sampler.set_sample_rate(sr_f32);
             self.mastering = MasteringChain::new(sr_f32, self.template.mastering_config);
             self.lufs_meter = LufsMeter::new(sr_f32);
         }
@@ -925,7 +952,7 @@ impl MoanStudioSession {
 mod tests {
     use super::*;
     use crate::arpeggiator::{ArpMode, ArpRate};
-    use crate::midi_humanize::{JitterDistribution, MusicalScale};
+    use crate::midi_humanize::{GrooveStep, JitterDistribution, MusicalScale};
     use crate::spectral_fft::sin_f64;
     use crate::stem_exchange::{SXST_FLAG_LOUDNESS_NORMALIZED, SXST_FLAG_MASTERED};
     use core::f64::consts::TAU as TAU_F64;
@@ -1005,6 +1032,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn groove_delay_moves_note_off_with_its_note_on() {
+        let sr = DEFAULT_STUDIO_SAMPLE_RATE;
+        let mut session = MoanStudioSession::from_kind(TemplateKind::Electronic, sr).unwrap();
+        session.set_arp_config(ArpConfig {
+            mode: ArpMode::Up,
+            rate: ArpRate::Sixteenth,
+            octave_span: 4,
+            gate_pct: 50,
+            swing_pct: 50,
+            ratchet: 1,
+            latch: true,
+            seed: 1,
+        });
+        // Every 16th is laid back by 80% of a step: later than the note's own gate (50%).
+        let step = DEFAULT_PPQN / 4;
+        session.set_humanize_config(HumanizeConfig {
+            groove: Some(GrooveTemplate {
+                name: "late".to_string(),
+                grid_ticks: step,
+                steps: vec![GrooveStep { timing_offset_ticks: (step * 4 / 5) as i64, velocity_scale: 1.0 }],
+            }),
+            groove_strength_pct: 100,
+            timing_jitter_ticks: 0,
+            velocity_jitter: 0,
+            distribution: JitterDistribution::BoxMuller,
+            seed: 7,
+            scale_lock: None,
+        });
+        // A long sample, so a voice whose note-off is lost keeps sounding.
+        let long = make_pluck_sample(sr as f32, 220.0, sr as usize * 4, 0.5);
+        let id = session.load_sampler_buffer(long);
+        session.add_sampler_zone(SampleZone::new(id, 60, sr as usize * 4).with_key_range(0, 127));
+        session.arp_note_on(60, 100);
+
+        let mix = session.render_performance(sr as usize, 256).unwrap();
+        assert!(mix.notes_triggered_total >= 6, "got {} notes", mix.notes_triggered_total);
+        assert!(
+            session.sampler().active_voice_count() <= 2,
+            "{} voices still sounding: note-offs were lost",
+            session.sampler().active_voice_count()
+        );
     }
 
     #[test]
@@ -1145,6 +1216,26 @@ mod tests {
         let jam = session.chase_to_timecode(seek_tc, block).unwrap();
         assert!(jam.jam_synced, "expected hard jam-sync on 5-minute locate");
         assert_eq!(session.current_timecode().unwrap(), seek_tc);
+    }
+
+    #[test]
+    fn sxst_import_at_another_rate_retunes_sampler_and_keeps_its_zones() {
+        let mut session =
+            MoanStudioSession::from_kind(TemplateKind::Electronic, DEFAULT_STUDIO_SAMPLE_RATE).unwrap();
+        let pluck = make_pluck_sample(DEFAULT_STUDIO_SAMPLE_RATE as f32, 440.0, 4_096, 0.5);
+        let id = session.load_sampler_buffer(pluck);
+        session.add_sampler_zone(SampleZone::new(id, 69, 4_096).with_key_range(0, 127));
+
+        let sr = 44_100;
+        let tc = SmpteTimecode::new(0, 0, 0, 0, FrameRate::Fps25).unwrap();
+        let mut incoming = MoanStemSession::new("44.1k", sr, tc, LoudnessStandard::YouTubeNeg14);
+        let (l, r) = make_sine_stem(sr, 440.0, sr as usize / 2, 0.1);
+        incoming.add_stem(StemTrack::new(1, "Bed", StemRole::Music, tc, l, r));
+        session.import_splicy_stems(&incoming.encode_sxst().unwrap()).unwrap();
+
+        assert_eq!(session.sample_rate(), sr);
+        assert_eq!(session.sampler().sample_rate(), sr as f32);
+        assert_eq!(session.sampler().zones().len(), 1);
     }
 
     #[test]

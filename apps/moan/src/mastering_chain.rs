@@ -18,7 +18,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::spectral_fft::{cos_f64, exp2_f64, exp_f64, log10_f64, sin_f64, sqrt_f64, SILENCE_DB};
+use crate::spectral_fft::{
+    cos_f64, exp2_f64, exp_f64, log10_f64, sin_f64, sqrt_f64, TruePeakDetector4x, SILENCE_DB,
+};
 
 /// Default Tilt EQ pivot frequency in Hz (`1000 Hz`).
 pub const DEFAULT_TILT_PIVOT_HZ: f32 = 1_000.0;
@@ -825,51 +827,6 @@ impl Default for LimiterConfig {
     }
 }
 
-/// 4-point Catmull-Rom 4x oversampled true-peak estimator for one channel.
-#[derive(Clone, Copy, Debug, Default)]
-struct TruePeak4xEstimator {
-    x0: f32,
-    x1: f32,
-    x2: f32,
-}
-
-impl TruePeak4xEstimator {
-    #[inline]
-    fn reset(&mut self) {
-        self.x0 = 0.0;
-        self.x1 = 0.0;
-        self.x2 = 0.0;
-    }
-
-    /// Feed next sample `x3` and return the peak magnitude across `x1..=x2` at 4x oversampling
-    /// plus `|x3|` so sudden impulses are caught immediately.
-    #[inline]
-    fn process(&mut self, x3: f32) -> f32 {
-        let p0 = self.x0;
-        let p1 = self.x1;
-        let p2 = self.x2;
-        let p3 = x3;
-
-        let mut peak = p1.abs().max(p2.abs()).max(p3.abs());
-
-        // Evaluate cubic Catmull-Rom spline at t = 0.25, 0.50, 0.75 between p1 and p2
-        let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
-        let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
-        let c = -0.5 * p0 + 0.5 * p2;
-        let d = p1;
-
-        for &t in &[0.25f32, 0.5f32, 0.75f32] {
-            let y = ((a * t + b) * t + c) * t + d;
-            peak = peak.max(y.abs());
-        }
-
-        self.x0 = p1;
-        self.x1 = p2;
-        self.x2 = p3;
-        peak
-    }
-}
-
 /// Zero-alloc lookahead 4x true-peak brickwall limiter.
 ///
 /// Uses a pre-allocated ring buffer and an O(1)-amortized monotonic deque to track the
@@ -894,8 +851,8 @@ pub struct LookaheadLimiter {
     deque_tail: usize,
     deque_len: usize,
     sample_counter: u64,
-    tp_l: TruePeak4xEstimator,
-    tp_r: TruePeak4xEstimator,
+    /// Band-limited 4x interpolator (the BS.1770 true-peak filter `LufsMeter` uses).
+    true_peak: TruePeakDetector4x,
     gain: f32,
     peak_gr_db: f32,
 }
@@ -922,8 +879,7 @@ impl LookaheadLimiter {
             deque_tail: 0,
             deque_len: 0,
             sample_counter: 0,
-            tp_l: TruePeak4xEstimator::default(),
-            tp_r: TruePeak4xEstimator::default(),
+            true_peak: TruePeakDetector4x::new(),
             gain: 1.0,
             peak_gr_db: 0.0,
         };
@@ -951,7 +907,9 @@ impl LookaheadLimiter {
         self.config = config;
         self.ceiling_linear = db_to_linear(config.ceiling_dbtp);
         let la = (((config.lookahead_ms as f64) * 0.001 * self.sample_rate) + 0.5) as usize;
-        self.lookahead_samples = la.clamp(1, MAX_LOOKAHEAD_SAMPLES);
+        // The true-peak filter reports on points DELAY_SAMPLES behind its input, so the
+        // lookahead must reach past them for the gain to be ready in time.
+        self.lookahead_samples = la.clamp(TruePeakDetector4x::DELAY_SAMPLES + 2, MAX_LOOKAHEAD_SAMPLES);
         // Smooth attack time constant ~ lookahead / 3 so gain settles cleanly before peak arrives
         let attack_samples = ((self.lookahead_samples as f64) / 3.0).max(1.0);
         self.attack_coeff = exp_f64(-1.0 / attack_samples) as f32;
@@ -1003,8 +961,7 @@ impl LookaheadLimiter {
         self.deque_tail = 0;
         self.deque_len = 0;
         self.sample_counter = 0;
-        self.tp_l.reset();
-        self.tp_r.reset();
+        self.true_peak.reset();
         self.gain = 1.0;
         self.peak_gr_db = 0.0;
     }
@@ -1058,14 +1015,23 @@ impl LookaheadLimiter {
         }
 
         let buf_len = self.delay_l.len();
-        let tp_l = self.tp_l.process(left);
-        let tp_r = self.tp_r.process(right);
-        let peak_in = tp_l.max(tp_r);
+        let inter = self.true_peak.push_stereo_sample(left, right);
+        let direct = left.abs().max(right.abs());
+        let peak_in = inter.max(direct);
 
-        // Store incoming sample and its 4x true-peak in the delay ring buffer
+        // Store the incoming sample; its peak starts as its own magnitude.
         self.delay_l[self.write_pos] = left;
         self.delay_r[self.write_pos] = right;
-        self.delay_peak[self.write_pos] = peak_in;
+        self.delay_peak[self.write_pos] = direct;
+        // The interpolated points lie between samples n-6 and n-5: charge both, so the
+        // per-sample safety floor below sees intersample peaks next to each sample.
+        let d = TruePeakDetector4x::DELAY_SAMPLES;
+        for back in [d, d - 1] {
+            let pos = (self.write_pos + buf_len - back) % buf_len;
+            if inter > self.delay_peak[pos] {
+                self.delay_peak[pos] = inter;
+            }
+        }
 
         let read_pos = (self.write_pos + buf_len - self.lookahead_samples) % buf_len;
         let delayed_l = self.delay_l[read_pos];
@@ -1488,6 +1454,38 @@ mod tests {
 
     fn sine_sample(freq_hz: f64, idx: usize, sr: f64) -> f32 {
         sin_f64(core::f64::consts::TAU * freq_hz * (idx as f64) / sr) as f32
+    }
+
+    #[test]
+    fn limiter_holds_intersample_true_peak_under_the_ceiling() {
+        // Sines near fs/4 at 1.2 have intersample peaks well above their samples (a 12 kHz
+        // sine at a 45 degree phase never samples above 0.85); the limiter must see them.
+        for &(freq, phase) in &[(10_000.0f64, 0.0f64), (12_000.0, core::f64::consts::FRAC_PI_4), (11_000.0, 0.3)] {
+            let mut lim = LookaheadLimiter::new(
+                SR,
+                LimiterConfig {
+                    enabled: true,
+                    ceiling_dbtp: CEILING_STREAMING_DBTP,
+                    lookahead_ms: DEFAULT_LOOKAHEAD_MS,
+                    release_ms: 80.0,
+                },
+            );
+            // The meter sees the whole output, lookahead silence included, so it doesn't
+            // start mid-waveform (a cut-in step makes the interpolator ring).
+            let mut meter = crate::spectral_fft::LufsMeter::new(SR);
+            for i in 0..(SR as usize) {
+                let arg = core::f64::consts::TAU * freq * (i as f64) / (SR as f64) + phase;
+                let x = 1.2 * sin_f64(arg) as f32;
+                let (l, r) = lim.process_sample(x, x);
+                meter.process_sample(l, r);
+            }
+            let tp = meter.true_peak_dbtp();
+            assert!(
+                tp <= CEILING_STREAMING_DBTP + 0.1,
+                "{freq} Hz: output true peak {tp} dBTP over the {CEILING_STREAMING_DBTP} dBTP ceiling"
+            );
+            assert!(tp > CEILING_STREAMING_DBTP - 1.5, "{freq} Hz: over-attenuated to {tp} dBTP");
+        }
     }
 
     #[test]

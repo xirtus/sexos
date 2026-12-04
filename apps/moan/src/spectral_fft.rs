@@ -702,7 +702,7 @@ impl KWeightBiquad {
 /// 4x oversampling polyphase FIR interpolator (4 phases x 12 taps = 48 taps)
 /// for ITU-R BS.1770-4 True-Peak detection.
 #[derive(Clone, Debug)]
-struct TruePeakDetector4x {
+pub(crate) struct TruePeakDetector4x {
     /// Polyphase filter bank: `coeffs[phase][tap]` for `phase in 0..4`, `tap in 0..12`.
     coeffs: [[f32; 12]; 4],
     /// Circular history buffer per stereo channel.
@@ -712,7 +712,11 @@ struct TruePeakDetector4x {
 }
 
 impl TruePeakDetector4x {
-    fn new() -> Self {
+    /// Input samples between the newest input and the interpolated points the last call
+    /// reported on: they lie between samples `n - 6` and `n - 5`.
+    pub(crate) const DELAY_SAMPLES: usize = 6;
+
+    pub(crate) fn new() -> Self {
         let mut coeffs = [[0.0f32; 12]; 4];
         let half_taps = 6.0f64; // center around tap 5.5 -> 12 taps cover [-5.5, +6.5]
         let total_taps = 48.0f64;
@@ -754,16 +758,20 @@ impl TruePeakDetector4x {
 
     #[inline]
     fn process_stereo_sample(&mut self, l: f32, r: f32) {
+        let p = self.push_stereo_sample(l, r).max(l.abs()).max(r.abs());
+        if p > self.peak_linear {
+            self.peak_linear = p;
+        }
+    }
+
+    /// Feed one stereo sample and return the largest magnitude of the four band-limited
+    /// interpolated points it produces (see [`Self::DELAY_SAMPLES`] for where they lie).
+    #[inline]
+    pub(crate) fn push_stereo_sample(&mut self, l: f32, r: f32) -> f32 {
         self.history[0][self.pos] = l;
         self.history[1][self.pos] = r;
 
-        // Track direct sample peak as lower bound
-        let direct = l.abs().max(r.abs());
-        if direct > self.peak_linear {
-            self.peak_linear = direct;
-        }
-
-        // Evaluate all 4 polyphase branches for both channels
+        let mut peak = 0.0f32;
         for phase in 0..4 {
             let taps = &self.coeffs[phase];
             let mut acc_l = 0.0f32;
@@ -774,16 +782,14 @@ impl TruePeakDetector4x {
                 acc_r += self.history[1][idx] * c;
                 idx = if idx == 0 { 11 } else { idx - 1 };
             }
-            let p = acc_l.abs().max(acc_r.abs());
-            if p > self.peak_linear {
-                self.peak_linear = p;
-            }
+            peak = peak.max(acc_l.abs()).max(acc_r.abs());
         }
 
         self.pos = (self.pos + 1) % 12;
+        peak
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.history = [[0.0; 12]; 2];
         self.pos = 0;
         self.peak_linear = 0.0;

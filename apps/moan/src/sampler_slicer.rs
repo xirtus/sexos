@@ -556,6 +556,21 @@ impl Sampler {
         }
     }
 
+    /// Output sample rate in Hz.
+    #[inline]
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    /// Change the output sample rate, keeping loaded buffers and zones. Voices already
+    /// sounding are stopped, since their playback step was computed for the old rate.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        if sample_rate > 0.0 && sample_rate != self.sample_rate {
+            self.sample_rate = sample_rate;
+            self.voices = [SamplerVoice::inactive(); MAX_SAMPLER_VOICES];
+        }
+    }
+
     /// Configure the choke fade-out ramp length in samples (minimum 1).
     pub fn set_choke_ramp_samples(&mut self, samples: usize) {
         self.choke_ramp_samples = samples.max(1);

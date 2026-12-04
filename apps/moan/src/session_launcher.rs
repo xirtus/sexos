@@ -614,6 +614,8 @@ impl SessionLauncher {
                 scheduled_tick,
             });
         } else {
+            // An immediate launch replaces whatever was queued on this track.
+            self.clear_pending_slot_visuals(track);
             self.execute_clip_launch(track, scene, self.current_tick, &mut events);
         }
         events
@@ -659,8 +661,10 @@ impl SessionLauncher {
             }
         } else {
             let tick = self.current_tick;
+            self.pending_scene = None;
             self.apply_scene_meta(scene, tick, &mut events);
             for t in 0..self.tracks.len() {
+                self.clear_pending_slot_visuals(t);
                 if !self.tracks[t].slots[scene].is_empty() {
                     self.execute_clip_launch(t, scene, tick, &mut events);
                 } else {
@@ -690,6 +694,7 @@ impl SessionLauncher {
                 });
             }
         } else {
+            self.clear_pending_slot_visuals(track);
             self.execute_track_stop(track, self.current_tick, &mut events);
         }
         events
@@ -984,6 +989,45 @@ impl SessionLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immediate_launch_stop_and_scene_cancel_queued_actions() {
+        let mut l = SessionLauncher::new(1, 3, 42);
+        l.set_clip(0, 0, ClipInfo::new("A", 2));
+        l.set_clip(0, 1, ClipInfo::new("B", 2));
+        l.advance_ticks(100);
+
+        // Queue B for the next bar, then launch A immediately: B must not fire later.
+        l.set_quantization(LaunchQuantization::Bar1);
+        l.trigger_clip(0, 1);
+        assert_eq!(l.slot_state(0, 1), Some(ClipSlotState::Queued));
+        l.set_quantization(LaunchQuantization::None);
+        l.trigger_clip(0, 0);
+        assert!(l.track(0).unwrap().pending.is_none());
+        assert_eq!(l.slot_state(0, 1), Some(ClipSlotState::Stopped));
+        l.advance_ticks(8000);
+        assert_eq!(l.track(0).unwrap().playing_scene(), Some(0));
+
+        // Queue a launch, then stop immediately: nothing starts at the boundary.
+        l.set_quantization(LaunchQuantization::Bar1);
+        l.trigger_clip(0, 1);
+        l.set_quantization(LaunchQuantization::None);
+        l.stop_track(0);
+        assert!(l.track(0).unwrap().pending.is_none());
+        l.advance_ticks(8000);
+        assert_eq!(l.track(0).unwrap().playing_scene(), None);
+        assert_eq!(l.slot_state(0, 1), Some(ClipSlotState::Stopped));
+
+        // Queue a scene, then launch another scene immediately: the queued one is dropped.
+        l.set_quantization(LaunchQuantization::Bar1);
+        l.trigger_scene(1);
+        l.set_quantization(LaunchQuantization::None);
+        l.trigger_scene(0);
+        assert!(l.track(0).unwrap().pending.is_none());
+        l.advance_ticks(8000);
+        assert_eq!(l.track(0).unwrap().playing_scene(), Some(0));
+        assert_eq!(l.slot_state(0, 1), Some(ClipSlotState::Stopped));
+    }
 
     #[test]
     fn quantized_clip_launch_fires_at_exact_grid_boundary() {
