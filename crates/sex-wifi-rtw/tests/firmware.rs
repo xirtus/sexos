@@ -121,6 +121,10 @@ fn formatted_key_pool() {
     assert!(p.sections()[0].ignore, "no key for this part");
     let p = Image::parse(&img, Some(SecureBoot { key_num: 2, sb_sel_mgn: 7, ..Default::default() })).unwrap();
     assert!(p.sections()[0].ignore, "signed for another selection");
+    // A file cut off right after the pool header is an error, never a panic.
+    let pool_at = 64 + 128;
+    let cut = &img[..pool_at + 32];
+    assert_eq!(Image::parse(cut, Some(SecureBoot { key_num: 2, sb_sel_mgn: mgn, ..Default::default() })).unwrap_err(), Error::Truncated);
 }
 
 #[test]

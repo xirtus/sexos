@@ -283,7 +283,7 @@ fn security<'a>(fw: &'a [u8], at: usize, len: u32, sec: &mut Section<'a>, secure
                 sec.ignore = true;
                 return Ok(trailer);
             }
-            let rmp = &fw[pool + MSS_POOL_HDR..][..table as usize];
+            let rmp = fw.get(pool + MSS_POOL_HDR..pool + MSS_POOL_HDR + table as usize).ok_or(Error::Truncated)?;
             let sel = if s.dev_type_is_default {
                 if !defen { sec.ignore = true; return Ok(trailer); }
                 s.cust_idx * key_max + s.key_num
