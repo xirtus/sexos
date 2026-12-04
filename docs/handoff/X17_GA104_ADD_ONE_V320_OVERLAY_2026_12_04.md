@@ -7,6 +7,11 @@ its root/descriptor/QMD fixture, owned scratch, bounded C7C0 submission, and
 exact output/fence/quiet fault checks. The fixture files passed their checked-in
 SHA-256 manifest.
 
+The earlier x17 v310 and repeat receipts stopped before shader dispatch:
+the shader-free C7C0 control push reached `GET=PUT=1`, wrote fence
+`0xc7c00001`, kept guard `0x513ba710`, and held the channel quiet for 250 ms.
+That proves the fresh channel fetch path, not the Mesa program or output mapping.
+
 The x86-64 PIE `sexgpu-nv` release ELF was built with
 `diagnostic-compute-gr-mesa-add-one` and
 `RUSTFLAGS='-C relocation-model=pic -C link-arg=-pie'`. Its SHA-256 is
