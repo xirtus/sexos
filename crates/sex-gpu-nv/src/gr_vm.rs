@@ -516,9 +516,12 @@ mod tests {
         let batch = CopyVramReservation::modeled(0x0500_0000, 8 * PAGE);
         let vram = GrVramReservation::modeled(0x0600_0000, PAGE);
         let tables = GrVramReservation::modeled(0x0400_0000, TABLE_PAGES as u64 * PAGE);
+        // V2 resources use slot 15. The original shader still reads
+        // and writes its own command-backed storage page.
+        const EXTERNAL_INPUT_VA: u64 = 0x01e0_0000;
         let resources = [
             ExecutionResource::coherent(&coherent, PAGE..3 * PAGE, 0x00c0_0000, Access::ReadOnly).unwrap(),
-            ExecutionResource::copy_vram(&batch, PAGE..2 * PAGE, 0x00e0_0000, Access::ReadWrite).unwrap(),
+            ExecutionResource::copy_vram(&batch, PAGE..2 * PAGE, EXTERNAL_INPUT_VA, Access::ReadOnly).unwrap(),
             ExecutionResource::vram(&vram, 0..PAGE, 0x00e0_1000, Access::ReadOnly).unwrap(),
         ];
         let context = modeled_context();
@@ -528,10 +531,11 @@ mod tests {
         let image = mappings.stage(&mut bytes, &tables).unwrap();
         for (gpu_va, aperture, physical, access) in [
             (0x0060_2000, Aperture::CoherentSystem, 0x5100_2000, Access::ReadOnly),
+            (0x0060_4000, Aperture::CoherentSystem, 0x5100_4000, Access::ReadWrite),
             (0x0080_0000, Aperture::CoherentSystem, 0x5100_8000, Access::ReadWrite),
             (0x00c0_0000, Aperture::CoherentSystem, 0x0500_1000, Access::ReadOnly),
             (0x00c0_1000, Aperture::CoherentSystem, 0x0500_2000, Access::ReadOnly),
-            (0x00e0_0000, Aperture::LocalVideo, 0x0500_1000, Access::ReadWrite),
+            (EXTERNAL_INPUT_VA, Aperture::LocalVideo, 0x0500_1000, Access::ReadOnly),
             (0x00e0_1000, Aperture::LocalVideo, 0x0600_0000, Access::ReadOnly),
         ] {
             let offset = (gpu_va / WINDOW * PAGE + (gpu_va % WINDOW) / PAGE * 8) as usize;
@@ -540,6 +544,8 @@ mod tests {
                 pte::copy_leaf(aperture, physical..physical + PAGE, physical, access).unwrap(),
             );
         }
+        let slot15 = (EXTERNAL_INPUT_VA / WINDOW * PAGE) as usize;
+        assert_eq!(word(image.bytes(), slot15 + 8), 0);
         assert_eq!(word(image.bytes(), 16 * PAGE as usize) & (1 << 5), 1 << 5);
         let aliased_tables = GrVramReservation::modeled(0x0500_0000, TABLE_PAGES as u64 * PAGE);
         bytes.fill(0xa5);
