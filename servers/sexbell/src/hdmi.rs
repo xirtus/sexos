@@ -36,14 +36,15 @@ pub const INTEL_ALL_PINS: u32 = 1 << 1;
 pub const fn is_intel_display_codec(vendor: u32) -> bool { vendor >> 16 == 0x8086 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Display { Hdmi, DisplayPort }
+pub enum Display { Hdmi, DisplayPort, HdmiOrDisplayPort }
 
 /// A pin that sends sound to a monitor, when its capabilities and default
 /// configuration say so and something is wired to it.
 pub fn display_pin(pin_caps: u32, config: u32) -> Option<Display> {
     if pin_caps & PIN_CAP_OUT == 0 { return None; }
     if config >> 30 == 1 { return None; } // no connection
-    if pin_caps & PIN_CAP_DP != 0 { Some(Display::DisplayPort) }
+    if pin_caps & PIN_CAP_DP != 0 && pin_caps & PIN_CAP_HDMI != 0 { Some(Display::HdmiOrDisplayPort) }
+    else if pin_caps & PIN_CAP_DP != 0 { Some(Display::DisplayPort) }
     else if pin_caps & PIN_CAP_HDMI != 0 { Some(Display::Hdmi) }
     else { None }
 }
@@ -116,7 +117,7 @@ mod tests {
     #[test]
     fn digital_pins_are_found() {
         assert_eq!(display_pin(PIN_CAP_OUT | PIN_CAP_HDMI, 0x1856_0010), Some(Display::Hdmi));
-        assert_eq!(display_pin(PIN_CAP_OUT | PIN_CAP_HDMI | PIN_CAP_DP, 0x1856_0010), Some(Display::DisplayPort));
+        assert_eq!(display_pin(PIN_CAP_OUT | PIN_CAP_HDMI | PIN_CAP_DP, 0x1856_0010), Some(Display::HdmiOrDisplayPort));
         assert_eq!(display_pin(PIN_CAP_OUT | PIN_CAP_HDMI, 0x4056_0010), None);
         assert_eq!(display_pin(PIN_CAP_OUT, 0x0101_0010), None);
         assert_eq!(display_pin(PIN_CAP_HDMI, 0x1856_0010), None);

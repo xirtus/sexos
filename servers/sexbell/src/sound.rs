@@ -294,6 +294,9 @@ impl Card {
                 for (k, kind) in kinds.iter_mut().enumerate().take(n) {
                     *kind = match (h.display(k), h.output(k).map(|o| o.0)) {
                         (Some(crate::hdmi::Display::Hdmi), _) => mixer::HDMI,
+                        // Codec pin caps describe possible transports; only the GPU's
+                        // active SOR route can disambiguate HDMI from DisplayPort.
+                        (Some(crate::hdmi::Display::HdmiOrDisplayPort), _) => mixer::OTHER,
                         (Some(crate::hdmi::Display::DisplayPort), _) => mixer::DISPLAYPORT,
                         (None, Some(d @ 0..=2)) => d as u8,
                         _ => mixer::OTHER,

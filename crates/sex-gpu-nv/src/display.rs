@@ -304,7 +304,7 @@ fn display_params<const N: usize>(display_id: u32, offset: usize) -> Result<[u8;
 impl Session<'_, '_> {
     fn write_display_control(&mut self, m: &mut impl Mmio, c: &mut impl Clock, cmd: u32,
                              params: &[u8]) -> Result<(), Error> {
-        let mut scratch = [0; CONTROL_HDR + 60];
+        let mut scratch = [0; CONTROL_HDR + 120];
         let req = scratch.get_mut(..CONTROL_HDR + params.len())
             .ok_or(Error::Gsp("display control payload too large"))?;
         crate::rm::control_request(req, CLIENT, DISPLAY_COMMON, cmd, params);
@@ -320,6 +320,15 @@ impl Session<'_, '_> {
             return Err(Error::Gsp("invalid HDMI control response length"));
         }
         Ok(())
+    }
+
+    /// Publish sink ELD and presence through the exact R535 display-common ABI.
+    pub fn set_eld_audio_caps(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                              display: u32, head: u8, edid: &sex_kms::edid::Edid)
+        -> Result<(), Error>
+    {
+        let params = crate::hdmi::eld_audio_caps_control(display, head, edid)?;
+        self.write_display_control(m, c, crate::hdmi::SET_ELD_AUDIO_CAPS, &params)
     }
 
     /// Allocate the display-common object under the driver's already-open device.

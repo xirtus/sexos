@@ -480,6 +480,14 @@ fn run_once(
         check_events(session, bar0, &mut clock)?;
         log!("{} phase=source complete display={:#x} head={} sor={} mode={:?} scanlines={:?}",
             LABEL, source.display_id, source.head, source.sor, source.mode, source.scanlines);
+        #[cfg(feature = "diagnostic-hdmi-hda-eld")]
+        {
+            session.set_eld_audio_caps(bar0, &mut clock, source.display_id, source.head,
+                &monitor.edid)?;
+            log!("{} phase=hda_eld complete display={:#x} head={} sor={} transport=HDMI command={:#010x} device_entry={} pcm=2ch_48k pin_nid=rm_routed",
+                LABEL, source.display_id, source.head, source.sor,
+                sex_gpu_nv::hdmi::SET_ELD_AUDIO_CAPS, source.head);
+        }
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
             &topology, &post_heads, &monitor, path, source.head, window, &mut scratch);
