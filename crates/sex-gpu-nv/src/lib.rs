@@ -53,6 +53,7 @@ pub mod copy_vm;
 pub mod dcb;
 pub mod display;
 pub mod display_crc;
+pub mod display_lut;
 pub mod display_dma;
 pub mod display_notifier;
 pub mod display_ramht;
