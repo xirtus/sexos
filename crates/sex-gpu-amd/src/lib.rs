@@ -19,6 +19,7 @@
 extern crate alloc;
 
 pub mod asic;
+pub mod atom;
 pub mod aux;
 pub mod discovery;
 pub mod hpd;

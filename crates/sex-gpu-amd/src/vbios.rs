@@ -54,7 +54,7 @@ pub fn vfct_image(t: &[u8], bus: u32, dev: u32, func: u32, vendor: u16, device: 
 
 /// The AtomBIOS image and where its data tables are.
 #[derive(Clone, Copy, Debug)]
-pub struct Rom<'a> { pub bytes: &'a [u8], master_data: usize }
+pub struct Rom<'a> { pub bytes: &'a [u8], master_data: usize, master_commands: usize }
 
 /// Master data table entries SexOS reads (u16 indexes after the 4-byte header).
 const DT_FIRMWARE_INFO: usize = 4;
@@ -67,9 +67,11 @@ impl<'a> Rom<'a> {
         if bytes.get(0..2) != Some(&[0x55, 0xAA]) { return Err(VbiosError::NotRom); }
         let header = u16_at(bytes, 0x48)? as usize;
         if bytes.get(header + 4..header + 8) != Some(b"ATOM") { return Err(VbiosError::NotAtom); }
-        let master_data = u16_at(bytes, header + 32)? as usize;
+        // ROM header: master command table offset at +0x1E, master data table at +0x20.
+        let master_commands = u16_at(bytes, header + 0x1E)? as usize;
+        let master_data = u16_at(bytes, header + 0x20)? as usize;
         u16_at(bytes, master_data)?;
-        Ok(Rom { bytes, master_data })
+        Ok(Rom { bytes, master_data, master_commands })
     }
     /// A data table's offset in the image and its (format, content) revision.
     pub fn table(&self, index: usize, name: &'static str) -> Result<(usize, u8, u8), VbiosError> {
@@ -79,6 +81,8 @@ impl<'a> Rom<'a> {
         if size < 4 || at + size > self.bytes.len() { return Err(VbiosError::Malformed); }
         Ok((at, u8_at(self.bytes, at + 2)?, u8_at(self.bytes, at + 3)?))
     }
+    /// (master command table, master data table) offsets, for the interpreter.
+    pub fn master_tables(&self) -> (usize, usize) { (self.master_commands, self.master_data) }
     pub fn has_firmware_info(&self) -> bool { self.table(DT_FIRMWARE_INFO, "firmwareinfo").is_ok() }
     pub fn has_lcd_info(&self) -> bool { self.table(DT_LCD_INFO, "lcd_info").is_ok() }
 
