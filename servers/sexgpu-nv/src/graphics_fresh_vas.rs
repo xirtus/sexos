@@ -36,6 +36,15 @@ use sex_pdx::{nvidia_gpu as n, serial_record as log};
 
 use super::{graphics_smoke, park, Bar0, Tsc};
 
+#[cfg(feature = "diagnostic-nvk-execution-preflight")]
+fn check_execution_preflight_epoch() -> Result<(), Error> {
+    if n::current_epoch(n::SLOT) == Ok(1) && sex_pdx::crash_log::self_epoch() == Ok(1) {
+        Ok(())
+    } else {
+        Err(Error::Gsp("NVK execution preflight requires the first GPU epoch"))
+    }
+}
+
 const LABEL: &str = "[nvidia.gr.fresh_vas]";
 const PAGE: usize = 4096;
 const IMAGE_BYTES: usize = gr_vm::TABLE_PAGES * PAGE;
@@ -55,7 +64,7 @@ struct Prepared<'a> {
     golden: GoldenContext<'a>,
     image: R535LocalImage<'static>,
     route: GrRoute,
-    #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+    #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
     resource_vram: sex_gpu_nv::display_vram::CopyVramReservation,
 }
 
@@ -73,6 +82,8 @@ pub(super) fn probe(
 ) -> ! {
     let mut owner = DisplayVram::default();
     let mut clock = Tsc;
+    #[cfg(feature = "diagnostic-nvk-execution-preflight")]
+    check_execution_preflight_epoch().unwrap_or_else(|error| stopped("execution_epoch", error));
     #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
     let (resource_dma, runtime_dma) = {
         super::nvk_resource::first_epoch()
@@ -85,7 +96,7 @@ pub(super) fn probe(
         golden,
         image,
         route: _route,
-        #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+        #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
         resource_vram,
     } = prepare(
         session,
@@ -231,7 +242,9 @@ pub(super) fn probe(
         probe_compute_child(session, bar0, chip, info, &mut golden, &tree, runtime_dma, &mut channels,
             &_route, channel, &vas,
             #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
-            super::nvk_dispatch::Dispatcher::new(1, resource_dma, resource_vram));
+            super::nvk_dispatch::Dispatcher::new(1, resource_dma, resource_vram),
+            #[cfg(feature = "diagnostic-nvk-execution-preflight")]
+            Some(resource_vram));
         #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
         {
             core::hint::black_box(&channels);
@@ -355,6 +368,8 @@ fn probe_compute_child(
     _golden_vas: &R535Vas<'_>,
     #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
     mut dispatcher: super::nvk_dispatch::Dispatcher<'static>,
+    #[cfg(feature = "diagnostic-nvk-execution-preflight")]
+    preflight_vram: Option<sex_gpu_nv::display_vram::CopyVramReservation>,
 ) -> ! {
     use super::{
         compute_child::{command_spans, log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
@@ -422,6 +437,15 @@ fn probe_compute_child(
         .unwrap_or_else(|error| stop(CHILD, "private_zero", error));
     log!("{} phase=private_zero verified=1 main_patch=2", CHILD);
 
+    #[cfg(feature = "diagnostic-nvk-execution-preflight")]
+    if let Some(lease) = preflight_vram.as_ref() {
+        run_execution_preflight(
+            session, bar0, &mut clock, &tables, &owner, &dma.command,
+            &shader_plan, &shader_scratch, dma.tables.cpu, lease, chram,
+        );
+    }
+    // Reuse the otherwise unused DMA table slice as a CPU comparison image.
+    // Only the local VRAM directory addresses are passed to RM.
     let extent = tables.extent();
     let context = &owner.plan().spans;
     #[cfg(not(feature = "diagnostic-compute-gr-mesa-add-one"))]
@@ -438,39 +462,11 @@ fn probe_compute_child(
         else if index < commands.len() + context.len() { context[index - commands.len()].clone() }
         else { shader_scratch.extent() }
     });
-    // Reuse the otherwise unused DMA table slice as a CPU comparison image.
-    // Only the local VRAM directory addresses are passed to RM.
     let image = gr_vm::stage_r535_local_image(dma.tables.cpu, extent.addr..extent.end(), &spans)
         .unwrap_or_else(|error| stop(CHILD, "table_image", error));
-    stage_pages(bar0, &image).unwrap_or_else(|error| stop(CHILD, "table_write", error));
-
-    check_events(session, bar0, &mut clock)
-        .unwrap_or_else(|error| stop(CHILD, "pre_tree_events", error));
-    let mut tree = RmTree::claim_child().unwrap_or_else(|error| stop(CHILD, "claim_tree", error));
-    tree.open(session, bar0, &mut clock)
-        .unwrap_or_else(|error| stop(CHILD, "rm_tree", error));
+    let tree = open_child_tree(CHILD, session, bar0, &mut clock, &image);
+    let vas = stage_child_vas(CHILD, session, bar0, &mut clock, &tree, &tables, &image);
     let client = rm_tree::CHILD_CLIENT;
-    log!("{} phase=rm_tree client={:#x} correlated=1", CHILD, client);
-
-    let mut vas = R535Vas::from_local_image(&tree, &tables, &image)
-        .unwrap_or_else(|error| stop(CHILD, "vas_create", error));
-    // Keep the tree, local directories and mapped backing through park even on
-    // incomplete replies. The pre-control callback verifies each physical page.
-    unsafe {
-        vas.stage_with_pre_control(session, bar0, &mut clock, |bar0| {
-            image.verify_before_control(|address, page| read(bar0, &image, address, page))
-        })
-    }
-    .unwrap_or_else(|error| stop(CHILD, "vas_stage", error));
-    let reserved_word = image.capture_after_control(|address, page| read(bar0, &image, address, page))
-        .unwrap_or_else(|error| stop(CHILD, "vas_readback", error));
-    check_events(session, bar0, &mut clock)
-        .unwrap_or_else(|error| stop(CHILD, "post_vas_events", error));
-    log!(
-        "{} phase=vas_verified client={:#x} vas={:#x} root={:#x} pages={} reserved_word={:#018x}",
-        CHILD, client, r535_vas::VAS_HANDLE, image.levels()[0].physical,
-        gr_vm::TABLE_PAGES, reserved_word
-    );
 
     unsafe { owner.accept_fresh_vas(&tree, &vas, dma.command, dma.channel, &commands) }
         .unwrap_or_else(|error| stop(CHILD, "vas_admit", error));
@@ -1177,6 +1173,103 @@ fn probe_compute_child(
 }
 
 #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
+fn open_child_tree(
+    label: &str, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock, image: &R535LocalImage<'_>,
+) -> RmTree {
+    use super::vtd_guard::check_events;
+    stage_pages(bar0, image).unwrap_or_else(|error| stop(label, "table_write", error));
+
+    check_events(session, bar0, clock)
+        .unwrap_or_else(|error| stop(label, "pre_tree_events", error));
+    let mut tree = RmTree::claim_child().unwrap_or_else(|error| stop(label, "claim_tree", error));
+    tree.open(session, bar0, clock)
+        .unwrap_or_else(|error| stop(label, "rm_tree", error));
+    let client = rm_tree::CHILD_CLIENT;
+    log!("{} phase=rm_tree client={:#x} correlated=1", label, client);
+
+    tree
+}
+
+#[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
+fn stage_child_vas<'a>(
+    label: &str, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock, tree: &'a RmTree,
+    tables: &'a GrVramReservation, image: &R535LocalImage<'_>,
+) -> R535Vas<'a> {
+    use super::vtd_guard::check_events;
+    let client = rm_tree::CHILD_CLIENT;
+    let mut vas = R535Vas::from_local_image(tree, tables, image)
+        .unwrap_or_else(|error| stop(label, "vas_create", error));
+    // Keep the tree, local directories and mapped backing through park even on
+    // incomplete replies. The pre-control callback verifies each physical page.
+    unsafe {
+        vas.stage_with_pre_control(session, bar0, clock, |bar0| {
+            image.verify_before_control(|address, page| read(bar0, image, address, page))
+        })
+    }
+    .unwrap_or_else(|error| stop(label, "vas_stage", error));
+    let reserved_word = image.capture_after_control(|address, page| read(bar0, image, address, page))
+        .unwrap_or_else(|error| stop(label, "vas_readback", error));
+    check_events(session, bar0, clock)
+        .unwrap_or_else(|error| stop(label, "post_vas_events", error));
+    log!(
+        "{} phase=vas_verified client={:#x} vas={:#x} root={:#x} pages={} reserved_word={:#018x}",
+        label, client, r535_vas::VAS_HANDLE, image.levels()[0].physical,
+        gr_vm::TABLE_PAGES, reserved_word
+    );
+
+    vas
+}
+
+#[cfg(feature = "diagnostic-nvk-execution-preflight")]
+#[allow(clippy::too_many_arguments)]
+fn run_execution_preflight(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut super::vtd_guard::GuardClock,
+    tables: &GrVramReservation, owner: &ChannelContextOwner<'_, '_, '_>, command: &Dma<'_>,
+    plan: &sex_gpu_nv::compute_owned::PreparedPlan, scratch: &ScratchPages<'_>,
+    cpu_tables: &mut [u8], lease: &sex_gpu_nv::display_vram::CopyVramReservation, chram: u32,
+) -> ! {
+    use super::{nvk_execution_preflight as preflight, vtd_guard::check_events};
+    const PREFLIGHT: &str = "[nvidia.nvk.execution_preflight]";
+
+    let resources = [preflight::resource(lease)
+        .unwrap_or_else(|error| stop(PREFLIGHT, "resource", error))];
+    let execution = gr_vm::ExecutionMappings::build(plan, command, scratch, owner.plan(), &resources)
+        .unwrap_or_else(|error| stop(PREFLIGHT, "plan", error));
+    let image = execution.stage(cpu_tables, tables)
+        .unwrap_or_else(|error| stop(PREFLIGHT, "image", error));
+    let leaf = preflight::verify_leaf(&image, lease)
+        .unwrap_or_else(|error| stop(PREFLIGHT, "leaf", error));
+    if bar0.read(chram) != 0 {
+        stop(PREFLIGHT, "pre_control_chram", Error::Gsp("private GR CHRAM slot changed"));
+    }
+    check_execution_preflight_epoch()
+        .and_then(|()| check_events(session, bar0, clock))
+        .unwrap_or_else(|error| stop(PREFLIGHT, "pre_control_epoch", error));
+    let tree = open_child_tree(PREFLIGHT, session, bar0, clock, &image);
+    let vas = stage_child_vas(PREFLIGHT, session, bar0, clock, &tree, tables, &image);
+    if vas.attached_identity() != Some((rm_tree::CHILD_CLIENT, r535_vas::VAS_HANDLE)) {
+        stop(PREFLIGHT, "vas_identity", Error::Gsp("execution VAS does not match the staged tree"));
+    }
+    wait_child_quiet(session, bar0, clock)
+        .unwrap_or_else(|error| stop(PREFLIGHT, "quiet", error));
+    image.capture_after_control(|address, page| read(bar0, &image, address, page))
+        .unwrap_or_else(|error| stop(PREFLIGHT, "post_quiet_readback", error));
+    check_execution_preflight_epoch()
+        .and_then(|()| check_events(session, bar0, clock))
+        .unwrap_or_else(|error| stop(PREFLIGHT, "postflight", error));
+    if bar0.read(chram) != 0 {
+        stop(PREFLIGHT, "postflight_chram", Error::Gsp("private GR CHRAM slot changed"));
+    }
+    log!("{} complete root={:#x} va={:#x} vram={:#x} bytes={} leaf={:#018x} tables_verified=1 child_channel=none backing=retained",
+        PREFLIGHT, image.levels()[0].physical, preflight::VA, lease.extent().addr, PAGE, leaf);
+    // The child VAS, root, and all data backing stay live in the boot owner.
+    core::hint::black_box((&tree, &vas, &image, lease, owner, command, scratch));
+    park()
+}
+
+#[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
 fn wait_child_quiet(
     session: &mut Session<'_, '_>,
     bar0: &mut Bar0,
@@ -1227,7 +1320,7 @@ fn prepare<'a>(
     let mut epoch =
         unsafe { HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[]) }?;
     let tables = epoch.reserve_gr_context(IMAGE_BYTES as u64, PAGE as u64)?;
-    #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+    #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
     let resource_vram = super::vram_memlist::reserve_from_epoch(&mut epoch, host)?;
     let golden = GoldenContext::reserve(epoch, plan)?;
     #[cfg(any(
@@ -1296,7 +1389,7 @@ fn prepare<'a>(
         golden,
         image,
         route,
-        #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+        #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
         resource_vram,
     })
 }
