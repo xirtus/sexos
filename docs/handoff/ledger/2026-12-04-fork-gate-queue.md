@@ -6,7 +6,9 @@ Rust CI run on the overflow fork xirtus/sexos-surculus is the merge gate
 fork (every 10 minutes and after each fork CI run) and calls
 `scripts/ci/fork_gate_queue.sh`, which takes non-draft PRs with auto-merge on
 (or label `fork-gate`), keeps their heads up to date with master, mirrors each
-head to `gate/pr-N` on the fork, dispatches full CI there and squash-merges the
+head to `gate/pr-N` on the fork, opens a fork PR `gate/pr-N` -> master (same
+pull_request CI scope as Xaebia; fork master is kept equal to Xaebia master)
+and squash-merges the
 exact head sha once it is green there or on Xaebia's own `build` check.
 
 Needs two secrets on the fork: `XAEBIA_TOKEN` (fine-grained PAT, Xaebia/sexos,
