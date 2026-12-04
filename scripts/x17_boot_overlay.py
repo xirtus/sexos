@@ -14,6 +14,7 @@ import tempfile
 GPU = "servers/sexgpu-nv"
 DISPLAY = "servers/sexdisplay"
 SHELL = "servers/silk-shell"
+BELL = "servers/sexbell"
 KERNEL = "sexos-kernel"
 SPINDLE = "apps/spindle"
 ACPI = "servers/sexacpi"
@@ -87,7 +88,7 @@ def verify(base, candidate, receipt):
     if not isinstance(receipt, dict):
         raise ValueError("invalid overlay receipt")
     modules = receipt.get("modules")
-    if not isinstance(modules, dict) or GPU not in modules or modules.keys() - {GPU, DISPLAY, SHELL, KERNEL, SPINDLE, ACPI}:
+    if not isinstance(modules, dict) or GPU not in modules or modules.keys() - {GPU, DISPLAY, SHELL, BELL, KERNEL, SPINDLE, ACPI}:
         raise ValueError("invalid overlay module inventory")
     if receipt.get("parent_sha256") != sha256(base):
         raise ValueError("parent boot image does not match the overlay receipt")
@@ -102,13 +103,15 @@ def verify(base, candidate, receipt):
 
 
 def compose(base, base_sha256, output, modules):
-    if GPU not in modules or modules.keys() - {GPU, DISPLAY, SHELL, KERNEL, SPINDLE, ACPI}:
+    if GPU not in modules or modules.keys() - {GPU, DISPLAY, SHELL, BELL, KERNEL, SPINDLE, ACPI}:
         raise ValueError("invalid overlay module inventory")
     verify_gpu_elf(modules[GPU])
     if DISPLAY in modules:
         verify_server_elf(modules[DISPLAY], "Display")
     if SHELL in modules:
         verify_server_elf(modules[SHELL], "Silk Shell")
+    if BELL in modules:
+        verify_server_elf(modules[BELL], "Bell")
     if KERNEL in modules:
         verify_kernel_elf(modules[KERNEL])
     output_path = output.resolve()
@@ -153,6 +156,7 @@ def main():
     parser.add_argument("--gpu", type=Path, required=True, help="rebuilt sexgpu-nv ELF")
     parser.add_argument("--display", type=Path, help="rebuilt sexdisplay ELF for a desktop snapshot trial")
     parser.add_argument("--silk-shell", type=Path, help="rebuilt Silk Shell ELF for a fullscreen trial")
+    parser.add_argument("--sexbell", type=Path, help="rebuilt Bell ELF for a read-only HDMI-audio diagnostic")
     parser.add_argument("--kernel", type=Path, help="rebuilt kernel when test changes require it")
     parser.add_argument("--spindle", type=Path, help="rebuilt boot Spindle when test changes require it")
     parser.add_argument("--sexacpi", type=Path, help="rebuilt ACPI service when testing GPU power custody")
@@ -162,6 +166,8 @@ def main():
         modules[DISPLAY] = args.display
     if args.silk_shell is not None:
         modules[SHELL] = args.silk_shell
+    if args.sexbell is not None:
+        modules[BELL] = args.sexbell
     if args.kernel is not None:
         modules[KERNEL] = args.kernel
     if args.spindle is not None:
