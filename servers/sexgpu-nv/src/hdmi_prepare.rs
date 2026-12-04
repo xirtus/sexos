@@ -15,7 +15,7 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 #[cfg(feature = "diagnostic-hdmi-scanout")]
 use sex_gpu_nv::hdmi::SinkCaps;
 use sex_gpu_nv::pramin;
-#[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+#[cfg(feature = "diagnostic-hdmi-scanout")]
 use sex_gpu_nv::scdc;
 
 
@@ -32,43 +32,51 @@ struct ProbeState {
 /// Leave the NV40_I2C object open until source staging succeeds. On a failed
 /// stage, the caller can restore the previous sink configuration before any
 /// display update is published.
-#[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
-fn prepare_high_tmds_scdc(
+#[cfg(feature = "diagnostic-hdmi-scanout")]
+fn prepare_tmds_scdc(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
-    monitor: &HdmiMonitor, mut hpd: impl FnMut(&mut Bar0) -> bool,
-) -> Result<(u8, u8), Error> {
+    monitor: &HdmiMonitor, high_rate: bool, mut hpd: impl FnMut(&mut Bar0) -> bool,
+) -> Result<Option<(u8, u8, u8)>, Error> {
+    if !monitor.edid.hdmi_forum.is_some_and(|caps| caps.scdc) {
+        if high_rate { return Err(Error::Gsp("4K60 sink lacks SCDC")); }
+        return Ok(None);
+    }
     session.nv402c_open(bar0, clock)?;
     let mut changed = None;
     let result = (|| {
         let port = super::i2c_402c_read::match_active_edid_port(session, bar0, clock, monitor)?;
         session.verify_tmds_snapshot(bar0, clock, monitor.display_id,
             monitor.edid_bytes, monitor.edid_fingerprint)?;
-        if !hpd(bar0) { return Err(Error::Gsp("4K60 HPD lost before SCDC write")); }
+        if !hpd(bar0) { return Err(Error::Gsp("HDMI HPD lost before SCDC setup")); }
         clock.check()?;
         check_events(session, bar0, clock)?;
         let previous = session.nv402c_smbus_byte_read_open(bar0, clock,
             port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
-        let plan = scdc::plan_lg_4k60(&monitor.edid, previous)?;
-        if plan.requested != previous {
+        let requested = if high_rate {
+            scdc::plan_lg_4k60(&monitor.edid, previous)?.requested
+        } else {
+            scdc::plain_tmds_config(previous)
+        };
+        if requested != previous {
             changed = Some((port, previous));
-            session.nv402c_tmds_config_write_open(bar0, clock, port, plan.requested)?;
+            session.nv402c_tmds_config_write_open(bar0, clock, port, requested)?;
         }
         let observed = session.nv402c_smbus_byte_read_open(bar0, clock,
             port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
-        scdc::verify_high_tmds_readback(plan, observed)?;
+        scdc::verify_tmds_config_readback(requested, observed)?;
         clock.check()?;
-        if !hpd(bar0) { return Err(Error::Gsp("4K60 HPD lost after SCDC write")); }
-        log!("{} phase=scdc_ready port={} previous={:#04x} requested={:#04x} readback={:#04x} changed={}",
-            LABEL, port, previous, plan.requested, observed, changed.is_some() as u8);
-        Ok((port, previous))
+        if !hpd(bar0) { return Err(Error::Gsp("HDMI HPD lost after SCDC setup")); }
+        log!("{} phase=scdc_ready rate={} port={} previous={:#04x} requested={:#04x} readback={:#04x} changed={}",
+            LABEL, if high_rate { "high" } else { "plain" }, port, previous, requested, observed, changed.is_some() as u8);
+        Ok(Some((port, previous, requested)))
     })();
     if result.is_err() {
         if let Some((port, previous)) = changed {
-            let restored = restore_high_tmds_scdc(session, bar0, clock, port, previous);
+            let restored = restore_tmds_scdc(session, bar0, clock, port, previous);
             log!("{} phase=scdc_prepare_rollback result={:?}", LABEL, restored);
             if restored.is_err() {
                 let _ = session.nv402c_close(bar0, clock);
-                return Err(Error::Gsp("4K60 SCDC prepare failed and sink restore unverified"));
+                return Err(Error::Gsp("HDMI SCDC prepare failed and sink restore unverified"));
             }
         }
         let _ = session.nv402c_close(bar0, clock);
@@ -76,14 +84,14 @@ fn prepare_high_tmds_scdc(
     result
 }
 
-#[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
-fn restore_high_tmds_scdc(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+#[cfg(feature = "diagnostic-hdmi-scanout")]
+fn restore_tmds_scdc(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     clock: &mut GuardClock, port: u8, previous: u8) -> Result<(), Error>
 {
     session.nv402c_tmds_config_write_open(bar0, clock, port, previous)?;
     let observed = session.nv402c_smbus_byte_read_open(bar0, clock,
         port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
-    if observed != previous { return Err(Error::Gsp("4K60 SCDC rollback mismatch")); }
+    if observed != previous { return Err(Error::Gsp("HDMI SCDC rollback mismatch")); }
     Ok(())
 }
 
@@ -411,29 +419,27 @@ fn run_once(
         log!("{} phase=acquire complete sor={} link={:?}", LABEL,
             acquired.sor(), acquired.link());
 
-        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
-        let scdc_restore = prepare_high_tmds_scdc(session, bar0, &mut clock, &monitor,
+        let scdc_stage = prepare_tmds_scdc(session, bar0, &mut clock, &monitor,
+            request.high_tmds_4k60,
             |bar0| path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) == Some(true))?;
         log!("{} phase=stage_channels attempt=1", LABEL);
         let staged = unsafe {
             prepared.stage_acquired(&mut acquired, session, bar0, &mut clock, info, sink_caps)
         };
-        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
         let puts = match staged {
             Ok(puts) => puts,
             Err(error) => {
-                let rollback = restore_high_tmds_scdc(session, bar0, &mut clock,
-                    scdc_restore.0, scdc_restore.1);
-                let closed = session.nv402c_close(bar0, &mut clock);
-                log!("{} phase=scdc_stage_rollback restore={:?} close={:?}", LABEL, rollback, closed);
-                if rollback.is_err() {
-                    return Err(Error::Gsp("4K60 stage failed and sink restore unverified"));
+                if let Some((port, previous, _)) = scdc_stage {
+                    let rollback = restore_tmds_scdc(session, bar0, &mut clock, port, previous);
+                    let closed = session.nv402c_close(bar0, &mut clock);
+                    log!("{} phase=scdc_stage_rollback restore={:?} close={:?}", LABEL, rollback, closed);
+                    if rollback.is_err() {
+                        return Err(Error::Gsp("HDMI stage failed and sink restore unverified"));
+                    }
                 }
                 return Err(error);
             }
         };
-        #[cfg(not(feature = "diagnostic-hdmi-4k60-pattern"))]
-        let puts = staged?;
         // Keep NV40_I2C open through every fallible pre-publish check. Once
         // the first owner UPDATE is kicked, failure no longer proves that the
         // source is idle, so a sink restore would be unsafe without teardown.
@@ -451,41 +457,38 @@ fn run_once(
             session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
                 monitor.edid_bytes, monitor.edid_fingerprint)?;
             check_events(session, bar0, &mut clock)?;
-            #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
-            {
-                let plan = scdc::plan_lg_4k60(&monitor.edid, scdc_restore.1)?;
+            if let Some((port, _previous, requested)) = scdc_stage {
                 let observed = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
-                    scdc_restore.0, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
-                scdc::verify_high_tmds_readback(plan, observed)?;
+                    port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
+                scdc::verify_tmds_config_readback(requested, observed)?;
                 log!("{} phase=scdc_pre_publish_verified port={} requested={:#04x} observed={:#04x}",
-                    LABEL, scdc_restore.0, plan.requested, observed);
+                    LABEL, port, requested, observed);
             }
             Ok::<(), Error>(())
         })();
-        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
         let pre_publish = scdc::pre_publish_or_restore(pre_publish, || {
-            let restored = restore_high_tmds_scdc(session, bar0, &mut clock,
-                scdc_restore.0, scdc_restore.1);
+            let restored = if let Some((port, previous, _)) = scdc_stage {
+                restore_tmds_scdc(session, bar0, &mut clock, port, previous)
+            } else { Ok(()) };
             log!("{} phase=scdc_pre_publish_rollback restore={:?}", LABEL, restored);
             restored
         });
-        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
         if let Err(error) = pre_publish {
-            let closed = session.nv402c_close(bar0, &mut clock);
-            log!("{} phase=scdc_pre_publish_close result={:?}", LABEL, closed);
-            return Err(error);
-        }
-        #[cfg(not(feature = "diagnostic-hdmi-4k60-pattern"))]
-        pre_publish?;
-        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
-        if let Err(error) = session.nv402c_close(bar0, &mut clock) {
-            let rollback = restore_high_tmds_scdc(session, bar0, &mut clock,
-                scdc_restore.0, scdc_restore.1);
-            log!("{} phase=scdc_close_error rollback={:?}", LABEL, rollback);
-            if rollback.is_err() {
-                return Err(Error::Gsp("4K60 I2C close failed and sink restore unverified"));
+            if scdc_stage.is_some() {
+                let closed = session.nv402c_close(bar0, &mut clock);
+                log!("{} phase=scdc_pre_publish_close result={:?}", LABEL, closed);
             }
             return Err(error);
+        }
+        if let Some((port, previous, _)) = scdc_stage {
+            if let Err(error) = session.nv402c_close(bar0, &mut clock) {
+                let rollback = restore_tmds_scdc(session, bar0, &mut clock, port, previous);
+                log!("{} phase=scdc_close_error rollback={:?}", LABEL, rollback);
+                if rollback.is_err() {
+                    return Err(Error::Gsp("HDMI I2C close failed and sink restore unverified"));
+                }
+                return Err(error);
+            }
         }
 
         log!("{} phase=publish attempt=1 mode={:?} sor={} scrambled={}",
@@ -503,8 +506,9 @@ fn run_once(
                 LABEL, trace.exception, trace.event_error);
         }
         if let Err(error) = published {
-            #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
-            log!("{} phase=scdc_post_kick_quarantine reason=publish_failed sink_restored=0 teardown_required=1", LABEL);
+            if scdc_stage.is_some() {
+                log!("{} phase=scdc_post_kick_quarantine reason=publish_failed sink_restored=0 teardown_required=1", LABEL);
+            }
             log!("{} phase=publish_owner_kick sample={:08x?} block_after={:#010x}",
                 LABEL, prepared.channels.owner_kick(), bar0.read(0x611408));
             if let Some(sync) = owner.sync_page() {
@@ -616,6 +620,24 @@ fn run_once(
         check_events(session, bar0, &mut clock)?;
         log!("{} phase=source complete display={:#x} head={} sor={} mode={:?} scanlines={:?}",
             LABEL, source.display_id, source.head, source.sor, source.mode, source.scanlines);
+        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+        if let Some((port, _, _)) = scdc_stage {
+            let status = (|| {
+                if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                    return Err(Error::Gsp("HDMI HPD lost before SCDC status read"));
+                }
+                session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                    monitor.edid_bytes, monitor.edid_fingerprint)?;
+                session.nv402c_open(bar0, &mut clock)?;
+                let read = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+                    port, scdc::I2C_ADDRESS, scdc::SCRAMBLER_STATUS);
+                let closed = session.nv402c_close(bar0, &mut clock);
+                closed?;
+                read
+            })();
+            log!("{} phase=scdc_post_link_status port={} register=0x21 read={:?} writes=0",
+                LABEL, port, status);
+        }
         #[cfg(feature = "diagnostic-hdmi-hda-eld")]
         {
             session.set_eld_audio_caps(bar0, &mut clock, source.display_id, source.head,

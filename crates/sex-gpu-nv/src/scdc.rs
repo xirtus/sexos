@@ -65,7 +65,7 @@ pub fn nv402c_byte_read_reply(request: &[u8; NV402C_TRANSACTION_BYTES], reply: &
     Ok(reply[18])
 }
 
-/// The only write this diagnostic exposes: SCDC TMDS_CONFIG on a DDC port
+/// The only I2C write exposed here: SCDC TMDS_CONFIG on a DDC port
 /// already correlated to the active display EDID. RM's successful control
 /// reply is not treated as proof; the caller must read the byte back.
 pub fn nv402c_tmds_config_write_request(port: u8, value: u8)
@@ -88,7 +88,7 @@ pub fn nv402c_tmds_config_write_reply(
     Ok(())
 }
 
-/// Apply the rollback barrier to every check after high-rate sink setup but
+/// Apply the rollback barrier to every check after sink setup but
 /// before the first display UPDATE. A failed restore takes precedence because
 /// the sink state is then unknown. Do not use this after an UPDATE is kicked.
 pub fn pre_publish_or_restore<T>(
@@ -97,7 +97,7 @@ pub fn pre_publish_or_restore<T>(
     match checked {
         Ok(value) => Ok(value),
         Err(error) => {
-            restore().map_err(|_| Error::Gsp("4K60 pre-publish failed and sink restore unverified"))?;
+            restore().map_err(|_| Error::Gsp("HDMI pre-publish failed and sink restore unverified"))?;
             Err(error)
         }
     }
@@ -269,9 +269,17 @@ pub fn plan_lg_4k60(edid: &Edid, current: u8) -> Result<TmdsConfigPlan, Error> {
 /// Verify the exact requested register value after the future DDC write.
 /// SCDC SCRAMBLER_STATUS is a separate post-link observation, not this gate.
 pub fn verify_high_tmds_readback(plan: TmdsConfigPlan, observed: u8) -> Result<(), Error> {
-    if observed != plan.requested {
-        return Err(Error::Gsp("SCDC TMDS_CONFIG readback mismatch"));
-    }
+    verify_tmds_config_readback(plan.requested, observed)
+}
+
+/// For plain 1080p/4K30 TMDS, clear scrambling and the 1:40 ratio left by
+/// any prior high-rate owner while preserving every unrelated SCDC bit.
+pub const fn plain_tmds_config(current: u8) -> u8 {
+    current & !(SCRAMBLING_ENABLE | CLOCK_RATIO_BY_40)
+}
+
+pub fn verify_tmds_config_readback(requested: u8, observed: u8) -> Result<(), Error> {
+    if observed != requested { return Err(Error::Gsp("SCDC TMDS_CONFIG readback mismatch")); }
     Ok(())
 }
 
@@ -416,7 +424,16 @@ mod tests {
         assert_eq!(restores.get(), 0);
         assert!(matches!(pre_publish_or_restore::<()>(Err(Error::Gsp("snapshot")),
             || Err(Error::Gsp("restore"))),
-            Err(Error::Gsp("4K60 pre-publish failed and sink restore unverified"))));
+            Err(Error::Gsp("HDMI pre-publish failed and sink restore unverified"))));
+    }
+
+    #[test]
+    fn plain_tmds_clears_only_high_rate_bits_and_checks_exact_readback() {
+        assert_eq!(plain_tmds_config(0x03), 0x00);
+        assert_eq!(plain_tmds_config(0xa3), 0xa0);
+        assert_eq!(plain_tmds_config(0xa0), 0xa0);
+        assert_eq!(verify_tmds_config_readback(0xa0, 0xa0), Ok(()));
+        assert!(verify_tmds_config_readback(0xa0, 0xa1).is_err());
     }
 
     fn sink() -> Edid {
