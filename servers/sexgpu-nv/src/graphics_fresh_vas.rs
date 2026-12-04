@@ -22,6 +22,11 @@ use sex_gpu_nv::{
 use sex_gpu_nv::{
     gr_channel_context::ChannelContextOwner, gr_child_dma::ChildDma, Dma, Mmio,
 };
+#[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+use sex_gpu_nv::{
+    compute_owned::{ComputePages, ScratchPages, SLM_TPC_STRIDE},
+    compute_probe::{self, Grid},
+};
 #[cfg(any(
     feature = "diagnostic-gr-golden-fresh-c56f",
     feature = "diagnostic-gr-golden-fresh-promotion",
@@ -346,8 +351,46 @@ fn probe_compute_child(
     let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)
         .unwrap_or_else(|error| stop(CHILD, "method_bytes", error));
 
-    let (dma, _unused) = ChildDma::reserve(tail, method_bytes)
+    let (mut dma, unused) = ChildDma::reserve(tail, method_bytes)
         .unwrap_or_else(|error| stop(CHILD, "dma", error));
+    #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+    let shader_scratch = {
+        let bytes = usize::try_from(info.tpcs).ok()
+            .and_then(|n| n.checked_mul(SLM_TPC_STRIDE))
+            .unwrap_or_else(|| stop(CHILD, "scratch_size", Error::Gsp("compute SLM size overflow")));
+        if unused.len() < bytes {
+            stop(CHILD, "scratch_size", Error::BufferTooSmall { need: bytes, have: unused.len() });
+        }
+        let (cpu, _) = unused.cpu.split_at_mut(bytes);
+        ScratchPages::new(Dma::new(cpu, unused.bus), 0x0080_0000, info.tpcs)
+            .unwrap_or_else(|error| stop(CHILD, "scratch", error))
+    };
+    #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+    {
+        let mut pages = ComputePages::new(dma.command, 0x0060_0000)
+            .unwrap_or_else(|error| stop(CHILD, "fixture_pages", error));
+        let plan = pages.prepare_mesa_fixture_with_scratch(0xc7c0_0001, &shader_scratch)
+            .unwrap_or_else(|error| stop(CHILD, "fixture_plan", error));
+        let draft = compute_probe::draft_mesa_fixture(
+            &[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS],
+            plan.windows(),
+            Grid { registers: 19, local_size: [1, 1, 1], groups: [1, 1, 1],
+                shared_bytes: 0, barriers: 0, root_bytes: 2048,
+                scratch_per_tpc: SLM_TPC_STRIDE as u64, tpc_count: info.tpcs,
+                fence_token: 0xc7c0_0001 },
+            0x0060_1800..0x0060_1810,
+        ).unwrap_or_else(|error| stop(CHILD, "fixture_draft", Error::Gsp(match error {
+            compute_probe::Error::MissingChannelClass => "fixture lacks C56F class",
+            compute_probe::Error::MissingComputeClass => "fixture lacks C7C0 class",
+            _ => "invalid bounded Mesa fixture",
+        })));
+        pages.stage_mesa_fixture(&draft)
+            .unwrap_or_else(|error| stop(CHILD, "fixture_stage", error));
+        dma.command = pages.into_dma()
+            .unwrap_or_else(|error| stop(CHILD, "fixture_dma", error));
+        log!("[nvidia.compute.mesa_add_one] phase=staged program_bytes=192 root_bytes=2048 set0_bytes=64 qmd_bytes=256 tpcs={} slm_bytes={} input={:#010x} expected={:#010x} backing=retained submission=none",
+            info.tpcs, shader_scratch.bytes(), plan.input_word(), plan.expected_word());
+    }
     let commands = command_spans(&dma.command)
         .unwrap_or_else(|error| stop(CHILD, "command_spans", error));
     let tables = golden.reserve_child_buffer(IMAGE_BYTES as u64, PAGE as u64)
@@ -364,12 +407,19 @@ fn probe_compute_child(
 
     let extent = tables.extent();
     let context = &owner.plan().spans;
+    #[cfg(not(feature = "diagnostic-compute-gr-mesa-add-one"))]
     let spans: [_; 16] = core::array::from_fn(|index| {
         if index < commands.len() {
             commands[index].clone()
         } else {
             context[index - commands.len()].clone()
         }
+    });
+    #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+    let spans: [_; 17] = core::array::from_fn(|index| {
+        if index < commands.len() { commands[index].clone() }
+        else if index < commands.len() + context.len() { context[index - commands.len()].clone() }
+        else { shader_scratch.extent() }
     });
     // Reuse the otherwise unused DMA table slice as a CPU comparison image.
     // Only the local VRAM directory addresses are passed to RM.
@@ -991,7 +1041,7 @@ fn probe_compute_child(
                             {
                                 stop(TOKEN, "after_state", Error::Gsp("GR state changed after token query"));
                             }
-                            #[cfg(not(feature = "diagnostic-compute-gr-fresh-control"))]
+                            #[cfg(not(any(feature = "diagnostic-compute-gr-fresh-control", feature = "diagnostic-compute-gr-mesa-add-one")))]
                             log!(
                                 "{} complete rm_token={:#010x} pf_candidate={:#010x} quiet_ms={} backing=retained submission=none",
                                 TOKEN, token, pf_candidate, vtd_guard::QUIET_MS
@@ -1023,6 +1073,23 @@ fn probe_compute_child(
                                     CONTROL
                                 );
                                 core::hint::black_box(&control);
+                            }
+                            #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+                            {
+                                const SHADER: &str = "[nvidia.compute.mesa_add_one]";
+                                check_events(session, bar0, &mut clock)
+                                    .unwrap_or_else(|error| stop_control(SHADER, "pre_dispatch_events", error, false));
+                                let launch = unsafe { owner.submit_fresh_compute_shader(
+                                    bar0, chip, &vas, &reservation, &route, object, token
+                                ) }.unwrap_or_else(|error| stop_control(SHADER, "publication", error, false));
+                                log!("{} phase=published slot=0 put=1 dispatches=1 input={:#010x} expected={:#010x} backing=retained",
+                                    SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
+                                    sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT);
+                                wait_mesa_shader(SHADER, session, bar0, &mut clock, &launch,
+                                    sex_pdx::get_ticks(), chip, &route);
+                                log!("{} complete dispatches=1 result={:#010x} backing=retained submission=shader_completed",
+                                    SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT);
+                                core::hint::black_box((&launch, &shader_scratch));
                             }
                         }
                     }
@@ -1272,6 +1339,37 @@ fn wait_fresh_control(
     }
 }
 
+#[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+fn wait_mesa_shader(
+    label: &str, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock,
+    launch: &sex_gpu_nv::compute_owned::ShaderLaunch<'_>, started: u64,
+    chip: Chip, route: &GrRoute,
+) {
+    use super::{compute_child::CHID, vtd_guard::check_events};
+    loop {
+        check_events(session, bar0, clock)
+            .unwrap_or_else(|error| stop_control(label, "dispatch_events", error, true));
+        let sample = launch.sample(bar0)
+            .unwrap_or_else(|error| stop_control(label, "dispatch_readback", error, true));
+        let chram = route.ga104_channel_state(bar0, chip, CHID)
+            .unwrap_or_else(|error| stop_control(label, "dispatch_chram", error, true));
+        if sample.completed {
+            log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x}",
+                label, sample.gp_get, sample.gp_put, sample.input, sample.output,
+                sample.fence, chram);
+            return;
+        }
+        if sex_pdx::get_ticks().wrapping_sub(started) >= 1_000 {
+            log!("{} phase=timeout get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} backing=retained unmap=none",
+                label, sample.gp_get, sample.gp_put, sample.input, sample.output,
+                sample.fence, chram);
+            stop_control(label, "dispatch_timeout", Error::Gsp("Mesa add-one completion timeout"), true);
+        }
+        clock.pause().unwrap_or_else(|error| stop_control(label, "dispatch_wait", error, true));
+    }
+}
+
 /// Mirror the R535 completed-channel STOP control used by CE2. An ACK alone
 /// never releases the fresh GR channel's DMA or RM object backing.
 #[cfg(feature = "diagnostic-graphics-gr-fresh-stop")]
@@ -1301,6 +1399,7 @@ fn stop_fresh_gr_channel(
 
 #[cfg(any(
     feature = "diagnostic-compute-gr-fresh-control",
+    feature = "diagnostic-compute-gr-mesa-add-one",
     feature = "diagnostic-graphics-gr-fresh-control",
 ))]
 fn stop_control(label: &str, phase: &str, error: Error, published: bool) -> ! {
