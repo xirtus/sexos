@@ -60,12 +60,12 @@ pub const STREAMING_TAG: u64 = 0x4E << 56;
 pub const fn is_streaming_reply(word: u64) -> bool { word >> 8 == STREAMING_TAG >> 8 }
 /// Replies with the `inputs` word: which microphones there are, which one records,
 /// and the person's choice (`INPUT_AUTO` when Bell picks).
-pub const INPUTS: u64 = 13;
+pub const INPUTS: u64 = 16;
 /// Record from input kind `a` (`INPUT_HEADSET`, `INPUT_BUILT_IN`, `INPUT_USB`) or back
 /// to `INPUT_AUTO`: a USB mic, else a plugged-in headset, else the built-in mics.
 /// A program may still ask for another input for itself (`sound_ring::INPUT`) while it
 /// listens. Replies with the `inputs` word, or `REFUSED` for an unknown kind.
-pub const SET_INPUT: u64 = 14;
+pub const SET_INPUT: u64 = 17;
 /// Input kinds.
 pub const INPUT_AUTO: u8 = 0;
 /// A microphone in a headset jack the card senses.
