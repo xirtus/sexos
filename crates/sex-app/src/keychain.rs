@@ -67,17 +67,56 @@ pub fn count() -> Result<u64, Error> { ok(call(&[], k::STATE, 0, 0)?) }
 /// The entries this program may use (names, kinds, hosts and notes; never values).
 pub fn list() -> Result<Vec<Item>, Error> {
     let n = ok(call(&[], k::LIST, 0, 0)?)?;
-    let mut path = Vec::from(&b"/"[..]);
-    path.extend_from_slice(k::LIST_FILE.as_bytes());
-    let mut buf = alloc::vec![0u8; 16 * 1024];
-    let got = super::files::direct::read_at(&path, 0, &mut buf).map_err(|_| UNAVAILABLE)?;
-    let text = core::str::from_utf8(&buf[..got]).map_err(|_| k::DAMAGED)?;
+    let buf = own_file(k::LIST_FILE, 32 * 1024)?;
+    let text = core::str::from_utf8(&buf).map_err(|_| k::DAMAGED)?;
     let items: Vec<Item> = text.lines().filter_map(|l| {
         let mut f = l.split('\t');
         Some(Item { name: f.next()?.into(), kind: f.next()?.into(), hosts: f.next()?.split(',').filter(|h| !h.is_empty()).map(String::from).collect(), note: f.next().unwrap_or("").into() })
     }).collect();
     if items.len() as u64 != n { return Err(k::DAMAGED); }
     Ok(items)
+}
+
+/// An entry as Settings sees it: also the programs that may use it and when one last did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry { pub item: Item, pub programs: Vec<String>, pub last_used: u64 }
+
+fn own_file(name: &str, max: usize) -> Result<Vec<u8>, Error> {
+    let mut path = Vec::from(&b"/"[..]);
+    path.extend_from_slice(name.as_bytes());
+    let mut buf = alloc::vec![0u8; max];
+    let got = super::files::direct::read_at(&path, 0, &mut buf).map_err(|_| UNAVAILABLE)?;
+    buf.truncate(got);
+    Ok(buf)
+}
+
+/// Settings' Keychain page: every entry (never a value).
+pub fn list_all() -> Result<Vec<Entry>, Error> {
+    let n = ok(call(&[], k::LIST, 0, 0)?)?;
+    let buf = own_file(k::LIST_FILE, 32 * 1024)?;
+    let text = core::str::from_utf8(&buf).map_err(|_| k::DAMAGED)?;
+    let out: Vec<Entry> = text.lines().filter_map(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        let list = |s: &str| s.split(',').filter(|h| !h.is_empty()).map(String::from).collect::<Vec<_>>();
+        Some(Entry {
+            item: Item { name: (*f.first()?).into(), kind: (*f.get(1)?).into(), hosts: list(f.get(2)?), note: (*f.get(3)?).into() },
+            programs: list(f.get(4).copied().unwrap_or("")),
+            last_used: f.get(5).and_then(|v| v.parse().ok()).unwrap_or(0),
+        })
+    }).collect();
+    if out.len() as u64 != n { return Err(k::DAMAGED); }
+    Ok(out)
+}
+
+/// Settings' Keychain page: the use log, oldest first: (time, program, entry).
+pub fn uses() -> Result<Vec<(u64, String, String)>, Error> {
+    ok(call(&[], k::USES, 0, 0)?)?;
+    let buf = own_file(k::USES_FILE, 64 * 1024)?;
+    let text = core::str::from_utf8(&buf).map_err(|_| k::DAMAGED)?;
+    Ok(text.lines().filter_map(|l| {
+        let mut f = l.split('\t');
+        Some((f.next()?.parse().ok()?, f.next()?.into(), f.next()?.into()))
+    }).collect())
 }
 
 /// Lets the network service fill entry `name` into the next `SEND_SECRET` on this

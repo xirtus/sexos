@@ -59,3 +59,13 @@ Follow-ups:
 - First-use consent prompts (Keyholder flow).
 - Wrap the store under the home key when the home is encrypted.
 - x17 proof: an authorized Nexus request and a sealed save round trip.
+
+Update (same PR): Settings > Users & Accounts > Keychain card.
+- Lists the entries (name, kind, sites, apps; never values), each with Prune.
+- An Add form: Name, a kind button (API key, Token, Password), Sites, Apps, and the Key
+  masked as dots, with Ctrl+V pasting its first line.
+- The latest three uses. The typed key is wiped once added or on failure.
+- sex-app adds `keychain::list_all` and `keychain::uses`.
+- Test: `keychain_card_has_every_field_and_prune_and_never_draws_the_key`;
+  `TATAMI_SNAP_DIR` dumps `accounts-keychain`.
+- Still to come: confirming with passkey or Wink before ADD/PRUNE.
