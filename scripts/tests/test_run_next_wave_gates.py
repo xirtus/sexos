@@ -21,7 +21,7 @@ import run_next_wave_gates as gates  # noqa: E402
 class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
     def test_discover_live_repo_suites_all_exist(self) -> None:
         discovered = gates.discover_suites(ROOT)
-        self.assertEqual(len(discovered), 18, "Expected 18 registered core gate suites")
+        self.assertEqual(len(discovered), 19, "Expected 19 registered core gate suites")
         self.assertEqual(len(discovered), len(gates.DEFAULT_SUITES))
         missing = [suite.suite_id for suite, exists in discovered if not exists]
         self.assertEqual(missing, [], f"Registered suites missing on disk: {missing}")
@@ -42,6 +42,7 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertIn("competitive-matrix", ids)
         self.assertIn("arch-invariants", ids)
         self.assertIn("rc-release-gate", ids)
+        self.assertIn("kaleidoscope-conquest", ids)
         self.assertIn("gate-runner-self", ids)
 
         eff_suite = next(s for s, _ in discovered if s.suite_id == "resource-efficiency")
@@ -64,6 +65,11 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertEqual(rc_suite.category, "release")
         self.assertEqual(rc_suite.path, "scripts/tests/test_wave29_rc_gate.py")
 
+        conquest_suite = next(s for s, _ in discovered if s.suite_id == "kaleidoscope-conquest")
+        self.assertFalse(conquest_suite.slow)
+        self.assertEqual(conquest_suite.category, "browser")
+        self.assertEqual(conquest_suite.path, "scripts/tests/test_kaleidoscope_conquest_gate.py")
+
         self_suite = next(s for s, _ in discovered if s.suite_id == "gate-runner-self")
         self.assertFalse(self_suite.slow)
         self.assertEqual(self_suite.path, "scripts/tests/test_run_next_wave_gates.py")
@@ -84,8 +90,9 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertIn("competitive-matrix", run_ids)
         self.assertIn("arch-invariants", run_ids)
         self.assertIn("rc-release-gate", run_ids)
+        self.assertIn("kaleidoscope-conquest", run_ids)
         self.assertIn("gate-runner-self", run_ids)
-        self.assertEqual(len(to_run), 16)
+        self.assertEqual(len(to_run), 17)
         self.assertEqual(len(skipped), 2)
         self.assertTrue(all(not s.slow for s in to_run))
         self.assertTrue(all(s.slow for s, _ in skipped))
@@ -149,6 +156,14 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
             selected_suites=["release"],
         )
         self.assertEqual([s.suite_id for s in to_run_rel], ["rc-release-gate"])
+
+        # Browser category selector
+        to_run_browser, _ = gates.filter_suites(
+            gates.DEFAULT_SUITES,
+            fast=False,
+            selected_suites=["browser"],
+        )
+        self.assertEqual([s.suite_id for s in to_run_browser], ["kaleidoscope-conquest"])
 
         # Filename selector combined with --fast
         to_run_file, skipped_file = gates.filter_suites(
