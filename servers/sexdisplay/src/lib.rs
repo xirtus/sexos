@@ -13,6 +13,7 @@ pub mod frame_pipeline;
 pub mod glass;
 pub mod glass_compositor_pass;
 pub mod hdr_gamut;
+pub mod hotswap_state;
 pub mod liquid_glass;
 pub mod live_compositor;
 pub mod monitors;
