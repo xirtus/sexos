@@ -1,0 +1,41 @@
+# Lossless R535 display method map from x17 HDMI v4
+
+This is a public extraction of the accepted [v4 hardware run](HARDWARE_RUN_V4_2026_12_04.md), boot `b3f0ca5c-ea1e-4cbf-9645-937a4f39c162`. Original raw files remain on Ventoy under `x17-nouveau-535/captures/hdmi-b3f0ca5c-ea1e-4cbf-9645-937a4f39c162/` and in the local hardware-captures copy. The extraction reads only `startup/hdmi.bin`, `first-modeset/hdmi.bin`, and `flip2/hdmi.bin`; it does not open the EDID or RPC snapshots. The LG's raw 256-byte EDID remains private; its SHA-256 is `5df052aeb7bacdcd1dfa44686a3fb4c03ab2d17dc7bd30469412a2031e5373e4`.
+
+Run:
+
+```sh
+python3 docs/handoff/data/x17_r535_ventoy_hdmi/analysis/export_display_map.py \
+  /path/to/hdmi-b3f0ca5c-ea1e-4cbf-9645-937a4f39c162 \
+  > docs/handoff/data/x17_r535_ventoy_hdmi/analysis/v4_display_map.json
+sha256sum docs/handoff/data/x17_r535_ventoy_hdmi/analysis/export_display_map.py \
+  docs/handoff/data/x17_r535_ventoy_hdmi/analysis/v4_display_map.json
+```
+
+Extractor SHA-256: `564c334f040da6c04fbee0d5d87eb1f8e70d3a058e254d42e31acb0f08e24ba3`. Output: [v4_display_map.json](analysis/v4_display_map.json), 88,683 bytes, SHA-256 `9b67a2f122ec64bc30db0ca29b4c48d07f9b580232e1f1acbb06173ff132b14f`. Re-extraction was byte-identical. An independent pass compared every exported payload byte and digest back to the original snapshot offset, reconstructed all seven push dword arrays, and checked that decoded header groups cover each push without gaps. All three source snapshots have zero dropped and truncated records. Each JSON record provides phase, class, timestamp, full raw payload hex/dwords, zero-based record and payload offsets, SHA-256, and a/b/c/d fields. Pushes also provide PUT/GET before and after and ordered method offset/data pairs. Header interpretation is from the pinned Nouveau `nvif/push006c.h` and `nvhw/class/cl006c.h`: opcode 0 is incrementing and opcode 2 is nonincrementing. All seven captured headers decode as incrementing packets.
+
+The same extractor also produced [powered-on v3 display map](analysis/v3_on_display_map.json), 88,683 bytes, SHA-256 `f7ea60db1a5b55ed6f9a0af727a2a90da4e641e2a9350e505fdf26701a42f540`, from boot `ccbf448d-a57b-407e-b5a8-594738796c16`. All seven corresponding push payloads compare byte-for-byte equal between that v3 boot and v4; their enclosing timestamps and FE samples differ. V3 remains a false-negative *worker receipt* because its flip gate demanded C67D, while v4 has the direct successful probe log.
+
+For the fresh-state SexOS v224 comparison, use the [startup first-owner FE/notifier join](STARTUP_FIRST_OWNER_V4_2026_12_04.md) with the C67D 42→96 and 96→110 pushes. The user first-modeset below starts from an already configured display.
+
+## Working order relevant to SexOS v224
+
+Startup records contain 19 RAMHT insertions and 19 DMA descriptors, each with GPU-visible readback words. For C67D channel 0, RAMHT slot `0x303` binds handle `0xf0000000` to context `0x00400001`; slot `0x302` binds `0xf0000001` to `0x00404001`. Both share table address `0x00000001f2620000` and have matching readback words (startup byte offsets 636 and 776). The adjacent descriptor records at offsets 560 and 700 contain the corresponding five raw descriptor words. The full set is in the JSON so channel, handle, slot and descriptor order can be compared rather than assuming one slot is enough.
+
+In the first user modeset, the producer sequence is:
+
+1. Core notifier init at offset `0x70`: stage 2 before, stage 3 after, all four words zero (record offsets 32, 96).
+2. SOR0 assembly `0x680300` and armed `0x688300` both read `0x00000101` before the HDMI-enable RM control; both still read `0x00000101` afterward (offsets 160, 208, 316, 364). The source records the low byte as head 1; it does not decode the high bits as a saved RM owner map.
+3. HDMI-enable RM control `0x00730273` request at offset 256, 12 raw payload bytes `000000000010000001000000`; source wrapper return is zero at offset 412. The separately captured RPC phase contains eight request/reply pairs with zero reply result, but this display-map JSON does not export those payloads.
+4. C67E window push at offset 460, payload `[508,624)`, 116 bytes, PUT `0x25→0x42`, GET `0x25→0x25`. It includes `0x224=0x04380780` (1920×1080 packed), `0x260=0x00042000`, and `0x200=1` as its final method. The complete dword sequence is in the JSON.
+5. Core notifier offset 0 is initialized; before words were `[0x80000000,0,0xaf7816c0,6]` and after words all zero (offsets 676, 740).
+6. **C67D core push** at offset 804, payload `[852,1024)`, 172 bytes, SHA-256 `76423445c73d56470cf7b6b76cdd2760e297c126b79832118357d56b269c0e19`, PUT `0x6e→0x99`, GET `0x6e→0x6e`. The ordered header/data pairs include owner-related `0x20=0`, `0x300=0`, then `0x20=0x1000`, `0x300=0x101`; later `0x280..0x28c=[0x40509,0xffffffff,0xf0000001,0x209a0]`; interlock `0x20c=0x1000`, notifier methods `0x218=0`, `0x21c=1`, UPDATE `0x200=1`, and final `0x20c=0`. These are raw observed values, with method names checked against pinned Nouveau source; the JSON retains every intermediate method/data pair.
+7. Post-publication FE hook at offset 1024 records before/after status `0x200b0000` and an ARG payload of zero. Core notifier wait begins at offset 1076 with four zero words. The wait sampled FE from `0x200c0000` through `0xa20c0005` (102 samples), `0xa20c0007` (5,347), `0xaa0c0007` (1,945), and finally `0x200b0000` at sample index 7,395. The last notifier record at offset 356148 reports 7,396 samples, `time < 0` false, and words `[0x80000000,0,0xdeeaf0e0,0x17]`. The FE polling span from first to final sample is about 65 ms. These are chronological producer observations; undocumented FE bits are not assigned meanings here.
+
+The later flip has a C67E window push only: offset 160, payload `[208,308)`, 100 bytes, SHA-256 `15e16c055e6c15a7cdfdd425d80a7d07525cc461a4649087a81a512824832fb7`, PUT `0x42→0x5b`, GET `0x42→0x42`. It changes window `0x220` from `0x70` to `0x60`, `0x260` from `0x42000` to `0x4a000`, `0x370` from 1 to 0, and ends with window UPDATE `0x200=1`. Flip notifier offset `0x60` is cleared before publication. The post-publication FE hook shows `0x200b0000` before/after. There is no C67D core push and no display RPC in this phase; the DRM page-flip event and FB readback are in the [v4 probe log](analysis/v4_probe.txt). The user confirmed the red/blue then green/yellow output on the LG.
+
+The separate first-modeset R535 RPC snapshot contains eight function-`0x4c` request/reply pairs. Their ordered control IDs, read from the captured payloads, are `0x00731144`, `0x00730288`, `0x00730275`, `0x00730273`, `0x00730293`, `0x00730288`, `0x00730275`, `0x00731144`. Each reply has wire result zero, and each paired request/reply body is byte-identical (the request's wire result sentinel changes to zero). The payload SHA-256 values in that order are `119c28d068d599591befeaabdfb3a0db0c367c86818140889ee0b11148a101b3`, `cd55c2cb8a372e2511c79ef52d60b83099c5aa2789ffe3d317effb332330a25c`, `be3ce031fd9a1f159af715b8e16df2db467b4888bbfb2e65dbfd4e86546d2088`, `65cceb8e44e9cc3a84d2cee957c05dab3f8659122df6d73f89a9c6d05848605e`, `423087090fec3cb3bb2a2d19d986d1a83630075be3a36da581032f6fc4e391b9`, `3e40b7646cefc146c1c3ad1c41290bd6a6d074ecf3bfdc0016ce0f44a7eb1964`, `b1e38fe8f5302bb7e6d9e19fab8032570d4cae10715f216a14fff22c5b41be89`, and `09895e7907414daa03c91e11e25221bfef527ea70fb9cef5415a9ac38f7d3658`. The final control body contains sink-identifying text, so exact RPC bodies remain in the private raw capture. No proprietary GSP-internal processing is inferred from the zero replies.
+
+## Comparison boundary
+
+SexOS v224 had a C67D owner packet with GET=PUT but no sampled notifier-write-pending state and no visible scanout. The decisive comparison is now the exact ordered C67E-then-C67D methods, RAMHT handle/context/descriptor bytes, notifier initialization and completed wait, SOR0 readbacks, and first-modeset RM control/RPC payloads. The v4 raw host trace proves a working sequence and hardware-observed notifier progress; it does not disclose proprietary GSP internal state or prove that copying any one method alone is sufficient. The saved RM SOR map, uncovered head/pad state, and scanout electrical behavior remain unobserved by this recorder.

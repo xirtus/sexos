@@ -1,0 +1,695 @@
+diff --git a/drivers/gpu/drm/nouveau/Kbuild b/drivers/gpu/drm/nouveau/Kbuild
+--- a/drivers/gpu/drm/nouveau/Kbuild
++++ b/drivers/gpu/drm/nouveau/Kbuild
+@@ -20,6 +20,7 @@
+ endif
+ nouveau-$(CONFIG_DEBUG_FS) += nouveau_debugfs.o
+ nouveau-y += nouveau_drm.o
++nouveau-y += hdmi_capture.o
+ nouveau-y += nouveau_hwmon.o
+ nouveau-$(CONFIG_COMPAT) += nouveau_ioc32.o
+ nouveau-$(CONFIG_LEDS_CLASS) += nouveau_led.o
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -30,6 +30,7 @@
+ #include <linux/vga_switcheroo.h>
+ #include <linux/mmu_notifier.h>
+ #include <linux/dynamic_debug.h>
++#include "hdmi_capture.h"
+ 
+ #include <drm/drm_client_setup.h>
+ #include <drm/drm_drv.h>
+@@ -1451,8 +1452,10 @@
+ #ifdef CONFIG_PCI
+ 	nouveau_r535_boot_capture_init();
+ 	nouveau_r535_gpfifo_capture_init();
++	nouveau_r535_hdmi_capture_init();
+ 	ret = pci_register_driver(&nouveau_drm_pci_driver);
+ 	if (ret) {
++		nouveau_r535_hdmi_capture_fini();
+ 		nouveau_r535_gpfifo_capture_fini();
+ 		nouveau_r535_boot_capture_fini();
+ 	}
+@@ -1470,6 +1473,7 @@
+ 
+ #ifdef CONFIG_PCI
+ 	pci_unregister_driver(&nouveau_drm_pci_driver);
++	nouveau_r535_hdmi_capture_fini();
+ 	nouveau_r535_gpfifo_capture_fini();
+ 	nouveau_r535_boot_capture_fini();
+ #endif
+diff --git a/drivers/gpu/drm/nouveau/hdmi_capture.c b/drivers/gpu/drm/nouveau/hdmi_capture.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/hdmi_capture.c
+@@ -0,0 +1,201 @@
++// SPDX-License-Identifier: MIT
++/*
++ * Opt-in, read-only GA104/R535 display producer recorder.  The input hooks
++ * keep the exact bytes they saw; an overflow is explicit and invalidates the
++ * oracle.  No register or VRAM writes are made here.
++ */
++#include <linux/debugfs.h>
++#include <linux/fs.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++
++#include "hdmi_capture.h"
++
++#define R535_HDMI_CAPACITY (1024 * 1024)
++#define R535_HDMI_PAYLOAD_MAX 4096
++
++struct r535_hdmi_header {
++	u8 magic[8];
++	__le32 capacity, used, dropped, truncated, epoch, records;
++};
++
++struct r535_hdmi_record {
++	__le64 monotonic_ns;
++	__le32 kind, epoch, class, channel;
++	__le32 a, b, c, d, bytes, reserved;
++};
++
++static_assert(sizeof(struct r535_hdmi_header) == 32);
++static_assert(sizeof(struct r535_hdmi_record) == 48);
++
++static bool r535_hdmi_capture;
++module_param_named(r535_hdmi_capture, r535_hdmi_capture, bool, 0400);
++MODULE_PARM_DESC(r535_hdmi_capture, "Opt-in bounded R535 display producer capture");
++
++static DEFINE_SPINLOCK(r535_hdmi_lock);
++static struct dentry *r535_hdmi_data, *r535_hdmi_arm;
++static bool r535_hdmi_armed;
++static struct r535_hdmi_header r535_hdmi_header = {
++	.magic = "R535HDM1",
++	.capacity = cpu_to_le32(R535_HDMI_CAPACITY),
++};
++static u8 r535_hdmi_bytes[R535_HDMI_CAPACITY];
++
++bool
++nouveau_r535_hdmi_capture_enabled(void)
++{
++	return READ_ONCE(r535_hdmi_armed) && READ_ONCE(r535_hdmi_data);
++}
++
++void
++nouveau_r535_hdmi_record(u32 kind, u32 class, u32 channel,
++			 u32 a, u32 b, u32 c, u32 d,
++			 const void *payload, u32 bytes)
++{
++	struct r535_hdmi_record record;
++	unsigned long flags;
++	u32 captured, used;
++
++	if (!nouveau_r535_hdmi_capture_enabled())
++		return;
++	if (bytes && !payload) {
++		spin_lock_irqsave(&r535_hdmi_lock, flags);
++		r535_hdmi_header.dropped =
++			cpu_to_le32(le32_to_cpu(r535_hdmi_header.dropped) + 1);
++		spin_unlock_irqrestore(&r535_hdmi_lock, flags);
++		return;
++	}
++	captured = min_t(u32, bytes, R535_HDMI_PAYLOAD_MAX);
++	record = (struct r535_hdmi_record) {
++		.monotonic_ns = cpu_to_le64(ktime_get_ns()),
++		.kind = cpu_to_le32(kind),
++		.class = cpu_to_le32(class),
++		.channel = cpu_to_le32(channel),
++		.a = cpu_to_le32(a), .b = cpu_to_le32(b),
++		.c = cpu_to_le32(c), .d = cpu_to_le32(d),
++		.bytes = cpu_to_le32(captured),
++	};
++	spin_lock_irqsave(&r535_hdmi_lock, flags);
++	if (!r535_hdmi_armed)
++		goto unlock;
++	used = le32_to_cpu(r535_hdmi_header.used);
++	if (sizeof(record) + captured > R535_HDMI_CAPACITY - used) {
++		r535_hdmi_header.dropped =
++			cpu_to_le32(le32_to_cpu(r535_hdmi_header.dropped) + 1);
++		goto unlock;
++	}
++	if (captured < bytes)
++		r535_hdmi_header.truncated =
++			cpu_to_le32(le32_to_cpu(r535_hdmi_header.truncated) + 1);
++	record.epoch = r535_hdmi_header.epoch;
++	memcpy(r535_hdmi_bytes + used, &record, sizeof(record));
++	if (captured)
++		memcpy(r535_hdmi_bytes + used + sizeof(record), payload, captured);
++	r535_hdmi_header.used = cpu_to_le32(used + sizeof(record) + captured);
++	r535_hdmi_header.records =
++		cpu_to_le32(le32_to_cpu(r535_hdmi_header.records) + 1);
++unlock:
++	spin_unlock_irqrestore(&r535_hdmi_lock, flags);
++}
++
++static int
++r535_hdmi_open(struct inode *inode, struct file *file)
++{
++	struct r535_hdmi_header *snapshot;
++	unsigned long flags;
++	u32 used;
++
++	snapshot = kvmalloc(sizeof(*snapshot) + R535_HDMI_CAPACITY, GFP_KERNEL);
++	if (!snapshot)
++		return -ENOMEM;
++	spin_lock_irqsave(&r535_hdmi_lock, flags);
++	used = le32_to_cpu(r535_hdmi_header.used);
++	memcpy(snapshot, &r535_hdmi_header, sizeof(*snapshot));
++	memcpy((u8 *)snapshot + sizeof(*snapshot), r535_hdmi_bytes, used);
++	spin_unlock_irqrestore(&r535_hdmi_lock, flags);
++	file->private_data = snapshot;
++	return 0;
++}
++
++static ssize_t
++r535_hdmi_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
++{
++	struct r535_hdmi_header *snapshot = file->private_data;
++	u32 size = sizeof(*snapshot) + le32_to_cpu(snapshot->used);
++
++	return simple_read_from_buffer(buf, count, pos, snapshot, size);
++}
++
++static int
++r535_hdmi_release(struct inode *inode, struct file *file)
++{
++	kvfree(file->private_data);
++	return 0;
++}
++
++static ssize_t
++r535_hdmi_arm_write(struct file *file, const char __user *buf,
++		    size_t count, loff_t *pos)
++{
++	char command[2];
++	unsigned long flags;
++
++	if (!count || count > sizeof(command) ||
++	    copy_from_user(command, buf, count))
++		return -EINVAL;
++	if (count == 2 && command[1] != '\n')
++		return -EINVAL;
++	if (command[0] != '0' && command[0] != '1')
++		return -EINVAL;
++	spin_lock_irqsave(&r535_hdmi_lock, flags);
++	r535_hdmi_armed = false;
++	if (command[0] == '1') {
++		r535_hdmi_header.epoch =
++			cpu_to_le32(le32_to_cpu(r535_hdmi_header.epoch) + 1);
++		r535_hdmi_header.used = 0;
++		r535_hdmi_header.dropped = 0;
++		r535_hdmi_header.truncated = 0;
++		r535_hdmi_header.records = 0;
++		r535_hdmi_armed = true;
++	}
++	spin_unlock_irqrestore(&r535_hdmi_lock, flags);
++	return count;
++}
++
++static const struct file_operations r535_hdmi_data_fops = {
++	.owner = THIS_MODULE, .open = r535_hdmi_open, .read = r535_hdmi_read,
++	.release = r535_hdmi_release,
++};
++static const struct file_operations r535_hdmi_arm_fops = {
++	.owner = THIS_MODULE, .write = r535_hdmi_arm_write,
++};
++
++void
++nouveau_r535_hdmi_capture_init(void)
++{
++	if (!r535_hdmi_capture)
++		return;
++	r535_hdmi_data = debugfs_create_file("nouveau_r535_hdmi_v1", 0400,
++					 NULL, NULL, &r535_hdmi_data_fops);
++	if (IS_ERR(r535_hdmi_data))
++		r535_hdmi_data = NULL;
++	if (!r535_hdmi_data)
++		return;
++	r535_hdmi_arm = debugfs_create_file("nouveau_r535_hdmi_arm_v1", 0200,
++					NULL, NULL, &r535_hdmi_arm_fops);
++	if (IS_ERR(r535_hdmi_arm))
++		r535_hdmi_arm = NULL;
++	WRITE_ONCE(r535_hdmi_armed, r535_hdmi_arm != NULL);
++}
++
++void
++nouveau_r535_hdmi_capture_fini(void)
++{
++	WRITE_ONCE(r535_hdmi_armed, false);
++	debugfs_remove(r535_hdmi_arm);
++	debugfs_remove(r535_hdmi_data);
++}
+diff --git a/drivers/gpu/drm/nouveau/hdmi_capture.h b/drivers/gpu/drm/nouveau/hdmi_capture.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/hdmi_capture.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef NOUVEAU_R535_HDMI_CAPTURE_H
++#define NOUVEAU_R535_HDMI_CAPTURE_H
++
++#include <linux/types.h>
++
++enum r535_hdmi_kind {
++	R535_HDMI_PUSH = 1,
++	R535_HDMI_FE = 2,
++	R535_HDMI_NOTIFIER = 3,
++	R535_HDMI_RM = 4,
++	R535_HDMI_SOR = 5,
++	R535_HDMI_RAMHT = 6,
++	R535_HDMI_DMAOBJ = 7,
++};
++
++void nouveau_r535_hdmi_capture_init(void);
++void nouveau_r535_hdmi_capture_fini(void);
++bool nouveau_r535_hdmi_capture_enabled(void);
++void nouveau_r535_hdmi_record(u32 kind, u32 class, u32 channel,
++			     u32 a, u32 b, u32 c, u32 d,
++			     const void *payload, u32 bytes);
++
++#endif
+diff --git a/drivers/gpu/drm/nouveau/dispnv50/disp.c b/drivers/gpu/drm/nouveau/dispnv50/disp.c
+--- a/drivers/gpu/drm/nouveau/dispnv50/disp.c
++++ b/drivers/gpu/drm/nouveau/dispnv50/disp.c
+@@ -68,6 +68,7 @@
+ #include "nouveau_encoder.h"
+ #include "nouveau_fence.h"
+ #include "nv50_display.h"
++#include "../hdmi_capture.h"
+ 
+ /******************************************************************************
+  * EVO channel
+@@ -134,9 +135,28 @@
+ nv50_dmac_kick(struct nvif_push *push)
+ {
+ 	struct nv50_dmac *dmac = container_of(push, typeof(*dmac), push);
++	struct nvif_device *device = dmac->base.device;
++	u32 old_put = dmac->put, get_before = 0, get_after = 0;
++	u32 fe_before = 0, fe_after = 0, bytes = 0;
++		u32 fe_arg;
++	void *raw = NULL;
+ 
+ 	dmac->cur = push->cur - (u32 __iomem *)dmac->push.mem.object.map.ptr;
+ 	if (dmac->put != dmac->cur) {
++		if (nouveau_r535_hdmi_capture_enabled()) {
++			get_before = NVIF_RV32(&dmac->base.user, NV507C, GET, PTR);
++			fe_before = nvif_rd32(&device->object, 0x610630);
++			if (dmac->cur > old_put) {
++				bytes = (dmac->cur - old_put) * sizeof(u32);
++				raw = kmalloc(bytes, GFP_ATOMIC);
++				if (raw)
++					memcpy_fromio(raw, (u8 __iomem *)dmac->push.mem.object.map.ptr +
++						      old_put * sizeof(u32), bytes);
++			} else {
++				/* An unhandled wrap is loss, never a zero-byte push. */
++				bytes = 1;
++			}
++		}
+ 		/* Push buffer fetches are not coherent with BAR1, we need to ensure
+ 		 * writes have been flushed right through to VRAM before writing PUT.
+ 		 */
+@@ -150,6 +170,21 @@
+ 		}
+ 
+ 		NVIF_WV32(&dmac->base.user, NV507C, PUT, PTR, dmac->cur);
++		if (nouveau_r535_hdmi_capture_enabled()) {
++			get_after = NVIF_RV32(&dmac->base.user, NV507C, GET, PTR);
++			fe_after = nvif_rd32(&device->object, 0x610630);
++			fe_arg = nvif_rd32(&device->object, 0x611024);
++			nouveau_r535_hdmi_record(R535_HDMI_PUSH,
++				dmac->base.user.oclass, dmac->base.user.handle,
++				old_put, dmac->cur, get_before, get_after, raw, bytes);
++			nouveau_r535_hdmi_record(R535_HDMI_FE,
++				dmac->base.user.oclass, dmac->base.user.handle,
++				fe_before, fe_after,
++				nvif_rd32(&device->object, 0x611020),
++				nvif_rd32(&device->object, 0x611028),
++				&fe_arg, sizeof(fe_arg));
++		}
++		kfree(raw);
+ 		dmac->put = dmac->cur;
+ 	}
+ 
+diff --git a/drivers/gpu/drm/nouveau/dispnv50/corec37d.c b/drivers/gpu/drm/nouveau/dispnv50/corec37d.c
+--- a/drivers/gpu/drm/nouveau/dispnv50/corec37d.c
++++ b/drivers/gpu/drm/nouveau/dispnv50/corec37d.c
+@@ -29,6 +29,7 @@
+ #include <nvhw/class/clc37d.h>
+ 
+ #include <nouveau_bo.h>
++#include "../hdmi_capture.h"
+ 
+ int
+ corec37d_wndw_owner(struct nv50_core *core)
+@@ -82,22 +83,60 @@
+ corec37d_ntfy_wait_done(struct nouveau_bo *bo, u32 offset,
+ 			struct nvif_device *device)
+ {
++	u32 samples = 0, words[4];
++	int j;
++	if (nouveau_r535_hdmi_capture_enabled()) {
++		for (j = 0; j < 4; j++)
++			words[j] = nouveau_bo_rd32(bo, offset / 4 + j);
++		nouveau_r535_hdmi_record(R535_HDMI_NOTIFIER, 0xc67d, 0,
++				0, offset, 0, 0, words, sizeof(words));
++	}
+ 	s64 time = nvif_msec(device, 2000ULL,
++		if (nouveau_r535_hdmi_capture_enabled()) {
++			u32 fe = nvif_rd32(&device->object, 0x610630);
++			if (samples < 16384)
++				nouveau_r535_hdmi_record(R535_HDMI_FE, 0xc67d, 0,
++					fe, samples, 0, 0, NULL, 0);
++			else if (samples == 16384)
++				nouveau_r535_hdmi_record(R535_HDMI_FE, 0xc67d, 0,
++					0, 0, 0, 0, NULL, 1);
++			samples++;
++		}
+ 		if (NVBO_TD32(bo, offset, NV_DISP_NOTIFIER, _0, STATUS, ==, FINISHED))
+ 			break;
+ 		usleep_range(1, 2);
+ 	);
++	if (nouveau_r535_hdmi_capture_enabled()) {
++		for (j = 0; j < 4; j++)
++			words[j] = nouveau_bo_rd32(bo, offset / 4 + j);
++		nouveau_r535_hdmi_record(R535_HDMI_NOTIFIER, 0xc67d, 0,
++				1, offset, samples, time < 0, words, sizeof(words));
++	}
+ 	return time < 0 ? time : 0;
+ }
+ 
+ void
+ corec37d_ntfy_init(struct nouveau_bo *bo, u32 offset)
+ {
++	u32 words[4];
++	int j;
++	if (nouveau_r535_hdmi_capture_enabled()) {
++		for (j = 0; j < 4; j++)
++			words[j] = nouveau_bo_rd32(bo, offset / 4 + j);
++		nouveau_r535_hdmi_record(R535_HDMI_NOTIFIER, 0xc67d, 0,
++				2, offset, 0, 0, words, sizeof(words));
++	}
+ 	NVBO_WR32(bo, offset, NV_DISP_NOTIFIER, _0,
+ 			NVDEF(NV_DISP_NOTIFIER, _0, STATUS, NOT_BEGUN));
+ 	NVBO_WR32(bo, offset, NV_DISP_NOTIFIER, _1, 0);
+ 	NVBO_WR32(bo, offset, NV_DISP_NOTIFIER, _2, 0);
+ 	NVBO_WR32(bo, offset, NV_DISP_NOTIFIER, _3, 0);
++	if (nouveau_r535_hdmi_capture_enabled()) {
++		for (j = 0; j < 4; j++)
++			words[j] = nouveau_bo_rd32(bo, offset / 4 + j);
++		nouveau_r535_hdmi_record(R535_HDMI_NOTIFIER, 0xc67d, 0,
++				3, offset, 0, 0, words, sizeof(words));
++	}
+ }
+ 
+ int corec37d_caps_init(struct nouveau_drm *drm, struct nv50_disp *disp)
+diff --git a/drivers/gpu/drm/nouveau/nvkm/core/ramht.c b/drivers/gpu/drm/nouveau/nvkm/core/ramht.c
+--- a/drivers/gpu/drm/nouveau/nvkm/core/ramht.c
++++ b/drivers/gpu/drm/nouveau/nvkm/core/ramht.c
+@@ -22,6 +22,7 @@
+ #include <core/ramht.h>
+ #include <core/engine.h>
+ #include <core/object.h>
++#include "../../hdmi_capture.h"
+ 
+ static u32
+ nvkm_ramht_hash(struct nvkm_ramht *ramht, int chid, u32 handle)
+@@ -92,6 +93,21 @@
+ 	nvkm_kmap(ramht->gpuobj);
+ 	nvkm_wo32(ramht->gpuobj, (co << 3) + 0, handle);
+ 	nvkm_wo32(ramht->gpuobj, (co << 3) + 4, context);
++	if (nouveau_r535_hdmi_capture_enabled()) {
++		struct {
++			__le64 table_addr;
++			__le32 entry[2];
++		} entry = {
++			.table_addr = cpu_to_le64(ramht->gpuobj->addr),
++			.entry = {
++				cpu_to_le32(nvkm_ro32(ramht->gpuobj, (co << 3) + 0)),
++				cpu_to_le32(nvkm_ro32(ramht->gpuobj, (co << 3) + 4)),
++			},
++		};
++		nouveau_r535_hdmi_record(R535_HDMI_RAMHT, 0, chid,
++				co, handle, context, ramht->size,
++				&entry, sizeof(entry));
++	}
+ 	nvkm_done(ramht->gpuobj);
+ 	return co + 1;
+ }
+diff --git a/drivers/gpu/drm/nouveau/nvkm/engine/dma/usergv100.c b/drivers/gpu/drm/nouveau/nvkm/engine/dma/usergv100.c
+--- a/drivers/gpu/drm/nouveau/nvkm/engine/dma/usergv100.c
++++ b/drivers/gpu/drm/nouveau/nvkm/engine/dma/usergv100.c
+@@ -28,6 +28,7 @@
+ 
+ #include <nvif/cl0002.h>
+ #include <nvif/unpack.h>
++#include "../../../hdmi_capture.h"
+ 
+ struct gv100_dmaobj {
+ 	struct nvkm_dmaobj base;
+@@ -52,6 +53,25 @@
+ 		nvkm_wo32(*pgpuobj, 0x08, upper_32_bits(start));
+ 		nvkm_wo32(*pgpuobj, 0x0c, lower_32_bits(limit));
+ 		nvkm_wo32(*pgpuobj, 0x10, upper_32_bits(limit));
++		if (nouveau_r535_hdmi_capture_enabled()) {
++			struct {
++				__le64 descriptor_addr;
++				__le32 words[5];
++			} __packed desc = {
++				.descriptor_addr = cpu_to_le64((*pgpuobj)->addr),
++				.words = {
++					cpu_to_le32(nvkm_ro32(*pgpuobj, 0x00)),
++					cpu_to_le32(nvkm_ro32(*pgpuobj, 0x04)),
++					cpu_to_le32(nvkm_ro32(*pgpuobj, 0x08)),
++					cpu_to_le32(nvkm_ro32(*pgpuobj, 0x0c)),
++					cpu_to_le32(nvkm_ro32(*pgpuobj, 0x10)),
++				},
++			};
++			nouveau_r535_hdmi_record(R535_HDMI_DMAOBJ, 0, 0,
++					dmaobj->flags0, lower_32_bits(start),
++					lower_32_bits(limit), align,
++					&desc, sizeof(desc));
++		}
+ 		nvkm_done(*pgpuobj);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c b/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c
+--- a/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c
++++ b/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c
+@@ -49,6 +49,7 @@
+ #include <nvrm/535.113.01/nvidia/inc/kernel/os/nv_memory_type.h>
+ 
+ #include <linux/acpi.h>
++#include "../../../hdmi_capture.h"
+ 
+ static u64
+ r535_chan_user(struct nvkm_disp_chan *chan, u64 *psize)
+@@ -82,6 +83,7 @@
+ {
+ 	struct nvkm_gsp *gsp = chan->disp->engine.subdev.device->gsp;
+ 	NV2080_CTRL_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER_PARAMS *ctrl;
++	int ret;
+ 
+ 	ctrl = nvkm_gsp_rm_ctrl_get(&gsp->internal.device.subdevice,
+ 				    NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER,
+@@ -115,7 +117,15 @@
+ 	ctrl->channelInstance = chan->head;
+ 	ctrl->valid = ((chan->object.oclass & 0xff) != 0x7a) ? 1 : 0;
+ 
+-	return nvkm_gsp_rm_ctrl_wr(&gsp->internal.device.subdevice, ctrl);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, chan->object.oclass, chan->head,
++		NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER,
++		0, chan->object.handle, chan->disp->rm.client.object.handle,
++		ctrl, sizeof(*ctrl));
++	ret = nvkm_gsp_rm_ctrl_wr(&gsp->internal.device.subdevice, ctrl);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, chan->object.oclass, chan->head,
++		NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER,
++		1, ret, chan->object.handle, NULL, 0);
++	return ret;
+ }
+ 
+ static int
+@@ -190,7 +200,13 @@
+ 	args->channelInstance = chan->head;
+ 	args->offset = chan->suspend_put;
+ 
+-	return nvkm_gsp_rm_alloc_wr(&chan->rm.object, args);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, chan->object.oclass, chan->head,
++		0x103, 0, chan->rm.object.handle, chan->disp->rm.object.handle,
++		args, sizeof(*args));
++	ret = nvkm_gsp_rm_alloc_wr(&chan->rm.object, args);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, chan->object.oclass, chan->head,
++		0x103, 1, ret, chan->rm.object.handle, NULL, 0);
++	return ret;
+ }
+ 
+ static int
+@@ -556,13 +572,32 @@
+ }
+ 
+ static void
++r535_hdmi_sor_snapshot(struct nvkm_ior *sor, u32 stage)
++{
++	struct nvkm_device *device = sor->disp->engine.subdev.device;
++	u32 addr, ctrl, arm;
++
++	if (!nouveau_r535_hdmi_capture_enabled())
++		return;
++	addr = 0x680300 + sor->id * 0x20;
++	ctrl = nvkm_rd32(device, addr);
++	arm = nvkm_rd32(device, addr + 0x8000);
++	nouveau_r535_hdmi_record(R535_HDMI_SOR, 0xc67d, sor->id,
++			stage * 2 + 2, addr, ctrl, ctrl & 0xff, NULL, 0);
++	nouveau_r535_hdmi_record(R535_HDMI_SOR, 0xc67d, sor->id,
++			stage * 2 + 3, addr + 0x8000, arm, arm & 0xff, NULL, 0);
++}
++
++static void
+ r535_sor_hdmi_ctrl(struct nvkm_ior *sor, int head, bool enable, u8 max_ac_packet, u8 rekey)
+ {
+ 	struct nvkm_disp *disp = sor->disp;
+ 	NV0073_CTRL_SPECIFIC_SET_HDMI_ENABLE_PARAMS *ctrl;
++	int ret;
+ 
+ 	if (!enable)
+ 		return;
++	r535_hdmi_sor_snapshot(sor, 0);
+ 
+ 	ctrl = nvkm_gsp_rm_ctrl_get(&disp->rm.objcom,
+ 				    NV0073_CTRL_CMD_SPECIFIC_SET_HDMI_ENABLE, sizeof(*ctrl));
+@@ -572,7 +607,15 @@
+ 	ctrl->displayId = BIT(sor->asy.outp->index);
+ 	ctrl->enable = enable;
+ 
+-	WARN_ON(nvkm_gsp_rm_ctrl_wr(&disp->rm.objcom, ctrl));
++	nouveau_r535_hdmi_record(R535_HDMI_RM, 0xc67d, head,
++		NV0073_CTRL_CMD_SPECIFIC_SET_HDMI_ENABLE, 0,
++		sor->id, disp->rm.objcom.handle, ctrl, sizeof(*ctrl));
++	ret = nvkm_gsp_rm_ctrl_wr(&disp->rm.objcom, ctrl);
++	r535_hdmi_sor_snapshot(sor, 1);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, 0xc67d, head,
++		NV0073_CTRL_CMD_SPECIFIC_SET_HDMI_ENABLE, 1,
++		ret, sor->id, NULL, 0);
++	WARN_ON(ret);
+ }
+ 
+ static const struct nvkm_ior_func_hdmi
+@@ -1434,6 +1477,8 @@
+ 
+ 	ret = nvkm_gsp_rm_alloc(&disp->rm.device.object, disp->func->root.oclass << 16,
+ 				disp->func->root.oclass, 0, &disp->rm.object);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, disp->func->root.oclass, 0,
++		0x103, 2, ret, disp->rm.object.handle, NULL, 0);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1467,17 +1512,28 @@
+ 	ctrl->instMemAddrSpace = ADDR_FBMEM;
+ 	ctrl->instMemCpuCacheAttr = NV_MEMORY_WRITECOMBINED;
+ 
++	nouveau_r535_hdmi_record(R535_HDMI_RM, 0xc67d, 0,
++		NV2080_CTRL_CMD_INTERNAL_DISPLAY_WRITE_INST_MEM, 0,
++		lower_32_bits(ctrl->instMemPhysAddr),
++		upper_32_bits(ctrl->instMemPhysAddr), ctrl, sizeof(*ctrl));
+ 	ret = nvkm_gsp_rm_ctrl_wr(&gsp->internal.device.subdevice, ctrl);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, 0xc67d, 0,
++		NV2080_CTRL_CMD_INTERNAL_DISPLAY_WRITE_INST_MEM, 1,
++		ret, 0, NULL, 0);
+ 	if (ret)
+ 		return ret;
+ 
+ 	/* OBJs. */
+ 	ret = nvkm_gsp_client_device_ctor(gsp, &disp->rm.client, &disp->rm.device);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, 0xc67d, 0,
++		0x103, 3, ret, disp->rm.client.object.handle, NULL, 0);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = nvkm_gsp_rm_alloc(&disp->rm.device.object, 0x00730000, NV04_DISPLAY_COMMON, 0,
+ 				&disp->rm.objcom);
++	nouveau_r535_hdmi_record(R535_HDMI_RM, NV04_DISPLAY_COMMON, 0,
++		0x103, 4, ret, disp->rm.objcom.handle, NULL, 0);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/gpu/drm/nouveau/nvkm/engine/disp/gv100.c b/drivers/gpu/drm/nouveau/nvkm/engine/disp/gv100.c
+--- a/drivers/gpu/drm/nouveau/nvkm/engine/disp/gv100.c
++++ b/drivers/gpu/drm/nouveau/nvkm/engine/disp/gv100.c
+@@ -33,6 +33,7 @@
+ 
+ #include <nvif/class.h>
+ #include <nvif/unpack.h>
++#include "../../../hdmi_capture.h"
+ 
+ static void
+ gv100_sor_hda_device_entry(struct nvkm_ior *ior, int head)
+@@ -186,6 +187,10 @@
+ 	struct nvkm_device *device = sor->disp->engine.subdev.device;
+ 	const u32 coff = (state == &sor->arm) * 0x8000 + sor->id * 0x20;
+ 	u32 ctrl = nvkm_rd32(device, 0x680300 + coff);
++	if (nouveau_r535_hdmi_capture_enabled())
++		nouveau_r535_hdmi_record(R535_HDMI_SOR, 0xc67d, sor->id,
++				state == &sor->arm, 0x680300 + coff, ctrl,
++				ctrl & 0xff, NULL, 0);
+ 
+ 	state->proto_evo = (ctrl & 0x00000f00) >> 8;
+ 	switch (state->proto_evo) {
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
+@@ -38,6 +38,9 @@
+ #include <nvrm/535.113.01/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080event.h>
+ #include <nvrm/535.113.01/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080gpu.h>
+ #include <nvrm/535.113.01/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080internal.h>
++#include <nvrm/535.113.01/common/sdk/nvidia/inc/ctrl/ctrl0073/ctrl0073dfp.h>
++#include <nvrm/535.113.01/common/sdk/nvidia/inc/ctrl/ctrl0073/ctrl0073specific.h>
++#include <nvrm/535.113.01/common/sdk/nvidia/inc/ctrl/ctrl0073/ctrl0073system.h>
+ #include <nvrm/535.113.01/common/sdk/nvidia/inc/nvos.h>
+ #include <nvrm/535.113.01/common/shared/msgq/inc/msgq/msgq_priv.h>
+ #include <nvrm/535.113.01/common/uproc/os/common/include/libos_init_args.h>
+@@ -82,7 +85,7 @@
+ #define GSP_MSG_HDR_SIZE offsetof(struct r535_gsp_msg, data)
+ 
+ /* Module lifetime keeps the first boot available after a failed PCI probe. */
+-#define R535_BOOT_CAPTURE_SIZE SZ_64K
++#define R535_BOOT_CAPTURE_SIZE SZ_512K
+ #define R535_BOOT_CAPTURE_PAYLOAD SZ_8K
+ #define R535_BOOT_MAILBOX0 0x110040
+ #define R535_BOOT_TRANSITIONS 8
+@@ -460,8 +463,8 @@
+ };
+ 
+ /* R535 GSP_RM_CONTROL=76; payload command at offset 8 of its 24-byte header.
+- * Keep the v5/v6 8 KiB per-record and 64 KiB total bounds. This check adds no
+- * MMIO reads and does not change the control's timing or return value.
++ * Keep the 8 KiB per-record bound and a 512 KiB HDMI-profile total.  This
++ * check adds no MMIO reads and does not change control timing or return value.
+  */
+ static bool
+ r535_boot_promote_rpc(const struct nvfw_gsp_rpc *rpc, u32 size)
+@@ -473,7 +476,19 @@
+ 		return false;
+ 	memcpy(&command, payload + 8, sizeof(command));
+ 	return le32_to_cpu(command) == 0x2080012b ||
+-	       le32_to_cpu(command) == 0x90f10106;
++	       le32_to_cpu(command) == 0x90f10106 ||
++	       le32_to_cpu(command) == NV2080_CTRL_CMD_INTERNAL_DISPLAY_WRITE_INST_MEM ||
++	       le32_to_cpu(command) == NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER ||
++	       le32_to_cpu(command) == NV2080_CTRL_CMD_INTERNAL_DISPLAY_GET_STATIC_INFO ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_SPECIFIC_SET_HDMI_ENABLE ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_SPECIFIC_SET_HDMI_SINK_CAPS ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_DFP_ASSIGN_SOR ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2 ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO ||
++	       le32_to_cpu(command) == NV0073_CTRL_CMD_DFP_GET_INFO;
+ }
+ 
+ 

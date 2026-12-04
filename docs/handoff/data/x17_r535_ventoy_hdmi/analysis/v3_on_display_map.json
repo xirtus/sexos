@@ -1,0 +1,3357 @@
+{
+  "boot_id": "hdmi-ccbf448d-a57b-407e-b5a8-594738796c16",
+  "first_modeset_fe_runs": [
+    {
+      "fe_value": "0x200c0000",
+      "first_record_offset": 1140,
+      "first_sample_index": 0,
+      "first_time_ns": 78258418690,
+      "last_record_offset": 1140,
+      "last_sample_index": 0,
+      "last_time_ns": 78258418690,
+      "phase": "first-modeset",
+      "samples": 1
+    },
+    {
+      "fe_value": "0xa20c0005",
+      "first_record_offset": 1188,
+      "first_sample_index": 1,
+      "first_time_ns": 78258428868,
+      "last_record_offset": 6036,
+      "last_sample_index": 102,
+      "last_time_ns": 78259344153,
+      "phase": "first-modeset",
+      "samples": 102
+    },
+    {
+      "fe_value": "0xa20c0007",
+      "first_record_offset": 6084,
+      "first_sample_index": 103,
+      "first_time_ns": 78259352872,
+      "last_record_offset": 301860,
+      "last_sample_index": 6265,
+      "last_time_ns": 78313847283,
+      "phase": "first-modeset",
+      "samples": 6163
+    },
+    {
+      "fe_value": "0xaa0c0007",
+      "first_record_offset": 301908,
+      "first_sample_index": 6266,
+      "first_time_ns": 78313856119,
+      "last_record_offset": 394836,
+      "last_sample_index": 8202,
+      "last_time_ns": 78330873522,
+      "phase": "first-modeset",
+      "samples": 1937
+    },
+    {
+      "fe_value": "0x200b0000",
+      "first_record_offset": 394884,
+      "first_sample_index": 8203,
+      "first_time_ns": 78330883023,
+      "last_record_offset": 394884,
+      "last_sample_index": 8203,
+      "last_time_ns": 78330883023,
+      "phase": "first-modeset",
+      "samples": 1
+    }
+  ],
+  "first_modeset_timeline": [
+    {
+      "a": "0x00000002",
+      "b": "0x00000070",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 96,
+      "payload_hex": "00000000000000000000000000000000",
+      "payload_sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "payload_start": 80,
+      "phase": "first-modeset",
+      "record_offset": 32,
+      "record_time_ns": 78247553322
+    },
+    {
+      "a": "0x00000003",
+      "b": "0x00000070",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 160,
+      "payload_hex": "00000000000000000000000000000000",
+      "payload_sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "payload_start": 144,
+      "phase": "first-modeset",
+      "record_offset": 96,
+      "record_time_ns": 78247558543
+    },
+    {
+      "a": "0x00000002",
+      "b": "0x00680300",
+      "c": "0x00000101",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000001",
+      "kind": "sor",
+      "payload_dwords_le": [],
+      "payload_end_exclusive": 208,
+      "payload_hex": "",
+      "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "payload_start": 208,
+      "phase": "first-modeset",
+      "record_offset": 160,
+      "record_time_ns": 78250986308
+    },
+    {
+      "a": "0x00000003",
+      "b": "0x00688300",
+      "c": "0x00000101",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000001",
+      "kind": "sor",
+      "payload_dwords_le": [],
+      "payload_end_exclusive": 256,
+      "payload_hex": "",
+      "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "payload_start": 256,
+      "phase": "first-modeset",
+      "record_offset": 208,
+      "record_time_ns": 78250986354
+    },
+    {
+      "a": "0x00730273",
+      "b": "0x00000000",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00730000",
+      "kind": "rm",
+      "payload_dwords_le": [
+        "0x00000000",
+        "0x00001000",
+        "0x00000001"
+      ],
+      "payload_end_exclusive": 316,
+      "payload_hex": "000000000010000001000000",
+      "payload_sha256": "e3de1ce693bd4be4020e2dbb9174fb34a19954bcae25de846934238b01692b8c",
+      "payload_start": 304,
+      "phase": "first-modeset",
+      "record_offset": 256,
+      "record_time_ns": 78250986528
+    },
+    {
+      "a": "0x00000004",
+      "b": "0x00680300",
+      "c": "0x00000101",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000001",
+      "kind": "sor",
+      "payload_dwords_le": [],
+      "payload_end_exclusive": 364,
+      "payload_hex": "",
+      "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "payload_start": 364,
+      "phase": "first-modeset",
+      "record_offset": 316,
+      "record_time_ns": 78251450026
+    },
+    {
+      "a": "0x00000005",
+      "b": "0x00688300",
+      "c": "0x00000101",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000001",
+      "kind": "sor",
+      "payload_dwords_le": [],
+      "payload_end_exclusive": 412,
+      "payload_hex": "",
+      "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "payload_start": 412,
+      "phase": "first-modeset",
+      "record_offset": 364,
+      "record_time_ns": 78251450058
+    },
+    {
+      "a": "0x00730273",
+      "b": "0x00000001",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "rm",
+      "payload_dwords_le": [],
+      "payload_end_exclusive": 460,
+      "payload_hex": "",
+      "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "payload_start": 460,
+      "phase": "first-modeset",
+      "record_offset": 412,
+      "record_time_ns": 78251450090
+    },
+    {
+      "a": "0x00000025",
+      "b": "0x00000042",
+      "c": "0x00000025",
+      "channel": "0x00000000",
+      "class": "0xc67e",
+      "d": "0x00000025",
+      "kind": "push",
+      "payload_dwords_le": [
+        "0x0008021c",
+        "0xf0000000",
+        "0x00000070",
+        "0x00040308",
+        "0x00000001",
+        "0x00100224",
+        "0x04380780",
+        "0x00000000",
+        "0x000000cf",
+        "0x00000078",
+        "0x00040240",
+        "0xfb000000",
+        "0x00040260",
+        "0x00042000",
+        "0x00040290",
+        "0x00000000",
+        "0x00040298",
+        "0x04380780",
+        "0x000402a4",
+        "0x04380780",
+        "0x000c0440",
+        "0x00040508",
+        "0xf0000001",
+        "0x000208e0",
+        "0x00080370",
+        "0x00000001",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001"
+      ],
+      "payload_end_exclusive": 624,
+      "payload_hex": "1c020800000000f0700000000803040001000000240210008007380400000000cf0000007800000040020400000000fb600204000020040090020400000000009802040080073804a40204008007380440040c0008050400010000f0e00802007003080001000000010000000002040001000000",
+      "payload_sha256": "dd0def827ea3853a095f9cb6e62c287c48aa7ebc29b4fad149247e2985180961",
+      "payload_start": 508,
+      "phase": "first-modeset",
+      "record_offset": 460,
+      "record_time_ns": 78258388415
+    },
+    {
+      "a": "0x200b0000",
+      "b": "0x200b0000",
+      "c": "0x00000083",
+      "channel": "0x00000000",
+      "class": "0xc67e",
+      "d": "0x00000000",
+      "kind": "fe",
+      "payload_dwords_le": [
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 676,
+      "payload_hex": "00000000",
+      "payload_sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+      "payload_start": 672,
+      "phase": "first-modeset",
+      "record_offset": 624,
+      "record_time_ns": 78258390715
+    },
+    {
+      "a": "0x00000002",
+      "b": "0x00000000",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x80000000",
+        "0x00000000",
+        "0xf7369060",
+        "0x00000005"
+      ],
+      "payload_end_exclusive": 740,
+      "payload_hex": "0000008000000000609036f705000000",
+      "payload_sha256": "09f1b0fa65727221e75aeb9fb0aa0cf9a251d9f2f7d100d25ecde31e3eb6808d",
+      "payload_start": 724,
+      "phase": "first-modeset",
+      "record_offset": 676,
+      "record_time_ns": 78258397853
+    },
+    {
+      "a": "0x00000003",
+      "b": "0x00000000",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 804,
+      "payload_hex": "00000000000000000000000000000000",
+      "payload_sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "payload_start": 788,
+      "phase": "first-modeset",
+      "record_offset": 740,
+      "record_time_ns": 78258403218
+    },
+    {
+      "a": "0x0000006e",
+      "b": "0x00000099",
+      "c": "0x0000006e",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x0000006e",
+      "kind": "push",
+      "payload_dwords_le": [
+        "0x00042020",
+        "0x00000000",
+        "0x00040300",
+        "0x00000000",
+        "0x00042020",
+        "0x00001000",
+        "0x00040300",
+        "0x00000101",
+        "0x0004204c",
+        "0x04380780",
+        "0x00042058",
+        "0x04380780",
+        "0x00102064",
+        "0x04650898",
+        "0x0004002b",
+        "0x002800bf",
+        "0x0460083f",
+        "0x00042074",
+        "0x00000001",
+        "0x00042008",
+        "0x00000000",
+        "0x0004200c",
+        "0x08d9ee20",
+        "0x00042028",
+        "0x08d9ee20",
+        "0x00042030",
+        "0x00001114",
+        "0x00042004",
+        "0xfc00004c",
+        "0x00102280",
+        "0x00040509",
+        "0xffffffff",
+        "0xf0000001",
+        "0x000209a0",
+        "0x0004020c",
+        "0x00001000",
+        "0x00080218",
+        "0x00000000",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001",
+        "0x0004020c",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 1024,
+      "payload_hex": "20200400000000000003040000000000202004000010000000030400010100004c20040080073804582004008007380464201000980865042b000400bf0028003f086004742004000100000008200400000000000c20040020eed9082820040020eed9083020040014110000042004004c0000fc8022100009050400ffffffff010000f0a00902000c0204000010000018020800000000000100000000020400010000000c02040000000000",
+      "payload_sha256": "76423445c73d56470cf7b6b76cdd2760e297c126b79832118357d56b269c0e19",
+      "payload_start": 852,
+      "phase": "first-modeset",
+      "record_offset": 804,
+      "record_time_ns": 78258409782
+    },
+    {
+      "a": "0x200b0000",
+      "b": "0x200c0000",
+      "c": "0x000000c0",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "fe",
+      "payload_dwords_le": [
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 1076,
+      "payload_hex": "00000000",
+      "payload_sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+      "payload_start": 1072,
+      "phase": "first-modeset",
+      "record_offset": 1024,
+      "record_time_ns": 78258412028
+    },
+    {
+      "a": "0x00000000",
+      "b": "0x00000000",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 1140,
+      "payload_hex": "00000000000000000000000000000000",
+      "payload_sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "payload_start": 1124,
+      "phase": "first-modeset",
+      "record_offset": 1076,
+      "record_time_ns": 78258416827
+    },
+    {
+      "a": "0x00000001",
+      "b": "0x00000000",
+      "c": "0x0000200c",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x80000000",
+        "0x00000000",
+        "0x40783e00",
+        "0x00000017"
+      ],
+      "payload_end_exclusive": 394996,
+      "payload_hex": "0000008000000000003e784017000000",
+      "payload_sha256": "d5d235161a269e4768031baa718586e5da9f713ba938d91b44e356d7f9397da2",
+      "payload_start": 394980,
+      "phase": "first-modeset",
+      "record_offset": 394932,
+      "record_time_ns": 78330889010
+    }
+  ],
+  "flip_timeline": [
+    {
+      "a": "0x00000002",
+      "b": "0x00000060",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x800000ff",
+        "0x00000000",
+        "0xf7362260",
+        "0x00000005"
+      ],
+      "payload_end_exclusive": 96,
+      "payload_hex": "ff00008000000000602236f705000000",
+      "payload_sha256": "06735ff756a6f74d1142353ece856e3e8b8a184a6208de9ccb770424ea4e61ae",
+      "payload_start": 80,
+      "phase": "flip2",
+      "record_offset": 32,
+      "record_time_ns": 84813595677
+    },
+    {
+      "a": "0x00000003",
+      "b": "0x00000060",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "kind": "notifier",
+      "payload_dwords_le": [
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 160,
+      "payload_hex": "00000000000000000000000000000000",
+      "payload_sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "payload_start": 144,
+      "phase": "flip2",
+      "record_offset": 96,
+      "record_time_ns": 84813601019
+    },
+    {
+      "a": "0x00000042",
+      "b": "0x0000005b",
+      "c": "0x00000042",
+      "channel": "0x00000000",
+      "class": "0xc67e",
+      "d": "0x00000042",
+      "kind": "push",
+      "payload_dwords_le": [
+        "0x0008021c",
+        "0xf0000000",
+        "0x00000060",
+        "0x00040308",
+        "0x00000001",
+        "0x00100224",
+        "0x04380780",
+        "0x00000000",
+        "0x000000cf",
+        "0x00000078",
+        "0x00040240",
+        "0xfb000000",
+        "0x00040260",
+        "0x0004a000",
+        "0x00040290",
+        "0x00000000",
+        "0x00040298",
+        "0x04380780",
+        "0x000402a4",
+        "0x04380780",
+        "0x00080370",
+        "0x00000000",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001"
+      ],
+      "payload_end_exclusive": 308,
+      "payload_hex": "1c020800000000f0600000000803040001000000240210008007380400000000cf0000007800000040020400000000fb6002040000a0040090020400000000009802040080073804a4020400800738047003080000000000010000000002040001000000",
+      "payload_sha256": "15e16c055e6c15a7cdfdd425d80a7d07525cc461a4649087a81a512824832fb7",
+      "payload_start": 208,
+      "phase": "flip2",
+      "record_offset": 160,
+      "record_time_ns": 84813677844
+    },
+    {
+      "a": "0x200b0000",
+      "b": "0x200b0000",
+      "c": "0x00000083",
+      "channel": "0x00000000",
+      "class": "0xc67e",
+      "d": "0x00000000",
+      "kind": "fe",
+      "payload_dwords_le": [
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 360,
+      "payload_hex": "00000000",
+      "payload_sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+      "payload_start": 356,
+      "phase": "flip2",
+      "record_offset": 308,
+      "record_time_ns": 84813680088
+    }
+  ],
+  "format": "r535-hdmi-display-map-v1",
+  "header_spec": "pinned Nouveau nvif/push006c.h and nvhw/class/cl006c.h",
+  "phases": [
+    {
+      "dropped": 0,
+      "hdmi_bytes": 346012,
+      "hdmi_sha256": "3ce5183f2a245965a0126b229f125283d190cd4677771a1923e66762dd2b875f",
+      "phase": "startup",
+      "records": 7145,
+      "truncated": 0
+    },
+    {
+      "dropped": 0,
+      "hdmi_bytes": 394996,
+      "hdmi_sha256": "5a0b7f47a09675ebe643bc29464c40febdb11ea3102e378d09683a9180e2b1a5",
+      "phase": "first-modeset",
+      "records": 8220,
+      "truncated": 0
+    },
+    {
+      "dropped": 0,
+      "hdmi_bytes": 360,
+      "hdmi_sha256": "c1312bcc096dc5c95e0fe791539aec7ece669aea1035149d0c7117acd859e315",
+      "phase": "flip2",
+      "records": 4,
+      "truncated": 0
+    }
+  ],
+  "pushes": [
+    {
+      "a": "0x00000000",
+      "b": "0x0000002a",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000000",
+      "get_after_dwords": 0,
+      "get_before_dwords": 0,
+      "kind": "push",
+      "ordered_methods": [
+        {
+          "count": 1,
+          "header": "0x00040208",
+          "header_dword_index": 0,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0xf0000000",
+              "method": "0x0208"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081004",
+          "header_dword_index": 2,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1004"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1008"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041010",
+          "header_dword_index": 5,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1010"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081084",
+          "header_dword_index": 7,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1084"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1088"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041090",
+          "header_dword_index": 10,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1090"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081104",
+          "header_dword_index": 12,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1104"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1108"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041110",
+          "header_dword_index": 15,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1110"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081184",
+          "header_dword_index": 17,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1184"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1188"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041190",
+          "header_dword_index": 20,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1190"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081204",
+          "header_dword_index": 22,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1204"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1208"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041210",
+          "header_dword_index": 25,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1210"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081284",
+          "header_dword_index": 27,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1284"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1288"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041290",
+          "header_dword_index": 30,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1290"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081304",
+          "header_dword_index": 32,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1304"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1308"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041310",
+          "header_dword_index": 35,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1310"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00081384",
+          "header_dword_index": 37,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0000000f",
+              "method": "0x1384"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x1388"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041390",
+          "header_dword_index": 40,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00117fff",
+              "method": "0x1390"
+            }
+          ]
+        }
+      ],
+      "payload_dwords_le": [
+        "0x00040208",
+        "0xf0000000",
+        "0x00081004",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041010",
+        "0x00117fff",
+        "0x00081084",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041090",
+        "0x00117fff",
+        "0x00081104",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041110",
+        "0x00117fff",
+        "0x00081184",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041190",
+        "0x00117fff",
+        "0x00081204",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041210",
+        "0x00117fff",
+        "0x00081284",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041290",
+        "0x00117fff",
+        "0x00081304",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041310",
+        "0x00117fff",
+        "0x00081384",
+        "0x0000000f",
+        "0x00000000",
+        "0x00041390",
+        "0x00117fff"
+      ],
+      "payload_end_exclusive": 1056,
+      "payload_hex": "08020400000000f0041008000f0000000000000010100400ff7f1100841008000f0000000000000090100400ff7f1100041108000f0000000000000010110400ff7f1100841108000f0000000000000090110400ff7f1100041208000f0000000000000010120400ff7f1100841208000f0000000000000090120400ff7f1100041308000f0000000000000010130400ff7f1100841308000f0000000000000090130400ff7f1100",
+      "payload_sha256": "82a1a14e53f4ec5932c5aea0e1858af994a63826e27da9a6da2752b0f76e2075",
+      "payload_start": 888,
+      "phase": "startup",
+      "put_after_dwords": 42,
+      "put_before_dwords": 0,
+      "record_offset": 840,
+      "record_time_ns": 4004601911
+    },
+    {
+      "a": "0x0000002a",
+      "b": "0x00000060",
+      "c": "0x0000002a",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x0000002a",
+      "get_after_dwords": 42,
+      "get_before_dwords": 42,
+      "kind": "push",
+      "ordered_methods": [
+        {
+          "count": 1,
+          "header": "0x00042020",
+          "header_dword_index": 0,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00001000",
+              "method": "0x0020"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040300",
+          "header_dword_index": 2,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000101",
+              "method": "0x0300"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004204c",
+          "header_dword_index": 4,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x08700f00",
+              "method": "0x004c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042058",
+          "header_dword_index": 6,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x08700f00",
+              "method": "0x0058"
+            }
+          ]
+        },
+        {
+          "count": 4,
+          "header": "0x00102064",
+          "header_dword_index": 8,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x08ca1130",
+              "method": "0x0064"
+            },
+            {
+              "data": "0x00090057",
+              "method": "0x0068"
+            },
+            {
+              "data": "0x0051017f",
+              "method": "0x006c"
+            },
+            {
+              "data": "0x08c1107f",
+              "method": "0x0070"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042074",
+          "header_dword_index": 13,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0074"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042008",
+          "header_dword_index": 15,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0008"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004200c",
+          "header_dword_index": 17,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x2367b880",
+              "method": "0x000c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042028",
+          "header_dword_index": 19,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x2367b880",
+              "method": "0x0028"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042030",
+          "header_dword_index": 21,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00001114",
+              "method": "0x0030"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042018",
+          "header_dword_index": 23,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00000010",
+              "method": "0x0018"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042000",
+          "header_dword_index": 25,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0000"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042004",
+          "header_dword_index": 27,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0xfc000040",
+              "method": "0x0004"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041000",
+          "header_dword_index": 29,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x1000"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041080",
+          "header_dword_index": 31,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x1080"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041100",
+          "header_dword_index": 33,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x1100"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041180",
+          "header_dword_index": 35,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x1180"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041200",
+          "header_dword_index": 37,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000002",
+              "method": "0x1200"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041280",
+          "header_dword_index": 39,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000002",
+              "method": "0x1280"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041300",
+          "header_dword_index": 41,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000003",
+              "method": "0x1300"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00041380",
+          "header_dword_index": 43,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000003",
+              "method": "0x1380"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004020c",
+          "header_dword_index": 45,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00001000",
+              "method": "0x020c"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00080218",
+          "header_dword_index": 47,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0218"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x021c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040200",
+          "header_dword_index": 50,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0200"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004020c",
+          "header_dword_index": 52,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x020c"
+            }
+          ]
+        }
+      ],
+      "payload_dwords_le": [
+        "0x00042020",
+        "0x00001000",
+        "0x00040300",
+        "0x00000101",
+        "0x0004204c",
+        "0x08700f00",
+        "0x00042058",
+        "0x08700f00",
+        "0x00102064",
+        "0x08ca1130",
+        "0x00090057",
+        "0x0051017f",
+        "0x08c1107f",
+        "0x00042074",
+        "0x00000001",
+        "0x00042008",
+        "0x00000000",
+        "0x0004200c",
+        "0x2367b880",
+        "0x00042028",
+        "0x2367b880",
+        "0x00042030",
+        "0x00001114",
+        "0x00042018",
+        "0x00000010",
+        "0x00042000",
+        "0x00000000",
+        "0x00042004",
+        "0xfc000040",
+        "0x00041000",
+        "0x00000000",
+        "0x00041080",
+        "0x00000000",
+        "0x00041100",
+        "0x00000001",
+        "0x00041180",
+        "0x00000001",
+        "0x00041200",
+        "0x00000002",
+        "0x00041280",
+        "0x00000002",
+        "0x00041300",
+        "0x00000003",
+        "0x00041380",
+        "0x00000003",
+        "0x0004020c",
+        "0x00001000",
+        "0x00080218",
+        "0x00000000",
+        "0x00000000",
+        "0x00040200",
+        "0x00000001",
+        "0x0004020c",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 9076,
+      "payload_hex": "202004000010000000030400010100004c200400000f700858200400000f7008642010003011ca08570009007f0151007f10c108742004000100000008200400000000000c20040080b867232820040080b8672330200400141100001820040010000000002004000000000004200400400000fc001004000000000080100400000000000011040001000000801104000100000000120400020000008012040002000000001304000300000080130400030000000c0204000010000018020800000000000000000000020400010000000c02040000000000",
+      "payload_sha256": "580d7e69220bc1ab99ea3a26f37954625663463d37a74e2362ab8e04f301e496",
+      "payload_start": 8860,
+      "phase": "startup",
+      "put_after_dwords": 96,
+      "put_before_dwords": 42,
+      "record_offset": 8812,
+      "record_time_ns": 4039976057
+    },
+    {
+      "a": "0x00000000",
+      "b": "0x00000025",
+      "c": "0x00000000",
+      "channel": "0x00000000",
+      "class": "0xc67e",
+      "d": "0x00000000",
+      "get_after_dwords": 0,
+      "get_before_dwords": 0,
+      "kind": "push",
+      "ordered_methods": [
+        {
+          "count": 2,
+          "header": "0x0008021c",
+          "header_dword_index": 0,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0xf0000000",
+              "method": "0x021c"
+            },
+            {
+              "data": "0x00000060",
+              "method": "0x0220"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040308",
+          "header_dword_index": 3,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0308"
+            }
+          ]
+        },
+        {
+          "count": 4,
+          "header": "0x00100224",
+          "header_dword_index": 5,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x08700f00",
+              "method": "0x0224"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x0228"
+            },
+            {
+              "data": "0x000000cf",
+              "method": "0x022c"
+            },
+            {
+              "data": "0x000000f0",
+              "method": "0x0230"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040240",
+          "header_dword_index": 10,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0xfb000000",
+              "method": "0x0240"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040260",
+          "header_dword_index": 12,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00022000",
+              "method": "0x0260"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040290",
+          "header_dword_index": 14,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0290"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040298",
+          "header_dword_index": 16,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x08700f00",
+              "method": "0x0298"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x000402a4",
+          "header_dword_index": 18,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x08700f00",
+              "method": "0x02a4"
+            }
+          ]
+        },
+        {
+          "count": 3,
+          "header": "0x000c0440",
+          "header_dword_index": 20,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00040508",
+              "method": "0x0440"
+            },
+            {
+              "data": "0xf0000001",
+              "method": "0x0444"
+            },
+            {
+              "data": "0x000208e0",
+              "method": "0x0448"
+            }
+          ]
+        },
+        {
+          "count": 7,
+          "header": "0x001c02ec",
+          "header_dword_index": 24,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000ff0",
+              "method": "0x02ec"
+            },
+            {
+              "data": "0x000000ff",
+              "method": "0x02f0"
+            },
+            {
+              "data": "0x00007722",
+              "method": "0x02f4"
+            },
+            {
+              "data": "0xffff0000",
+              "method": "0x02f8"
+            },
+            {
+              "data": "0xffff0000",
+              "method": "0x02fc"
+            },
+            {
+              "data": "0xffff0000",
+              "method": "0x0300"
+            },
+            {
+              "data": "0xffff0000",
+              "method": "0x0304"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00080370",
+          "header_dword_index": 32,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0370"
+            },
+            {
+              "data": "0x00000001",
+              "method": "0x0374"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040200",
+          "header_dword_index": 35,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0200"
+            }
+          ]
+        }
+      ],
+      "payload_dwords_le": [
+        "0x0008021c",
+        "0xf0000000",
+        "0x00000060",
+        "0x00040308",
+        "0x00000001",
+        "0x00100224",
+        "0x08700f00",
+        "0x00000000",
+        "0x000000cf",
+        "0x000000f0",
+        "0x00040240",
+        "0xfb000000",
+        "0x00040260",
+        "0x00022000",
+        "0x00040290",
+        "0x00000000",
+        "0x00040298",
+        "0x08700f00",
+        "0x000402a4",
+        "0x08700f00",
+        "0x000c0440",
+        "0x00040508",
+        "0xf0000001",
+        "0x000208e0",
+        "0x001c02ec",
+        "0x00000ff0",
+        "0x000000ff",
+        "0x00007722",
+        "0xffff0000",
+        "0xffff0000",
+        "0xffff0000",
+        "0xffff0000",
+        "0x00080370",
+        "0x00000001",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001"
+      ],
+      "payload_end_exclusive": 235148,
+      "payload_hex": "1c020800000000f060000000080304000100000024021000000f700800000000cf000000f000000040020400000000fb6002040000200200900204000000000098020400000f7008a4020400000f700840040c0008050400010000f0e0080200ec021c00f00f0000ff000000227700000000ffff0000ffff0000ffff0000ffff7003080001000000010000000002040001000000",
+      "payload_sha256": "41b409c770b3844f8827ec4839505aa23971c178736e5d8cae8763c9cc85027e",
+      "payload_start": 235000,
+      "phase": "startup",
+      "put_after_dwords": 37,
+      "put_before_dwords": 0,
+      "record_offset": 234952,
+      "record_time_ns": 4071993165
+    },
+    {
+      "a": "0x00000060",
+      "b": "0x0000006e",
+      "c": "0x00000060",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x00000060",
+      "get_after_dwords": 96,
+      "get_before_dwords": 96,
+      "kind": "push",
+      "ordered_methods": [
+        {
+          "count": 4,
+          "header": "0x00102280",
+          "header_dword_index": 0,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00040509",
+              "method": "0x0280"
+            },
+            {
+              "data": "0xffffffff",
+              "method": "0x0284"
+            },
+            {
+              "data": "0xf0000001",
+              "method": "0x0288"
+            },
+            {
+              "data": "0x000209a0",
+              "method": "0x028c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004020c",
+          "header_dword_index": 5,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00001000",
+              "method": "0x020c"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00080218",
+          "header_dword_index": 7,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0218"
+            },
+            {
+              "data": "0x00000001",
+              "method": "0x021c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040200",
+          "header_dword_index": 10,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0200"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004020c",
+          "header_dword_index": 12,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x020c"
+            }
+          ]
+        }
+      ],
+      "payload_dwords_le": [
+        "0x00102280",
+        "0x00040509",
+        "0xffffffff",
+        "0xf0000001",
+        "0x000209a0",
+        "0x0004020c",
+        "0x00001000",
+        "0x00080218",
+        "0x00000000",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001",
+        "0x0004020c",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 235432,
+      "payload_hex": "8022100009050400ffffffff010000f0a00902000c0204000010000018020800000000000100000000020400010000000c02040000000000",
+      "payload_sha256": "cdcc743cef33b44255cca157f3b560ad4c41c839e61af82b6685a17f7aeba99b",
+      "payload_start": 235376,
+      "phase": "startup",
+      "put_after_dwords": 110,
+      "put_before_dwords": 96,
+      "record_offset": 235328,
+      "record_time_ns": 4072003918
+    },
+    {
+      "a": "0x00000025",
+      "b": "0x00000042",
+      "c": "0x00000025",
+      "channel": "0x00000000",
+      "class": "0xc67e",
+      "d": "0x00000025",
+      "get_after_dwords": 37,
+      "get_before_dwords": 37,
+      "kind": "push",
+      "ordered_methods": [
+        {
+          "count": 2,
+          "header": "0x0008021c",
+          "header_dword_index": 0,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0xf0000000",
+              "method": "0x021c"
+            },
+            {
+              "data": "0x00000070",
+              "method": "0x0220"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040308",
+          "header_dword_index": 3,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0308"
+            }
+          ]
+        },
+        {
+          "count": 4,
+          "header": "0x00100224",
+          "header_dword_index": 5,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x0224"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x0228"
+            },
+            {
+              "data": "0x000000cf",
+              "method": "0x022c"
+            },
+            {
+              "data": "0x00000078",
+              "method": "0x0230"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040240",
+          "header_dword_index": 10,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0xfb000000",
+              "method": "0x0240"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040260",
+          "header_dword_index": 12,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00042000",
+              "method": "0x0260"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040290",
+          "header_dword_index": 14,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0290"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040298",
+          "header_dword_index": 16,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x0298"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x000402a4",
+          "header_dword_index": 18,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x02a4"
+            }
+          ]
+        },
+        {
+          "count": 3,
+          "header": "0x000c0440",
+          "header_dword_index": 20,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00040508",
+              "method": "0x0440"
+            },
+            {
+              "data": "0xf0000001",
+              "method": "0x0444"
+            },
+            {
+              "data": "0x000208e0",
+              "method": "0x0448"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00080370",
+          "header_dword_index": 24,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0370"
+            },
+            {
+              "data": "0x00000001",
+              "method": "0x0374"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040200",
+          "header_dword_index": 27,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0200"
+            }
+          ]
+        }
+      ],
+      "payload_dwords_le": [
+        "0x0008021c",
+        "0xf0000000",
+        "0x00000070",
+        "0x00040308",
+        "0x00000001",
+        "0x00100224",
+        "0x04380780",
+        "0x00000000",
+        "0x000000cf",
+        "0x00000078",
+        "0x00040240",
+        "0xfb000000",
+        "0x00040260",
+        "0x00042000",
+        "0x00040290",
+        "0x00000000",
+        "0x00040298",
+        "0x04380780",
+        "0x000402a4",
+        "0x04380780",
+        "0x000c0440",
+        "0x00040508",
+        "0xf0000001",
+        "0x000208e0",
+        "0x00080370",
+        "0x00000001",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001"
+      ],
+      "payload_end_exclusive": 624,
+      "payload_hex": "1c020800000000f0700000000803040001000000240210008007380400000000cf0000007800000040020400000000fb600204000020040090020400000000009802040080073804a40204008007380440040c0008050400010000f0e00802007003080001000000010000000002040001000000",
+      "payload_sha256": "dd0def827ea3853a095f9cb6e62c287c48aa7ebc29b4fad149247e2985180961",
+      "payload_start": 508,
+      "phase": "first-modeset",
+      "put_after_dwords": 66,
+      "put_before_dwords": 37,
+      "record_offset": 460,
+      "record_time_ns": 78258388415
+    },
+    {
+      "a": "0x0000006e",
+      "b": "0x00000099",
+      "c": "0x0000006e",
+      "channel": "0x00000000",
+      "class": "0xc67d",
+      "d": "0x0000006e",
+      "get_after_dwords": 110,
+      "get_before_dwords": 110,
+      "kind": "push",
+      "ordered_methods": [
+        {
+          "count": 1,
+          "header": "0x00042020",
+          "header_dword_index": 0,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0020"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040300",
+          "header_dword_index": 2,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0300"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042020",
+          "header_dword_index": 4,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00001000",
+              "method": "0x0020"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040300",
+          "header_dword_index": 6,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000101",
+              "method": "0x0300"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004204c",
+          "header_dword_index": 8,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x004c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042058",
+          "header_dword_index": 10,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x0058"
+            }
+          ]
+        },
+        {
+          "count": 4,
+          "header": "0x00102064",
+          "header_dword_index": 12,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x04650898",
+              "method": "0x0064"
+            },
+            {
+              "data": "0x0004002b",
+              "method": "0x0068"
+            },
+            {
+              "data": "0x002800bf",
+              "method": "0x006c"
+            },
+            {
+              "data": "0x0460083f",
+              "method": "0x0070"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042074",
+          "header_dword_index": 17,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0074"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042008",
+          "header_dword_index": 19,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0008"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004200c",
+          "header_dword_index": 21,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x08d9ee20",
+              "method": "0x000c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042028",
+          "header_dword_index": 23,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x08d9ee20",
+              "method": "0x0028"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042030",
+          "header_dword_index": 25,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00001114",
+              "method": "0x0030"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00042004",
+          "header_dword_index": 27,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0xfc00004c",
+              "method": "0x0004"
+            }
+          ]
+        },
+        {
+          "count": 4,
+          "header": "0x00102280",
+          "header_dword_index": 29,
+          "opcode": "incrementing",
+          "subchannel": 1,
+          "writes": [
+            {
+              "data": "0x00040509",
+              "method": "0x0280"
+            },
+            {
+              "data": "0xffffffff",
+              "method": "0x0284"
+            },
+            {
+              "data": "0xf0000001",
+              "method": "0x0288"
+            },
+            {
+              "data": "0x000209a0",
+              "method": "0x028c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004020c",
+          "header_dword_index": 34,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00001000",
+              "method": "0x020c"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00080218",
+          "header_dword_index": 36,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0218"
+            },
+            {
+              "data": "0x00000001",
+              "method": "0x021c"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040200",
+          "header_dword_index": 39,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0200"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x0004020c",
+          "header_dword_index": 41,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x020c"
+            }
+          ]
+        }
+      ],
+      "payload_dwords_le": [
+        "0x00042020",
+        "0x00000000",
+        "0x00040300",
+        "0x00000000",
+        "0x00042020",
+        "0x00001000",
+        "0x00040300",
+        "0x00000101",
+        "0x0004204c",
+        "0x04380780",
+        "0x00042058",
+        "0x04380780",
+        "0x00102064",
+        "0x04650898",
+        "0x0004002b",
+        "0x002800bf",
+        "0x0460083f",
+        "0x00042074",
+        "0x00000001",
+        "0x00042008",
+        "0x00000000",
+        "0x0004200c",
+        "0x08d9ee20",
+        "0x00042028",
+        "0x08d9ee20",
+        "0x00042030",
+        "0x00001114",
+        "0x00042004",
+        "0xfc00004c",
+        "0x00102280",
+        "0x00040509",
+        "0xffffffff",
+        "0xf0000001",
+        "0x000209a0",
+        "0x0004020c",
+        "0x00001000",
+        "0x00080218",
+        "0x00000000",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001",
+        "0x0004020c",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 1024,
+      "payload_hex": "20200400000000000003040000000000202004000010000000030400010100004c20040080073804582004008007380464201000980865042b000400bf0028003f086004742004000100000008200400000000000c20040020eed9082820040020eed9083020040014110000042004004c0000fc8022100009050400ffffffff010000f0a00902000c0204000010000018020800000000000100000000020400010000000c02040000000000",
+      "payload_sha256": "76423445c73d56470cf7b6b76cdd2760e297c126b79832118357d56b269c0e19",
+      "payload_start": 852,
+      "phase": "first-modeset",
+      "put_after_dwords": 153,
+      "put_before_dwords": 110,
+      "record_offset": 804,
+      "record_time_ns": 78258409782
+    },
+    {
+      "a": "0x00000042",
+      "b": "0x0000005b",
+      "c": "0x00000042",
+      "channel": "0x00000000",
+      "class": "0xc67e",
+      "d": "0x00000042",
+      "get_after_dwords": 66,
+      "get_before_dwords": 66,
+      "kind": "push",
+      "ordered_methods": [
+        {
+          "count": 2,
+          "header": "0x0008021c",
+          "header_dword_index": 0,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0xf0000000",
+              "method": "0x021c"
+            },
+            {
+              "data": "0x00000060",
+              "method": "0x0220"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040308",
+          "header_dword_index": 3,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0308"
+            }
+          ]
+        },
+        {
+          "count": 4,
+          "header": "0x00100224",
+          "header_dword_index": 5,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x0224"
+            },
+            {
+              "data": "0x00000000",
+              "method": "0x0228"
+            },
+            {
+              "data": "0x000000cf",
+              "method": "0x022c"
+            },
+            {
+              "data": "0x00000078",
+              "method": "0x0230"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040240",
+          "header_dword_index": 10,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0xfb000000",
+              "method": "0x0240"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040260",
+          "header_dword_index": 12,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x0004a000",
+              "method": "0x0260"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040290",
+          "header_dword_index": 14,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0290"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040298",
+          "header_dword_index": 16,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x0298"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x000402a4",
+          "header_dword_index": 18,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x04380780",
+              "method": "0x02a4"
+            }
+          ]
+        },
+        {
+          "count": 2,
+          "header": "0x00080370",
+          "header_dword_index": 20,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000000",
+              "method": "0x0370"
+            },
+            {
+              "data": "0x00000001",
+              "method": "0x0374"
+            }
+          ]
+        },
+        {
+          "count": 1,
+          "header": "0x00040200",
+          "header_dword_index": 23,
+          "opcode": "incrementing",
+          "subchannel": 0,
+          "writes": [
+            {
+              "data": "0x00000001",
+              "method": "0x0200"
+            }
+          ]
+        }
+      ],
+      "payload_dwords_le": [
+        "0x0008021c",
+        "0xf0000000",
+        "0x00000060",
+        "0x00040308",
+        "0x00000001",
+        "0x00100224",
+        "0x04380780",
+        "0x00000000",
+        "0x000000cf",
+        "0x00000078",
+        "0x00040240",
+        "0xfb000000",
+        "0x00040260",
+        "0x0004a000",
+        "0x00040290",
+        "0x00000000",
+        "0x00040298",
+        "0x04380780",
+        "0x000402a4",
+        "0x04380780",
+        "0x00080370",
+        "0x00000000",
+        "0x00000001",
+        "0x00040200",
+        "0x00000001"
+      ],
+      "payload_end_exclusive": 308,
+      "payload_hex": "1c020800000000f0600000000803040001000000240210008007380400000000cf0000007800000040020400000000fb6002040000a0040090020400000000009802040080073804a4020400800738047003080000000000010000000002040001000000",
+      "payload_sha256": "15e16c055e6c15a7cdfdd425d80a7d07525cc461a4649087a81a512824832fb7",
+      "payload_start": 208,
+      "phase": "flip2",
+      "put_after_dwords": 91,
+      "put_before_dwords": 66,
+      "record_offset": 160,
+      "record_time_ns": 84813677844
+    }
+  ],
+  "startup_bindings": [
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622000",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 636,
+      "payload_hex": "002062f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "40bb5a35357115dec593a92775dd3eae1c4dcf75c54506eb22e48a985e536193",
+      "payload_start": 608,
+      "phase": "startup",
+      "record_offset": 560,
+      "record_time_ns": 4004586790
+    },
+    {
+      "a": "0x00000303",
+      "b": "0xf0000000",
+      "c": "0x00400001",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x00400001"
+      ],
+      "payload_end_exclusive": 700,
+      "payload_hex": "000062f201000000000000f001004000",
+      "payload_sha256": "4bea32bcf0b214b43cd0a1561120bc7990f209cac6ae3d50c5beb5c12ba0116e",
+      "payload_start": 684,
+      "phase": "startup",
+      "record_offset": 636,
+      "record_time_ns": 4004588970
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622020",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 776,
+      "payload_hex": "202062f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "12387c9e117bbfaed0fc320022b018b98cdf3a21046af8f552dcffe9e41818f3",
+      "payload_start": 748,
+      "phase": "startup",
+      "record_offset": 700,
+      "record_time_ns": 4004594153
+    },
+    {
+      "a": "0x00000302",
+      "b": "0xf0000001",
+      "c": "0x00404001",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x00404001"
+      ],
+      "payload_end_exclusive": 840,
+      "payload_hex": "000062f201000000010000f001404000",
+      "payload_sha256": "9a5d9bc3fb08c0adc12e350197f83a5f31453b57fe8bf3d0e807e9ecde2fd4f1",
+      "payload_start": 824,
+      "phase": "startup",
+      "record_offset": 776,
+      "record_time_ns": 4004596168
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622040",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 1448,
+      "payload_hex": "402062f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "ed2f0b3bfabc8136a6bf3cd65ef30938be0ed403e7c66042cc5d9e714d6b3474",
+      "payload_start": 1420,
+      "phase": "startup",
+      "record_offset": 1372,
+      "record_time_ns": 4005580730
+    },
+    {
+      "a": "0x00000343",
+      "b": "0xf0000000",
+      "c": "0x02408001",
+      "channel": "0x00000001",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x02408001"
+      ],
+      "payload_end_exclusive": 1512,
+      "payload_hex": "000062f201000000000000f001804002",
+      "payload_sha256": "7ee15583d63df4b847a732949db292dce5385c5aaa00bcd0d7fc1e161fe1c97f",
+      "payload_start": 1496,
+      "phase": "startup",
+      "record_offset": 1448,
+      "record_time_ns": 4005582921
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622060",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 1588,
+      "payload_hex": "602062f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "60241bd075ce8c1d5c674dfa92454d4f455cbdcb72cc51fd209e89af3258a5c1",
+      "payload_start": 1560,
+      "phase": "startup",
+      "record_offset": 1512,
+      "record_time_ns": 4005587840
+    },
+    {
+      "a": "0x00000342",
+      "b": "0xf0000001",
+      "c": "0x0240c001",
+      "channel": "0x00000001",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x0240c001"
+      ],
+      "payload_end_exclusive": 1652,
+      "payload_hex": "000062f201000000010000f001c04002",
+      "payload_sha256": "12d20cd94188d79d24b766cab72d5b8bf5b9431c714cda4cc2e7592f4689da34",
+      "payload_start": 1636,
+      "phase": "startup",
+      "record_offset": 1588,
+      "record_time_ns": 4005589888
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622080",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 2256,
+      "payload_hex": "802062f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "fa9958342b957e371181191b1ad2b6ed38fc63d86ffbfe83358be1cf49d1afcc",
+      "payload_start": 2228,
+      "phase": "startup",
+      "record_offset": 2180,
+      "record_time_ns": 4007548316
+    },
+    {
+      "a": "0x00000383",
+      "b": "0xf0000000",
+      "c": "0x04410001",
+      "channel": "0x00000002",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x04410001"
+      ],
+      "payload_end_exclusive": 2320,
+      "payload_hex": "000062f201000000000000f001004104",
+      "payload_sha256": "5fe760b64dc24b0305e189897cc09754482916ec5f58ed0d52ff4f597cab5087",
+      "payload_start": 2304,
+      "phase": "startup",
+      "record_offset": 2256,
+      "record_time_ns": 4007550492
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf26220a0",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 2396,
+      "payload_hex": "a02062f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "9d0e0a667507ed668b864408ca0a0ce2f38622949c7a16ce423506ecd076cda5",
+      "payload_start": 2368,
+      "phase": "startup",
+      "record_offset": 2320,
+      "record_time_ns": 4007555385
+    },
+    {
+      "a": "0x00000382",
+      "b": "0xf0000001",
+      "c": "0x04414001",
+      "channel": "0x00000002",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x04414001"
+      ],
+      "payload_end_exclusive": 2460,
+      "payload_hex": "000062f201000000010000f001404104",
+      "payload_sha256": "4b00dcc0612bc4754267fe4ad693d623c47addc6263233ed2255f08468af0f3f",
+      "payload_start": 2444,
+      "phase": "startup",
+      "record_offset": 2396,
+      "record_time_ns": 4007557416
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf26220c0",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 3200,
+      "payload_hex": "c02062f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "108a3ae6f2dedd8fe4472642d705310c83b9f59b3d3931f3c64710251ed636c8",
+      "payload_start": 3172,
+      "phase": "startup",
+      "record_offset": 3124,
+      "record_time_ns": 4010322308
+    },
+    {
+      "a": "0x000003c3",
+      "b": "0xf0000000",
+      "c": "0x06418001",
+      "channel": "0x00000003",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x06418001"
+      ],
+      "payload_end_exclusive": 3264,
+      "payload_hex": "000062f201000000000000f001804106",
+      "payload_sha256": "7348f354a3f941cd690823edd923fb0a49194e26578ff68bebeed3acc5582b8b",
+      "payload_start": 3248,
+      "phase": "startup",
+      "record_offset": 3200,
+      "record_time_ns": 4010324488
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf26220e0",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 3340,
+      "payload_hex": "e02062f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "527eefcaa2a3c40c78768a8b1c7f590d9a01131654554a288058d53d9047632c",
+      "payload_start": 3312,
+      "phase": "startup",
+      "record_offset": 3264,
+      "record_time_ns": 4010329402
+    },
+    {
+      "a": "0x000003c2",
+      "b": "0xf0000001",
+      "c": "0x0641c001",
+      "channel": "0x00000003",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x0641c001"
+      ],
+      "payload_end_exclusive": 3404,
+      "payload_hex": "000062f201000000010000f001c04106",
+      "payload_sha256": "a4ab0c299b642331d65cfae99130f4ca0e578356bb907aaaafbf23af6bffc0e1",
+      "payload_start": 3388,
+      "phase": "startup",
+      "record_offset": 3340,
+      "record_time_ns": 4010331358
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622100",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 4008,
+      "payload_hex": "002162f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "b3bea995109fe078ca86c3b0ea2cdca2117259b1185601be0800c9942a3efcd5",
+      "payload_start": 3980,
+      "phase": "startup",
+      "record_offset": 3932,
+      "record_time_ns": 4012291143
+    },
+    {
+      "a": "0x00000203",
+      "b": "0xf0000000",
+      "c": "0x08420001",
+      "channel": "0x00000004",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x08420001"
+      ],
+      "payload_end_exclusive": 4072,
+      "payload_hex": "000062f201000000000000f001004208",
+      "payload_sha256": "ec6f1d44c5d7b535a65e2473b96d345181cbbed207bd250069fde33668ef8be0",
+      "payload_start": 4056,
+      "phase": "startup",
+      "record_offset": 4008,
+      "record_time_ns": 4012293332
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622120",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 4148,
+      "payload_hex": "202162f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "5f18aa785acad0fe20e9c6f759b52173a415ab82f6ca28abd2d2ebdb571c6bee",
+      "payload_start": 4120,
+      "phase": "startup",
+      "record_offset": 4072,
+      "record_time_ns": 4012298287
+    },
+    {
+      "a": "0x00000202",
+      "b": "0xf0000001",
+      "c": "0x08424001",
+      "channel": "0x00000004",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x08424001"
+      ],
+      "payload_end_exclusive": 4212,
+      "payload_hex": "000062f201000000010000f001404208",
+      "payload_sha256": "c4ecd05bab82e4cb19415b0d803c255d7c89a2e68692ee9e30b89e32e08e9c43",
+      "payload_start": 4196,
+      "phase": "startup",
+      "record_offset": 4148,
+      "record_time_ns": 4012300277
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622140",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 4952,
+      "payload_hex": "402162f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "74e34d04eba994ad9365be97431671ba6c4d590fd4408bc1c34f5dfae13e8fd0",
+      "payload_start": 4924,
+      "phase": "startup",
+      "record_offset": 4876,
+      "record_time_ns": 4015147387
+    },
+    {
+      "a": "0x00000243",
+      "b": "0xf0000000",
+      "c": "0x0a428001",
+      "channel": "0x00000005",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x0a428001"
+      ],
+      "payload_end_exclusive": 5016,
+      "payload_hex": "000062f201000000000000f00180420a",
+      "payload_sha256": "bbaaa5caae2567d59e1859bdde51077ddbcfaba817506d160956f4a565b55784",
+      "payload_start": 5000,
+      "phase": "startup",
+      "record_offset": 4952,
+      "record_time_ns": 4015149571
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622160",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 5092,
+      "payload_hex": "602162f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "35261498b249da56d6baca750207bb9086440685f331f6bf6b868fefd0b3cddc",
+      "payload_start": 5064,
+      "phase": "startup",
+      "record_offset": 5016,
+      "record_time_ns": 4015155432
+    },
+    {
+      "a": "0x00000242",
+      "b": "0xf0000001",
+      "c": "0x0a42c001",
+      "channel": "0x00000005",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x0a42c001"
+      ],
+      "payload_end_exclusive": 5156,
+      "payload_hex": "000062f201000000010000f001c0420a",
+      "payload_sha256": "745b1a80ea33feb5f62cc446d142c8e25bfb0722163eea39f21cdc825b96ea16",
+      "payload_start": 5140,
+      "phase": "startup",
+      "record_offset": 5092,
+      "record_time_ns": 4015157426
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622180",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 5760,
+      "payload_hex": "802162f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "6b5a37f622f80538e4b5a0999c66d1c7ae3c2e5345989ccdd99c44bc6f857f36",
+      "payload_start": 5732,
+      "phase": "startup",
+      "record_offset": 5684,
+      "record_time_ns": 4017429933
+    },
+    {
+      "a": "0x00000283",
+      "b": "0xf0000000",
+      "c": "0x0c430001",
+      "channel": "0x00000006",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x0c430001"
+      ],
+      "payload_end_exclusive": 5824,
+      "payload_hex": "000062f201000000000000f00100430c",
+      "payload_sha256": "66c76f5ac9a8b4a5074e6163ea98b7ab0d94e983f4655f33621a93e5dfbe618a",
+      "payload_start": 5808,
+      "phase": "startup",
+      "record_offset": 5760,
+      "record_time_ns": 4017432142
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf26221a0",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 5900,
+      "payload_hex": "a02162f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "b2eb12abff8f3bfe16c9bc63524693c2c3aceece71f9bed86a596343554a0057",
+      "payload_start": 5872,
+      "phase": "startup",
+      "record_offset": 5824,
+      "record_time_ns": 4017437073
+    },
+    {
+      "a": "0x00000282",
+      "b": "0xf0000001",
+      "c": "0x0c434001",
+      "channel": "0x00000006",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x0c434001"
+      ],
+      "payload_end_exclusive": 5964,
+      "payload_hex": "000062f201000000010000f00140430c",
+      "payload_sha256": "ea0125edb55155c6e7cbc221b81d70caf4d6cb350ce59143ef7992692c115113",
+      "payload_start": 5948,
+      "phase": "startup",
+      "record_offset": 5900,
+      "record_time_ns": 4017439118
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf26221c0",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 6704,
+      "payload_hex": "c02162f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "0d8d92f4538e6dd7e87097446efbf6e3b6fb4fc880ee6bcd334d837fd3035060",
+      "payload_start": 6676,
+      "phase": "startup",
+      "record_offset": 6628,
+      "record_time_ns": 4020891598
+    },
+    {
+      "a": "0x000002c3",
+      "b": "0xf0000000",
+      "c": "0x0e438001",
+      "channel": "0x00000007",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x0e438001"
+      ],
+      "payload_end_exclusive": 6768,
+      "payload_hex": "000062f201000000000000f00180430e",
+      "payload_sha256": "01711764570744a8c13cbf8cd3b6b92fb4ea47b8a33d6f0e50b025d7135e7551",
+      "payload_start": 6752,
+      "phase": "startup",
+      "record_offset": 6704,
+      "record_time_ns": 4020893804
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf26221e0",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 6844,
+      "payload_hex": "e02162f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "4e23603d1b95ffad509fa8f07531a55e88a7434a4fd9a01d563dfba649dac934",
+      "payload_start": 6816,
+      "phase": "startup",
+      "record_offset": 6768,
+      "record_time_ns": 4020898658
+    },
+    {
+      "a": "0x000002c2",
+      "b": "0xf0000001",
+      "c": "0x0e43c001",
+      "channel": "0x00000007",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x0e43c001"
+      ],
+      "payload_end_exclusive": 6908,
+      "payload_hex": "000062f201000000010000f001c0430e",
+      "payload_sha256": "4ac57f1b3affa00487311cf6bb1ed46e2cd5728b115586e7ee5dff033317ab22",
+      "payload_start": 6892,
+      "phase": "startup",
+      "record_offset": 6844,
+      "record_time_ns": 4020900674
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x000208a0",
+      "c": "0x000208af",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622200",
+        "0x00000001",
+        "0x00000045",
+        "0x000208a0",
+        "0x00000000",
+        "0x000208af",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 7512,
+      "payload_hex": "002262f20100000045000000a008020000000000af08020000000000",
+      "payload_sha256": "e2dde1addc11bebafb86dd9a32b32be8d3811979baab3984661f2211644b78bc",
+      "payload_start": 7484,
+      "phase": "startup",
+      "record_offset": 7436,
+      "record_time_ns": 4023832889
+    },
+    {
+      "a": "0x00000103",
+      "b": "0xf0000000",
+      "c": "0x10440001",
+      "channel": "0x00000008",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000000",
+        "0x10440001"
+      ],
+      "payload_end_exclusive": 7576,
+      "payload_hex": "000062f201000000000000f001004410",
+      "payload_sha256": "32aebbd2cbaa4497be31aa2612afb4a0ce4cc9ec6a0cfd18b396633876c77578",
+      "payload_start": 7560,
+      "phase": "startup",
+      "record_offset": 7512,
+      "record_time_ns": 4023835124
+    },
+    {
+      "a": "0x00000045",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622220",
+        "0x00000001",
+        "0x00000045",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 7652,
+      "payload_hex": "202262f201000000450000000000000000000000ffffff0100000000",
+      "payload_sha256": "3544bc073953e1bc9d824bf5083691b0e3929ce03aca1ead937a5c66da36b5bf",
+      "payload_start": 7624,
+      "phase": "startup",
+      "record_offset": 7576,
+      "record_time_ns": 4023840479
+    },
+    {
+      "a": "0x00000102",
+      "b": "0xf0000001",
+      "c": "0x10444001",
+      "channel": "0x00000008",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xf0000001",
+        "0x10444001"
+      ],
+      "payload_end_exclusive": 7716,
+      "payload_hex": "000062f201000000010000f001404410",
+      "payload_sha256": "4bf8b69a6e13061467d70375ff4f18dd2578703546f9e6da4ffbb5203a5715d3",
+      "payload_start": 7700,
+      "phase": "startup",
+      "record_offset": 7652,
+      "record_time_ns": 4023842518
+    },
+    {
+      "a": "0x00000005",
+      "b": "0x00000000",
+      "c": "0x01ffffff",
+      "channel": "0x00000000",
+      "class": "0x0000",
+      "d": "0x00000010",
+      "kind": "dmaobj",
+      "payload_dwords_le": [
+        "0xf2622240",
+        "0x00000001",
+        "0x00000005",
+        "0x00000000",
+        "0x00000000",
+        "0x01ffffff",
+        "0x00000000"
+      ],
+      "payload_end_exclusive": 8192,
+      "payload_hex": "402262f201000000050000000000000000000000ffffff0100000000",
+      "payload_sha256": "4be5b1660964dc36348b6f9d17d1fb714de1f993ba3da95869f2a7ec3a936995",
+      "payload_start": 8164,
+      "phase": "startup",
+      "record_offset": 8116,
+      "record_time_ns": 4039153507
+    },
+    {
+      "a": "0x000003f3",
+      "b": "0xfb000000",
+      "c": "0x02448001",
+      "channel": "0x00000001",
+      "class": "0x0000",
+      "d": "0x00000400",
+      "kind": "ramht",
+      "payload_dwords_le": [
+        "0xf2620000",
+        "0x00000001",
+        "0xfb000000",
+        "0x02448001"
+      ],
+      "payload_end_exclusive": 8256,
+      "payload_hex": "000062f201000000000000fb01804402",
+      "payload_sha256": "daa64f043f39af3d1d9fc69b8cf817dd4fa7486aef8449b1151a650ed0f27b57",
+      "payload_start": 8240,
+      "phase": "startup",
+      "record_offset": 8192,
+      "record_time_ns": 4039155679
+    }
+  ]
+}

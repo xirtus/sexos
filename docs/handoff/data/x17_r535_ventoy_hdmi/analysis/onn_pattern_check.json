@@ -1,0 +1,24 @@
+{
+  "both_match": true,
+  "patterns": {
+    "a": {
+      "bytes": 8294400,
+      "fnv64_recomputed": "929319eb67468325",
+      "fnv64_recorded": "929319eb67468325",
+      "height": 1080,
+      "match": true,
+      "pitch": 7680,
+      "width": 1920
+    },
+    "b": {
+      "bytes": 8294400,
+      "fnv64_recomputed": "98b823b2d16ecf25",
+      "fnv64_recorded": "98b823b2d16ecf25",
+      "height": 1080,
+      "match": true,
+      "pitch": 7680,
+      "width": 1920
+    }
+  },
+  "probe": "probe.txt"
+}

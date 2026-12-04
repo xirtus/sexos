@@ -1,0 +1,3316 @@
+{
+  "candidate_boot": "hdmi-45f15f81-2bfe-48dd-9d4d-8e54b9a4db63",
+  "phases": [
+    {
+      "candidate": {
+        "dropped": 0,
+        "kinds": {
+          "dmaobj": 19,
+          "fe": 7806,
+          "notifier": 10,
+          "push": 4,
+          "ramht": 19,
+          "rm": 83,
+          "sor": 4
+        },
+        "pushes": [
+          {
+            "class": "0xc67d",
+            "get_after": 0,
+            "get_before": 0,
+            "ordered_methods": [
+              {
+                "count": 1,
+                "header": "0x00040208",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xf0000000",
+                    "method": "0x0208"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081004",
+                "header_dword_index": 2,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1004"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1008"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041010",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1010"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081084",
+                "header_dword_index": 7,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1084"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1088"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041090",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1090"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081104",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1104"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1108"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041110",
+                "header_dword_index": 15,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1110"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081184",
+                "header_dword_index": 17,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1184"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1188"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041190",
+                "header_dword_index": 20,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1190"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081204",
+                "header_dword_index": 22,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1204"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1208"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041210",
+                "header_dword_index": 25,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1210"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081284",
+                "header_dword_index": 27,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1284"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1288"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041290",
+                "header_dword_index": 30,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1290"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081304",
+                "header_dword_index": 32,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1304"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1308"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041310",
+                "header_dword_index": 35,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1310"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081384",
+                "header_dword_index": 37,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1384"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1388"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041390",
+                "header_dword_index": 40,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1390"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x00040208",
+              "0xf0000000",
+              "0x00081004",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041010",
+              "0x00117fff",
+              "0x00081084",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041090",
+              "0x00117fff",
+              "0x00081104",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041110",
+              "0x00117fff",
+              "0x00081184",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041190",
+              "0x00117fff",
+              "0x00081204",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041210",
+              "0x00117fff",
+              "0x00081284",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041290",
+              "0x00117fff",
+              "0x00081304",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041310",
+              "0x00117fff",
+              "0x00081384",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041390",
+              "0x00117fff"
+            ],
+            "payload_end_exclusive": 1056,
+            "payload_hex": "08020400000000f0041008000f0000000000000010100400ff7f1100841008000f0000000000000090100400ff7f1100041108000f0000000000000010110400ff7f1100841108000f0000000000000090110400ff7f1100041208000f0000000000000010120400ff7f1100841208000f0000000000000090120400ff7f1100041308000f0000000000000010130400ff7f1100841308000f0000000000000090130400ff7f1100",
+            "payload_sha256": "82a1a14e53f4ec5932c5aea0e1858af994a63826e27da9a6da2752b0f76e2075",
+            "payload_start": 888,
+            "put_after": 42,
+            "put_before": 0,
+            "record_offset": 840
+          },
+          {
+            "class": "0xc67d",
+            "get_after": 42,
+            "get_before": 42,
+            "ordered_methods": [
+              {
+                "count": 1,
+                "header": "0x00042020",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x0020"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040300",
+                "header_dword_index": 2,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000101",
+                    "method": "0x0300"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004204c",
+                "header_dword_index": 4,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x004c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042058",
+                "header_dword_index": 6,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0058"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00102064",
+                "header_dword_index": 8,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x04650898",
+                    "method": "0x0064"
+                  },
+                  {
+                    "data": "0x0004002b",
+                    "method": "0x0068"
+                  },
+                  {
+                    "data": "0x002800bf",
+                    "method": "0x006c"
+                  },
+                  {
+                    "data": "0x0460083f",
+                    "method": "0x0070"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042074",
+                "header_dword_index": 13,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0074"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042008",
+                "header_dword_index": 15,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0008"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004200c",
+                "header_dword_index": 17,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x08d9ee20",
+                    "method": "0x000c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042028",
+                "header_dword_index": 19,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x08d9ee20",
+                    "method": "0x0028"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042030",
+                "header_dword_index": 21,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00001114",
+                    "method": "0x0030"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042018",
+                "header_dword_index": 23,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000010",
+                    "method": "0x0018"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042000",
+                "header_dword_index": 25,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0000"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042004",
+                "header_dword_index": 27,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0xfc000040",
+                    "method": "0x0004"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041000",
+                "header_dword_index": 29,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1000"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041080",
+                "header_dword_index": 31,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1080"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041100",
+                "header_dword_index": 33,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x1100"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041180",
+                "header_dword_index": 35,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x1180"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041200",
+                "header_dword_index": 37,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000002",
+                    "method": "0x1200"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041280",
+                "header_dword_index": 39,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000002",
+                    "method": "0x1280"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041300",
+                "header_dword_index": 41,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000003",
+                    "method": "0x1300"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041380",
+                "header_dword_index": 43,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000003",
+                    "method": "0x1380"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 45,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x020c"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080218",
+                "header_dword_index": 47,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0218"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x021c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 50,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 52,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x020c"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x00042020",
+              "0x00001000",
+              "0x00040300",
+              "0x00000101",
+              "0x0004204c",
+              "0x04380780",
+              "0x00042058",
+              "0x04380780",
+              "0x00102064",
+              "0x04650898",
+              "0x0004002b",
+              "0x002800bf",
+              "0x0460083f",
+              "0x00042074",
+              "0x00000001",
+              "0x00042008",
+              "0x00000000",
+              "0x0004200c",
+              "0x08d9ee20",
+              "0x00042028",
+              "0x08d9ee20",
+              "0x00042030",
+              "0x00001114",
+              "0x00042018",
+              "0x00000010",
+              "0x00042000",
+              "0x00000000",
+              "0x00042004",
+              "0xfc000040",
+              "0x00041000",
+              "0x00000000",
+              "0x00041080",
+              "0x00000000",
+              "0x00041100",
+              "0x00000001",
+              "0x00041180",
+              "0x00000001",
+              "0x00041200",
+              "0x00000002",
+              "0x00041280",
+              "0x00000002",
+              "0x00041300",
+              "0x00000003",
+              "0x00041380",
+              "0x00000003",
+              "0x0004020c",
+              "0x00001000",
+              "0x00080218",
+              "0x00000000",
+              "0x00000000",
+              "0x00040200",
+              "0x00000001",
+              "0x0004020c",
+              "0x00000000"
+            ],
+            "payload_end_exclusive": 9076,
+            "payload_hex": "202004000010000000030400010100004c20040080073804582004008007380464201000980865042b000400bf0028003f086004742004000100000008200400000000000c20040020eed9082820040020eed90830200400141100001820040010000000002004000000000004200400400000fc001004000000000080100400000000000011040001000000801104000100000000120400020000008012040002000000001304000300000080130400030000000c0204000010000018020800000000000000000000020400010000000c02040000000000",
+            "payload_sha256": "378a2eb9279677d6e1da62e7dd2ba7b9d5456779b200cbb88b90d14e9ca14aae",
+            "payload_start": 8860,
+            "put_after": 96,
+            "put_before": 42,
+            "record_offset": 8812
+          },
+          {
+            "class": "0xc67e",
+            "get_after": 0,
+            "get_before": 0,
+            "ordered_methods": [
+              {
+                "count": 2,
+                "header": "0x0008021c",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xf0000000",
+                    "method": "0x021c"
+                  },
+                  {
+                    "data": "0x00000060",
+                    "method": "0x0220"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040308",
+                "header_dword_index": 3,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0308"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00100224",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0224"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0228"
+                  },
+                  {
+                    "data": "0x000000cf",
+                    "method": "0x022c"
+                  },
+                  {
+                    "data": "0x00000078",
+                    "method": "0x0230"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040240",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xfb000000",
+                    "method": "0x0240"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040260",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00022000",
+                    "method": "0x0260"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040290",
+                "header_dword_index": 14,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0290"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040298",
+                "header_dword_index": 16,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0298"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x000402a4",
+                "header_dword_index": 18,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x02a4"
+                  }
+                ]
+              },
+              {
+                "count": 3,
+                "header": "0x000c0440",
+                "header_dword_index": 20,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00040508",
+                    "method": "0x0440"
+                  },
+                  {
+                    "data": "0xf0000001",
+                    "method": "0x0444"
+                  },
+                  {
+                    "data": "0x000208e0",
+                    "method": "0x0448"
+                  }
+                ]
+              },
+              {
+                "count": 7,
+                "header": "0x001c02ec",
+                "header_dword_index": 24,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000ff0",
+                    "method": "0x02ec"
+                  },
+                  {
+                    "data": "0x000000ff",
+                    "method": "0x02f0"
+                  },
+                  {
+                    "data": "0x00007722",
+                    "method": "0x02f4"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x02f8"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x02fc"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x0300"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x0304"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080370",
+                "header_dword_index": 32,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0370"
+                  },
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0374"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 35,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x0008021c",
+              "0xf0000000",
+              "0x00000060",
+              "0x00040308",
+              "0x00000001",
+              "0x00100224",
+              "0x04380780",
+              "0x00000000",
+              "0x000000cf",
+              "0x00000078",
+              "0x00040240",
+              "0xfb000000",
+              "0x00040260",
+              "0x00022000",
+              "0x00040290",
+              "0x00000000",
+              "0x00040298",
+              "0x04380780",
+              "0x000402a4",
+              "0x04380780",
+              "0x000c0440",
+              "0x00040508",
+              "0xf0000001",
+              "0x000208e0",
+              "0x001c02ec",
+              "0x00000ff0",
+              "0x000000ff",
+              "0x00007722",
+              "0xffff0000",
+              "0xffff0000",
+              "0xffff0000",
+              "0xffff0000",
+              "0x00080370",
+              "0x00000001",
+              "0x00000001",
+              "0x00040200",
+              "0x00000001"
+            ],
+            "payload_end_exclusive": 272972,
+            "payload_hex": "1c020800000000f0600000000803040001000000240210008007380400000000cf0000007800000040020400000000fb600204000020020090020400000000009802040080073804a40204008007380440040c0008050400010000f0e0080200ec021c00f00f0000ff000000227700000000ffff0000ffff0000ffff0000ffff7003080001000000010000000002040001000000",
+            "payload_sha256": "d9bf38b0d25e173f09b90aa8bc6b83120c557ae2e9bb2d3e6b9eb9d558988393",
+            "payload_start": 272824,
+            "put_after": 37,
+            "put_before": 0,
+            "record_offset": 272776
+          },
+          {
+            "class": "0xc67d",
+            "get_after": 96,
+            "get_before": 96,
+            "ordered_methods": [
+              {
+                "count": 4,
+                "header": "0x00102280",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00040509",
+                    "method": "0x0280"
+                  },
+                  {
+                    "data": "0xffffffff",
+                    "method": "0x0284"
+                  },
+                  {
+                    "data": "0xf0000001",
+                    "method": "0x0288"
+                  },
+                  {
+                    "data": "0x000209a0",
+                    "method": "0x028c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x020c"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080218",
+                "header_dword_index": 7,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0218"
+                  },
+                  {
+                    "data": "0x00000001",
+                    "method": "0x021c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x020c"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x00102280",
+              "0x00040509",
+              "0xffffffff",
+              "0xf0000001",
+              "0x000209a0",
+              "0x0004020c",
+              "0x00001000",
+              "0x00080218",
+              "0x00000000",
+              "0x00000001",
+              "0x00040200",
+              "0x00000001",
+              "0x0004020c",
+              "0x00000000"
+            ],
+            "payload_end_exclusive": 273256,
+            "payload_hex": "8022100009050400ffffffff010000f0a00902000c0204000010000018020800000000000100000000020400010000000c02040000000000",
+            "payload_sha256": "cdcc743cef33b44255cca157f3b560ad4c41c839e61af82b6685a17f7aeba99b",
+            "payload_start": 273200,
+            "put_after": 110,
+            "put_before": 96,
+            "record_offset": 273152
+          }
+        ],
+        "records": 7945,
+        "snapshot_bytes": 384412,
+        "snapshot_sha256": "f1b03376bccde251d35b77e7929c63bdef11aeb94f0118199c3cc199736a629b",
+        "truncated": 0
+      },
+      "phase": "startup",
+      "push_pairs": [
+        {
+          "candidate_put": [
+            0,
+            42
+          ],
+          "candidate_sha256": "82a1a14e53f4ec5932c5aea0e1858af994a63826e27da9a6da2752b0f76e2075",
+          "changed_ordered_writes": [],
+          "class": "0xc67d",
+          "class_ordinal": 0,
+          "payload_byte_equal": true,
+          "reference_put": [
+            0,
+            42
+          ],
+          "reference_sha256": "82a1a14e53f4ec5932c5aea0e1858af994a63826e27da9a6da2752b0f76e2075"
+        },
+        {
+          "candidate_put": [
+            42,
+            96
+          ],
+          "candidate_sha256": "378a2eb9279677d6e1da62e7dd2ba7b9d5456779b200cbb88b90d14e9ca14aae",
+          "changed_ordered_writes": [
+            {
+              "candidate": [
+                1,
+                "0x004c",
+                "0x04380780"
+              ],
+              "reference": [
+                1,
+                "0x004c",
+                "0x08700f00"
+              ],
+              "write_index": 2
+            },
+            {
+              "candidate": [
+                1,
+                "0x0058",
+                "0x04380780"
+              ],
+              "reference": [
+                1,
+                "0x0058",
+                "0x08700f00"
+              ],
+              "write_index": 3
+            },
+            {
+              "candidate": [
+                1,
+                "0x0064",
+                "0x04650898"
+              ],
+              "reference": [
+                1,
+                "0x0064",
+                "0x08ca1130"
+              ],
+              "write_index": 4
+            },
+            {
+              "candidate": [
+                1,
+                "0x0068",
+                "0x0004002b"
+              ],
+              "reference": [
+                1,
+                "0x0068",
+                "0x00090057"
+              ],
+              "write_index": 5
+            },
+            {
+              "candidate": [
+                1,
+                "0x006c",
+                "0x002800bf"
+              ],
+              "reference": [
+                1,
+                "0x006c",
+                "0x0051017f"
+              ],
+              "write_index": 6
+            },
+            {
+              "candidate": [
+                1,
+                "0x0070",
+                "0x0460083f"
+              ],
+              "reference": [
+                1,
+                "0x0070",
+                "0x08c1107f"
+              ],
+              "write_index": 7
+            },
+            {
+              "candidate": [
+                1,
+                "0x000c",
+                "0x08d9ee20"
+              ],
+              "reference": [
+                1,
+                "0x000c",
+                "0x2367b880"
+              ],
+              "write_index": 10
+            },
+            {
+              "candidate": [
+                1,
+                "0x0028",
+                "0x08d9ee20"
+              ],
+              "reference": [
+                1,
+                "0x0028",
+                "0x2367b880"
+              ],
+              "write_index": 11
+            }
+          ],
+          "class": "0xc67d",
+          "class_ordinal": 1,
+          "payload_byte_equal": false,
+          "reference_put": [
+            42,
+            96
+          ],
+          "reference_sha256": "580d7e69220bc1ab99ea3a26f37954625663463d37a74e2362ab8e04f301e496"
+        },
+        {
+          "candidate_put": [
+            96,
+            110
+          ],
+          "candidate_sha256": "cdcc743cef33b44255cca157f3b560ad4c41c839e61af82b6685a17f7aeba99b",
+          "changed_ordered_writes": [],
+          "class": "0xc67d",
+          "class_ordinal": 2,
+          "payload_byte_equal": true,
+          "reference_put": [
+            96,
+            110
+          ],
+          "reference_sha256": "cdcc743cef33b44255cca157f3b560ad4c41c839e61af82b6685a17f7aeba99b"
+        },
+        {
+          "candidate_put": [
+            0,
+            37
+          ],
+          "candidate_sha256": "d9bf38b0d25e173f09b90aa8bc6b83120c557ae2e9bb2d3e6b9eb9d558988393",
+          "changed_ordered_writes": [
+            {
+              "candidate": [
+                0,
+                "0x0224",
+                "0x04380780"
+              ],
+              "reference": [
+                0,
+                "0x0224",
+                "0x08700f00"
+              ],
+              "write_index": 3
+            },
+            {
+              "candidate": [
+                0,
+                "0x0230",
+                "0x00000078"
+              ],
+              "reference": [
+                0,
+                "0x0230",
+                "0x000000f0"
+              ],
+              "write_index": 6
+            },
+            {
+              "candidate": [
+                0,
+                "0x0298",
+                "0x04380780"
+              ],
+              "reference": [
+                0,
+                "0x0298",
+                "0x08700f00"
+              ],
+              "write_index": 10
+            },
+            {
+              "candidate": [
+                0,
+                "0x02a4",
+                "0x04380780"
+              ],
+              "reference": [
+                0,
+                "0x02a4",
+                "0x08700f00"
+              ],
+              "write_index": 11
+            }
+          ],
+          "class": "0xc67e",
+          "class_ordinal": 0,
+          "payload_byte_equal": false,
+          "reference_put": [
+            0,
+            37
+          ],
+          "reference_sha256": "41b409c770b3844f8827ec4839505aa23971c178736e5d8cae8763c9cc85027e"
+        }
+      ],
+      "reference": {
+        "dropped": 0,
+        "kinds": {
+          "dmaobj": 19,
+          "fe": 8216,
+          "notifier": 10,
+          "push": 4,
+          "ramht": 19,
+          "rm": 83,
+          "sor": 4
+        },
+        "pushes": [
+          {
+            "class": "0xc67d",
+            "get_after": 0,
+            "get_before": 0,
+            "ordered_methods": [
+              {
+                "count": 1,
+                "header": "0x00040208",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xf0000000",
+                    "method": "0x0208"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081004",
+                "header_dword_index": 2,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1004"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1008"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041010",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1010"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081084",
+                "header_dword_index": 7,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1084"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1088"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041090",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1090"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081104",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1104"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1108"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041110",
+                "header_dword_index": 15,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1110"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081184",
+                "header_dword_index": 17,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1184"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1188"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041190",
+                "header_dword_index": 20,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1190"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081204",
+                "header_dword_index": 22,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1204"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1208"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041210",
+                "header_dword_index": 25,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1210"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081284",
+                "header_dword_index": 27,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1284"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1288"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041290",
+                "header_dword_index": 30,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1290"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081304",
+                "header_dword_index": 32,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1304"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1308"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041310",
+                "header_dword_index": 35,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1310"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00081384",
+                "header_dword_index": 37,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0000000f",
+                    "method": "0x1384"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1388"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041390",
+                "header_dword_index": 40,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00117fff",
+                    "method": "0x1390"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x00040208",
+              "0xf0000000",
+              "0x00081004",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041010",
+              "0x00117fff",
+              "0x00081084",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041090",
+              "0x00117fff",
+              "0x00081104",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041110",
+              "0x00117fff",
+              "0x00081184",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041190",
+              "0x00117fff",
+              "0x00081204",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041210",
+              "0x00117fff",
+              "0x00081284",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041290",
+              "0x00117fff",
+              "0x00081304",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041310",
+              "0x00117fff",
+              "0x00081384",
+              "0x0000000f",
+              "0x00000000",
+              "0x00041390",
+              "0x00117fff"
+            ],
+            "payload_end_exclusive": 1056,
+            "payload_hex": "08020400000000f0041008000f0000000000000010100400ff7f1100841008000f0000000000000090100400ff7f1100041108000f0000000000000010110400ff7f1100841108000f0000000000000090110400ff7f1100041208000f0000000000000010120400ff7f1100841208000f0000000000000090120400ff7f1100041308000f0000000000000010130400ff7f1100841308000f0000000000000090130400ff7f1100",
+            "payload_sha256": "82a1a14e53f4ec5932c5aea0e1858af994a63826e27da9a6da2752b0f76e2075",
+            "payload_start": 888,
+            "put_after": 42,
+            "put_before": 0,
+            "record_offset": 840
+          },
+          {
+            "class": "0xc67d",
+            "get_after": 42,
+            "get_before": 42,
+            "ordered_methods": [
+              {
+                "count": 1,
+                "header": "0x00042020",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x0020"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040300",
+                "header_dword_index": 2,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000101",
+                    "method": "0x0300"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004204c",
+                "header_dword_index": 4,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x08700f00",
+                    "method": "0x004c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042058",
+                "header_dword_index": 6,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x08700f00",
+                    "method": "0x0058"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00102064",
+                "header_dword_index": 8,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x08ca1130",
+                    "method": "0x0064"
+                  },
+                  {
+                    "data": "0x00090057",
+                    "method": "0x0068"
+                  },
+                  {
+                    "data": "0x0051017f",
+                    "method": "0x006c"
+                  },
+                  {
+                    "data": "0x08c1107f",
+                    "method": "0x0070"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042074",
+                "header_dword_index": 13,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0074"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042008",
+                "header_dword_index": 15,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0008"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004200c",
+                "header_dword_index": 17,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x2367b880",
+                    "method": "0x000c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042028",
+                "header_dword_index": 19,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x2367b880",
+                    "method": "0x0028"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042030",
+                "header_dword_index": 21,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00001114",
+                    "method": "0x0030"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042018",
+                "header_dword_index": 23,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000010",
+                    "method": "0x0018"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042000",
+                "header_dword_index": 25,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0000"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042004",
+                "header_dword_index": 27,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0xfc000040",
+                    "method": "0x0004"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041000",
+                "header_dword_index": 29,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1000"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041080",
+                "header_dword_index": 31,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x1080"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041100",
+                "header_dword_index": 33,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x1100"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041180",
+                "header_dword_index": 35,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x1180"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041200",
+                "header_dword_index": 37,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000002",
+                    "method": "0x1200"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041280",
+                "header_dword_index": 39,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000002",
+                    "method": "0x1280"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041300",
+                "header_dword_index": 41,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000003",
+                    "method": "0x1300"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00041380",
+                "header_dword_index": 43,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000003",
+                    "method": "0x1380"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 45,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x020c"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080218",
+                "header_dword_index": 47,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0218"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x021c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 50,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 52,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x020c"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x00042020",
+              "0x00001000",
+              "0x00040300",
+              "0x00000101",
+              "0x0004204c",
+              "0x08700f00",
+              "0x00042058",
+              "0x08700f00",
+              "0x00102064",
+              "0x08ca1130",
+              "0x00090057",
+              "0x0051017f",
+              "0x08c1107f",
+              "0x00042074",
+              "0x00000001",
+              "0x00042008",
+              "0x00000000",
+              "0x0004200c",
+              "0x2367b880",
+              "0x00042028",
+              "0x2367b880",
+              "0x00042030",
+              "0x00001114",
+              "0x00042018",
+              "0x00000010",
+              "0x00042000",
+              "0x00000000",
+              "0x00042004",
+              "0xfc000040",
+              "0x00041000",
+              "0x00000000",
+              "0x00041080",
+              "0x00000000",
+              "0x00041100",
+              "0x00000001",
+              "0x00041180",
+              "0x00000001",
+              "0x00041200",
+              "0x00000002",
+              "0x00041280",
+              "0x00000002",
+              "0x00041300",
+              "0x00000003",
+              "0x00041380",
+              "0x00000003",
+              "0x0004020c",
+              "0x00001000",
+              "0x00080218",
+              "0x00000000",
+              "0x00000000",
+              "0x00040200",
+              "0x00000001",
+              "0x0004020c",
+              "0x00000000"
+            ],
+            "payload_end_exclusive": 9076,
+            "payload_hex": "202004000010000000030400010100004c200400000f700858200400000f7008642010003011ca08570009007f0151007f10c108742004000100000008200400000000000c20040080b867232820040080b8672330200400141100001820040010000000002004000000000004200400400000fc001004000000000080100400000000000011040001000000801104000100000000120400020000008012040002000000001304000300000080130400030000000c0204000010000018020800000000000000000000020400010000000c02040000000000",
+            "payload_sha256": "580d7e69220bc1ab99ea3a26f37954625663463d37a74e2362ab8e04f301e496",
+            "payload_start": 8860,
+            "put_after": 96,
+            "put_before": 42,
+            "record_offset": 8812
+          },
+          {
+            "class": "0xc67e",
+            "get_after": 0,
+            "get_before": 0,
+            "ordered_methods": [
+              {
+                "count": 2,
+                "header": "0x0008021c",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xf0000000",
+                    "method": "0x021c"
+                  },
+                  {
+                    "data": "0x00000060",
+                    "method": "0x0220"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040308",
+                "header_dword_index": 3,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0308"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00100224",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x08700f00",
+                    "method": "0x0224"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0228"
+                  },
+                  {
+                    "data": "0x000000cf",
+                    "method": "0x022c"
+                  },
+                  {
+                    "data": "0x000000f0",
+                    "method": "0x0230"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040240",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xfb000000",
+                    "method": "0x0240"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040260",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00022000",
+                    "method": "0x0260"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040290",
+                "header_dword_index": 14,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0290"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040298",
+                "header_dword_index": 16,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x08700f00",
+                    "method": "0x0298"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x000402a4",
+                "header_dword_index": 18,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x08700f00",
+                    "method": "0x02a4"
+                  }
+                ]
+              },
+              {
+                "count": 3,
+                "header": "0x000c0440",
+                "header_dword_index": 20,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00040508",
+                    "method": "0x0440"
+                  },
+                  {
+                    "data": "0xf0000001",
+                    "method": "0x0444"
+                  },
+                  {
+                    "data": "0x000208e0",
+                    "method": "0x0448"
+                  }
+                ]
+              },
+              {
+                "count": 7,
+                "header": "0x001c02ec",
+                "header_dword_index": 24,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000ff0",
+                    "method": "0x02ec"
+                  },
+                  {
+                    "data": "0x000000ff",
+                    "method": "0x02f0"
+                  },
+                  {
+                    "data": "0x00007722",
+                    "method": "0x02f4"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x02f8"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x02fc"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x0300"
+                  },
+                  {
+                    "data": "0xffff0000",
+                    "method": "0x0304"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080370",
+                "header_dword_index": 32,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0370"
+                  },
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0374"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 35,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x0008021c",
+              "0xf0000000",
+              "0x00000060",
+              "0x00040308",
+              "0x00000001",
+              "0x00100224",
+              "0x08700f00",
+              "0x00000000",
+              "0x000000cf",
+              "0x000000f0",
+              "0x00040240",
+              "0xfb000000",
+              "0x00040260",
+              "0x00022000",
+              "0x00040290",
+              "0x00000000",
+              "0x00040298",
+              "0x08700f00",
+              "0x000402a4",
+              "0x08700f00",
+              "0x000c0440",
+              "0x00040508",
+              "0xf0000001",
+              "0x000208e0",
+              "0x001c02ec",
+              "0x00000ff0",
+              "0x000000ff",
+              "0x00007722",
+              "0xffff0000",
+              "0xffff0000",
+              "0xffff0000",
+              "0xffff0000",
+              "0x00080370",
+              "0x00000001",
+              "0x00000001",
+              "0x00040200",
+              "0x00000001"
+            ],
+            "payload_end_exclusive": 292700,
+            "payload_hex": "1c020800000000f060000000080304000100000024021000000f700800000000cf000000f000000040020400000000fb6002040000200200900204000000000098020400000f7008a4020400000f700840040c0008050400010000f0e0080200ec021c00f00f0000ff000000227700000000ffff0000ffff0000ffff0000ffff7003080001000000010000000002040001000000",
+            "payload_sha256": "41b409c770b3844f8827ec4839505aa23971c178736e5d8cae8763c9cc85027e",
+            "payload_start": 292552,
+            "put_after": 37,
+            "put_before": 0,
+            "record_offset": 292504
+          },
+          {
+            "class": "0xc67d",
+            "get_after": 96,
+            "get_before": 96,
+            "ordered_methods": [
+              {
+                "count": 4,
+                "header": "0x00102280",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00040509",
+                    "method": "0x0280"
+                  },
+                  {
+                    "data": "0xffffffff",
+                    "method": "0x0284"
+                  },
+                  {
+                    "data": "0xf0000001",
+                    "method": "0x0288"
+                  },
+                  {
+                    "data": "0x000209a0",
+                    "method": "0x028c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x020c"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080218",
+                "header_dword_index": 7,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0218"
+                  },
+                  {
+                    "data": "0x00000001",
+                    "method": "0x021c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x020c"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x00102280",
+              "0x00040509",
+              "0xffffffff",
+              "0xf0000001",
+              "0x000209a0",
+              "0x0004020c",
+              "0x00001000",
+              "0x00080218",
+              "0x00000000",
+              "0x00000001",
+              "0x00040200",
+              "0x00000001",
+              "0x0004020c",
+              "0x00000000"
+            ],
+            "payload_end_exclusive": 292984,
+            "payload_hex": "8022100009050400ffffffff010000f0a00902000c0204000010000018020800000000000100000000020400010000000c02040000000000",
+            "payload_sha256": "cdcc743cef33b44255cca157f3b560ad4c41c839e61af82b6685a17f7aeba99b",
+            "payload_start": 292928,
+            "put_after": 110,
+            "put_before": 96,
+            "record_offset": 292880
+          }
+        ],
+        "records": 8355,
+        "snapshot_bytes": 404092,
+        "snapshot_sha256": "8f4cbd29682a79cc63fae588663e9962f804574c27c115754c1334130e78c2f7",
+        "truncated": 0
+      }
+    },
+    {
+      "candidate": {
+        "dropped": 0,
+        "kinds": {
+          "fe": 1,
+          "notifier": 2,
+          "push": 1
+        },
+        "pushes": [
+          {
+            "class": "0xc67e",
+            "get_after": 37,
+            "get_before": 37,
+            "ordered_methods": [
+              {
+                "count": 2,
+                "header": "0x0008021c",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xf0000000",
+                    "method": "0x021c"
+                  },
+                  {
+                    "data": "0x00000070",
+                    "method": "0x0220"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040308",
+                "header_dword_index": 3,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0308"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00100224",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0224"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0228"
+                  },
+                  {
+                    "data": "0x000000cf",
+                    "method": "0x022c"
+                  },
+                  {
+                    "data": "0x00000078",
+                    "method": "0x0230"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040240",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xfb000000",
+                    "method": "0x0240"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040260",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x0002a000",
+                    "method": "0x0260"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040290",
+                "header_dword_index": 14,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0290"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040298",
+                "header_dword_index": 16,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0298"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x000402a4",
+                "header_dword_index": 18,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x02a4"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080370",
+                "header_dword_index": 20,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0370"
+                  },
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0374"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 23,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x0008021c",
+              "0xf0000000",
+              "0x00000070",
+              "0x00040308",
+              "0x00000001",
+              "0x00100224",
+              "0x04380780",
+              "0x00000000",
+              "0x000000cf",
+              "0x00000078",
+              "0x00040240",
+              "0xfb000000",
+              "0x00040260",
+              "0x0002a000",
+              "0x00040290",
+              "0x00000000",
+              "0x00040298",
+              "0x04380780",
+              "0x000402a4",
+              "0x04380780",
+              "0x00080370",
+              "0x00000000",
+              "0x00000001",
+              "0x00040200",
+              "0x00000001"
+            ],
+            "payload_end_exclusive": 308,
+            "payload_hex": "1c020800000000f0700000000803040001000000240210008007380400000000cf0000007800000040020400000000fb6002040000a0020090020400000000009802040080073804a4020400800738047003080000000000010000000002040001000000",
+            "payload_sha256": "d01ef20bc6ff9fa0d5c0e4113a424652d841cb0397351fe1c64429dd35ea36dd",
+            "payload_start": 208,
+            "put_after": 62,
+            "put_before": 37,
+            "record_offset": 160
+          }
+        ],
+        "records": 4,
+        "snapshot_bytes": 360,
+        "snapshot_sha256": "ab22a8885ab07b611b20e3e6c417eec9e6eed3f01e226d3d467f6e70b1be66dc",
+        "truncated": 0
+      },
+      "phase": "first-modeset",
+      "push_pairs": [
+        {
+          "candidate_put": [
+            37,
+            62
+          ],
+          "candidate_sha256": "d01ef20bc6ff9fa0d5c0e4113a424652d841cb0397351fe1c64429dd35ea36dd",
+          "changed_ordered_writes": [
+            {
+              "candidate": [
+                0,
+                "0x0260",
+                "0x0002a000"
+              ],
+              "reference": [
+                0,
+                "0x0260",
+                "0x00042000"
+              ],
+              "write_index": 8
+            },
+            {
+              "candidate": [
+                0,
+                "0x0370",
+                "0x00000000"
+              ],
+              "reference": [
+                0,
+                "0x0440",
+                "0x00040508"
+              ],
+              "write_index": 12
+            },
+            {
+              "candidate": [
+                0,
+                "0x0374",
+                "0x00000001"
+              ],
+              "reference": [
+                0,
+                "0x0444",
+                "0xf0000001"
+              ],
+              "write_index": 13
+            },
+            {
+              "candidate": [
+                0,
+                "0x0200",
+                "0x00000001"
+              ],
+              "reference": [
+                0,
+                "0x0448",
+                "0x000208e0"
+              ],
+              "write_index": 14
+            },
+            {
+              "candidate": null,
+              "reference": [
+                0,
+                "0x0370",
+                "0x00000001"
+              ],
+              "write_index": 15
+            },
+            {
+              "candidate": null,
+              "reference": [
+                0,
+                "0x0374",
+                "0x00000001"
+              ],
+              "write_index": 16
+            },
+            {
+              "candidate": null,
+              "reference": [
+                0,
+                "0x0200",
+                "0x00000001"
+              ],
+              "write_index": 17
+            }
+          ],
+          "class": "0xc67e",
+          "class_ordinal": 0,
+          "payload_byte_equal": false,
+          "reference_put": [
+            37,
+            66
+          ],
+          "reference_sha256": "dd0def827ea3853a095f9cb6e62c287c48aa7ebc29b4fad149247e2985180961"
+        }
+      ],
+      "reference": {
+        "dropped": 0,
+        "kinds": {
+          "fe": 7398,
+          "notifier": 6,
+          "push": 2,
+          "rm": 2,
+          "sor": 4
+        },
+        "pushes": [
+          {
+            "class": "0xc67e",
+            "get_after": 37,
+            "get_before": 37,
+            "ordered_methods": [
+              {
+                "count": 2,
+                "header": "0x0008021c",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xf0000000",
+                    "method": "0x021c"
+                  },
+                  {
+                    "data": "0x00000070",
+                    "method": "0x0220"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040308",
+                "header_dword_index": 3,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0308"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00100224",
+                "header_dword_index": 5,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0224"
+                  },
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0228"
+                  },
+                  {
+                    "data": "0x000000cf",
+                    "method": "0x022c"
+                  },
+                  {
+                    "data": "0x00000078",
+                    "method": "0x0230"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040240",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0xfb000000",
+                    "method": "0x0240"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040260",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00042000",
+                    "method": "0x0260"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040290",
+                "header_dword_index": 14,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0290"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040298",
+                "header_dword_index": 16,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0298"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x000402a4",
+                "header_dword_index": 18,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x02a4"
+                  }
+                ]
+              },
+              {
+                "count": 3,
+                "header": "0x000c0440",
+                "header_dword_index": 20,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00040508",
+                    "method": "0x0440"
+                  },
+                  {
+                    "data": "0xf0000001",
+                    "method": "0x0444"
+                  },
+                  {
+                    "data": "0x000208e0",
+                    "method": "0x0448"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080370",
+                "header_dword_index": 24,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0370"
+                  },
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0374"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 27,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x0008021c",
+              "0xf0000000",
+              "0x00000070",
+              "0x00040308",
+              "0x00000001",
+              "0x00100224",
+              "0x04380780",
+              "0x00000000",
+              "0x000000cf",
+              "0x00000078",
+              "0x00040240",
+              "0xfb000000",
+              "0x00040260",
+              "0x00042000",
+              "0x00040290",
+              "0x00000000",
+              "0x00040298",
+              "0x04380780",
+              "0x000402a4",
+              "0x04380780",
+              "0x000c0440",
+              "0x00040508",
+              "0xf0000001",
+              "0x000208e0",
+              "0x00080370",
+              "0x00000001",
+              "0x00000001",
+              "0x00040200",
+              "0x00000001"
+            ],
+            "payload_end_exclusive": 624,
+            "payload_hex": "1c020800000000f0700000000803040001000000240210008007380400000000cf0000007800000040020400000000fb600204000020040090020400000000009802040080073804a40204008007380440040c0008050400010000f0e00802007003080001000000010000000002040001000000",
+            "payload_sha256": "dd0def827ea3853a095f9cb6e62c287c48aa7ebc29b4fad149247e2985180961",
+            "payload_start": 508,
+            "put_after": 66,
+            "put_before": 37,
+            "record_offset": 460
+          },
+          {
+            "class": "0xc67d",
+            "get_after": 110,
+            "get_before": 110,
+            "ordered_methods": [
+              {
+                "count": 1,
+                "header": "0x00042020",
+                "header_dword_index": 0,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0020"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040300",
+                "header_dword_index": 2,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0300"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042020",
+                "header_dword_index": 4,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x0020"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040300",
+                "header_dword_index": 6,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000101",
+                    "method": "0x0300"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004204c",
+                "header_dword_index": 8,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x004c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042058",
+                "header_dword_index": 10,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x04380780",
+                    "method": "0x0058"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00102064",
+                "header_dword_index": 12,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x04650898",
+                    "method": "0x0064"
+                  },
+                  {
+                    "data": "0x0004002b",
+                    "method": "0x0068"
+                  },
+                  {
+                    "data": "0x002800bf",
+                    "method": "0x006c"
+                  },
+                  {
+                    "data": "0x0460083f",
+                    "method": "0x0070"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042074",
+                "header_dword_index": 17,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0074"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042008",
+                "header_dword_index": 19,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0008"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004200c",
+                "header_dword_index": 21,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x08d9ee20",
+                    "method": "0x000c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042028",
+                "header_dword_index": 23,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x08d9ee20",
+                    "method": "0x0028"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042030",
+                "header_dword_index": 25,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00001114",
+                    "method": "0x0030"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00042004",
+                "header_dword_index": 27,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0xfc00004c",
+                    "method": "0x0004"
+                  }
+                ]
+              },
+              {
+                "count": 4,
+                "header": "0x00102280",
+                "header_dword_index": 29,
+                "opcode": "incrementing",
+                "subchannel": 1,
+                "writes": [
+                  {
+                    "data": "0x00040509",
+                    "method": "0x0280"
+                  },
+                  {
+                    "data": "0xffffffff",
+                    "method": "0x0284"
+                  },
+                  {
+                    "data": "0xf0000001",
+                    "method": "0x0288"
+                  },
+                  {
+                    "data": "0x000209a0",
+                    "method": "0x028c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 34,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00001000",
+                    "method": "0x020c"
+                  }
+                ]
+              },
+              {
+                "count": 2,
+                "header": "0x00080218",
+                "header_dword_index": 36,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x0218"
+                  },
+                  {
+                    "data": "0x00000001",
+                    "method": "0x021c"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x00040200",
+                "header_dword_index": 39,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000001",
+                    "method": "0x0200"
+                  }
+                ]
+              },
+              {
+                "count": 1,
+                "header": "0x0004020c",
+                "header_dword_index": 41,
+                "opcode": "incrementing",
+                "subchannel": 0,
+                "writes": [
+                  {
+                    "data": "0x00000000",
+                    "method": "0x020c"
+                  }
+                ]
+              }
+            ],
+            "payload_dwords_le": [
+              "0x00042020",
+              "0x00000000",
+              "0x00040300",
+              "0x00000000",
+              "0x00042020",
+              "0x00001000",
+              "0x00040300",
+              "0x00000101",
+              "0x0004204c",
+              "0x04380780",
+              "0x00042058",
+              "0x04380780",
+              "0x00102064",
+              "0x04650898",
+              "0x0004002b",
+              "0x002800bf",
+              "0x0460083f",
+              "0x00042074",
+              "0x00000001",
+              "0x00042008",
+              "0x00000000",
+              "0x0004200c",
+              "0x08d9ee20",
+              "0x00042028",
+              "0x08d9ee20",
+              "0x00042030",
+              "0x00001114",
+              "0x00042004",
+              "0xfc00004c",
+              "0x00102280",
+              "0x00040509",
+              "0xffffffff",
+              "0xf0000001",
+              "0x000209a0",
+              "0x0004020c",
+              "0x00001000",
+              "0x00080218",
+              "0x00000000",
+              "0x00000001",
+              "0x00040200",
+              "0x00000001",
+              "0x0004020c",
+              "0x00000000"
+            ],
+            "payload_end_exclusive": 1024,
+            "payload_hex": "20200400000000000003040000000000202004000010000000030400010100004c20040080073804582004008007380464201000980865042b000400bf0028003f086004742004000100000008200400000000000c20040020eed9082820040020eed9083020040014110000042004004c0000fc8022100009050400ffffffff010000f0a00902000c0204000010000018020800000000000100000000020400010000000c02040000000000",
+            "payload_sha256": "76423445c73d56470cf7b6b76cdd2760e297c126b79832118357d56b269c0e19",
+            "payload_start": 852,
+            "put_after": 153,
+            "put_before": 110,
+            "record_offset": 804
+          }
+        ],
+        "records": 7412,
+        "snapshot_bytes": 356212,
+        "snapshot_sha256": "9e483b191dcc1b0419b0c8f198ace0c43dbf02e4c3c3110f163b4f3cd3d5b68b",
+        "truncated": 0
+      }
+    }
+  ],
+  "reference_boot": "hdmi-b3f0ca5c-ea1e-4cbf-9645-937a4f39c162"
+}
