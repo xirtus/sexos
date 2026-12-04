@@ -2,6 +2,14 @@
 
 At integration commit `51c213770`, the shortest credible native graphics port is to keep Mesa 25.0.3’s NVK command generation, NIR, NAK and image layout code in userspace, and add a SexOS backend to NVK’s existing `nvkmd` interface. This is an engineering estimate. The existing Void ICD supplies a working cross-check for the same Mesa revision. Building an entire Linux render-node personality would also require file descriptions, ioctls, mmap, syncobjs and discovery semantics before an unmodified Linux ICD could use it. Sexport’s native-rebuild plan explicitly rules out a Linux-shaped kernel API. [Pinned Mesa source](https://archive.mesa3d.org/mesa-25.0.3.tar.xz) · [NVK hardware and Linux requirements](https://docs.mesa3d.org/drivers/nvk.html)
 
+## Investment priorities
+
+The revised Sexport plan places native Vulkan first (GA104M, Intel Iris Xe, then Radeon 8060S) and Sexton inside Crossdress next for Windows games. The early N64 showcase can develop alongside the driver. Shipping the Sexport catalog or a playable Zelda port is independent of starting Sexton once native Vulkan satisfies its pinned translator requirements. C++ game-runtime policy and the optional CPU-rendered S3a proof remain project decisions.
+
+Use NVK/NAK as the initial coverage baseline. A future Satin/Bobbin hot-path replacement should address a named bottleneck with matching inputs, equivalent feature coverage and output, CTS regression checks, and repeatable improvements against warmed native NVK. Preserve the ability to switch back for differential testing. Treat observations from the proprietary Void driver as behavioral evidence and retain provenance for independently written code and any separately licensed upstream source.
+
+Evaluate the performance goals after correct presentation. Measure input-to-photon with an external input/light measurement, record frame-time percentiles and missed vblanks with the deadline scheduler, and verify direct-scanout eligibility per connector. Compare whole-core game mode under identical workloads. For the proposed NVMe-to-GPU path, establish DMA reachability, ownership, completion ordering and integrity on each hardware pair before claiming zero-copy throughput. The enumeration probe remains an identity and capability gate.
+
 ## What can be reused
 
 * The pinned tree’s `src/nouveau/vulkan/nvkmd/nvkmd.h` defines physical-device, device, memory, VA and context operations. `nvkmd/nouveau/nvkmd_nouveau_ctx.c` translates waits, execution and signals into Nouveau jobs. Keep the common Vulkan queue, descriptors, shader compiler and push encoder. Use the existing Nouveau implementation as a behavioral oracle. [Mesa backend sources](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-25.0.3/src/nouveau/vulkan/nvkmd)
