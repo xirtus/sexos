@@ -684,6 +684,18 @@ path = "fuzz_targets/fuzz_4k60_eme_webrtc_h264_vp9.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_conquest_engine_teleport"
+path = "fuzz_targets/fuzz_conquest_engine_teleport.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_copilot_devtools_collar_perms"
+path = "fuzz_targets/fuzz_copilot_devtools_collar_perms.rs"
+test = false
+doc = false
+
 
 
 
