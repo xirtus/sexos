@@ -49,5 +49,10 @@ any signed x17 shader test.
 3. Bind client resource mappings into the GR channel's **same** VAS, prove
    readback and retirement, then enable a combined NVK service. The current
    separate private resource VAS cannot supply Mesa's consuming channel.
+   Mesa 25.0.3's measured device-startup envelope needs five retained
+   allocations totaling 232 KiB and a temporary push that brings the
+   six-object peak to 236–248 KiB. See
+   [the admission budget](../../ports/mesa-nvk/DEVICE_ADMISSION.md); the
+   present 32 KiB one-object service is rejected by its host gate.
 4. Qualify `vkCreateDevice`, submission, sync, presentation, and the
    [first CUDA workload](GA104_CUDA_DRIVER_SUBSET_2026_12_04.md) on hardware.
