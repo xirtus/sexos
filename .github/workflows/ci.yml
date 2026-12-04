@@ -91,6 +91,8 @@ jobs:
       run: bash scripts/ipc_fastpath_ci_gate.sh
     - name: Display model (KMS, EDID), Intel Gen12 and AMD DCN display engines on the host
       run: bash scripts/kms_host_gate.sh
+    - name: Radeon acceleration (PSP firmware loading, SMU messages; simulated Strix Halo) on the host
+      run: bash scripts/amd_accel_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
     - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
