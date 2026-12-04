@@ -82,6 +82,7 @@ name: Kernel models and nightly fuzzing
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'servers/silk-shell/src/oobe_wizard.rs'
       - 'servers/silk-shell/src/x9_continuity.rs'
+      - 'servers/silk-shell/src/shell_ui_actions.rs'
       - 'apps/brootlite/**'
       - 'apps/files/**'
       - 'apps/kaleidoscope/**'
@@ -169,6 +170,7 @@ name: Kernel models and nightly fuzzing
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'servers/silk-shell/src/oobe_wizard.rs'
       - 'servers/silk-shell/src/x9_continuity.rs'
+      - 'servers/silk-shell/src/shell_ui_actions.rs'
       - 'apps/brootlite/**'
       - 'apps/files/**'
       - 'apps/kaleidoscope/**'
@@ -417,7 +419,8 @@ jobs:
           --bin fuzz_html5_flex_stacking_css4 --bin fuzz_editing_observers_woff2_a11y \
           --bin fuzz_http_cache_cors_csp_tls --bin fuzz_oopif_spa_shields_oauth \
           --bin fuzz_wgsl_webgl2_threejs_svg2 --bin fuzz_4k60_eme_webrtc_h264_vp9 \
-          --bin fuzz_conquest_engine_teleport --bin fuzz_copilot_devtools_collar_perms
+          --bin fuzz_conquest_engine_teleport --bin fuzz_copilot_devtools_collar_perms \
+          --bin fuzz_kaleidoscope_silk_glass_ui --bin fuzz_studio_office_tether_ui
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -464,7 +467,8 @@ jobs:
           fuzz_html5_flex_stacking_css4 fuzz_editing_observers_woff2_a11y \
           fuzz_http_cache_cors_csp_tls fuzz_oopif_spa_shields_oauth \
           fuzz_wgsl_webgl2_threejs_svg2 fuzz_4k60_eme_webrtc_h264_vp9 \
-          fuzz_conquest_engine_teleport fuzz_copilot_devtools_collar_perms; do
+          fuzz_conquest_engine_teleport fuzz_copilot_devtools_collar_perms \
+          fuzz_kaleidoscope_silk_glass_ui fuzz_studio_office_tether_ui; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
