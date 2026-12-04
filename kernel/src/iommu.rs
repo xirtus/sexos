@@ -593,6 +593,16 @@ pub fn init_boot() {
     let reserved = firmware.reserved();
     let pci = crate::hal::pci::enumerate_bus();
     let present: Vec<Bdf> = pci.iter().map(|d| Bdf::new(d.bus, d.dev, d.func)).collect();
+    // Only isolate the actual GA104 HDA requester, and only when devmgr gave
+    // its service the dedicated display DMA pool. Other machines keep the
+    // ordinary service-domain mapping, including that pool if present.
+    let display_hda_pd = leased.iter().find_map(|&(bdf, pd)| {
+        (bdf == Bdf::new(1, 0, 1)
+            && pci.iter().any(|d| d.bus == 1 && d.dev == 0 && d.func == 1
+                && d.vendor_id == 0x10de && d.device_id == 0x228b)
+            && pools.iter().any(|p| p.0 == pd && p.1 == sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID))
+            .then_some(pd)
+    });
     let max_bus = present.iter().map(|b| b.bus).max().unwrap_or(0);
     let vmd: Vec<Bdf> = pci.iter()
         .filter(|d| sex_hwdb::is_vmd(sex_hwdb::Id { vendor: d.vendor_id, device: d.device_id, class: d.class_id, subclass: d.subclass_id, prog_if: d.prog_if }))
@@ -612,6 +622,10 @@ pub fn init_boot() {
         need += 1 + window_frames + pools.iter().filter(|p| p.0 == pd).map(|&(_, _, b, l)| range_tables(b, l)).sum::<u64>()
             + reserved.iter().filter(|r| leased.iter().any(|&(lb, lp)| lp == pd && covers(r, lb))).map(|r| range_tables(r.start, r.end.saturating_sub(r.start))).sum::<u64>();
     }
+    // The x17 display-audio requester gets a second root/table hierarchy,
+    // not merely another region in Bell's ordinary service domain.
+    need += pools.iter().filter(|p| p.1 == sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID)
+        .map(|&(_, _, base, length)| 1 + range_tables(base, length)).sum::<u64>();
     for r in &reserved {
         let targets = if r.first == r.last { 1 } else { present.iter().filter(|b| covers(r, **b)).count() as u64 };
         need += targets * (2 + range_tables(r.start, r.end.saturating_sub(r.start)));
@@ -656,7 +670,8 @@ pub fn init_boot() {
             if did as u32 >= max_did { serial_println!("[iommu.domain.skip] pd={} reason=domain_ids", pd); continue; }
             let table = Table::new(&mut state.frames, levels, format).expect("IOMMU_DOMAIN_TABLE");
             let mut busy: Vec<(u64, u64)> = Vec::new();
-            for &(owner, region, base, length) in pools.iter().filter(|p| p.0 == pd && p.1 != sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID) {
+            for &(owner, region, base, length) in pools.iter().filter(|p| p.0 == pd
+                && (Some(pd) != display_hda_pd || p.1 != sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID)) {
                 table.map_range(&mut state.frames, base, base, length, READ | WRITE).expect("IOMMU_POOL_MAP");
                 busy.push((base, base + length));
                 serial_println!("[iommu.domain.pool] pd={} did={} region={:#x} base={:#x} bytes={} identity=1", owner, did, region, base, length);
@@ -677,7 +692,9 @@ pub fn init_boot() {
             state.next_did += 1;
             state.domains.push(Domain { pd, did, table, window: Window::new(base), loans: Vec::new(), faults: 0, page_zero_reads: 0, active: false, stuck: 0 });
         }
-        let isolated_hda = bdf == Bdf::new(1, 0, 1);
+        // An unrelated device at this BDF on another machine must keep the
+        // ordinary service domain when the exact GA104 pool was not granted.
+        let isolated_hda = bdf == Bdf::new(1, 0, 1) && display_hda_pd == Some(pd);
         if isolated_hda && !state.isolated.iter().any(|x| x.0 == bdf) {
             let Some(&(_, _, base, length)) = pools.iter().find(|p| p.0 == pd && p.1 == sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID) else {
                 serial_println!("[iommu.domain.skip] device=01:00.1 pd={} reason=no_display_hda_pool", pd);

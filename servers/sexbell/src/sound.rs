@@ -709,7 +709,10 @@ impl Player {
 static mut BT: Option<sex_pdx::bt_audio::Shared> = None;
 static mut BT_ON: bool = false;
 static mut GA104_ELD_VERIFIED: bool = false;
-struct DisplayRoute { hda: crate::hda::Hda, slot: u64, wanted: bool, last_sense: u64 }
+struct DisplayRoute {
+    hda: crate::hda::Hda, slot: u64, view: m::RegionView, wanted: bool,
+    gpu_epoch: u64, last_peer: u64, last_sense: u64,
+}
 static mut GA104_ROUTE: Option<DisplayRoute> = None;
 static mut GA104_TEST_PERIOD: [u8; crate::hda::PERIOD_BYTES] = [0; crate::hda::PERIOD_BYTES];
 fn bt_ring() -> Option<sex_pdx::bt_audio::Shared> { unsafe { *core::ptr::addr_of!(BT) } }
@@ -790,16 +793,22 @@ fn probe_ga104_display_audio(verify: bool) -> Option<crate::hda::DisplayProbe> {
 
 /// Called only after PD53 reports successful RM ELD publication.
 pub fn verify_ga104_display_audio() -> Option<crate::hda::DisplayProbe> {
+    // A fresh ELD probe resets the controller. Retire any older stream first.
+    if !close_ga104_route("eld_reverify") { return None; }
     let probe = probe_ga104_display_audio(true);
     unsafe { GA104_ELD_VERIFIED = probe.is_some(); }
-    if probe.is_some() { let _ = open_ga104_route(); }
     probe
 }
 
 /// Turn an RM-published, ELD-proven display codec into Bell's persistent second
 /// sink.  The dedicated grant is the only DMA address this requester receives.
-fn open_ga104_route() -> Result<(), &'static str> {
-    if unsafe { (*core::ptr::addr_of!(GA104_ROUTE)).is_some() } { return Ok(()); }
+pub fn open_ga104_route() -> Result<u64, &'static str> {
+    let verified = unsafe { core::ptr::replace(core::ptr::addr_of_mut!(GA104_ELD_VERIFIED), false) };
+    if !verified { return Err("eld_not_verified"); }
+    if unsafe { (*core::ptr::addr_of!(GA104_ROUTE)).is_some() } { return Err("route_already_open"); }
+    let peer = sex_pdx::crash_log::peer_state(sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT)
+        .map_err(|_| "gpu_epoch_unavailable")?;
+    if !peer.live() { return Err("gpu_not_live"); }
     let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
         .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
         .ok_or("no_ga104_hda")?;
@@ -810,42 +819,96 @@ fn open_ga104_route() -> Result<(), &'static str> {
     { return Err("display_dma_ownership"); }
     let dma = sex_pdx::memory_region_full_view(c::SLOT_DISPLAY_HDA_DMA, info.rights).map_err(|_| "no_display_dma_view")?;
     if dma.dma_address.is_none() { return Err("display_dma_address"); }
-    let command = sex_pdx::device_command(slot, c::NIC_BITS as u64, 0).map_err(|_| "bus_master_enable")?;
-    if command.after & c::NIC_BITS != c::NIC_BITS { return Err("bus_master_bits"); }
+    let pre = sex_pdx::device_command(slot, c::MEMORY as u64, c::BUS_MASTER as u64);
+    if !pre.is_ok_and(|r| r.after & c::MEMORY != 0 && r.after & c::BUS_MASTER == 0) {
+        let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+            .is_ok_and(|r| r.after & c::BUS_MASTER == 0);
+        return Err(if cleared { "pre_dma_command" } else { "pre_dma_bm_uncertain" });
+    }
+    if !crate::hda::quiesce_display_controller(view) { return Err("pre_dma_quiesce"); }
+    let command = sex_pdx::device_command(slot, c::BUS_MASTER as u64, 0);
+    if !command.is_ok_and(|r| r.after & c::NIC_BITS == c::NIC_BITS) {
+        let cleared = close_ga104_device(slot, view);
+        return Err(if cleared { "bus_master_enable" } else { "bus_master_uncertain" });
+    }
     let irq = sex_pdx::device::at_slot(slot).is_some_and(|l| l.vectors > 0)
         && sex_pdx::device::irq_unmask(slot, 0).is_ok();
     match crate::hda::Hda::open(view, dma, irq) {
         Ok(mut hda) => if hda.display_ready() {
             hda.arm(false);
-            unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = Some(DisplayRoute { hda, slot, wanted: false, last_sense: sex_pdx::get_ticks() }); }
-            sex_pdx::serial_record!("[bell.hdmi.route] state=ready slot={} selected=0 irq={}", slot, irq as u8);
-            Ok(())
-        } else { let _ = hda.shutdown(); close_ga104_device(slot, view); Err("eld_lost") },
-        Err(reason) => { close_ga104_device(slot, view); Err(reason) }
+            let now = sex_pdx::get_ticks();
+            unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = Some(DisplayRoute {
+                hda, slot, view, wanted: false, gpu_epoch: peer.epoch, last_peer: now, last_sense: now,
+            }); }
+            sex_pdx::serial_record!("[bell.hdmi.route] state=ready slot={} selected=0 irq={} gpu_epoch={}",
+                slot, irq as u8, peer.epoch);
+            Ok(peer.epoch)
+        } else {
+            let stopped = hda.shutdown();
+            let cleared = close_ga104_device(slot, view);
+            Err(if stopped && cleared { "eld_lost" } else { "route_cleanup_uncertain" })
+        },
+        Err(reason) => {
+            let cleared = close_ga104_device(slot, view);
+            Err(if cleared { reason } else { "route_cleanup_uncertain" })
+        }
     }
 }
 
-fn close_ga104_device(slot: u64, view: m::RegionView) {
-    let _ = sex_pdx::device::irq_mask(slot, 0);
-    let _ = crate::hda::quiesce_display_controller(view);
-    let _ = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64);
+fn close_ga104_device(slot: u64, view: m::RegionView) -> bool {
+    let irq = sex_pdx::device::at_slot(slot).is_none_or(|l| l.vectors == 0)
+        || sex_pdx::device::irq_mask(slot, 0).is_ok();
+    let idle = crate::hda::quiesce_display_controller(view);
+    let bm_off = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+        .is_ok_and(|r| r.after & c::BUS_MASTER == 0);
+    irq && idle && bm_off
 }
 
 fn display_route() -> Option<&'static mut DisplayRoute> { unsafe { (*core::ptr::addr_of_mut!(GA104_ROUTE)).as_mut() } }
 
-fn display_poll() {
-    let Some(route) = display_route() else { return };
-    let now = sex_pdx::get_ticks();
-    if now.wrapping_sub(route.last_sense) < 500 { return; }
-    route.last_sense = now;
-    if route.hda.display_ready() { return; }
-    let slot = route.slot;
-    let view = sex_pdx::memory_region_full_view(slot, m::QUERY_VIEW | m::READ | m::WRITE).ok();
-    let stopped = route.hda.shutdown();
-    if let Some(view) = view { close_ga104_device(slot, view); }
-    unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = None; }
-    sex_pdx::serial_record!("[bell.hdmi.route] state=disconnected slot={} teardown={}", slot, stopped as u8);
+pub fn display_route_active() -> bool { unsafe { (*core::ptr::addr_of!(GA104_ROUTE)).is_some() } }
+
+pub fn close_ga104_route(reason: &'static str) -> bool {
+    let (slot, epoch, stopped, device) = {
+        let Some(route) = display_route() else { return true };
+        route.wanted = false;
+        let stopped = route.hda.shutdown();
+        let device = close_ga104_device(route.slot, route.view);
+        // Keep the BOOT pool and route object pinned if cleanup is uncertain.
+        // The periodic peer check will retry without exposing stale buffers.
+        if !(stopped && device) { route.last_peer = sex_pdx::get_ticks().wrapping_sub(50); }
+        (route.slot, route.gpu_epoch, stopped, device)
+    };
+    let closed = stopped && device;
+    if closed {
+        unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = None; }
+        unsafe { *core::ptr::addr_of_mut!(GA104_ELD_VERIFIED) = false; }
+    }
+    sex_pdx::serial_record!("[bell.hdmi.route] state={} reason={} slot={} stopped={} device_off={} gpu_epoch={}",
+        if closed { "closed" } else { "quarantine" }, reason, slot, stopped as u8, device as u8, epoch);
+    closed
 }
+
+fn display_poll() {
+    let now = sex_pdx::get_ticks();
+    let reason = {
+        let Some(route) = display_route() else { return };
+        if now.wrapping_sub(route.last_peer) >= 50 {
+            route.last_peer = now;
+            let live = sex_pdx::crash_log::peer_state(sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT)
+                .is_ok_and(|peer| peer.live() && peer.epoch == route.gpu_epoch);
+            if !live { Some("gpu_epoch_lost") } else { None }
+        } else { None }
+        .or_else(|| {
+            if now.wrapping_sub(route.last_sense) < 500 { return None; }
+            route.last_sense = now;
+            (!route.hda.display_ready()).then_some("eld_lost")
+        })
+    };
+    if let Some(reason) = reason { let _ = close_ga104_route(reason); }
+}
+
+pub fn display_route_poll() { display_poll(); }
 
 /// Run the GA104 on its dedicated DMA pool. The laptop HDA card and pool remain
 /// live and untouched. Every exit masks IRQ, stops/reset the controller, and clears BM.
@@ -863,6 +926,7 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<Ga104PcmProof, &'static str> {
     // fails. A subsequent test needs a new RM ELD publication and pin probe.
     let verified = unsafe { core::ptr::replace(core::ptr::addr_of_mut!(GA104_ELD_VERIFIED), false) };
     if !verified { return Err("eld_not_verified"); }
+    if display_route_active() { return Err("persistent_route_active"); }
     let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
         .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
         .ok_or("no_ga104_hda")?;

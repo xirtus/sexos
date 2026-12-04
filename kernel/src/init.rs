@@ -1018,6 +1018,12 @@ pub fn init() {
             assert!(pd.find_capability(sex_pdx::SLOT_BELL as u32).is_none(), "BOOT_NVIDIA_BELL_COLLISION");
             pd.grant_capability(sex_pdx::SLOT_BELL, crate::capability::CapabilityData::Domain(sexbell_id));
             serial_println!("[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=1 purpose=hda_eld_verify]", sexgpu_id, sexbell_id);
+            let bell = crate::ipc::DOMAIN_REGISTRY.get(sexbell_id).expect("BOOT_BELL_PD");
+            let watch = sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT;
+            assert!(bell.find_capability(watch as u32).is_none(), "BOOT_BELL_GPU_STATE_COLLISION");
+            bell.grant_capability(watch, crate::capability::CapabilityData::Domain(sexgpu_id));
+            serial_println!("[bootgraph.cap.grant from=kernel to={} slot={} target={} ok=1 purpose=ga104_hda_epoch]",
+                sexbell_id, watch, sexgpu_id);
         }
         let slot = sex_pdx::nvidia_gpu::SWEEP_SLOT;
         for id in sex_pdx::app_catalog::SPINDLE_TARGETS {

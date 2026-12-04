@@ -36,6 +36,13 @@ pub const HDA_PCM_QUALIFY_OP: u64 = 0x4e56_5043;
 pub const HDA_PCM_SILENT: u64 = 0;
 pub const HDA_PCM_TONE: u64 = 1;
 pub const HDA_PCM_QUALIFIED: u64 = 0x5043_4d00_0000_0000;
+/// Bell holds this read-only domain route solely to observe PD53's lifecycle.
+pub const BELL_GPU_STATE_SLOT: u64 = 280;
+/// PD53 -> Bell after RM audio enable: activate the persistent display sink.
+pub const HDA_ROUTE_OPEN_OP: u64 = 0x4e56_4852;
+pub const HDA_ROUTE_CLOSE_OP: u64 = 0x4e56_4843;
+pub const HDA_ROUTE_READY: u64 = 0x4844_5200_0000_0000;
+pub const HDA_ROUTE_CLOSED: u64 = 0x4844_4300_0000_0000;
 /// A sequence occupies 47 bits of a status receipt, below the reply tag.
 pub const SWEEP_MAX_SEQUENCE: u64 = (1 << 47) - 1;
 const SWEEP_STATUS_TAG: u64 = 1 << 63;

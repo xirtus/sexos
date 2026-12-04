@@ -19,6 +19,9 @@ use sex_gpu_nv::pramin;
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
 
+#[cfg(all(feature = "diagnostic-hdmi-hda-persistent", feature = "diagnostic-hdmi-hda-silent"))]
+compile_error!("persistent HDMI routing and one-shot HDA PCM qualification cannot share a controller");
+
 struct ProbeState {
     prepared: PreparedHdmi,
     acquired: Option<AcquiredHdmi>,
@@ -43,6 +46,13 @@ pub(super) fn probe(
             Some(state)
         }
         Err(error) => {
+            #[cfg(feature = "diagnostic-hdmi-hda-persistent")]
+            {
+                let (status, _) = sex_pdx::pdx_call(sex_pdx::SLOT_BELL,
+                    sex_pdx::nvidia_gpu::HDA_ROUTE_CLOSE_OP,
+                    sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION, 0, 0);
+                log!("{} phase=hda_route_close requested={} reason=probe_error", LABEL, (status == 0) as u8);
+            }
             log!("{} stopped reason={:?} stage=see_phase_receipts vram=retained dma=retained", LABEL, error);
             None
         }
@@ -506,6 +516,21 @@ fn run_once(
                 session.set_audio_enable(bar0, &mut clock, source.display_id, true)?;
                 log!("{} phase=hda_audio_enable complete display={:#x} command={:#010x} enable=1 dma=0 bus_master=0",
                     LABEL, source.display_id, sex_gpu_nv::hdmi::SET_AUDIO_ENABLE);
+                #[cfg(feature = "diagnostic-hdmi-hda-persistent")]
+                {
+                    let (status, _) = sex_pdx::pdx_call_wait(sex_pdx::SLOT_BELL,
+                        sex_pdx::nvidia_gpu::HDA_ROUTE_OPEN_OP,
+                        sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION,
+                        u64::from(source.display_id), u64::from(source.head));
+                    if status != 0 { return Err(Error::Gsp("Bell persistent HDMI route call failed")); }
+                    let reply = sex_pdx::pdx_listen_raw(0);
+                    if reply.type_id != 1 || reply.arg0 & sex_pdx::nvidia_gpu::HDA_ELD_REPLY_MASK
+                        != sex_pdx::nvidia_gpu::HDA_ROUTE_READY
+                    { return Err(Error::Gsp("Bell persistent HDMI route refused")); }
+                    log!("{} phase=hda_route_open complete display={:#x} head={} gpu_epoch={} dma=isolated",
+                        LABEL, source.display_id, source.head,
+                        reply.arg0 & !sex_pdx::nvidia_gpu::HDA_ELD_REPLY_MASK);
+                }
                 #[cfg(feature = "diagnostic-hdmi-hda-silent")]
                 {
                     let mode = if cfg!(feature = "diagnostic-hdmi-hda-tone") {
