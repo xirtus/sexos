@@ -1107,7 +1107,7 @@ fn probe_compute_child(
                             {
                                 stop(TOKEN, "after_state", Error::Gsp("GR state changed after token query"));
                             }
-                            #[cfg(not(any(feature = "diagnostic-compute-gr-fresh-control", feature = "diagnostic-compute-gr-mesa-add-one")))]
+                            #[cfg(not(any(feature = "diagnostic-compute-gr-fresh-control", feature = "diagnostic-compute-gr-mesa-add-one", feature = "diagnostic-compute-gr-vram-add-one")))]
                             log!(
                                 "{} complete rm_token={:#010x} pf_candidate={:#010x} quiet_ms={} backing=retained submission=none",
                                 TOKEN, token, pf_candidate, vtd_guard::QUIET_MS
