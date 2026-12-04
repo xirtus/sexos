@@ -2,6 +2,18 @@
 #![no_main]
 extern crate alloc;
 mod paging_probe;
+#[allow(dead_code)]
+mod dsp;
+#[allow(dead_code)]
+mod eq;
+#[allow(dead_code)]
+mod convolver;
+#[allow(dead_code)]
+mod compressor_bus;
+#[allow(dead_code)]
+mod routing;
+#[allow(dead_code)]
+mod audio_pipeline;
 mod sound;
 mod restricted;
 mod resample;
