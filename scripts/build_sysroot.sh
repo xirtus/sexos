@@ -8,7 +8,9 @@
 #     bin/x86_64-sexos-clang, x86_64-sexos-clang++   compilers (clang + config)
 #     bin/x86_64-sexos-ld                            linker driver (ld.lld; loader-clean)
 #     x86_64-sexos.cfg, x86_64-sexos++.cfg           clang configuration
-#     include/            C headers (musl's shape, over sex-libc)
+#     include/            C headers: musl's shape; what sex-libc lacks is marked
+#                         unavailable (scripts/sysroot_headers.py)
+#     lib/sexos-libc-missing.txt   that list, header by header
 #     include/c++/v1/     libc++ headers
 #     lib/libc.a          C runtime: start code + sex-libc + Rust std (crates/sex-crt)
 #     lib/libc++.a, libc++abi.a (with libunwind)     scripts/build_libcxx.sh
@@ -44,4 +46,6 @@ cp -R "$CXX/include/c++/v1" "$OUT/include/c++/"
 cp target/x86_64-sex-std/release/libsex_crt.a "$OUT/lib/libc.a"
 cp "$CXX/lib/libc++.a" "$CXX/lib/libc++abi.a" "$OUT/lib/"
 for l in m pthread dl rt; do llvm-ar crs "$OUT/lib/lib$l.a"; done
+# Headers say exactly what libc.a provides: the rest is marked unavailable, checked.
+python3 scripts/sysroot_headers.py "$OUT"
 echo "SexOS sysroot: $OUT"

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cstdlib>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -203,6 +204,8 @@ int main(int argc, char** argv) {
     char buf[32];
     auto r = std::to_chars(buf, buf + sizeof buf, 0.1);
     check("to_chars", std::string_view(buf, r.ptr - buf) == "0.1");
+    check("long double parse", std::stold("2.5") == 2.5L && std::strtold("-0.125", nullptr) == -0.125L);
+    check("wide parse", std::stoll(std::wstring(L"  -42")) == -42 && std::stoull(std::wstring(L"ff"), nullptr, 16) == 255);
     std::variant<int, std::string> var = std::string("x");
     check("visit", std::visit([](auto& x) { return sizeof(x) > 0; }, var));
   }
