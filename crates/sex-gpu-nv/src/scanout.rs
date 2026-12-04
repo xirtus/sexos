@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Offline GA104 C67D/C67E method planning for one unscaled, linear XRGB8888
-//! window at CTA VIC 16 or 4. No channel submission, link changes, or memory access.
+//! window at CTA VIC 16, 4, or 95. No channel submission, link changes, or memory access.
 use sex_kms::{edid::Edid, mode::{cta_vic, Mode}};
 use crate::Error;
 
@@ -28,6 +28,7 @@ pub struct LinearImage {
 pub enum HdmiMode {
     P1080p60 = 16,
     P720p60 = 4,
+    P2160p30 = 95,
 }
 
 impl HdmiMode {
@@ -50,6 +51,18 @@ pub fn select_hdmi_mode(edid: &Edid) -> Result<HdmiMode, Error> {
     [HdmiMode::P1080p60, HdmiMode::P720p60].into_iter()
         .find(|mode| mode.advertised(edid) && mode.fits_tmds(edid))
         .ok_or(Error::Gsp("digital monitor has no supported HDMI scanout mode"))
+}
+
+/// Explicit 4K30 pattern trial using RGB888 at 297 MHz. Require the sink's
+/// HDMI Forum block because this path sends CTA VIC 95 in its AVI infoframe.
+pub fn qualify_plain_tmds_4k30(edid: &Edid) -> Result<HdmiMode, Error> {
+    let mode = HdmiMode::P2160p30;
+    if !edid.hdmi || edid.hdmi_forum.is_none() || !mode.advertised(edid)
+        || edid.max_tmds_clock_khz.is_none_or(|rate| rate < mode.timing().clock_khz)
+    {
+        return Err(Error::Gsp("sink does not qualify for 297 MHz RGB 4K30"));
+    }
+    Ok(mode)
 }
 
 /// The owner update is committed independently and must complete before the
@@ -289,8 +302,10 @@ impl ScanoutPlan {
         // present in the first-owner stream. Keep this comparison opt-in.
         let second_stage = notified && cfg!(feature = "diag-r535-second-stage-parity");
         if second_stage {
-            if self.mode != HdmiMode::P1080p60 || self.head != 0 || self.window != 0 {
-                return Err(Error::Gsp("ONN R535 second-stage comparator needs 1080p60 head0 window0"));
+            if !matches!(self.mode, HdmiMode::P1080p60 | HdmiMode::P2160p30)
+                || self.head != 0 || self.window != 0
+            {
+                return Err(Error::Gsp("packed R535 stage needs a qualified head0/window0 mode"));
             }
             let global_handle = sync.and_then(|handle| handle.checked_add(1))
                 .ok_or(Error::Gsp("missing R535 global display context"))?;
@@ -402,7 +417,7 @@ pub(crate) fn validate_head_window(head: u8, window: u8, present_heads: u8, pres
     Ok(())
 }
 
-fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_windows: u32,
+pub(crate) fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_windows: u32,
     image: LinearImage) -> Result<ScanoutPlan, Error>
 {
     let timing = mode.timing();
@@ -473,6 +488,75 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
 #[cfg(all(test, feature = "diag-r535-owner-packing"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_4k30_requires_an_explicit_hdmi2_rgb_mode_and_rate() {
+        let mut edid = Edid {
+            digital: true, hdmi: true, max_tmds_clock_khz: Some(600_000),
+            hdmi_forum: Some(Default::default()), ..Edid::default()
+        };
+        edid.modes.push(cta_vic(97).unwrap());
+        assert!(qualify_plain_tmds_4k30(&edid).is_err());
+        edid.modes.push(HdmiMode::P2160p30.timing());
+        assert_eq!(qualify_plain_tmds_4k30(&edid), Ok(HdmiMode::P2160p30));
+        assert!(select_hdmi_mode(&edid).is_err());
+        edid.modes.push(HdmiMode::P1080p60.timing());
+        assert_eq!(select_hdmi_mode(&edid), Ok(HdmiMode::P1080p60));
+        edid.max_tmds_clock_khz = Some(296_999);
+        assert!(qualify_plain_tmds_4k30(&edid).is_err());
+        edid.max_tmds_clock_khz = Some(297_000);
+        edid.hdmi_forum = None;
+        assert!(qualify_plain_tmds_4k30(&edid).is_err());
+    }
+
+    #[cfg(feature = "diag-r535-second-stage-parity")]
+    #[test]
+    fn plain_4k30_pattern_matches_the_lg_startup_geometry() {
+        let mode = HdmiMode::P2160p30;
+        let image = LinearImage {
+            context: 0xfb00_0000, offset: 0x220_0000,
+            allocation_bytes: 33_177_600, pitch_bytes: 15_360,
+        };
+        let short = LinearImage { allocation_bytes: image.allocation_bytes - 1, ..image };
+        assert!(plan_mode(mode, 0, 0, 0xf, 0xff, short).is_err());
+        let plan = plan_mode(mode, 0, 0, 0xf, 0xff, image).unwrap();
+        #[cfg(feature = "diag-r535-identity-luts")]
+        let plan = ScanoutPlan { lut_offsets: Some([0x208e0, 0x209a0]), ..plan };
+        let route = crate::display::ConfiguredHdmi {
+            head: 0, display: 0x1000, mode,
+            core: [Method(0x2020, 0x1000), Method(0x0300, 0x0101)],
+        };
+        let mut core = [0u8; 512];
+        let mut window = [0u8; 256];
+        let puts = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0xf000_0000).unwrap();
+
+        // The LG v4 4K60 startup (oracle commit 6dde26482) uses the same
+        // raster as 4K30 and twice the pixel clock. Take the captured 4K
+        // method words and normalize only the clock and local NOP padding.
+        let mut owner = *include_bytes!("../tests/fixtures/r535_onn_first_owner.bin");
+        for (dword, value) in [
+            (5, 0x0870_0f00), (7, 0x0870_0f00), (9, 0x08ca_1130),
+            (10, 0x0009_0057), (11, 0x0051_017f), (12, 0x08c1_107f),
+            (18, 594_000_000 / 2), (20, 594_000_000 / 2),
+        ] {
+            crate::wr32(&mut owner, dword * 4, value);
+        }
+        let start = puts.core_init as usize * 4;
+        assert_eq!(&core[start..start + owner.len()], &owner);
+        let final_core = include_bytes!("../tests/fixtures/r535_onn_core_final.bin");
+        let start = puts.owner_update as usize * 4;
+        assert_eq!(&core[start..puts.core_update as usize * 4], final_core);
+        let mut first_window = *include_bytes!("../tests/fixtures/r535_onn_window_first.bin");
+        for (dword, value) in [
+            (6, 0x0870_0f00), (9, 0xf0), (13, 0x22000),
+            (17, 0x0870_0f00), (19, 0x0870_0f00),
+        ] {
+            crate::wr32(&mut first_window, dword * 4, value);
+        }
+        assert_eq!(&window[..puts.window_update as usize * 4], &first_window);
+        assert_eq!(crate::hdmi::avi_control(mode, 0x1000, false, true).unwrap()[28], 95);
+        assert!(plan.encode_ring_flip(&mut window, 37, 0xf000_0000, true, None).is_err());
+    }
 
     #[test]
     fn r535_onn_first_owner_matches_captured_payloads() {

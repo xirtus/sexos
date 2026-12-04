@@ -179,6 +179,8 @@ pub struct HdmiDiagnostic<'a> {
     pub present_windows: u32,
     pub boot_report: &'a Report,
     pub live_vram: &'a [Range],
+    /// Select the bounded single-image 4K30 pattern instead of automatic mode selection.
+    pub plain_tmds_4k30: bool,
     pub image_handle: u32,
     pub sync_handle: u32,
     /// One exact Linux-oracle instance placement for an opt-in diagnostic.
@@ -656,7 +658,16 @@ impl HdmiDiagnostic<'_> {
             .ok_or(Error::Gsp("HDMI diagnostic connector does not match RM"))?;
         let edid = current_hdmi_edid(session, m, c, self.display_id)?
             .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
-        let mode = scanout::select_hdmi_mode(&edid)?;
+        let mode = if self.plain_tmds_4k30 {
+            if self.instance_override.is_some() || self.scanout_override.is_some()
+                || self.second_scanout_override.is_some() || self.head != 0 || self.window != 0
+            {
+                return Err(Error::Gsp("4K30 pattern requires an unmodified single-image head0/window0"));
+            }
+            scanout::qualify_plain_tmds_4k30(&edid)?
+        } else {
+            scanout::select_hdmi_mode(&edid)?
+        };
         let timing = mode.timing();
         let scanout_extent = if let Some(address) = self.scanout_override {
             if self.instance_override != Some(0x1_f262_0000)
@@ -733,8 +744,8 @@ impl HdmiDiagnostic<'_> {
                 self.sync_handle.checked_add(2).ok_or(Error::Gsp("CRC handle overflow"))?,
                 info.fb_length)
         }?;
-        let plan = scanout::plan_hdmi(
-            &edid,
+        let plan = scanout::plan_mode(
+            mode,
             self.head,
             self.window,
             self.present_heads,

@@ -145,11 +145,22 @@ fn run_once(
     }
     let monitor = monitor
         .ok_or(Error::Gsp("HDMI monitor disconnected during inventory"))?;
-    if !monitor.dfp.hdmi_capable() || !monitor.dfp.hdmi_allowed()
-        || monitor.mode.is_none()
-    {
-        return Err(Error::Gsp("HDMI monitor or TMDS mode not admitted"));
+    if !monitor.dfp.hdmi_capable() || !monitor.dfp.hdmi_allowed() {
+        return Err(Error::Gsp("HDMI monitor not admitted"));
     }
+    let mode = if cfg!(feature = "diagnostic-hdmi-4k30-pattern") {
+        if cfg!(any(feature = "diagnostic-hdmi-instance-oracle",
+            feature = "diagnostic-hdmi-desktop-snapshot",
+            feature = "diagnostic-hdmi-notifier-isolation",
+            feature = "diagnostic-hdmi-same-mode-second-pass",
+            feature = "diagnostic-hdmi-live-crc"))
+        {
+            return Err(Error::Gsp("4K30 pattern requires the single-image diagnostic profile"));
+        }
+        sex_gpu_nv::scanout::qualify_plain_tmds_4k30(&monitor.edid)?
+    } else {
+        monitor.mode.ok_or(Error::Gsp("TMDS mode not admitted"))?
+    };
     let possible = path.possible_heads & heads.present & heads.sleep;
     let head = u8::try_from(possible.trailing_zeros())
         .ok().filter(|head| *head < 4)
@@ -161,7 +172,7 @@ fn run_once(
     check_events(session, bar0, &mut clock)?;
     log!("{} route path={} connector={} display={:#x} head={} window={} mode={:?} edid_fnv64={:016x}",
         LABEL, path.dcb_index, path.connector_index, monitor.display_id, head, window,
-        monitor.mode, monitor.edid_fingerprint);
+        mode, monitor.edid_fingerprint);
 
     let bus = runtime_dma.bus;
     let (core_cpu, rest) = runtime_dma.cpu.split_at_mut(4096);
@@ -172,7 +183,8 @@ fn run_once(
         path, connector: monitor.connector, display_id: monitor.display_id,
         head, window, present_heads: heads.present,
         present_windows: display.window_mask, boot_report: report,
-        live_vram: &[], image_handle: 0xfb00_0000, sync_handle: 0xf000_0000,
+        live_vram: &[], plain_tmds_4k30: cfg!(feature = "diagnostic-hdmi-4k30-pattern"),
+        image_handle: 0xfb00_0000, sync_handle: 0xf000_0000,
         instance_override: if cfg!(feature = "diagnostic-hdmi-instance-oracle") {
             Some(0x1_f262_0000)
         } else { None },
@@ -211,6 +223,14 @@ fn run_once(
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
     let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
+    #[cfg(feature = "diagnostic-hdmi-4k30-pattern")]
+    {
+        let (vram, pitch, width) = owner.staged_scanout_layout()
+            .ok_or(Error::Gsp("missing verified 4K30 pattern"))?;
+        let timing = prepared.plan.mode().timing();
+        log!("{} phase=4k30_pattern width={} height={} pitch={} clock_khz={} image={:#x} bytes={} readback=verified",
+            LABEL, width, timing.vdisplay, pitch, timing.clock_khz, vram.addr, vram.size);
+    }
     #[cfg(feature = "diagnostic-hdmi-identity-luts")]
     log!("{} identity_luts readback=verified ilut={:#x} olut={:#x}", LABEL,
         prepared.identity_lut_addresses[0], prepared.identity_lut_addresses[1]);
@@ -291,9 +311,22 @@ fn run_once(
         if prepared.plan.mode().timing().clock_khz > 340_000 {
             return Err(Error::Gsp("first HDMI scanout requires plain TMDS clock"));
         }
-        // The first mode uses plain, unscrambled TMDS. The sink may advertise
-        // SCDC/FRL, but those optional link paths are outside this trial.
-        let plain_tmds = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
+        // Both bounded profiles use plain TMDS. Advertise the 4K30 sink's
+        // SCDC capability to RM with scrambling left disabled.
+        if request.plain_tmds_4k30 {
+            // The full PRAMIN upload can take long enough for the sink to
+            // change. Recheck the selected connection before taking a SOR.
+            if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                return Err(Error::Gsp("4K30 pattern lost HPD after staging"));
+            }
+            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            clock.check()?;
+            check_events(session, bar0, &mut clock)?;
+        }
+        let scdc = request.plain_tmds_4k30
+            && monitor.edid.hdmi_forum.is_some_and(|caps| caps.scdc);
+        let plain_tmds = SinkCaps { scdc, scrambling: false, scramble_low_rates: false };
         log!("{} phase=acquire attempt=1 excluded=0x0 panel_reserved=rm_inventory",
             LABEL);
         let mut acquired = unsafe {
@@ -437,7 +470,7 @@ fn run_once(
         }
         check_events(session, bar0, &mut clock)?;
         log!("{} phase=publish complete channels={:?}", LABEL, prepared.channels.stage());
-        #[cfg(feature = "diagnostic-hdmi-gcp-unmute")]
+        #[cfg(any(feature = "diagnostic-hdmi-gcp-unmute", feature = "diagnostic-hdmi-4k30-pattern"))]
         log!("{} phase=gcp_unmute hdmi_ctrl={:#010x} avi_ctrl={:#010x} avi_status={:#010x}",
             LABEL, bar0.read(0x6165c0), bar0.read(0x6f0000), bar0.read(0x6f0004));
 

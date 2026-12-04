@@ -143,3 +143,71 @@ a sink-side write can be considered source-backed. A later read-only x17
 candidate must correlate an SCDC read with the same sink's EDID and reject a
 nonmatching or ambiguous bus; only then can a bounded write/readback path be
 enabled.
+
+## Bounded 4K30 pattern profile
+
+Build PD53 as a separate x17 overlay on the working kernel and PD1.
+
+```sh
+RUSTFLAGS='-C relocation-model=pic -C link-arg=-pie' \
+  cargo build --locked --release --target x86_64-unknown-none \
+    -p sexgpu-nv --features diagnostic-hdmi-4k30-pattern
+```
+
+This profile selects only CTA VIC 95, 3840×2160 at 30 Hz with RGB888
+and a 297 MHz TMDS character clock. Its gate requires a digital HDMI
+sink with an HDMI Forum block, the exact VIC 95 timing and an advertised
+maximum TMDS clock of at least 297 MHz. A VIC 97-only sink yields
+`sink does not qualify for 297 MHz RGB 4K30` before any owned display
+allocation or link changes. The normal mode selector still prefers
+1080p60. Use the 4K30 feature by itself. The single-image feature
+rejects the 1080p desktop mirror profiles when combined.
+
+The profile stages one dynamically allocated 64 KiB-aligned VRAM image
+and verifies the PRAMIN writes before binding. It revalidates HPD, EDID
+and VT-d after staging, checks the sink again before publishing,
+then requires the usual ownership and notifier receipts. It sends AVI
+VIC 95 and GCP unmute. The host packet tests join the raster, viewport,
+pitch, format, blend and interlock fields to the LG v4 startup
+capture, with a 297 MHz rather than 594 MHz pixel clock and local NOP
+alignment. The trial uses plain TMDS with source scrambling disabled.
+It issues no sink-side SCDC writes. Start from the known 1080p TMDS
+session or a fresh sink power cycle, since a preceding 4K60 source may
+have left SCDC enabled on the sink.
+
+Acceptance requires the same powered LG sink, the route log
+`mode=P2160p30`, and `phase=4k30_pattern width=3840 height=2160
+pitch=15360 clock_khz=297000` with `bytes=33226752 readback=verified`.
+Require the publish and GCP receipts, a matching active RM route and
+advancing scanlines in `phase=source complete`, an LG input status of
+3840×2160 at 30 Hz, and all eight visible color bars. The current
+stable 1080p build is the rollback. Hardware acceptance is pending.
+
+### Native 4K playback budget
+
+| Backing or rate | Native 3840×2160 XRGB8888 |
+| --- | ---: |
+| Pitch | 15,360 B |
+| Visible frame | 33,177,600 B |
+| CPU mailbox with 4 KiB header | 33,181,696 B, one 32 MiB buddy allocation |
+| Two compositor frames | 66,355,200 B, one 64 MiB buddy allocation |
+| Two 64 KiB-aligned GPU front/back images | 66,453,504 B |
+| CE2 visible payload at 30 Hz | 995.3 MB/s |
+| CE2 visible payload at 60 Hz | 1,990.7 MB/s |
+
+The single pattern uses just one of the listed VRAM images and the
+existing display DMA pages. Native desktop/video output needs a separate
+4K producer target because the x17 internal front is 1920×1080. It also
+needs the larger BOOT mailbox and coherent uploader changes. Keeping the
+245,760-byte staging buffer gives 135 full 16-row copies plus their
+fences per frame. A 32-row staging buffer uses 491,520 bytes and 68
+copies, including a final 16-row copy. The two existing CE destination
+starts are only 16 MiB apart, so they need new nonoverlapping GPU virtual
+windows and page-table capacity. Budget the scanout read and CPU
+capture traffic as well as the CE payload. Stream Tube's bridge quality
+list and rendered picture size currently top out at 1080p.
+
+4K60 RGB uses VIC 97 at 594 MHz and still requires the SCDC path above.
+Qualify the bus against the connected sink's EDID first, preserve and
+verify the sink TMDS configuration register, then validate scrambled
+source and sink state before permitting a 594 MHz publication.
