@@ -222,8 +222,15 @@ impl Consumer {
     /// Called by the same consumer after it has accepted and staged all rows
     /// of the first image. A duplicate request cannot restart the publisher.
     pub fn request_refresh(&self) -> bool {
-        unsafe { &*self.ack.add(1) }
-            .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.request_after(1)
+    }
+
+    /// Advance exactly the request whose final strip this consumer accepted.
+    /// A replay, skipped request, or exhausted counter leaves the bank intact.
+    pub fn request_after(&self, completed: u64) -> bool {
+        let Some(next) = completed.checked_add(1) else { return false };
+        completed != 0 && unsafe { &*self.ack.add(1) }
+            .compare_exchange(completed, next, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     /// Copy the strip into caller-owned CPU memory before acknowledging it.

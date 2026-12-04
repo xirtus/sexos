@@ -78,7 +78,7 @@ impl<'a> SnapshotPublisher<'a> {
         -> Option<(u64, u64)> {
         if self.request == 0 || self.next_row == MAX_HEIGHT {
             let requested = self.bank.snapshot_request();
-            if self.request >= 2 || requested != self.request + 1 || generation == 0
+            if self.request.checked_add(1) != Some(requested) || generation == 0
                 || width != MAX_WIDTH || height != MAX_HEIGHT || pixels.len() != FRAME_PIXELS
                 || self.last_candidate == Some((last_damage, cursor)) {
                 return None;
@@ -90,7 +90,7 @@ impl<'a> SnapshotPublisher<'a> {
             self.last_candidate = Some((last_damage, cursor));
             // Full repaints and cursor clips can produce the same pixels.
             // Keep the request pending until there is something new to show.
-            if requested == 2 && hash_opaque_pixels(HASH_SEED, self.snapshot) == self.hash {
+            if requested > 1 && hash_opaque_pixels(HASH_SEED, self.snapshot) == self.hash {
                 self.snapshot.fill(0);
                 return None;
             }
@@ -114,7 +114,7 @@ impl<'a> SnapshotPublisher<'a> {
             Err(PublishError::Busy) => {}
             Err(PublishError::Invalid | PublishError::Exhausted) => {
                 self.snapshot.fill(0);
-                self.request = 2;
+                self.request = u64::MAX;
                 self.next_row = MAX_HEIGHT;
             }
         }
@@ -142,8 +142,8 @@ mod tests {
         let initial = PlaneCursor { x: 1, y: 1, scale: 2, color: 0xffffff, bitmap: &[0x80; 16] };
         let moved = PlaneCursor { x: MAX_WIDTH-1, y: MAX_HEIGHT-1, ..initial };
         consumer.request_snapshot();
-        let mut hashes = [0; 2];
-        for (index, cursor) in [initial, moved].into_iter().enumerate() {
+        let mut hashes = [0; 3];
+        for (index, cursor) in [initial, moved, initial].into_iter().enumerate() {
             if index == 1 {
                 assert!(consumer.request_refresh());
                 assert!(!consumer.request_refresh());
@@ -153,6 +153,11 @@ mod tests {
                     assert_eq!(publisher.step(5, damage, MAX_WIDTH, MAX_HEIGHT, &front, Some(initial)), None);
                     assert!(consumer.take(&mut strip).is_none());
                 }
+            }
+            if index == 2 {
+                assert!(consumer.request_after(2));
+                assert!(!consumer.request_after(2));
+                assert!(!consumer.request_after(u64::MAX));
             }
             let mut expected = front.clone();
             cursor.draw(&mut expected, MAX_WIDTH, MAX_HEIGHT);
@@ -171,6 +176,7 @@ mod tests {
             assert_eq!(expected[0], front[0]);
         }
         assert_ne!(hashes[0], hashes[1]);
+        assert_eq!(hashes[0], hashes[2]);
         assert!(front.iter().all(|&pixel| pixel == 0x00441122));
         assert!(storage.iter().all(|&pixel| pixel == 0));
     }
