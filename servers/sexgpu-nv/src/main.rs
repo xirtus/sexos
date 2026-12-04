@@ -103,7 +103,7 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare"))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
