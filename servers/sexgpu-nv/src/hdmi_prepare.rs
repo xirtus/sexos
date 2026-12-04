@@ -217,7 +217,7 @@ fn run_once(
     #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
     let mut prepared = unsafe { request.prepare_with_image(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page, |owner, bar0, clock, scratch, mode| {
-            first_snapshot = Some(stage_desktop_snapshot(owner, bar0, clock, scratch, mode, 0, None, |_, _| Ok(()))?);
+            first_snapshot = Some(stage_desktop_snapshot(owner, bar0, clock, scratch, mode, 0, None, None, |_, _| Ok(()))?);
             Ok(())
         }) }?;
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
@@ -534,7 +534,7 @@ fn run_once(
         // outlast the bounded CRC reader, so arm its capture after staging B.
         #[cfg(feature = "diagnostic-hdmi-desktop-refresh")]
         let second_snapshot = {
-            let fresh = stage_desktop_snapshot(owner, bar0, &mut clock, &mut scratch, source.mode, 1, None,
+            let fresh = stage_desktop_snapshot(owner, bar0, &mut clock, &mut scratch, source.mode, 1, None, None,
                 |bar0, clock| {
                     if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
                         return Err(Error::Gsp("desktop refresh lost HPD"));
@@ -672,6 +672,12 @@ fn run_once(
                 let mut sample_max_input_delay = 0u64;
                 let mut sample_sink_checks = 0u64;
                 let mut sink_verified_at = None;
+                // Once the current BOOT snapshot is consumed, request the next
+                // Intel frame before the HDMI flip waits for vblank. Its bank
+                // remains producer-owned until the next iteration consumes it.
+                let mut prefetched_snapshot: Option<(u64, u64)> = None;
+                let mut sample_prefetches = 0u64;
+                let mut sample_consumer_wait = 0u64;
                 loop {
                     unsafe { owner.retire_desktop_front(front) }?;
                     let mut health = |bar0: &mut Bar0, clock: &mut GuardClock| {
@@ -682,7 +688,8 @@ fn run_once(
                         check_events(session, bar0, clock)
                     };
                     let staged = stage_desktop_snapshot(owner, bar0, &mut clock,
-                        &mut scratch, source.mode, completed, ce2.as_mut(), &mut health)?;
+                        &mut scratch, source.mode, completed, prefetched_snapshot.take(),
+                        ce2.as_mut(), &mut health)?;
                     health(bar0, &mut clock)?;
                     let sink_start = sex_pdx::get_ticks();
                     // The physical HPD, channel exception and GSP event path
@@ -699,6 +706,13 @@ fn run_once(
                     let sink_done = sex_pdx::get_ticks();
                     let next = owner.require_complete_second_scanout()?.addr;
                     let sync = owner.sync_page().ok_or(Error::Gsp("desktop lost sync page"))?;
+                    // The previous snapshot has been fully uploaded and ACKed.
+                    // Asking for completed+2 now overlaps the producer's work
+                    // with the pending flip without giving it the retired VRAM.
+                    if let Some(current) = completed.checked_add(1) {
+                        prefetched_snapshot = prefetch_desktop_snapshot(current);
+                        sample_prefetches += u64::from(prefetched_snapshot.is_some());
+                    }
                     let put = unsafe { prepared.channels.flip_desktop(bar0, &mut clock,
                         sync, &prepared.plan, request.sync_handle, next) }?;
                     let begun = sex_pdx::get_ticks();
@@ -711,6 +725,7 @@ fn run_once(
                     sample_sink = sample_sink.saturating_add(sink_done.wrapping_sub(sink_start));
                     sample_flip = sample_flip.saturating_add(begun.wrapping_sub(sink_done));
                     sample_input_delay = sample_input_delay.saturating_add(staged.request_to_capture_ticks);
+                    sample_consumer_wait = sample_consumer_wait.saturating_add(staged.consumer_wait_ticks);
                     sample_max_input_delay = sample_max_input_delay.max(staged.request_to_capture_ticks);
                     if desktop_receipt_due(completed) {
                         log!("{} phase=desktop_flip request={} generation={} image={:#x} retired={:#x} put={} begun=true capture_to_begun_ticks={} ready_to_begun_ticks={} sink_check_ticks={} flip_wait_ticks={} inter_flip_ticks={} sample_frames={} sample_ticks={}",
@@ -724,6 +739,8 @@ fn run_once(
                         log!("[nvidia.hdmi.input] f={} req={} reqmax={} checks={}",
                             completed - sample_request, sample_input_delay, sample_max_input_delay,
                             sample_sink_checks);
+                        log!("[nvidia.hdmi.prefetch] f={} hits={} wait={}", completed - sample_request,
+                            sample_prefetches, sample_consumer_wait);
                         sample_at = begun;
                         sample_request = completed;
                         sample_max_gap = 0;
@@ -735,6 +752,8 @@ fn run_once(
                         sample_input_delay = 0;
                         sample_max_input_delay = 0;
                         sample_sink_checks = 0;
+                        sample_prefetches = 0;
+                        sample_consumer_wait = 0;
                     }
                     last_begun = begun;
                     front = next;
@@ -1023,6 +1042,7 @@ struct StagedDesktop {
     upload_ticks: u64,
     producer_wait_ticks: u64,
     request_to_capture_ticks: u64,
+    consumer_wait_ticks: u64,
 }
 
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
@@ -1032,9 +1052,21 @@ fn desktop_receipt_due(request: u64) -> bool {
 }
 
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+fn prefetch_desktop_snapshot(completed: u64) -> Option<(u64, u64)> {
+    use sex_pdx::nvidia_desktop_strip::Consumer;
+    // The current snapshot has already been consumed. This opens only the
+    // request/ACK page and grants Display the next CPU snapshot bank; it never
+    // touches the GPU's retained image or DMA mappings.
+    let mut bank = unsafe { Consumer::open() }?;
+    let at = sex_pdx::get_ticks();
+    bank.request_after(completed).map(|request| (request, at))
+}
+
+#[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
 fn stage_desktop_snapshot(
     owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
     scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode, completed: u64,
+    prefetched: Option<(u64, u64)>,
     mut ce2: Option<&mut sex_gpu_nv::copy_probe::desktop::Upload<'_>>,
     mut health: impl FnMut(&mut Bar0, &mut GuardClock) -> Result<(), Error>,
 ) -> Result<StagedDesktop, Error> {
@@ -1047,8 +1079,16 @@ fn stage_desktop_snapshot(
     // service thread and drops its consumer before the next request.
     let mut bank = unsafe { Consumer::open() }.ok_or(Error::Gsp("desktop snapshot CPU grants unavailable"))?;
     let refresh = completed != 0;
-    let requested_at = sex_pdx::get_ticks();
-    let request = bank.request_after(completed).ok_or(Error::Gsp("desktop request unavailable"))?;
+    let entered_at = sex_pdx::get_ticks();
+    let (request, requested_at) = if let Some((request, at)) = prefetched {
+        if completed.checked_add(1) != Some(request) {
+            return Err(Error::Gsp("desktop prefetch sequence mismatch"));
+        }
+        (request, at)
+    } else {
+        let at = sex_pdx::get_ticks();
+        (bank.request_after(completed).ok_or(Error::Gsp("desktop request unavailable"))?, at)
+    };
     let mut last_health = requested_at;
     loop {
         let now = sex_pdx::get_ticks();
@@ -1108,7 +1148,7 @@ fn stage_desktop_snapshot(
             let producer_wait_ticks = start.wrapping_sub(frame.published_ticks);
             let request_to_capture_ticks = frame.capture_ticks.wrapping_sub(requested_at);
             Ok(StagedDesktop { frame, ready_at, upload_ticks, producer_wait_ticks,
-                request_to_capture_ticks })
+                request_to_capture_ticks, consumer_wait_ticks: start.wrapping_sub(entered_at) })
         })?;
         if let Some(staged) = staged {
             return Ok(staged);
