@@ -74,3 +74,39 @@ GET, notifier and FE state after each publication and retain all old VRAM/DMA
 backing on any timeout. Visible checkerboards are a separate final gate.
 
 No LG 4K replay feature or hardware deployment is included in this report.
+
+## SCDC/DDC source map and implementable boundary
+
+Nouveau 6.13's [`nv50_hdmi_enable`](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/dispnv50/disp.c#L715-L760)
+reads the sink's SCDC `TMDS_CONFIG` over the encoder's DDC I2C adapter,
+preserves unrelated bits, sets `SCRAMBLING_ENABLE` and the 1/40 clock-ratio
+bit when the TMDS clock exceeds 340 MHz, then writes that register **before**
+`nvif_outp_hdmi`. The latter leads to R535's
+[`SET_HDMI_SINK_CAPS` and `SET_HDMI_ENABLE`](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c#L440-L545)
+controls. Linux's [SCDC helper](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/display/drm_scdc_helper.c#L50-L131)
+uses I2C slave `0x54`, register `0x20`; the two relevant bits are in the
+[SCDC definitions](https://github.com/torvalds/linux/blob/v6.13/include/drm/display/drm_scdc.h#L36-L41).
+The accepted LG v4 display recorder captures RM controls and C67D/C67E
+pushes, **not** the sink-side I2C messages, so its successful screen does not
+give us a byte-level x17 DDC receipt.
+
+The pinned NVIDIA R535 headers offer potential GSP-RM transports:
+[`NV2080_CTRL_CMD_I2C_READ_REG` (`0x20800603`) and `WRITE_REG`
+(`0x20800604`)](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080i2c.h#L172-L227),
+as well as bounded buffer forms. That is an ABI definition, not proof these
+controls work for the x17 display DDC port through this GSP session. SexOS
+currently parses a DCB `DigitalPath.edid_port`, but has no live GPU DDC
+transfer method; RM's `StaticInfo.i2c_port=16` is not an identified port for
+this connector. Port numbering differs between some R535 I2C APIs, so a
+hard-coded port would be unjustified.
+
+The minimal hardware API needs to resolve this connected display ID and DCB
+path to one verified DDC port, perform a bounded single-register read/write
+through GSP-RM with its status checked, serialize that transfer with any RM
+EDID read/modeset on the same port, and verify `TMDS_CONFIG` readback. A
+separate read of `SCRAMBLER_STATUS` after source enable can then observe link
+state; it cannot replace the config readback. The pure host module
+`crates/sex-gpu-nv/src/scdc.rs` now plans the LG 4K60 register value and
+checks the readback without touching hardware. A focused Void capture of
+`drm_scdc_readb`, `drm_scdc_writeb`, and the encoder's DDC adapter/port on
+the same powered LG sink would supply the missing bus map and actual bytes.
