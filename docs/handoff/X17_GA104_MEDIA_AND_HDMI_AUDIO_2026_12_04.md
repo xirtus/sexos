@@ -133,6 +133,12 @@
   and overflows were zero. This proves SCDC write/readback/restore on the x17,
   not a 4K60 display link. The first 4K60 pattern remains held until the
   1080p/4K30 fallback clears bits 0–1 before enabling the low-rate source.
+- v296 re-ran the persistent HDMI route with the output-selection fix.
+  `volume output all` listed the laptop speaker, headphones, other jack, and
+  LG HDMI output as playing. The command succeeded; physical sound from each
+  output was not independently confirmed. The isolated GA104 HDA DID and
+  epoch-1 Bell route were present. The first bounded 4K60 pattern is signed as
+  v297 and awaits an active LG input for visible-mode qualification.
 
 ## Next hardware gates
 
@@ -153,5 +159,5 @@
 Raw serial captures, SHA-256 manifests, exact image hashes, and the package
 hash are in private `sexosdotfiles`, commits `3ba78b5`, `3643cdc`, `65dac0c`,
 `2214d5d`, `4d59259`, `684d074`, `7137fe5`, `282df52`, `ef40109`, and
-`e0c11c9`, `3304e43`, `5aedae0`, and `9313a1d`. All source changes are on
+`e0c11c9`, `3304e43`, `5aedae0`, `9313a1d`, and `afd0fa1`. All source changes are on
 `codex/ga104-compute-graphics-integration`.
