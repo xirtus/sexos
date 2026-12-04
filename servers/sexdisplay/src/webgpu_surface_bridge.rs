@@ -665,8 +665,11 @@ impl SwapchainSurface {
             for other in &backings[..i] {
                 if other.kind_tag() == backing.kind_tag()
                     && other.handle_id() == backing.handle_id()
-                    && other.offset_bytes() == backing.offset_bytes()
+                    && other.offset_bytes() < backing.offset_bytes() + required_bytes
+                    && backing.offset_bytes() < other.offset_bytes() + required_bytes
                 {
+                    // Same buffer and the two slots' byte ranges intersect:
+                    // a back buffer would share memory with the front.
                     return Err(SwapchainError::DuplicateBufferBacking);
                 }
             }
@@ -1522,6 +1525,18 @@ mod tests {
         };
         assert_eq!(
             reg.create_surface(cfg, [dup_backing, dup_backing, dup_backing]),
+            Err(SwapchainError::DuplicateBufferBacking)
+        );
+
+        // Same SHM handle, different offsets, but the slots' byte ranges
+        // overlap: rejected (a back buffer would share memory with the front).
+        let overlap = |offset_bytes| BufferBacking::Shm {
+            handle_id: 42,
+            offset_bytes,
+            size_bytes: valid_req,
+        };
+        assert_eq!(
+            reg.create_surface(cfg, [overlap(0), overlap(256), overlap(512)]),
             Err(SwapchainError::DuplicateBufferBacking)
         );
 

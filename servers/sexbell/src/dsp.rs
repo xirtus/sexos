@@ -115,7 +115,9 @@ pub struct PcmRing<const N: usize> {
     buf: UnsafeCell<[[i16; 2]; N]>,
 }
 
-// SAFETY: Single-producer (push) and single-consumer (pop/mix) synchronize
+// SAFETY: `push` and `mix_into` take `&mut self`, so only one caller at a time
+// can build references into `buf`; through `&self` only the atomics are
+// reachable. Producer and consumer still synchronize
 // exclusively through Acquire/Release operations on `head` and `tail`.
 unsafe impl<const N: usize> Sync for PcmRing<N> {}
 
@@ -160,7 +162,7 @@ impl<const N: usize> PcmRing<N> {
 
     /// Producer side: push as many frames as fit without blocking or allocating.
     /// Returns the number of frames written; increments `overruns` if any dropped.
-    pub fn push(&self, frames: &[[i16; 2]]) -> usize {
+    pub fn push(&mut self, frames: &[[i16; 2]]) -> usize {
         let head = self.head.load(Ordering::Acquire);
         let tail = self.tail.load(Ordering::Relaxed);
         let avail = N.saturating_sub(tail.wrapping_sub(head));
@@ -183,7 +185,7 @@ impl<const N: usize> PcmRing<N> {
     /// Consumer side: mix up to `want` frames into `mix` with `gain` (1/65536).
     /// Returns the number of frames consumed. If `len < want` and `len > 0`,
     /// records an underrun.
-    pub fn mix_into(&self, mix: &mut [[i32; 2]], want: usize, gain: i64) -> usize {
+    pub fn mix_into(&mut self, mix: &mut [[i32; 2]], want: usize, gain: i64) -> usize {
         let tail = self.tail.load(Ordering::Acquire);
         let head = self.head.load(Ordering::Relaxed);
         let have = tail.wrapping_sub(head);
@@ -480,7 +482,7 @@ mod tests {
 
     #[test]
     fn pcm_ring_lock_free_wrap_and_overrun_underrun_counters() {
-        let ring = PcmRing::<8>::new();
+        let mut ring = PcmRing::<8>::new();
         assert!(ring.is_empty());
         assert_eq!(ring.room(), 8);
 
