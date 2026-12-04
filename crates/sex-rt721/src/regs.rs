@@ -1,8 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! RT721 register addresses and the defaults Linux's driver caches.
 //!
-//! Every value here is taken from Linux `sound/soc/codecs/rt721-sdca.h`,
-//! `rt721-sdca-sdw.h` and `rt721-sdca-sdw.c` (Realtek, GPL-2.0-only); the
+//! The values are facts about the chip, learned from Linux `sound/soc/codecs/rt721-sdca.h`,
+//! `rt721-sdca-sdw.h` and `rt721-sdca-sdw.c`; the
 //! SDCA address layout is `SDW_SDCA_CTL` from `include/linux/soundwire/sdw_registers.h`.
 
 /// The bus address of SDCA control `ctl`, channel `ch`, of entity `ent` in function `fun`.

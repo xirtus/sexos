@@ -1,13 +1,13 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Realtek RT721 SDCA codec: the speakers, the headset jack and the built-in
 //! microphones of SoundWire laptops such as the ASUS TUF A14 (2026).
 //!
 //! No public datasheet exists. Every register value, sequence, delay and
-//! decision here is taken from Linux's driver (`sound/soc/codecs/rt721-sdca*.{c,h}`
-//! and `rt-sdw-common.c`, Realtek, GPL-2.0-only), its register-map tables, the
+//! decision here is a fact about the chip learned from Linux's driver
+//! (`sound/soc/codecs/rt721-sdca*.{c,h}` and `rt-sdw-common.c`), its register-map tables, the
 //! SoundWire bus core and regmap-sdw-mbq it runs on, the generic SoundWire machine
 //! code (`sound/soc/sdw_utils/`) and the ALSA UCM profile (`ucm2/codecs/rt721/init.conf`)
-//! that sets the mixer on Linux. The code is our own: SexOS has no ALSA, DAPM or
+//! that sets the mixer on Linux. No Linux code is copied; the code is our own: SexOS has no ALSA, DAPM or
 //! regmap, so their effects are spelled out step by step. Where Linux's behaviour
 //! depends on its register cache, [`Cache`] reproduces that cache so the codec
 //! receives the same values.

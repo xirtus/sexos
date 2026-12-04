@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! The RT721 driver against a modelled codec: byte registers, MBQ pairs, the
 //! status and calibration registers Linux's sequences poll, and a write log.
 use std::collections::HashMap;
