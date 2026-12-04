@@ -566,6 +566,30 @@ impl HdmiDiagnostic<'_> {
         core_page: Dma<'static>,
         window_page: Dma<'static>,
     ) -> Result<PreparedHdmi, Error> {
+        unsafe { self.prepare_with_image(owner, session, m, c, info, scratch, core_page,
+            window_page, |owner, m, _, scratch, _| owner.stage_scanout_test_pattern(m, scratch)) }
+    }
+
+    /// Same fresh-epoch preparation, with one caller-supplied unpublished
+    /// scanout source. The callback must return only after a complete image is
+    /// staged; no RAMHT or display channel exists when it runs.
+    ///
+    /// # Safety
+    /// The caller meets `prepare`'s ownership requirements and ensures the
+    /// callback writes only the owner-reserved scanout through the held PRAMIN
+    /// aperture. A callback error retains all allocations for epoch teardown.
+    pub unsafe fn prepare_with_image<M: Mmio, C: Clock>(
+        &self,
+        owner: &mut DisplayVram,
+        session: &mut Session<'_, '_>,
+        m: &mut M,
+        c: &mut C,
+        info: &StaticInfo,
+        scratch: &mut [u8; PAGE_BYTES],
+        core_page: Dma<'static>,
+        window_page: Dma<'static>,
+        stage: impl FnOnce(&mut DisplayVram, &mut M, &mut C, &mut [u8; PAGE_BYTES], HdmiMode) -> Result<(), Error>,
+    ) -> Result<PreparedHdmi, Error> {
         scanout::validate_head_window(
             self.head,
             self.window,
@@ -616,7 +640,8 @@ impl HdmiDiagnostic<'_> {
             .ok_or(Error::Gsp("HDMI diagnostic connector does not match RM"))?;
         let edid = current_hdmi_edid(session, m, c, self.display_id)?
             .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
-        let timing = scanout::select_hdmi_mode(&edid)?.timing();
+        let mode = scanout::select_hdmi_mode(&edid)?;
+        let timing = mode.timing();
         let scanout_extent = owner.reserve_linear_scanout(
             info,
             limit,
@@ -634,7 +659,8 @@ impl HdmiDiagnostic<'_> {
             return Err(Error::Gsp("x17 instance comparator changed scanout placement"));
         }
 
-        unsafe { owner.stage_scanout_test_pattern(m, scratch) }?;
+        stage(owner, m, c, scratch, mode)?;
+        owner.require_complete_scanout()?;
         let image = unsafe {
             owner.bind_r535_scanout_and_sync(
                 m,

@@ -180,6 +180,8 @@ static mut SURFACES: [Surface; MAX_SURFACES] = [SURFACE_EMPTY; MAX_SURFACES];
 mod scene;
 mod restricted;
 mod frame_output;
+#[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
+mod nvidia_snapshot;
 mod virtio_gpu;
 mod intel;
 mod amd;
@@ -5140,6 +5142,8 @@ pub extern "C" fn _start() -> ! {
         Ok(c) => {sex_pdx::serial_record!("[uiir.display.attached] peer={} ok=1",sex_pdx::uiir::SHELL_PD);Some(c)},
         Err(e) => {sex_pdx::serial_record!("[uiir.display.attached] peer={} ok=0 error={:#x}",sex_pdx::uiir::SHELL_PD,e);None},
     };
+    #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
+    let mut nvidia_snapshot = nvidia_snapshot::SnapshotPublisher::open();
 
     // 2. Listen for runtime FB handoff and SilkBar updates
     loop {
@@ -6939,6 +6943,16 @@ pub extern "C" fn _start() -> ! {
         unsafe { for stage in &mut TEXT_STAGES { stage.poll_reply(sex_pdx::pdx_reply); } }
         unsafe { BITMAP_STORES.poll_reply(sex_pdx::pdx_reply); }
         pixel_shown_flush();
+
+        // At most one CPU-only strip per loop, after the Intel publication
+        // commits. The mirror cannot delay or modify the primary display.
+        #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
+        if let (Some(mirror), Some(store)) = (nvidia_snapshot.as_mut(), unsafe { FRAME_OUTPUT.as_ref() }) {
+            if let Some(front) = store.front_pixels() {
+                let layout = store.layout();
+                mirror.step(store.generation(), layout.width(), layout.height(), front);
+            }
+        }
 
         // ── Yield once regardless of whether messages remain queued ──
         loop_iter = loop_iter.wrapping_add(1);

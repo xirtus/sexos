@@ -31,3 +31,18 @@ existing 256 KiB handoff cannot hold a full 8 MiB frame at once. After the
 first visible snapshot, use the qualified CE2 copy path and double buffering
 for speed and tear-free updates; the guarded PRAMIN path is a static bring-up
 tool, not the intended steady-state compositor.
+
+## Opt-in static snapshot trial
+
+`sexdisplay` feature `diagnostic-nvidia-desktop-snapshot` copies one 32-row
+strip per display loop from the successfully published 1920×1080 front frame.
+It never waits for PD53, and a changed generation restarts at row zero.
+`sexgpu-nv` feature `diagnostic-hdmi-desktop-snapshot` consumes the CPU bank,
+stages only one ordered generation into owned VRAM before RAMHT and channel
+binding, and requires a complete image before binding. It gives the producer
+five seconds, then discards a clean partial generation and stages the known
+opaque bars. A PRAMIN failure retains the allocation and stops. Both services
+must be built with these opt-in features in one signed image; neither feature
+is present in v240. The first hardware gate is an intact desktop snapshot on
+the ONN monitor while Intel stays responsive, followed by a headless CE2
+regression and ordinary-profile boot check.

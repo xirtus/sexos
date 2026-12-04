@@ -15,6 +15,8 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 #[cfg(feature = "diagnostic-hdmi-scanout")]
 use sex_gpu_nv::hdmi::SinkCaps;
 use sex_gpu_nv::pramin;
+#[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+use alloc::vec::Vec;
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
 
@@ -184,6 +186,10 @@ fn run_once(
     // SAFETY: fresh exclusive GPU/host VRAM epoch qualified above, and both
     // coherent pages are within the BOOT-pinned, IOMMU-mapped runtime pool.
     // `owner` stays live through the diverging probe/park path on all results.
+    #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+    let mut prepared = unsafe { request.prepare_with_image(owner, session, bar0, &mut clock,
+        info, &mut scratch, core_page, window_page, stage_desktop_or_bars) }?;
+    #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
     let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
     if let Some(status) = prepared.native_bar_flush_status {
@@ -423,6 +429,63 @@ fn run_once(
     }
     #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
     Ok(ProbeState { prepared, acquired: None })
+}
+
+/// Collect one generation through the CPU-only PD1→PD53 strip bank before
+/// image/RAMHT/channel binding. A missing or slow producer leaves the proven
+/// opaque-bar path. Once a PRAMIN write fails, return the fault and retain the
+/// partial GPU owner; never try to publish or reuse that allocation.
+#[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+fn stage_desktop_or_bars(
+    owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
+    scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode,
+) -> Result<(), Error> {
+    use sex_pdx::nvidia_desktop_strip::{Consumer, MAX_PIXELS};
+    if mode != sex_gpu_nv::scanout::HdmiMode::P1080p60 {
+        log!("{} phase=desktop_snapshot fallback=bars reason=mode", LABEL);
+        return unsafe { owner.stage_scanout_test_pattern(bar0, scratch) };
+    }
+    let Some(bank) = Consumer::open() else {
+        log!("{} phase=desktop_snapshot fallback=bars reason=no_cpu_handoff", LABEL);
+        return unsafe { owner.stage_scanout_test_pattern(bar0, scratch) };
+    };
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(MAX_PIXELS)
+        .map_err(|_| Error::Gsp("desktop strip CPU buffer unavailable"))?;
+    pixels.resize(MAX_PIXELS, 0u32);
+    let begin = sex_pdx::get_ticks();
+    let mut generation = 0u64;
+    let mut next_row = 0usize;
+    while sex_pdx::get_ticks().wrapping_sub(begin) < 5000 {
+        let Some(strip) = bank.take(&mut pixels) else {
+            clock.delay_us(1000);
+            continue;
+        };
+        if strip.width != 1920 || strip.height != 1080 { continue; }
+        if strip.first_row == 0 && strip.generation != generation {
+            if next_row != 0 { owner.discard_partial_desktop()?; }
+            generation = strip.generation;
+            next_row = 0;
+        }
+        if strip.generation != generation || strip.first_row != next_row { continue; }
+        let count = strip.width * strip.rows;
+        let complete = unsafe { owner.stage_scanout_desktop_strip(
+            bar0, scratch, generation, strip.first_row as u16, strip.rows as u16,
+            &pixels[..count],
+        ) }?;
+        next_row += strip.rows;
+        if complete {
+            if owner.staged_desktop_layout().map(|(_, _, _, value)| value) != Some(generation) {
+                return Err(Error::Gsp("desktop scanout completion mismatch"));
+            }
+            log!("{} phase=desktop_snapshot complete generation={} rows={} source=cpu_handoff vram=owned", LABEL,
+                generation, next_row);
+            return Ok(());
+        }
+    }
+    if next_row != 0 { owner.discard_partial_desktop()?; }
+    log!("{} phase=desktop_snapshot fallback=bars reason=timeout rows={}", LABEL, next_row);
+    unsafe { owner.stage_scanout_test_pattern(bar0, scratch) }
 }
 
 /// Optional observation after source qualification. Failures are logged rather

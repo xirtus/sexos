@@ -607,6 +607,16 @@ impl DisplayVram {
         Some((surface.extent, surface.pitch_bytes, surface.width, generation))
     }
 
+    /// The initial HDMI preparation can bind only a fully staged, owned image.
+    /// Other low-level binding tests intentionally exercise an unstaged image;
+    /// they do not satisfy this display admission gate.
+    pub fn require_complete_scanout(&self) -> Result<(), Error> {
+        match self.scanout.as_ref().map(|surface| surface.content) {
+            Some(ScanoutContent::TestBars | ScanoutContent::DesktopComplete { .. }) => Ok(()),
+            _ => Err(Error::Gsp("HDMI scanout image incomplete before binding")),
+        }
+    }
+
     /// Keep the GPU-writable completion records in one dedicated VRAM page.
     pub fn reserve_sync_page(
         &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
@@ -830,6 +840,8 @@ mod gr_context_tests {
             7, 0, 32, &pixels) }, Ok(false));
         assert_eq!(aperture.first, Some(0xff12_3456));
         assert_eq!(owner.staged_desktop_layout(), None);
+        assert_eq!(owner.require_complete_scanout(),
+            Err(Error::Gsp("HDMI scanout image incomplete before binding")));
         assert_eq!(owner.scanout.as_ref().unwrap().require_bindable(),
             Err(Error::Gsp("incomplete scanout surface")));
         assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
@@ -842,6 +854,7 @@ mod gr_context_tests {
         assert_eq!(unsafe { owner.stage_scanout_desktop_strip(&mut aperture, &mut scratch,
             7, 1056, 24, &final_pixels) }, Ok(true));
         assert_eq!(owner.staged_desktop_layout(), Some((extent, 7680, 1920, 7)));
+        assert_eq!(owner.require_complete_scanout(), Ok(()));
         assert_eq!(owner.scanout.as_ref().unwrap().require_bindable(), Ok(()));
         assert_eq!(aperture.last, Some(0xff00_0000));
         assert!(aperture.padding_zero);

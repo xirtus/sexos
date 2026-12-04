@@ -3467,8 +3467,8 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 assert_eq!(prepared.plan.mode(), HdmiMode::P720p60);
                 assert_eq!(prepared.native_bar_flush_status, None);
                 assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
-                assert_eq!(sim.reg(scanout_start), 0x00ffffff);
-                assert_eq!(sim.reg(scanout_start + 160 * 4), 0x00ffff00);
+                assert_eq!(sim.reg(scanout_start), 0xffff_ffff);
+                assert_eq!(sim.reg(scanout_start + 160 * 4), 0xffff_ff00);
                 sim.regs.insert(0x610060, 0x70f);
                 sim.regs.insert(0x610074, 0x404);
                 sim.regs.insert(0x688340, 1);
