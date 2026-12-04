@@ -516,6 +516,31 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         chip: crate::chip::Chip, vas: &R535Vas<'_>, reservation: &HostChannelReservation,
         route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32,
     ) -> Result<ShaderLaunch<'_>, Error> {
+        unsafe { self.publish_add_one(mmio, chip, vas, reservation, route, object, rm_token,
+            crate::compute_owned::R535_ORACLE_INPUT) }
+    }
+
+    /// Submit the pinned scalar kernel staged by `ComputePages::stage_add_one`.
+    /// The returned launch polls queue consumption and the scalar result.
+    ///
+    /// # Safety
+    /// All admission and retention requirements of `submit_fresh_compute_shader` apply.
+    pub unsafe fn submit_add_one(&mut self, mmio: &mut impl Mmio,
+        chip: crate::chip::Chip, vas: &R535Vas<'_>, reservation: &HostChannelReservation,
+        route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32,
+        plan: &crate::compute_owned::PreparedPlan, scratch: &crate::compute_owned::ScratchPages<'_>,
+    ) -> Result<ShaderLaunch<'_>, Error> {
+        let command = self.command.as_ref().ok_or(Error::Gsp("missing native compute command lease"))?;
+        if !plan.matches_mesa_command(command) || !plan.retains_scratch(scratch) {
+            return Err(Error::Gsp("native compute plan belongs to different leases"));
+        }
+        unsafe { self.publish_add_one(mmio, chip, vas, reservation, route, object, rm_token, plan.input_word()) }
+    }
+
+    unsafe fn publish_add_one(&mut self, mmio: &mut impl Mmio,
+        chip: crate::chip::Chip, vas: &R535Vas<'_>, reservation: &HostChannelReservation,
+        route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32, input: u32,
+    ) -> Result<ShaderLaunch<'_>, Error> {
         let identity = self.require_fresh_control_owner(
             reservation, route, object.client(), object.channel())?;
         if !identity.matches_handoff(vas.attached_identity(), vas.attached_root()) {
@@ -531,7 +556,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         let backing = self.backing.as_mut().ok_or(Error::Gsp("missing compute shader USERD"))?;
         let userd = unsafe { CopyUserd::borrow_coherent(
             backing.userd_mut(), reservation.id, token)? };
-        unsafe { ShaderLaunch::publish(mmio, command, userd, base) }
+        unsafe { ShaderLaunch::publish(mmio, command, userd, base, input) }
     }
 
     /// Publish one C797 no-op and fence on this retained fresh R535 VAS.
