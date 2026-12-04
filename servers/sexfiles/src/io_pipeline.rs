@@ -47,6 +47,9 @@ pub mod readahead;
 #[path = "web_storage_store.rs"]
 pub mod web_storage_store;
 
+#[path = "hotswap_state.rs"]
+pub mod hotswap_state;
+
 use compress::{BlockMode, CompressConfig, CompressError};
 use crypto_extent::{CryptoError, ExtentContext, KEY_LEN, TAG_LEN};
 use extent_btree::{
