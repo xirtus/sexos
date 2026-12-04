@@ -22,6 +22,8 @@ const CARD_HOVER: u32 = 0x252832;
 const PAD: i32 = 18;
 const HEADER: i32 = 62;
 const FOOTER: i32 = 27;
+const INLINE_CONTROLS: i32 = 41;
+const MIN_WATCH_PICTURE: i32 = 120;
 
 const PAGES: &[(Page, &str, &str)] = &[
     (Page::Home, "Home", "home"),
@@ -192,7 +194,7 @@ impl Ui {
         {
             let controls_h = 48.min(h);
             let layout = InlineLayout {
-                picture: Rect::new(0, 0, w, h),
+                picture: Rect::new(0, 0, w, h - controls_h),
                 controls: Rect::new(0, h - controls_h, w, controls_h),
             };
             self.inline = Some(layout);
@@ -802,8 +804,6 @@ impl Ui {
         let top = back.bottom() + 10;
         let space = Rect::new(bounds.x, top, bounds.w, bounds.bottom() - top);
         let below_player = space.w >= 790 && space.h >= 500;
-        let compact_overview =
-            !below_player && !video.live && space.h >= 365 && app.detail_tab == DetailTab::Video;
         let show_rail =
             space.w >= 660 && (video.live || !app.related.is_empty() || app.videos.len() > 1);
         let rail_width = if show_rail {
@@ -832,6 +832,21 @@ impl Ui {
         self.visible.push(index);
         let player_active = app.inline_playback.is_some();
         let actions_height = if main.w >= 510 { 109 } else { 105 };
+        let minimum_poster = (main.w * 9 / 16).min(MIN_WATCH_PICTURE + INLINE_CONTROLS);
+        let show_actions = !player_active || main.h >= minimum_poster + actions_height;
+        let player_room = main.h - if show_actions { actions_height } else { 0 };
+        let info_room = if player_active {
+            (player_room - minimum_poster).max(0)
+        } else {
+            player_room.max(0)
+        };
+        let overview_fits = if player_active {
+            info_room >= 194
+        } else {
+            space.h >= 365
+        };
+        let compact_overview =
+            !below_player && !video.live && overview_fits && app.detail_tab == DetailTab::Video;
         let info_height = if compact_overview {
             194
         } else if !below_player {
@@ -843,9 +858,8 @@ impl Ui {
         } else {
             (space.h / 3).clamp(190, 280)
         };
-        let room = (main.h - actions_height - info_height).max(0);
-        let poster_h = (main.w * 9 / 16).min(room);
-        if poster_h < 36 {
+        let poster_h = (main.w * 9 / 16).min((player_room - info_height.min(info_room)).max(0));
+        if poster_h < 36 && !player_active {
             self.title_at(
                 canvas,
                 Rect::new(main.x, main.y, main.w, 40),
@@ -868,7 +882,7 @@ impl Ui {
         }
         let poster = Rect::new(main.x, main.y, main.w, poster_h);
         if let Some(playback) = app.inline_playback.as_ref() {
-            let controls_h = 41.min(poster_h);
+            let controls_h = INLINE_CONTROLS.min(poster_h / 2);
             let layout = InlineLayout {
                 picture: Rect::new(poster.x, poster.y, poster.w, poster.h - controls_h),
                 controls: Rect::new(poster.x, poster.bottom() - controls_h, poster.w, controls_h),
@@ -902,7 +916,11 @@ impl Ui {
             );
         }
 
-        let info_y = self.watch_actions(canvas, app, video, poster, player_active);
+        let info_y = if show_actions {
+            self.watch_actions(canvas, app, video, poster, player_active)
+        } else {
+            poster.bottom()
+        };
         if below_player && main.bottom() - info_y > 50 {
             let tabs = Rect::new(main.x, info_y, main.w, 27);
             self.watch_tabs(canvas, app, tabs, video.live && !show_rail);

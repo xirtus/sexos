@@ -547,6 +547,7 @@ impl App {
 
     fn open_player(&mut self, window: &mut Window, video: Video, source: &str, network: bool) {
         self.stop_engine(window);
+        self.editing = false;
         self.detail_tab = DetailTab::Video;
         let result = if network {
             player::Playback::open(window, source, video.live)
