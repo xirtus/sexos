@@ -11,6 +11,10 @@ use sex_pdx::{
     PdxMessage,
 };
 
+const TABLE_BYTES: usize = copy_vm::TABLE_PAGES * copy_vm::PAGE_BYTES;
+const VAS_HANDLES: [u32; r::MAP_SLOTS] = [0x90f1_0001, 0x90f1_0002];
+const _: () = assert!(copy_vm::WINDOW_BYTES == r::VA_WINDOW_BYTES);
+
 pub(super) struct Client(r::Owner);
 
 fn next_request() -> PdxMessage {
@@ -71,10 +75,10 @@ impl Client {
         vram: Option<Range>,
         dma: Dma,
     ) -> Result<(), Error> {
-        let mut state = r::VaState::Fresh;
+        let mut lease = r::VaLease::default();
         let mut vas = None;
         let bytes = self.0.allocation().bytes();
-        let table_bytes = copy_vm::TABLE_PAGES * copy_vm::PAGE_BYTES;
+        let table_bytes = TABLE_BYTES * r::MAP_SLOTS;
         let sysmem_bytes = if self.memory() == r::Memory::CoherentSystem {
             bytes
         } else {
@@ -96,7 +100,6 @@ impl Client {
             return Err(Error::Gsp("unqualified NVK DMA backing"));
         }
         let (tables, tail) = dma.cpu.split_at_mut(table_bytes);
-        let mut tables = Dma::new(tables, dma.bus);
         let (aperture, backing) = match (self.memory(), vram) {
             (r::Memory::CoherentSystem, None) => {
                 let start = dma.bus + table_bytes as u64;
@@ -134,67 +137,72 @@ impl Client {
         self.reply(self.0.handle())?;
         loop {
             let m = next_request();
-            if let Err(error) =
-                self.0
-                    .validate((m.caller_pd, m.caller_task), m.arg0, m.arg1, m.arg2)
-            {
-                let _ = sex_pdx::pdx_reply(m.caller_pd, error);
-                continue;
-            }
-            let next = match state.transition(m.arg0) {
-                Ok(next) => next,
-                Err(error) => {
-                    self.reply(error)?;
-                    continue;
-                }
-            };
+            let (next, action) =
+                match lease.request(self.0, (m.caller_pd, m.caller_task), m.arg0, m.arg1, m.arg2) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        let _ = sex_pdx::pdx_reply(m.caller_pd, error);
+                        continue;
+                    }
+                };
             first_epoch()?;
             check_events(session, io, clock)?;
-            match m.arg0 {
-                r::FREE => return Ok(()),
-                r::MAP => {
+            let reply = match action {
+                r::Action::Free => return Ok(()),
+                r::Action::Map { va, slot } => {
                     const MAX_PAGES: usize = (r::BYTES / r::ALIGN) as usize;
                     let pages: [_; MAX_PAGES] = core::array::from_fn(|index| {
                         let offset = index as u64 * r::ALIGN;
                         copy_vm::Mapping {
-                            va: r::VA + offset,
+                            va: va + offset,
                             aperture,
                             backing: backing.clone(),
                             page: backing.start + offset,
                             access: pte::Access::ReadWrite,
                         }
                     });
-                    // This exclusive DMA tail and the leaf backing stay pinned
-                    // through reset. No channels can reference this VAS.
+                    let offset = slot * TABLE_BYTES;
+                    let mut slot_tables = Dma::new(
+                        &mut tables[offset..offset + TABLE_BYTES],
+                        dma.bus + offset as u64,
+                    );
+                    // Each publication uses different pages and an RM handle.
+                    // The service parks on error and retains all backing until
+                    // reset. No channels can reference either VAS.
                     let root = unsafe {
                         copy_vm::stage_coherent(
-                            &mut tables,
+                            &mut slot_tables,
                             r::VA,
                             &pages[..(bytes / r::ALIGN) as usize],
                         )
                     }?;
-                    let space =
-                        unsafe { ExternalVas::coherent_sysmem(0x90f1_0001, root..root + r::ALIGN) }
-                            .ok_or(Error::Gsp("invalid NVK VAS root"))?;
+                    let space = unsafe {
+                        ExternalVas::coherent_sysmem(VAS_HANDLES[slot], root..root + r::ALIGN)
+                    }
+                    .ok_or(Error::Gsp("invalid NVK VAS root"))?;
                     let space = vas.insert(space);
                     space.allocate(session, io, clock)?;
                     unsafe {
                         space.attach(session, io, clock)?;
                         tlb::invalidate_new(io, clock, root, tlb::Aperture::CoherentSystem)?;
                     }
+                    0
                 }
-                r::UNMAP => {
+                r::Action::Unmap => {
                     let space = vas.as_mut().ok_or(Error::Gsp("missing NVK VAS"))?;
                     // The VAS has no channels. Teardown retains the table and
                     // leaf backing through reset, including ambiguous replies.
                     unsafe { space.request_teardown(session, io, clock) }?;
+                    vas = None;
+                    0
                 }
-                _ => {}
-            }
+                r::Action::Release => 0,
+                r::Action::Reserve { va } => va,
+            };
             first_epoch()?;
             check_events(session, io, clock)?;
-            state = next;
-            self.reply(if m.arg0 == r::RESERVE { r::VA } else { 0 })?;
+            lease = next;
+            self.reply(reply)?;
         }
     }
 
