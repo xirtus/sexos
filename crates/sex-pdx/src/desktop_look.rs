@@ -16,7 +16,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 /// Shell -> Display. arg0 = wallpaper index, arg1 = night light level,
 /// arg2 = theme word (`theme_word`), or 0 to keep the theme as it is.
+/// SETTINGS_CURRENT may accompany the theme word once Shell has read settings.
 pub const OP_DESKTOP_LOOK: u64 = 0x2DA;
+
+/// The Shell read its settings and supplied a complete look.
+pub const SETTINGS_CURRENT: u64 = 1 << 33;
 
 /// Light, dark and high contrast: `appearance.theme` 0, 1 and 2.
 pub const THEME_MODES: u8 = 3;

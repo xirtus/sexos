@@ -17274,7 +17274,8 @@ unsafe fn desktop_look_apply(wallpaper: u8, night: u8) -> bool {
     use sex_pdx::desktop_look as look;
     let next = (wallpaper % look::WALLPAPERS.len() as u8, night % look::NIGHT_LEVELS);
     let theme = theme_glue::word();
-    let ok = pdx_call(SLOT_DISPLAY, look::OP_DESKTOP_LOOK, next.0 as u64, next.1 as u64, theme).0 == 0;
+    let word = if config_watch::current() { theme | look::SETTINGS_CURRENT } else { theme };
+    let ok = pdx_call(SLOT_DISPLAY, look::OP_DESKTOP_LOOK, next.0 as u64, next.1 as u64, word).0 == 0;
     if ok { DESKTOP_LOOK = next; meta_hub_glue::mark_dirty(); }
     theme_glue::sent(theme, ok);
     sex_pdx::serial_record!("[shell.look] wallpaper={} name={} night={} ok={}", next.0, look::WALLPAPERS[next.0 as usize].0, next.1, ok as u8);
