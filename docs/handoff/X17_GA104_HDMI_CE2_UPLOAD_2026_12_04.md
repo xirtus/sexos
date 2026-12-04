@@ -1,6 +1,6 @@
 # GA104 HDMI desktop upload through CE2
 
-The opt-in PD53 feature `diagnostic-hdmi-desktop-ce2` keeps the v267 A/B display qualification and CRC shutdown. It uses the existing PD1 feature `diagnostic-nvidia-desktop-snapshot` and BOOT strip grants. Software validation covers the driver and packet shape. The combined CE2 and HDMI path awaits x17 validation.
+The opt-in PD53 feature `diagnostic-hdmi-desktop-ce2` keeps the v267 A/B display qualification and CRC shutdown. It uses the existing PD1 feature `diagnostic-nvidia-desktop-snapshot` and BOOT CPU grants. The CE2/HDMI path passed x17 hardware validation in signed v268 and v269.
 
 After the B receipt, the driver creates one private C56F/C7B5 channel on CE2, runlist 1, CHID 0. The source uses the v124 Nouveau doorbell value 0x10000. The first two BOOT DMA pages remain the display pushbuffers. The rest supplies a 245,760-byte coherent source strip, private FIFO, pushbuffer, semaphores, RM fault method buffer, instance, USERD and coherent translation tables. Only the two previously verified linear image ranges are mapped as writable local-video upload targets. The driver checks each transfer against the retired back image and the visible 1920×1080 bounds. See the [v124 CE2 hardware receipt](X17_GA104_V124_CE2_MSI_LONG_HARDWARE_2026_12_02.md).
 
@@ -44,3 +44,9 @@ request 18 and at least two 60-frame sample points. On
 `1000 * sample_frames / sample_ticks` during continuous motion. Capture
 begins when PD1 samples the committed primary front. The begun notifier
 does not measure input delivery or the LG panel's physical response.
+
+## x17 results
+
+Signed v268 (`sha256:3edfb20cdba5f80814d22348f67f55709ed9589ef8c5f255846c8f98a1d8df16`) was accepted in slot B. CE2 CHID 0 on runlist 1 passed request 3's full 8,294,400-byte readback, then kept flipping beyond the first GPFIFO wrap at request 18. Later `first_strip_to_ready_ticks` was typically 321–342, while `upload_ticks` was 0–2. No stopped reason was observed. The user saw HDMI playback improve, though it still lagged.
+
+Signed v269 (`sha256:001def99d8023477c938adfc63bd5cefd0d63ed46d7a0a0b24b7e7cb8dbd99a6`) was accepted in slot A and rebuilt the kernel, PD1 and PD53 together. It passed first-frame readback and continued through hundreds of completed flips and CE wraps without a stopped reason. Request 120 reported `capture_to_begun_ticks=25` and request 180 reported 32; request 240 reported 44. The last 60-frame samples were 2,350, 2,200 and 2,033 ticks, corresponding to 25.5, 27.3 and 29.5 flips/s during changing desktop content. Request 120's capture and 34 CE2 uploads took 8 and 10 ticks respectively. The user reported playback on the LG was now near instant. Raw v268 and v269 boot and hardware logs, with SHA-256 manifests, are archived in the private `sexosdotfiles` repository under `sexos/evidence/x17-ga104/2026-12-04-v268-hdmi-ce2` and `2026-12-04-v269-hdmi-frame` (commit `5083c89`). The signed images remain local at `/tmp/sexos-handoff-20261130/` for immediate rollback testing.
