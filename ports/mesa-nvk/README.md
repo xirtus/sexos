@@ -4,6 +4,38 @@ Build from this directory with `make check` (Clang, llvm-ar and a host C
 compiler). The static archive contains freestanding x86-64 SexOS objects.
 The host tests exercise the decoders and the asynchronous discovery query.
 
+## Owner-task dispatcher
+
+Use `dispatcher.h` for a native caller that combines discovery, bound memory
+and fixture submission on one PD53 endpoint. The domain must start with a
+clean inbox and funnel **all** PD53 one-word calls through the same owner
+task. Forward other tasks' work to that task. The caller supplies its trusted
+task ID on each dispatcher call. The library uses caller-owned storage and
+requires single-threaded access.
+
+Initialize once, then send QUERY and feed the owner's inbox messages to
+`sexos_nvk_dispatcher_receive`. Continue QUERY until `query_status` is
+COMPLETE. The first and last epoch observations must agree. Use
+`sexos_nvk_query_snapshot` and the existing readiness checks for capability
+decisions. To allocate, begin on `dispatcher.memory` with the dispatcher's
+slot and send MEMORY for each step. Destroy through the same route. For the
+fixture use CREATE, DISPATCH and POLL. ACCEPTED permits polling. Only a
+COMPLETE poll reports verified completion. Drivers can interleave the three
+routes at reply boundaries. OCCUPIED leaves the original request pending.
+RETRY carries the native enqueue failure in `enqueue_status`.
+
+A timeout leaves ownership of the reply with its pending route. Resume
+receiving on that route before sending more work. Supply trusted lifecycle
+observations via `sexos_nvk_dispatcher_observe_epoch` before processing
+queued replies when PD53 restarts or is lost. An observed change, malformed
+reply or unaccounted PD53 reply makes loss sticky across all routes. Late
+replies are consumed while lost. Recovery needs a fresh inbox or independent
+proof that the old inbox and producer are quiescent. The wire format cannot
+detect an unobserved restart or a duplicate arriving during another request
+with the same reply word. A normal service call must generate at most one
+reply. The service still chooses which resource or submit operations it
+can perform in a given build.
+
 A native domain holding a route to PD53 calls
 `sexos_nvk_request_identity(endpoint_slot)`. The return value is the kernel
 enqueue status. Following successful enqueue, its normal inbox dispatcher
@@ -30,7 +62,7 @@ refused. The selectors are:
 
 | Selector | Meaning | Current reply |
 |---|---|---|
-| 0 | Service epoch combining the PD incarnation and the GSP generation | Actual epoch once both are available |
+| 0 | PD53 incarnation from the crash-log restart count plus one | Actual epoch once identity is available |
 | 1 | Client-accessible engine class bitmask (NVKMD engine order) | 0 |
 | 2 | Client-accessible VRAM heap bytes | 0 |
 | 3 | Client-accessible GART heap bytes | 0 |
