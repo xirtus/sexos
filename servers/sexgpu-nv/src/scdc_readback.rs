@@ -45,37 +45,23 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
     let mut matched = None;
     for port in scdc::RM_I2C_FIRST_PORT..=scdc::RM_I2C_LAST_PORT {
         for address in [RmI2cAddress::SevenBit, RmI2cAddress::Wire] {
-            let mut prefix = [0; 16];
-            let mut telemetry = RmI2cReadTelemetry::default();
-            match session.i2c_read_register_observed(bar0, &mut Tsc, port,
-                address.encode(EDID_ADDRESS), 0, &mut prefix, &mut telemetry)
-            {
-                Ok(16) if prefix == monitor.edid_prefix => {
+            match read_edid_identity(session, bar0, port, address)? {
+                Some(identity) if identity == monitor.edid_prefix => {
                     let candidate = Bus { port, address };
                     log!("{} edid_match port={:#x} address={:?}", LABEL, port, address);
                     if matched.replace(candidate).is_some() {
                         return Err(Error::Gsp("ambiguous R535 I2C ports match HDMI EDID"));
                     }
                 }
-                Ok(count) => log!("{} candidate_miss port={:#x} address={:?} returned_count={}",
-                    LABEL, port, address, count),
-                Err(Error::Rm { .. }) => {}
-                Err(error) => {
-                    log!("{} codec_error port={:#x} address={:?} change_mask={:#06x} telemetry={:?}",
-                        LABEL, port, address, telemetry.structural_change_mask(), telemetry);
-                    return Err(error);
-                }
+                Some(_) => log!("{} candidate_miss port={:#x} address={:?} returned_count=8+8",
+                    LABEL, port, address),
+                None => {}
             }
         }
     }
     let bus = matched.ok_or(Error::Gsp("no R535 I2C port matches HDMI EDID"))?;
-    let mut prefix = [0; 16];
-    let count = session.i2c_read_register(bar0, &mut Tsc, bus.port,
-        bus.address.encode(EDID_ADDRESS), 0, &mut prefix)?;
-    if count != prefix.len() {
-        log!("{} recheck_count_mismatch returned_count={} expected={}", LABEL, count, prefix.len());
-        return Err(Error::Gsp("short HDMI EDID identity recheck"));
-    }
+    let prefix = read_edid_identity(session, bar0, bus.port, bus.address)?
+        .ok_or(Error::Gsp("incomplete HDMI EDID identity recheck"))?;
     if prefix != monitor.edid_prefix {
         return Err(Error::Gsp("HDMI EDID changed after R535 I2C discovery"));
     }
@@ -90,4 +76,31 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
         return Err(Error::Gsp("short SCDC TMDS_CONFIG readback"));
     }
     Ok((bus, value[0]))
+}
+
+fn read_edid_identity(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    port: u32, address: RmI2cAddress) -> Result<Option<[u8; 16]>, Error>
+{
+    let mut first = [0; 8];
+    let mut second = [0; 8];
+    for (register, out) in [(0u8, &mut first), (8u8, &mut second)] {
+        let mut telemetry = RmI2cReadTelemetry::default();
+        match session.i2c_read_register_observed(bar0, &mut Tsc, port,
+            address.encode(EDID_ADDRESS), register, out, &mut telemetry)
+        {
+            Ok(8) => {}
+            Ok(count) => {
+                log!("{} candidate_short port={:#x} address={:?} register={:#04x} returned_count={}",
+                    LABEL, port, address, register, count);
+                return Ok(None);
+            }
+            Err(Error::Rm { .. }) => return Ok(None),
+            Err(error) => {
+                log!("{} codec_error port={:#x} address={:?} register={:#04x} change_mask={:#06x} telemetry={:?}",
+                    LABEL, port, address, register, telemetry.structural_change_mask(), telemetry);
+                return Err(error);
+            }
+        }
+    }
+    scdc::edid_identity(&first, &second).map(Some)
 }

@@ -594,8 +594,9 @@ impl<'m, 'a> Session<'m, 'a> {
                              telemetry: &mut crate::scdc::RmI2cReadTelemetry)
         -> Result<usize, Error>
     {
-        let size = u8::try_from(out.len()).ok().filter(|size| *size != 0)
-            .ok_or(Error::Gsp("R535 I2C read must contain 1..255 bytes"))?;
+        let size = u8::try_from(out.len()).ok()
+            .filter(|size| (1..=crate::scdc::RM_I2C_MAX_REG_LEN).contains(size))
+            .ok_or(Error::Gsp("R535 register read must contain 1..8 bytes"))?;
         let request = crate::scdc::rm_i2c_read_params(port, address, register, size)?;
         let mut frame = [0; CONTROL_HDR + crate::scdc::RM_I2C_RW_REG_BYTES];
         control_request(&mut frame, CLIENT, SUBDEVICE, crate::scdc::RM_I2C_READ_REG, &request);

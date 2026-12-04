@@ -8,6 +8,8 @@ use sex_kms::{edid::Edid, mode::cta_vic};
 // 273 bytes of fields followed by three bytes of C ABI tail padding.
 pub const RM_I2C_RW_REG_BYTES: usize = 276;
 pub const RM_I2C_READ_REG: u32 = 0x2080_0603;
+/// `NV2080_CTRL_I2C_MAX_REG_LEN` in R535.113.01 ctrl2080i2c.h.
+pub const RM_I2C_MAX_REG_LEN: u8 = 8;
 /// Public R535 I2C port namespace. Port zero is the dynamic selector and is
 /// deliberately excluded from discovery because it cannot identify a bus.
 pub const RM_I2C_FIRST_PORT: u32 = 1;
@@ -48,7 +50,9 @@ impl RmI2cAddress {
 pub fn rm_i2c_read_params(port: u32, address: u32, register: u8, bytes: u8)
     -> Result<[u8; RM_I2C_RW_REG_BYTES], Error>
 {
-    if !(RM_I2C_FIRST_PORT..=RM_I2C_LAST_PORT).contains(&port) || bytes == 0 {
+    if !(RM_I2C_FIRST_PORT..=RM_I2C_LAST_PORT).contains(&port)
+        || bytes == 0 || bytes > RM_I2C_MAX_REG_LEN
+    {
         return Err(Error::Gsp("invalid bounded R535 I2C read"));
     }
     let mut params = [0; RM_I2C_RW_REG_BYTES];
@@ -57,6 +61,19 @@ pub fn rm_i2c_read_params(port: u32, address: u32, register: u8, bytes: u8)
     params[16] = register;
     params[17] = bytes;
     Ok(params)
+}
+
+/// Assemble the identity only after both source-sized register reads complete.
+pub fn edid_identity(first: &[u8], second: &[u8]) -> Result<[u8; 16], Error> {
+    if first.len() != usize::from(RM_I2C_MAX_REG_LEN)
+        || second.len() != usize::from(RM_I2C_MAX_REG_LEN)
+    {
+        return Err(Error::Gsp("incomplete two-part R535 EDID identity"));
+    }
+    let mut identity = [0; 16];
+    identity[..8].copy_from_slice(first);
+    identity[8..].copy_from_slice(second);
+    Ok(identity)
 }
 
 pub fn rm_i2c_read_reply<'a>(request: &[u8; RM_I2C_RW_REG_BYTES], reply: &'a [u8])
@@ -133,34 +150,42 @@ mod tests {
 
     #[test]
     fn r535_read_reg_layout_and_correlation() {
-        let request = rm_i2c_read_params(5, 0x50, 0, 16).unwrap();
+        let request = rm_i2c_read_params(5, 0x50, 0, 8).unwrap();
         assert_eq!(request.len(), 276);
         assert_eq!(&request[273..], &[0; 3]);
         assert_eq!(&request[4..8], &5u32.to_le_bytes());
         assert_eq!(&request[12..16], &0x50u32.to_le_bytes());
-        assert_eq!(&request[16..18], &[0, 16]);
+        assert_eq!(&request[16..18], &[0, 8]);
         let mut reply = request;
         reply[0..4].copy_from_slice(&7u32.to_le_bytes());
-        reply[18..34].copy_from_slice(b"0123456789abcdef");
-        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"0123456789abcdef");
+        reply[18..26].copy_from_slice(b"01234567");
+        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"01234567");
         reply[4] ^= 1;
         assert!(rm_i2c_read_reply(&request, &reply).is_err());
         assert!(rm_i2c_read_params(0, 0x50, 0, 1).is_err());
+        assert!(rm_i2c_read_params(5, 0x50, 0, 9).is_err());
     }
 
     #[test]
     fn accepts_bounded_zero_short_and_full_returned_counts() {
-        let request = rm_i2c_read_params(5, 0x50, 0, 16).unwrap();
+        let request = rm_i2c_read_params(5, 0x50, 0, 8).unwrap();
         let mut reply = request;
-        reply[18..34].copy_from_slice(b"0123456789abcdef");
+        reply[18..26].copy_from_slice(b"01234567");
         reply[17] = 0;
         assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"");
+        reply[17] = 4;
+        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"0123");
         reply[17] = 8;
         assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"01234567");
-        reply[17] = 16;
-        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"0123456789abcdef");
-        reply[17] = 17;
+        reply[17] = 9;
         assert!(rm_i2c_read_reply(&request, &reply).is_err());
+    }
+
+    #[test]
+    fn edid_identity_requires_both_complete_chunks() {
+        assert_eq!(edid_identity(b"01234567", b"89abcdef").unwrap(), *b"0123456789abcdef");
+        assert!(edid_identity(b"01234567", b"").is_err());
+        assert!(edid_identity(b"", b"89abcdef").is_err());
     }
 
     #[test]
