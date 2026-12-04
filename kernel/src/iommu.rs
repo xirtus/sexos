@@ -334,7 +334,7 @@ impl Unit {
     }
 }
 
-fn find_table(signature: &[u8; 4]) -> Option<&'static [u8]> {
+pub(crate) fn find_table(signature: &[u8; 4]) -> Option<&'static [u8]> {
     let rsdp = RSDP.load(Ordering::Acquire);
     if rsdp == 0 { return None; }
     let hhdm = crate::HHDM_REQUEST.response()?.offset;
