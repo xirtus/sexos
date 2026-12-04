@@ -24,6 +24,22 @@ pub fn intel_clock(device: u16) -> u32 {
     }
 }
 
+/// Input clock of the AMD FCH I2C controllers (ACPI `AMDI0010` and `AMDI0019`):
+/// 150 MHz. The older `AMD0010` (Carrizo) runs at 133 MHz. These are the fixed rates
+/// Linux's `drivers/acpi/acpi_apd.c` registers for those ids (`wt_i2c_desc`,
+/// `cz_i2c_desc`), checked against its source (read as a reference, no code).
+pub const AMD_FCH_HZ: u32 = 150_000_000;
+pub const AMD_CZ_HZ: u32 = 133_000_000;
+
+/// The input clock of an AMD I2C controller, by its ACPI `_HID`.
+pub fn amd_clock(hid: &str) -> Option<u32> {
+    match hid {
+        "AMDI0010" | "AMDI0019" => Some(AMD_FCH_HZ),
+        "AMD0010" => Some(AMD_CZ_HZ),
+        _ => None,
+    }
+}
+
 fn cycles(clock_hz: u32, ns: u32) -> u32 { ((clock_hz as u64 * ns as u64 + 999_999_999) / 1_000_000_000) as u32 }
 
 /// Counts for `speed` at `clock_hz`, with an SDA hold of `hold_ns`.
@@ -44,7 +60,7 @@ mod tests {
 
     #[test]
     fn fast_mode_never_exceeds_400_khz_and_keeps_minimums() {
-        for clock in [INTEL_TGL_HZ, INTEL_CNL_HZ, 120_000_000, 133_000_000] {
+        for clock in [INTEL_TGL_HZ, INTEL_CNL_HZ, 120_000_000, AMD_CZ_HZ, AMD_FCH_HZ] {
             let c = counts(clock, Speed::Fast, 300);
             assert!(rate(clock, c) <= 400_000, "{clock}: {c:?}");
             assert!(c.low as u64 * 1_000_000_000 / clock as u64 >= 1300);
@@ -55,7 +71,7 @@ mod tests {
 
     #[test]
     fn standard_mode_never_exceeds_100_khz() {
-        for clock in [INTEL_TGL_HZ, INTEL_CNL_HZ] {
+        for clock in [INTEL_TGL_HZ, INTEL_CNL_HZ, AMD_FCH_HZ] {
             let c = counts(clock, Speed::Standard, 300);
             assert!(rate(clock, c) <= 100_000);
             assert!(c.low as u64 * 1_000_000_000 / clock as u64 >= 4700);
@@ -67,5 +83,12 @@ mod tests {
         assert_eq!(intel_clock(0x02e8), INTEL_CNL_HZ);
         assert_eq!(intel_clock(0x43e8), INTEL_TGL_HZ);
         assert_eq!(intel_clock(0xa0e8), INTEL_TGL_HZ);
+    }
+
+    #[test]
+    fn knows_the_clock_of_amd_fch_i2c() {
+        assert_eq!(amd_clock("AMDI0010"), Some(AMD_FCH_HZ));
+        assert_eq!(amd_clock("AMD0010"), Some(AMD_CZ_HZ));
+        assert_eq!(amd_clock("INT34C6"), None);
     }
 }
