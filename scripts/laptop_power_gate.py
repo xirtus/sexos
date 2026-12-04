@@ -117,7 +117,7 @@ def main():
   g['wait'](r'\[sexacpi\.smbios\] vendor=Alienware product=Alienware x17 R1 sku=0A69 bios=[^ ]+ dell_tokens=6 x17r1=1')
   result['charge']=g['wait'](r'\[sexacpi\.charge\.state\] modes=primarily_ac,standard,adaptive,custom mode=standard start=50 end=90')[0]
   g['wait'](r'\[sexacpi\.charge\] path=\\_SB\.DWMI method=WMBC buffer=40 descriptor=1')
-  g['wait'](r'\[sexacpi\.vendor\] awcc=1 hotkeys=1 charge=1 smbios=\d+')
+  g['wait'](r'\[sexacpi\.vendor\] awcc=1 hotkeys=1 charge=1 asus=0 smbios=\d+')
   g['wait'](r'\[sexacpi\.hotkey\] key=mic_mute code=0x0000 act=1')
   sensors=g['wait'](r'\[sexacpi\.sensors\] battery=50 charging=0 minutes=120 health=96 ac=0 lid=1 temp_dk=3182 crit_dk=3732 brightness=\d+ critical=0')
   # The brightness-up key, as firmware Notify: it used to stop the interpreter.
