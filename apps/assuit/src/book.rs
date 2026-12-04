@@ -106,6 +106,21 @@ impl Book {
     /// Words in the body, as a word processor's status bar counts them.
     pub fn words(&self) -> usize { self.text().split_whitespace().count() }
 
+    /// Extracts the hierarchical H1..H6 document outline with jump targets.
+    pub fn outline(&self) -> Vec<crate::outline_export::OutlineNode> {
+        crate::outline_export::extract_outline(&self.session.doc)
+    }
+
+    /// Computes live document statistics (words, chars, paragraphs, reading time).
+    pub fn stats(&self) -> crate::outline_export::DocumentStats {
+        crate::outline_export::document_stats(&self.session.doc)
+    }
+
+    /// Exports the document to clean CommonMark Markdown.
+    pub fn export_markdown(&self) -> String {
+        crate::outline_export::export_markdown(&self.session.doc)
+    }
+
     pub fn dirty(&self) -> bool { self.session.dirty }
     pub fn text(&self) -> String { self.session.doc.plain_text(StoryRef::Body) }
     pub fn layout(&mut self) -> Arc<DocLayout> { self.session.layout() }

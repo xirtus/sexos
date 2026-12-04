@@ -16,7 +16,11 @@
 //! Ctrl+- zoom. A click places the caret; the wheel scrolls. Unsaved changes are kept
 //! aside on close and after a quiet moment, and come back the next time the file opens.
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
+mod ai_writing_assist;
 mod book;
+mod comments_track;
+mod crdt_doc;
+mod outline_export;
 #[cfg(target_os = "hermit")]
 mod ui;
 
