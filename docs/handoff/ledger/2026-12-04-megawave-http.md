@@ -41,3 +41,27 @@ Checks: `cargo test -p sex-http` (host); release build of `apps/kaleidoscope`
 `--cfg aes_force_soft --cfg polyval_force_soft`; the two fuzz targets built
 without sanitizer (debug assertions on), run over their seeds and fuzzed 60-90 s
 each, clean after the fix above.
+
+Review fixes (Codex review on the PR):
+- Security: both cookie jars (`cookie_jar::CookieJar` and
+  `web_security_policy::PartitionedCookieJar`) accepted a public-suffix
+  `Domain` such as `com`, letting one site set cookies for others. A
+  public-suffix `Domain` is now refused unless it equals the request host (then
+  the cookie is host-only), per RFC 6265 §5.3 step 5.
+- Security: `registrable_domain` used a two-label fallback, so
+  `alice.github.io` and `bob.github.io` were the same site. It now uses the
+  Mozilla Public Suffix List through the `psl` crate (ICANN and private
+  sections), the same crate sex-fetch and sex-shields already use; sex-http
+  gains it as a dependency. `is_public_suffix` is shared with the cookie jar.
+- Security: an insecure origin could shadow a Secure cookie by writing the same
+  name with a different path or domain attribute. Both jars now refuse an
+  insecure write when a Secure cookie of that name has an overlapping domain and
+  the new path falls under its path (RFC 6265bis §5.7).
+- `HttpCache` picked the lexicographically first matching `Vary` entry; lookup
+  and `revalidate_304` now use the newest matching one.
+- `H2Mux` passed DATA padding through to the application. Padding is validated
+  (PROTOCOL_ERROR when too long or the pad length is missing) and stripped,
+  while flow control still counts the whole payload; HEADERS padding is
+  stripped the same way.
+Each fix has a test. The kaleidoscope target build and both fuzz targets were
+rerun after the fixes.

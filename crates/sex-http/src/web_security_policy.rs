@@ -176,29 +176,26 @@ fn is_ip_literal(host: &str) -> bool {
     parts == 4
 }
 
-/// Compute the registrable domain (eTLD+1) for `host`.
+/// Compute the registrable domain (eTLD+1) for `host` from the Mozilla Public
+/// Suffix List (the `psl` crate, ICANN and private sections), so `alice.github.io`
+/// and `bob.github.io` are different sites. A host that is itself a public suffix
+/// (or has no dot, or is an IP literal) is its own site.
 pub fn registrable_domain(host: &str) -> String {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     if is_ip_literal(&h) || !h.contains('.') {
         return h;
     }
-    const TWO_LABEL_SUFFIXES: &[&str] = &[
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "edu.au",
-        "co.jp", "ne.jp", "or.jp", "ac.jp", "com.br", "net.br", "org.br", "com.cn", "net.cn",
-        "org.cn", "co.nz", "co.in", "co.kr", "com.mx", "com.sg", "com.tw",
-    ];
-    let labels: Vec<&str> = h.split('.').collect();
-    if labels.len() >= 3 {
-        let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-        if TWO_LABEL_SUFFIXES.contains(&last_two.as_str()) {
-            return format!("{}.{}", labels[labels.len() - 3], last_two);
-        }
+    match psl::domain_str(&h) {
+        Some(d) => d.to_string(),
+        None => h,
     }
-    if labels.len() >= 2 {
-        format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1])
-    } else {
-        h
-    }
+}
+
+/// True if `domain` (lowercase, no leading dot) is a public suffix such as `com`,
+/// `co.uk` or `github.io`, so a cookie must not be scoped to it (RFC 6265 §5.3 step 5).
+pub fn is_public_suffix(domain: &str) -> bool {
+    let d = domain.trim_end_matches('.');
+    !d.is_empty() && !is_ip_literal(d) && psl::suffix_str(d) == Some(d)
 }
 
 /// Web security Origin (RFC 6454 / WHATWG HTML).
@@ -1475,6 +1472,14 @@ impl PartitionedCookieJar {
         }
 
         let (domain, host_only) = match domain_attr {
+            // RFC 6265 §5.3 step 5: a public-suffix Domain is only allowed when it is
+            // the request host itself, and then the cookie is host-only.
+            Some(d) if is_public_suffix(&d) => {
+                if d != request_url.host {
+                    return Err(CookieStoreError::DomainMismatch);
+                }
+                (d, true)
+            }
             Some(d) => {
                 if !domain_matches(&request_url.host, &d) {
                     return Err(CookieStoreError::DomainMismatch);
@@ -1499,6 +1504,19 @@ impl PartitionedCookieJar {
             top_level_site,
             expires_at_secs,
         };
+        // RFC 6265bis §5.7: an insecure origin may not set a cookie that would shadow
+        // a Secure cookie of the same name on an overlapping domain and path.
+        if !is_secure_origin
+            && self.cookies.iter().any(|c| {
+                c.secure
+                    && c.name == new_cookie.name
+                    && (domain_matches(&c.domain, &new_cookie.domain)
+                        || domain_matches(&new_cookie.domain, &c.domain))
+                    && cookie_path_matches(&new_cookie.path, &c.path)
+            })
+        {
+            return Err(CookieStoreError::SecureRequiresHttpsOrigin);
+        }
         let new_key = new_cookie.partition_key();
         self.cookies.retain(|c| {
             !(c.partition_key() == new_key && c.path == new_cookie.path && c.name == new_cookie.name)
@@ -2200,5 +2218,40 @@ mod tests {
         let reports = doc_policy.check_csp(CspDirective::ScriptSrc, &ctx);
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].disposition, CspDisposition::Report);
+    }
+
+    #[test]
+    fn test_registrable_domain_uses_the_public_suffix_list() {
+        assert_eq!(registrable_domain("alice.github.io"), "alice.github.io");
+        assert_ne!(registrable_domain("alice.github.io"), registrable_domain("bob.github.io"));
+        assert_eq!(registrable_domain("a.b.example.co.uk"), "example.co.uk");
+        assert_eq!(registrable_domain("www.example.com"), "example.com");
+        assert_eq!(registrable_domain("github.io"), "github.io");
+        assert_eq!(registrable_domain("192.168.0.1"), "192.168.0.1");
+        assert!(!origin("https://alice.github.io").is_same_site(&origin("https://bob.github.io")));
+        assert!(origin("https://a.example.com").is_same_site(&origin("https://b.example.com")));
+        assert!(is_public_suffix("com") && is_public_suffix("co.uk") && is_public_suffix("github.io"));
+        assert!(!is_public_suffix("example.com"));
+    }
+
+    #[test]
+    fn test_partitioned_jar_rejects_public_suffix_domain_and_secure_shadowing() {
+        let mut jar = PartitionedCookieJar::new();
+        let top = origin("https://evil.com");
+        assert_eq!(
+            jar.set_cookie_header("x=1; Domain=com; Path=/", &top, &url("https://evil.com/"), 1000),
+            Err(CookieStoreError::DomainMismatch)
+        );
+        assert_eq!(
+            jar.set_cookie_header("x=1; Domain=github.io", &top, &url("https://alice.github.io/"), 1000),
+            Err(CookieStoreError::DomainMismatch)
+        );
+        let site = origin("https://example.com");
+        jar.set_cookie_header("sid=good; Secure; Path=/", &site, &url("https://example.com/"), 1000)
+            .unwrap();
+        assert_eq!(
+            jar.set_cookie_header("sid=evil; Path=/app", &site, &url("http://example.com/app/x"), 1001),
+            Err(CookieStoreError::SecureRequiresHttpsOrigin)
+        );
     }
 }

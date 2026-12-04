@@ -7699,6 +7699,7 @@ version = "0.1.0"
 name = "sex-http"
 version = "0.1.0"
 dependencies = [
+ "psl",
  "sex-net-config",
 ]
 

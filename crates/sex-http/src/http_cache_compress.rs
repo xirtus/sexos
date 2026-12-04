@@ -1525,6 +1525,8 @@ impl CacheKey {
 struct CacheEntry {
     response: CachedResponse,
     last_used_tick: u64,
+    /// Tick at which this entry was stored (breaks ties between equal `stored_at_secs`).
+    stored_tick: u64,
     byte_size: usize,
 }
 
@@ -1612,22 +1614,24 @@ impl HttpCache {
         }
         self.evict_lru_until(entry_bytes);
         let tick = self.next_tick();
-        self.entries.insert(key, CacheEntry { response, last_used_tick: tick, byte_size: entry_bytes });
+        self.entries.insert(key, CacheEntry { response, last_used_tick: tick, stored_tick: tick, byte_size: entry_bytes });
         self.current_bytes += entry_bytes;
         true
     }
 
+    /// The newest stored entry for `url` whose `Vary` headers match `req_headers`
+    /// (RFC 9111 §4.1: when several match, use the most recent one). Used by both
+    /// lookup and revalidation.
     fn find_matching_key(&self, url: &str, req_headers: &[(String, String)]) -> Option<CacheKey> {
-        self.entries.iter().find_map(|(key, entry)| {
-            if key.url == url
-                && !entry.response.vary_headers.iter().any(|v| v == "*")
-                && key.vary_pairs == Self::extract_vary_pairs(&entry.response.vary_headers, req_headers)
-            {
-                Some(key.clone())
-            } else {
-                None
-            }
-        })
+        self.entries
+            .iter()
+            .filter(|(key, entry)| {
+                key.url == url
+                    && !entry.response.vary_headers.iter().any(|v| v == "*")
+                    && key.vary_pairs == Self::extract_vary_pairs(&entry.response.vary_headers, req_headers)
+            })
+            .max_by_key(|(_, entry)| (entry.response.stored_at_secs, entry.stored_tick))
+            .map(|(key, _)| key.clone())
     }
 
     /// Look up a cached response for `(url, req_headers)` at `now_secs`.
@@ -2014,5 +2018,45 @@ mod tests {
         );
         assert!(shared.store("https://cdn.test/logo", &[], pub_resp, 100));
         assert!(matches!(shared.lookup("https://cdn.test/logo", &[], 180), CacheLookup::Fresh { .. }));
+    }
+
+    #[test]
+    fn test_cache_picks_newest_matching_vary_entry_for_lookup_and_revalidation() {
+        let mut cache = HttpCache::new(64 * 1024);
+        let url = "https://example.com/doc";
+        let req_gz = vec![("Accept-Encoding".into(), "gzip".into())];
+        let old = CachedResponse::from_response(
+            200,
+            vec![("Cache-Control".into(), "max-age=300".into()), ("ETag".into(), "\"old\"".into())],
+            b"old-no-vary".to_vec(),
+            100,
+        );
+        let new = CachedResponse::from_response(
+            200,
+            vec![
+                ("Cache-Control".into(), "max-age=300".into()),
+                ("Vary".into(), "Accept-Encoding".into()),
+                ("ETag".into(), "\"new\"".into()),
+            ],
+            b"new-gzip".to_vec(),
+            200,
+        );
+        assert!(cache.store(url, &[], old, 100));
+        assert!(cache.store(url, &req_gz, new, 200));
+        // Both entries match a gzip request; the newer one wins (the old code took the
+        // lexicographically first key, the empty Vary list).
+        match cache.lookup(url, &req_gz, 210) {
+            CacheLookup::Fresh { response, .. } => assert_eq!(response.body, b"new-gzip"),
+            other => panic!("expected Fresh new-gzip, got {:?}", other),
+        }
+        let refreshed = cache
+            .revalidate_304(url, &req_gz, &[("Cache-Control".into(), "max-age=600".into())], 220)
+            .unwrap();
+        assert_eq!(refreshed.body, b"new-gzip");
+        // A request without the header only matches the old entry.
+        match cache.lookup(url, &[], 230) {
+            CacheLookup::Fresh { response, .. } => assert_eq!(response.body, b"old-no-vary"),
+            other => panic!("expected Fresh old, got {:?}", other),
+        }
     }
 }

@@ -1113,7 +1113,22 @@ impl H2Mux {
                 if sid == 0 {
                     return Err(H2MuxError::ProtocolError);
                 }
+                // RFC 9113 §6.1: flow control counts the whole frame payload, padding
+                // included; the application sees the data without the pad length byte
+                // and padding. Padding as long as the payload or longer is a
+                // PROTOCOL_ERROR.
                 let data_len = payload.len() as i64;
+                let data: &[u8] = if (flags & FLAG_PADDED) != 0 {
+                    let Some((&pad_len, rest)) = payload.split_first() else {
+                        return Err(H2MuxError::ProtocolError);
+                    };
+                    if pad_len as usize > rest.len() {
+                        return Err(H2MuxError::ProtocolError);
+                    }
+                    &rest[..rest.len() - pad_len as usize]
+                } else {
+                    payload.as_slice()
+                };
                 if data_len > self.conn_recv_window {
                     return Err(H2MuxError::FlowControlError);
                 }
@@ -1141,7 +1156,7 @@ impl H2Mux {
                 }
                 self.events.push_back(H2MuxEvent::Data {
                     stream_id: sid,
-                    data: payload.clone(),
+                    data: data.to_vec(),
                     end_stream,
                 });
             }
@@ -1151,6 +1166,16 @@ impl H2Mux {
                 }
                 let end_stream = (flags & FLAG_END_STREAM) != 0;
                 let mut block = payload.as_slice();
+                // RFC 9113 §6.2: strip HEADERS padding the same way as DATA padding.
+                if (flags & FLAG_PADDED) != 0 {
+                    let Some((&pad_len, rest)) = block.split_first() else {
+                        return Err(H2MuxError::ProtocolError);
+                    };
+                    if pad_len as usize > rest.len() {
+                        return Err(H2MuxError::ProtocolError);
+                    }
+                    block = &rest[..rest.len() - pad_len as usize];
+                }
                 let mut priority = H2StreamPriority::default();
                 if (flags & FLAG_PRIORITY) != 0 {
                     if block.len() < 5 {
@@ -2088,6 +2113,35 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn h2_padded_data_is_stripped_but_counted_for_flow_control() {
+        let mut mux = H2Mux::new_client();
+        let s1 = mux
+            .open_stream(&[(":method", "GET"), (":path", "/")], 16, true)
+            .expect("open s1");
+        while mux.pop_event().is_some() {}
+        // Pad length 3, data "hello", then 3 padding bytes: 9 payload bytes in all.
+        let payload = vec![3, b'h', b'e', b'l', b'l', b'o', 0, 0, 0];
+        mux.receive_frame(&H2Frame::new(H2FrameType::Data, FLAG_PADDED, s1, payload)).unwrap();
+        assert_eq!(mux.conn_recv_window(), DEFAULT_INITIAL_WINDOW as i64 - 9);
+        assert_eq!(mux.stream_recv_window(s1), Some(DEFAULT_INITIAL_WINDOW as i64 - 9));
+        match mux.pop_event() {
+            Some(H2MuxEvent::Data { data, .. }) => assert_eq!(data, b"hello"),
+            other => panic!("expected Data, got {:?}", other),
+        }
+        // Padding longer than the rest of the payload, or a missing pad length, is an error.
+        let bad = H2Frame::new(H2FrameType::Data, FLAG_PADDED, s1, vec![5, b'x', 0]);
+        assert_eq!(mux.receive_frame(&bad), Err(H2MuxError::ProtocolError));
+        let empty = H2Frame::new(H2FrameType::Data, FLAG_PADDED, s1, vec![]);
+        assert_eq!(mux.receive_frame(&empty), Err(H2MuxError::ProtocolError));
+        // Padding that fills the payload exactly leaves empty data.
+        mux.receive_frame(&H2Frame::new(H2FrameType::Data, FLAG_PADDED, s1, vec![2, 0, 0])).unwrap();
+        match mux.pop_event() {
+            Some(H2MuxEvent::Data { data, .. }) => assert!(data.is_empty()),
+            other => panic!("expected empty Data, got {:?}", other),
+        }
     }
 
     #[test]

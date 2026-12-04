@@ -275,6 +275,21 @@ impl CookieJar {
         let parsed = parse_set_cookie(header_value, ctx, self.limits.max_cookie_bytes)?;
         self.purge_expired(ctx.now_unix_secs);
 
+        // RFC 6265bis §5.7 step 16: an insecure origin may not set a cookie that would
+        // shadow a Secure cookie of the same name whose domain overlaps and whose path
+        // the new cookie's path falls under (not just an exact `(domain, path)` match).
+        if !ctx.is_secure
+            && self.cookies.iter().any(|c| {
+                c.secure
+                    && c.name == parsed.name
+                    && (domain_matches(&c.domain, &parsed.domain)
+                        || domain_matches(&parsed.domain, &c.domain))
+                    && path_matches(&parsed.path, &c.path)
+            })
+        {
+            return Err(CookieError::InsecureOriginRejected);
+        }
+
         // Locate any existing cookie with the same `(name, domain, path, partition_key)`.
         let existing_idx = self.cookies.iter().position(|c| {
             c.name == parsed.name
@@ -676,6 +691,14 @@ fn parse_set_cookie(
     }
 
     let (domain, host_only) = match domain_attr {
+        // RFC 6265 §5.3 step 5: a public-suffix Domain (`com`, `co.uk`, `github.io`)
+        // is only allowed when it is the request host itself, and then is host-only.
+        Some(d) if crate::web_security_policy::is_public_suffix(&d) => {
+            if d != req_host {
+                return Err(CookieError::DomainMismatch);
+            }
+            (d, true)
+        }
         Some(d) => {
             if !domain_matches(&req_host, &d) {
                 return Err(CookieError::DomainMismatch);
@@ -1083,5 +1106,45 @@ mod tests {
         // Max-Age=0 deletes c3 immediately.
         assert_eq!(jar.set_cookie("c3=gone; Max-Age=0", &ctx_a_later), Ok(false));
         assert_eq!(jar.cookie_header(&ctx_a_later), None);
+    }
+
+    #[test]
+    fn public_suffix_domain_attribute_is_rejected_unless_it_is_the_host() {
+        let mut jar = CookieJar::new();
+        let now = 1_700_000_000i64;
+        let ctx = RequestContext::https("evil.com", "/", now);
+        assert_eq!(jar.set_cookie("x=1; Domain=com", &ctx), Err(CookieError::DomainMismatch));
+        let gh = RequestContext::https("alice.github.io", "/", now);
+        assert_eq!(jar.set_cookie("x=1; Domain=github.io", &gh), Err(CookieError::DomainMismatch));
+        let uk = RequestContext::https("shop.example.co.uk", "/", now);
+        assert_eq!(jar.set_cookie("x=1; Domain=co.uk", &uk), Err(CookieError::DomainMismatch));
+        assert_eq!(jar.set_cookie("x=1; Domain=example.co.uk", &uk), Ok(true));
+        // A public-suffix Domain equal to the host becomes host-only.
+        let suffix_host = RequestContext::https("github.io", "/", now);
+        assert_eq!(jar.set_cookie("y=1; Domain=github.io", &suffix_host), Ok(true));
+        assert!(jar.cookies().iter().any(|c| c.name == "y" && c.host_only));
+        assert_eq!(jar.cookie_header(&gh), None);
+    }
+
+    #[test]
+    fn insecure_write_cannot_shadow_a_secure_cookie_on_a_sub_path() {
+        let mut jar = CookieJar::new();
+        let now = 1_700_000_000i64;
+        let secure = RequestContext::https("example.com", "/", now);
+        assert_eq!(jar.set_cookie("sid=good; Secure; Path=/", &secure), Ok(true));
+        let insecure = RequestContext::http("example.com", "/app/page", now);
+        // Different path and domain attribute: still overlaps the Secure cookie.
+        assert_eq!(
+            jar.set_cookie("sid=evil; Path=/app", &insecure),
+            Err(CookieError::InsecureOriginRejected)
+        );
+        assert_eq!(
+            jar.set_cookie("sid=evil; Domain=example.com; Path=/app", &insecure),
+            Err(CookieError::InsecureOriginRejected)
+        );
+        let sub = RequestContext::http("www.example.com", "/", now);
+        assert_eq!(jar.set_cookie("sid=evil; Path=/", &sub), Err(CookieError::InsecureOriginRejected));
+        // Other names are unaffected.
+        assert_eq!(jar.set_cookie("theme=dark; Path=/app", &insecure), Ok(true));
     }
 }
