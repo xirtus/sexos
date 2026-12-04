@@ -91,6 +91,51 @@ pub(crate) fn notified_core_init(handle: u32) -> Result<[Method; 25], Error> {
     Ok(initial)
 }
 
+// Keep explicit producer packet boundaries. Several adjacent writes (for
+// example HEAD_SET_RASTER_VERT_BLANK2 and HEAD_SET_CONTROL_OUTPUT_RESOURCE)
+// have their own headers in the capture.
+#[derive(Clone, Copy)]
+enum CorePacking {
+    Single,
+    Init,
+    Head,
+    Owner,
+}
+
+impl CorePacking {
+    fn packets(self, mut methods: &[Method]) -> impl Iterator<Item = &[Method]> {
+        core::iter::from_fn(move || {
+            let offset = methods.first()?.0;
+            let count = match self {
+                Self::Init if offset >= 0x1004 && offset & 0x7f == 4 => 2,
+                Self::Head if offset & 0x3ff == 0x64 => 4,
+                Self::Owner if offset == 0x0218 => 2,
+                _ => 1,
+            };
+            let (packet, remaining) = methods.split_at(count);
+            methods = remaining;
+            debug_assert!(packet.windows(2).all(|pair| pair[0].0 + 4 == pair[1].0));
+            Some(packet)
+        })
+    }
+
+    fn bytes(self, methods: &[Method]) -> usize {
+        self.packets(methods).map(|packet| (1 + packet.len()) * 4).sum()
+    }
+
+    fn write(self, out: &mut [u8], methods: &[Method]) {
+        let mut offset = 0;
+        for packet in self.packets(methods) {
+            crate::wr32(out, offset, ((packet.len() as u32) << 18) | packet[0].0);
+            offset += 4;
+            for method in packet {
+                crate::wr32(out, offset, method.1);
+                offset += 4;
+            }
+        }
+    }
+}
+
 impl ScanoutPlan {
     pub fn mode(&self) -> HdmiMode { self.mode }
 
@@ -128,6 +173,12 @@ impl ScanoutPlan {
         use crate::display_notifier as notifier;
         const METHOD_BYTES: usize = 8;
         let notified = sync.is_some();
+        let packed = notified && cfg!(feature = "diag-r535-owner-packing");
+        let (init_packing, head_packing, owner_packing) = if packed {
+            (CorePacking::Init, CorePacking::Head, CorePacking::Owner)
+        } else {
+            (CorePacking::Single, CorePacking::Single, CorePacking::Single)
+        };
         let notified_init;
         let notified_owner;
         let window_arm;
@@ -156,18 +207,20 @@ impl ScanoutPlan {
         // PUT=12 after writing 14 and fetched only the first six packets;
         // the UPDATE packet was left behind. NVC67D_DMA_DATA_NOP is zero.
         let align_put = |bytes: usize| (bytes + 15) & !15;
-        let init_bytes = init.len() * METHOD_BYTES;
+        // The ONN producer emitted 42 and 54 payload dwords. Keep the
+        // SexOS PUT alignment and place zero NOPs after each packed range.
+        let init_bytes = init_packing.bytes(init);
         let core_init = align_put(init_bytes);
         // The initial notified commit programs the output route and head
         // timing before the separate window-owner UPDATE, as Nouveau does.
-        let head_bytes = if notified { (route.len() + self.core_setup.len()) * METHOD_BYTES } else { 0 };
+        let head_bytes = if notified { route.len() * METHOD_BYTES + head_packing.bytes(&self.core_setup) } else { 0 };
         let owner_start = core_init + head_bytes;
-        let owner_bytes = owner.len() * METHOD_BYTES;
+        let owner_bytes = owner_packing.bytes(owner);
         let owner_data_end = owner_start + owner_bytes;
         let owner_update = align_put(owner_data_end);
         let route_start = if notified { core_init } else { owner_update };
         let route_end = route_start + route.len() * METHOD_BYTES;
-        let core_setup = route_end + self.core_setup.len() * METHOD_BYTES;
+        let core_setup = route_end + head_packing.bytes(&self.core_setup);
         let window_setup = self.window_setup.len() * METHOD_BYTES;
         let window_armed = window_setup + arm_window.len() * METHOD_BYTES;
         let core_data_end = if notified { owner_update } else { core_setup } + update_core.len() * METHOD_BYTES;
@@ -177,18 +230,12 @@ impl ScanoutPlan {
         for (need, have) in [(core_update, core.len()), (window_update, window.len())] {
             if have < need { return Err(Error::BufferTooSmall { need, have }); }
         }
-        let write = |out: &mut [u8], methods: &[Method]| {
-            for (bytes, method) in out.chunks_exact_mut(METHOD_BYTES).zip(methods) {
-                let [opcode, data] = method.packet();
-                crate::wr32(bytes, 0, opcode);
-                crate::wr32(bytes, 4, data);
-            }
-        };
-        write(core, init);
+        let write = |out: &mut [u8], methods: &[Method]| CorePacking::Single.write(out, methods);
+        init_packing.write(core, init);
         core[init_bytes..core_init].fill(0);
         write(&mut core[route_start..], route);
-        write(&mut core[route_end..], &self.core_setup);
-        write(&mut core[owner_start..], owner);
+        head_packing.write(&mut core[route_end..], &self.core_setup);
+        owner_packing.write(&mut core[owner_start..], owner);
         core[owner_data_end..owner_update].fill(0);
         write(&mut core[if notified { owner_update } else { core_setup }..], update_core);
         core[core_data_end..core_update].fill(0);
@@ -297,4 +344,40 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
         window_update: [Method(0x0370, 1), Method(0x0374, win_mask), Method(0x0200, 1)],
         core_update: [Method(0x0218, 0), Method(0x021c, win_mask), Method(0x0200, 1)],
     })
+}
+
+#[cfg(all(test, feature = "diag-r535-owner-packing"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r535_onn_first_owner_matches_captured_payloads() {
+        // ONN boot 45f15f81-2bfe-48dd-9d4d-8e54b9a4db63, C67D startup
+        // payloads 0..42 and 42..96 from lg_to_onn_display_comparison.json
+        // in oracle commit 6dde264. The DMA alignment bytes are local NOPs.
+        let init = include_bytes!("../tests/fixtures/r535_onn_core_init.bin");
+        let owner = include_bytes!("../tests/fixtures/r535_onn_first_owner.bin");
+        let mode = HdmiMode::P1080p60;
+        let route = crate::display::ConfiguredHdmi {
+            head: 0,
+            display: 0x1000,
+            mode,
+            core: [Method(0x2020, 0x1000), Method(0x0300, 0x0101)],
+        };
+        let plan = plan_mode(mode, 0, 0, 0xf, 0xff, LinearImage {
+            context: 1, offset: 0, allocation_bytes: 1920 * 1080 * 4, pitch_bytes: 1920 * 4,
+        }).unwrap();
+        let mut core = [0xff; 512];
+        let mut window = [0xff; 256];
+        assert_eq!(plan.encode_notified_hdmi(&mut core[..447], &mut window, &route, 0xf0000000),
+            Err(Error::BufferTooSmall { need: 448, have: 447 }));
+        assert_eq!(core, [0xff; 512]);
+        assert_eq!(window, [0xff; 256]);
+        assert_eq!(plan.encode_notified_hdmi(&mut core, &mut window, &route, 0xf0000000),
+            Ok(ScanoutPuts { core_init: 44, owner_update: 100, window_update: 44, core_update: 112 }));
+        assert_eq!(&core[..168], init);
+        assert_eq!(&core[168..176], &[0; 8]);
+        assert_eq!(&core[176..392], owner);
+        assert_eq!(&core[392..400], &[0; 8]);
+    }
 }

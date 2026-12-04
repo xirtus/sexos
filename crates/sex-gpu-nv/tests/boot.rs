@@ -3017,36 +3017,39 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     unsafe { channels.open(&mut session, sim, time, &info) }.unwrap();
                     assert!(channels.stage_notified_hdmi(sim, &plan, &route, 0).is_err());
                     let notified = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0x123).unwrap();
-                    assert_eq!(notified.core_init, 52);
-                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (112, 44, 124));
-                    assert_eq!((r32(&core, 8), r32(&core, 12)), (0x41004, 0x0f));
-                    assert_eq!((r32(&core, 24), r32(&core, 28)), (0x41010, 0x0011_7fff));
-                    assert_eq!((r32(&core, 192), r32(&core, 196)), (0x41390, 0x0011_7fff));
-                    assert_eq!(&core[200..208], &[0; 8]);
-                    assert_eq!((r32(&core, 208), r32(&core, 212)), (0x42420, 8));
-                    assert_eq!((r32(&core, 336), r32(&core, 340)), (0x41000, 0));
-                    assert_eq!((r32(&core, 392), r32(&core, 396)), (0x41380, 3));
-                    assert_eq!((r32(&core, 312), r32(&core, 316)), (0x42418, 0x10));
-                    assert_eq!((r32(&core, 320), r32(&core, 324)), (0x42400, 0));
-                    assert_eq!(&core[440..448], &[0; 8]);
-                    assert_eq!(&core[488..496], &[0; 8]);
-                    if fallback {
-                        // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
-                        let expected = [
-                            0x4244c, 0x02d00500, 0x42458, 0x02d00500,
-                            0x42464, 0x02ee0672, 0x42468, 0x00040027,
-                            0x4246c, 0x00180103, 0x42470, 0x02e80603,
-                            0x42474, 1, 0x42408, 0, 0x4240c, 74250000, 0x42428, 74250000,
-                            0x42430, 0x1114, 0x42418, 0x10, 0x42400, 0,
-                            0x42404, 0xfc000040,
-                        ];
-                        assert_eq!(expected, std::array::from_fn(|i| r32(&core, 224 + 4 * i)));
-                        assert_eq!((r32(&window, 8), r32(&window, 12)), (0x40224, 0x02d00500));
-                        assert_eq!((r32(&window, 32), r32(&window, 36)), (0x40230, 80));
+                    assert_eq!((notified.core_init, notified.owner_update, notified.core_update),
+                               (DISPLAY_PUTS[0].1, DISPLAY_PUTS[1].1, DISPLAY_PUTS[3].1));
+                    assert_eq!(notified.window_update, DISPLAY_PUTS[2].1);
+                    if !cfg!(feature = "diag-r535-owner-packing") {
+                        assert_eq!((r32(&core, 8), r32(&core, 12)), (0x41004, 0x0f));
+                        assert_eq!((r32(&core, 24), r32(&core, 28)), (0x41010, 0x0011_7fff));
+                        assert_eq!((r32(&core, 192), r32(&core, 196)), (0x41390, 0x0011_7fff));
+                        assert_eq!(&core[200..208], &[0; 8]);
+                        assert_eq!((r32(&core, 208), r32(&core, 212)), (0x42420, 8));
+                        assert_eq!((r32(&core, 336), r32(&core, 340)), (0x41000, 0));
+                        assert_eq!((r32(&core, 392), r32(&core, 396)), (0x41380, 3));
+                        assert_eq!((r32(&core, 312), r32(&core, 316)), (0x42418, 0x10));
+                        assert_eq!((r32(&core, 320), r32(&core, 324)), (0x42400, 0));
+                        assert_eq!(&core[440..448], &[0; 8]);
+                        assert_eq!(&core[488..496], &[0; 8]);
+                        if fallback {
+                            // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
+                            let expected = [
+                                0x4244c, 0x02d00500, 0x42458, 0x02d00500,
+                                0x42464, 0x02ee0672, 0x42468, 0x00040027,
+                                0x4246c, 0x00180103, 0x42470, 0x02e80603,
+                                0x42474, 1, 0x42408, 0, 0x4240c, 74250000, 0x42428, 74250000,
+                                0x42430, 0x1114, 0x42418, 0x10, 0x42400, 0,
+                                0x42404, 0xfc000040,
+                            ];
+                            assert_eq!(expected, std::array::from_fn(|i| r32(&core, 224 + 4 * i)));
+                            assert_eq!((r32(&window, 8), r32(&window, 12)), (0x40224, 0x02d00500));
+                            assert_eq!((r32(&window, 32), r32(&window, 36)), (0x40230, 80));
+                        }
+                        assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
+                        assert_eq!((r32(&core, 416), r32(&core, 420)), (0x4021c, 0));
+                        assert_eq!((r32(&core, 464), r32(&core, 468)), (0x4021c, 4));
                     }
-                    assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
-                    assert_eq!((r32(&core, 416), r32(&core, 420)), (0x4021c, 0));
-                    assert_eq!((r32(&core, 464), r32(&core, 468)), (0x4021c, 4));
                     assert_eq!((r32(&window, 136), r32(&window, 140)), (0x4021c, 0x123));
                     assert_eq!((r32(&window, 144), r32(&window, 148)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
@@ -3054,7 +3057,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                         let (staged_core, staged_window) = channels.staged_notified_push_bytes(notified).unwrap();
                         assert_eq!(staged_core, &core[..notified.core_update as usize * 4]);
                         assert_eq!(staged_window, &window[..notified.window_update as usize * 4]);
-                        assert_eq!(staged_core.len(), 496);
+                        assert_eq!(staged_core.len(), DISPLAY_PUTS[3].1 as usize * 4);
                         assert_eq!(staged_window.len(), 176);
                     }
                     let sync = owner.sync_page().unwrap();
@@ -3065,16 +3068,16 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     if fail == 0 {
                         let completed = result.unwrap();
                         assert_eq!(channels.stage(), ChannelStage::Completed);
-                        assert_eq!(commit.writes, [(0x680000, 52), (0x680000, 112), (0x692000, 44), (0x680000, 124)]);
+                        assert_eq!(commit.writes, DISPLAY_PUTS);
                         unsafe { completed.send_avi(&mut session, &mut commit, time, false, false) }.unwrap();
                         assert_eq!(commit.sim.lifecycle.last(), Some(&0x730288));
                     } else {
                         assert_eq!(result, Err(Error::Gsp("display notifier timeout")));
                         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
-                        assert_eq!(commit.writes, [(0x680000, 52), (0x680000, 112)]);
+                        assert_eq!(commit.writes, DISPLAY_PUTS[..2]);
                         if fail == 44 {
                             let trace = channels.owner_fe_trace().expect("owner FE trace retained");
-                            assert_eq!(trace.get, 112);
+                            assert_eq!(trace.get, DISPLAY_PUTS[1].1);
                             assert!(trace.samples >= 257);
                             assert!(!trace.notifier_write_pending_seen);
                         } else {
@@ -3091,6 +3094,12 @@ fn assigns_and_configures_an_external_tmds_route_once() {
         result.unwrap();
     }
 }
+
+const DISPLAY_PUTS: [(u32, u32); 4] = if cfg!(feature = "diag-r535-owner-packing") {
+    [(0x680000, 44), (0x680000, 100), (0x692000, 44), (0x680000, 112)]
+} else {
+    [(0x680000, 52), (0x680000, 112), (0x692000, 44), (0x680000, 124)]
+};
 
 struct DisplayCommit<'a> {
     sim: &'a mut Sim,
@@ -3111,16 +3120,17 @@ impl Mmio for DisplayCommit<'_> {
         let core = self.sync_addr;
         let window = core + 0xe0;
         assert_eq!(self.sim.reg(core), 0, "reset core before each update");
-        match self.writes.as_slice() {
-            [(0x680000, 52)] => {}
-            [_, (0x680000, 112)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
-            [_, (0x680000, 112)] => {}
-            [_, _, (0x692000, 44)] => assert_eq!(self.sim.reg(window), 0),
-            [_, _, _, (0x680000, 124)] => {
+        assert!(DISPLAY_PUTS.starts_with(&self.writes), "unexpected display PUT sequence {:?}", self.writes);
+        match self.writes.len() {
+            1 => {}
+            2 if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
+            2 => {}
+            3 => assert_eq!(self.sim.reg(window), 0),
+            4 => {
                 if !self.withhold_window { self.sim.regs.insert(window, 0x40000000); }
                 self.sim.regs.insert(core, 0x80000000);
             }
-            writes => panic!("unexpected display PUT sequence {writes:?}"),
+            _ => unreachable!(),
         }
     }
 }
@@ -3397,7 +3407,8 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     assert_eq!(prepared.channels.stage(), ChannelStage::Open);
                 } else {
                     let puts = staged.unwrap();
-                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (112, 44, 124));
+                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update),
+                               (DISPLAY_PUTS[1].1, DISPLAY_PUTS[2].1, DISPLAY_PUTS[3].1));
                     assert_eq!(prepared.channels.stage(), ChannelStage::Staged);
                     let sync_addr = owner.sync_page().unwrap().extent().addr as u32;
                     let mut commit = DisplayCommit {
@@ -3423,7 +3434,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     } else {
                         ChannelStage::Completed
                     });
-                    let puts = [(0x680000, 52), (0x680000, 112), (0x692000, 44), (0x680000, 124)];
+                    let puts = DISPLAY_PUTS;
                     assert_eq!(commit.writes, puts[..if fail == 44 { 2 } else { 4 }]);
                     assert_eq!(commit.sim.lifecycle.contains(&0x730288), matches!(fail, 0 | 47));
 
