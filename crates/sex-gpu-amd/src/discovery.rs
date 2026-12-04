@@ -227,6 +227,7 @@ impl Iterator for Ips<'_, '_> {
     type Item = Ip;
     fn next(&mut self) -> Option<Ip> {
         loop {
+            if self.started && self.die >= self.d.num_dies { return None; }
             if !self.started || self.left == 0 {
                 if self.started { self.die += 1; }
                 self.started = true;
@@ -239,7 +240,7 @@ impl Iterator for Ips<'_, '_> {
             let die = self.d.dies[self.die].0;
             match self.d.entry(die, self.at) {
                 Ok((ip, len)) => { self.at += len; self.left -= 1; return Some(ip); }
-                Err(_) => { self.die = self.d.num_dies; return None; }
+                Err(_) => { self.die = self.d.num_dies; self.left = 0; return None; }
             }
         }
     }

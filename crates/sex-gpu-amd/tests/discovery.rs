@@ -157,6 +157,28 @@ fn two_dies_are_both_listed() {
     assert_eq!(ips, vec![(0, hw::GC, 0), (1, hw::GC, 1), (1, hw::SDMA0, 0)]);
 }
 
+/// A 16-die table whose last entry claims more bases than the binary holds: the walk
+/// stops there and every later call answers None instead of indexing past the dies.
+#[test]
+fn truncated_entry_on_the_last_die_ends_the_walk() {
+    let dies: Vec<Vec<Entry>> = (0..16).map(|i| vec![e(hw::GC, i as u8, (11, 5, 1), &[0x1260])]).collect();
+    let mut b = build(4, false, &dies);
+    // The last entry's base count sits 3 bytes into it; its single base is the binary's
+    // last 4 bytes before the trailing pad.
+    let size = u16::from_le_bytes([b[10], b[11]]) as usize;
+    b[size - 4 - 8 + 3] = 9;
+    let off = u16::from_le_bytes([b[12], b[13]]) as usize;
+    let ts = u16::from_le_bytes([b[off + 6], b[off + 7]]) as usize;
+    let c = checksum(&b[off..off + ts]);
+    b[14..16].copy_from_slice(&c.to_le_bytes());
+    let c = checksum(&b[10..size]);
+    b[8..10].copy_from_slice(&c.to_le_bytes());
+    let d = Discovery::parse(&b).unwrap();
+    let mut it = d.ips();
+    assert_eq!(it.by_ref().count(), 15);
+    for _ in 0..3 { assert!(it.next().is_none()); }
+}
+
 #[test]
 fn damaged_tables_are_errors() {
     let good = strix_halo();
@@ -201,6 +223,10 @@ fn no_input_panics() {
             if let Ok(d) = Discovery::parse(&b) {
                 for ip in d.ips() { let _ = ip.base(0); }
                 let _ = d.dcn();
+                // An exhausted iterator stays exhausted, however often it is asked.
+                let mut it = d.ips();
+                while it.next().is_some() {}
+                for _ in 0..3 { assert!(it.next().is_none()); }
             }
         }
     }
