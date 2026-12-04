@@ -38,6 +38,8 @@ const INPUT_OFFSET: usize = PAGE + 0x300;
 const OUTPUT_OFFSET: usize = 4 * PAGE;
 pub(crate) const MESA_INPUT_OFFSET: usize = 4 * PAGE;
 const MESA_OUTPUT_OFFSET: usize = MESA_INPUT_OFFSET + 4;
+const MESA_GUARD_OFFSET: usize = MESA_OUTPUT_OFFSET + 4;
+const MESA_GUARD: u32 = 0x513b_a710;
 pub(crate) const PUSH_OFFSET: usize = 5 * PAGE;
 pub(crate) const FENCE_OFFSET: usize = 6 * PAGE;
 pub(crate) const RING_OFFSET: usize = 7 * PAGE;
@@ -217,6 +219,8 @@ impl<'a> ComputePages<'a> {
             .copy_from_slice(&input.to_le_bytes());
         self.dma.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
             .copy_from_slice(&mesa_sentinel(input).to_le_bytes());
+        self.dma.cpu[MESA_GUARD_OFFSET..MESA_GUARD_OFFSET + 4]
+            .copy_from_slice(&MESA_GUARD.to_le_bytes());
         plan.input_va = self.base_va + MESA_INPUT_OFFSET as u64;
         fence(Ordering::Release);
         Ok(plan)
@@ -464,6 +468,7 @@ pub struct ShaderLaunchSample {
     pub input: u32,
     pub output: u32,
     pub fence: u32,
+    pub guard: u32,
     pub completed: bool,
 }
 
@@ -492,6 +497,7 @@ impl<'a> ShaderLaunch<'a> {
             || read_owned_word(command, FENCE_OFFSET) != 0
             || read_owned_word(command, MESA_INPUT_OFFSET) != input
             || read_owned_word(command, MESA_OUTPUT_OFFSET) != mesa_sentinel(input)
+            || read_owned_word(command, MESA_GUARD_OFFSET) != MESA_GUARD
         {
             return Err(Error::Gsp("compute shader fixture changed before publication"));
         }
@@ -520,6 +526,10 @@ impl<'a> ShaderLaunch<'a> {
         let input = read_owned_word(&self.command, MESA_INPUT_OFFSET);
         let output = read_owned_word(&self.command, MESA_OUTPUT_OFFSET);
         let fence_word = read_owned_word(&self.command, FENCE_OFFSET);
+        let guard = read_owned_word(&self.command, MESA_GUARD_OFFSET);
+        if guard != MESA_GUARD {
+            return Err(Error::Gsp("Mesa compute output guard changed"));
+        }
         let expected = self.input.wrapping_add(1);
         if input != self.input || fence_word != 0
             || (output != mesa_sentinel(input) && output != expected)
@@ -529,7 +539,7 @@ impl<'a> ShaderLaunch<'a> {
         let completed = gp_get == gp_put && output == expected;
         if completed { fence(Ordering::Acquire); }
         Ok(ShaderLaunchSample { gp_get, gp_put, input, output,
-            fence: fence_word, completed })
+            fence: fence_word, guard, completed })
     }
 
     pub fn completed(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
@@ -801,7 +811,13 @@ mod tests {
         let sample = launch.sample(&mut io).unwrap();
         assert!(sample.completed);
         assert_eq!(sample.fence, 0);
+        assert_eq!(sample.guard, MESA_GUARD);
 
+        launch.command.cpu[MESA_GUARD_OFFSET..MESA_GUARD_OFFSET + 4].fill(0);
+        assert!(matches!(launch.sample(&mut io),
+            Err(Error::Gsp("Mesa compute output guard changed"))));
+        launch.command.cpu[MESA_GUARD_OFFSET..MESA_GUARD_OFFSET + 4]
+            .copy_from_slice(&MESA_GUARD.to_le_bytes());
         launch.command.cpu[FENCE_OFFSET..FENCE_OFFSET + 4]
             .copy_from_slice(&1u32.to_le_bytes());
         assert!(matches!(launch.sample(&mut io),
@@ -881,7 +897,7 @@ mod tests {
         let mut userd_bytes = [0u8; PAGE];
         let mut userd_dma = Dma::new(&mut userd_bytes, 0x5300_0000);
         let mut io = Io::default();
-        for offset in [PUSH_OFFSET, RING_OFFSET + 4, SET0_OFFSET + 4] {
+        for offset in [PUSH_OFFSET, RING_OFFSET + 4, SET0_OFFSET + 4, MESA_GUARD_OFFSET] {
             second.command.cpu[offset] ^= 1;
             let userd = unsafe {
                 CopyUserd::borrow_coherent(&mut userd_dma, 8, 0x0001_0008)

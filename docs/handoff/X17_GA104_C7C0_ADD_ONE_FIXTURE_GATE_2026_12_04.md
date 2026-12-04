@@ -43,9 +43,10 @@ The existing compiled Mesa-versus-Satin QMD receipt remains
    mappings are owned by SexOS. No proprietary packet field may be inferred.
 5. On a separately authorized diagnostic image, require a fresh channel,
    zero initial GET/PUT/fence, bounded completion, `GET=PUT=1`, exact output
-   `0xa5a55a5a`, fence `0xc7c00001`, unchanged adjacent guards, no RM/VT-d
-   fault delta, and retained mappings on every timeout or mismatch. Repeat on
-   two fresh boots before calling the shader gate complete.
+   `0xa5a55a5a`, an untouched zero fence, unchanged adjacent guard, no RM/VT-d
+   fault delta, and retained mappings on every timeout or mismatch. The
+   [x17 acceptance runbook](X17_GA104_ADD_ONE_V320_OVERLAY_2026_12_04.md#x17-acceptance)
+   gives the exact evidence to capture on two fresh boots.
 
 Until all five items are satisfied, the correct hardware status is
 **blocked before publication**, not a failed shader execution.
