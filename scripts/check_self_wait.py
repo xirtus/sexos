@@ -239,7 +239,9 @@ ACPI_AUX_COHORTS=(
  # RTX 3070 run-time wake/park, power::CTL_DGPU (wait loop unchanged), 2026-11-29
  ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','5fa9bedff98465e6733f25993635fce644b3d257ea05415ca414237facbf1604'),
  # backlog image: x17 brightness hotkeys (#853) merged with RTX 3070 wake/park power::CTL_DGPU (#930) (wait loop unchanged), 2026-12-04
- ('63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
+ ('63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # combined image: backlog + Codex v316 + sexacpi bit-17 recovery-only skip (wait loop unchanged), 2026-12-04
+ ('5c5f61ad48f967595c628871895a24af64a967a4a3fe985104d140a314e320d6','0c9dc4076a2790ea903e4a51bf76a2affe558adf823a58ba7a20ebf0e6dacb12'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
