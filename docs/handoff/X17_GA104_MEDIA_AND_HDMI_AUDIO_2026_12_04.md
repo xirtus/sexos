@@ -98,8 +98,11 @@
 - v288 created a fresh graphics RM client/device/subdevice and VAS with
   successful R535 status and zero observed VT-d faults. It recorded the
   context-image mapping plan and raw control request/reply, but the reserved
-  PDE readback stayed zero. No graphics channel or draw was submitted; the
-  reserved mapping still needs source/trace correlation.
+  PDE readback stayed zero. A later R535 source audit established that this
+  zero is expected: the control adopts supplied page-table levels without
+  copying entries or writing that PD1 slot. No graphics channel or draw was
+  submitted. The next bounded gate is a fresh golden C56F allocation-only
+  test; see `X17_GA104_V288_FRESH_VAS_READBACK_2026_12_04.md`.
 - v289 allocated R535 `NV40_I2C` (`0x402c`) and inventoried the x17 ports.
   Ports 3, 4, and 5 reported DDC capability, with zero transactions or
   writes. v290 then read EDID over those ports and matched the active LG
@@ -138,15 +141,37 @@
   LG HDMI output as playing. The command succeeded; physical sound from each
   output was not independently confirmed. The isolated GA104 HDA DID and
   epoch-1 Bell route were present. The first bounded 4K60 pattern is signed as
-  v297 and awaits an active LG input for visible-mode qualification.
+  v297. The user was away for the beep, so simultaneous physical sound is
+  unobserved.
+- v297's first NVIDIA boot selected `P2160p60` from the LG EDID, wrote and
+  verified a 3840×2160, 594 MHz rainbow-bar surface in VRAM, matched DDC
+  port 5, wrote SCDC `0x20` from `0x00` to `0x03`, reread `0x03` before first
+  UPDATE, and completed source publish with advancing scanlines. The user
+  reported **visible rainbow bars on the LG**. Sampled RTX VT-d faults and
+  overflows were zero. The post-link read of SCDC `SCRAMBLER_STATUS` `0x21`
+  returned `0x00`, which means the sink reported its scrambler status clear
+  at that instant. The LG menu did not show an exact resolution, but its Game
+  Optimizer reported 60 fps while the rainbow bars were visible. The logged
+  594 MHz is the requested mode, not an independently measured pixel clock.
+- v298 returned to `P1080p60` desktop and first cleared sink SCDC `0x20`
+  from `0x03` to `0x00`, rereading `0x00` before source publish. The user saw
+  the desktop and the LG Game Optimizer again reported 60 fps. This validates
+  the low-rate fallback after the 4K60 test.
+- v299 repeated the 4K60 bars with read-only post-link observations. SCDC
+  `(0x20, 0x21, 0x40)` was `(3, 0, 65)` at 5 ms, `(3, 1, 65)` at 254 ms, and
+  `(3, 1, 79)` at 1004 ms. Thus the sink reported scrambling active and all
+  three TMDS channels locked by one second. The observed raster-wrap period
+  was 17 ms with a millisecond tick (about 59 Hz). HPD remained asserted and
+  sampled RTX VT-d faults were zero. This supports a working 4K60 link;
+  independent physical pixel-clock measurement and sustained desktop use
+  remain untested.
 
 ## Next hardware gates
 
-1. Add an EDID-matched low-rate SCDC clear/readback before enabling 1080p or
-   4K30, preserving unrelated sink bits. Then run the gated 4K60 pattern and
-   verify visible bars, 3840×2160 at 60 Hz, sink scrambler status, and clean
-   faults. Keep post-UPDATE failure state quarantined until source idle is
-   proven; HPD wake/retraining is a separate gate.
+1. Promote the observed 4K60 link to a sustained desktop path and measure
+   frame pacing over moving content. Keep post-UPDATE failure state
+   quarantined until source idle is proven; HPD wake/retraining is a separate
+   gate. Independent physical pixel-clock evidence remains desirable.
 2. Check the persistent app route on a long playback, controlled GPU reload,
    monitor unplug/replug, and simultaneous laptop-plus-HDMI output. Confirm
    route retirement never releases DMA before HDA quiesce.
@@ -159,5 +184,6 @@
 Raw serial captures, SHA-256 manifests, exact image hashes, and the package
 hash are in private `sexosdotfiles`, commits `3ba78b5`, `3643cdc`, `65dac0c`,
 `2214d5d`, `4d59259`, `684d074`, `7137fe5`, `282df52`, `ef40109`, and
-`e0c11c9`, `3304e43`, `5aedae0`, `9313a1d`, and `afd0fa1`. All source changes are on
+`e0c11c9`, `3304e43`, `5aedae0`, `9313a1d`, `afd0fa1`, and `4fdd546`
+(v297-v299). All source changes are on
 `codex/ga104-compute-graphics-integration`.
