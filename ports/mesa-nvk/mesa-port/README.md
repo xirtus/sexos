@@ -62,9 +62,25 @@ The SexOS target `src/nouveau/vulkan/nvk_sexos_probe` links upstream `nvk_Create
 
 A dedicated launcher supplies two decimal arguments, the trusted owner task ID and the granted GPU endpoint slot. In an existing program the owner thread binds its persistent dispatcher and ordinary message pump using `nvk_sexos_set_inbox` before enumeration. The pump must retain or handle unrelated traffic, avoid re-entering the same Vulkan instance, and clear the binding before releasing its storage. Only the dedicated probe treats an unexpected non-GPU message as a terminal error. Empty polls yield the task. A bounded poll or interrupted query leaves the pending route in the dispatcher for a subsequent retry by its owner.
 
-Mesa calls the native enumeration callback under its instance enumeration lock. A completed, epoch-bracketed identity and capability query below the device readiness threshold returns `VK_SUCCESS` with an empty device list. That includes the current zero-capability service. Mesa caches successful enumeration per instance. Missing transport, service loss, mixed epochs or query failure returns `VK_ERROR_INITIALIZATION_FAILED`. Eligibility requires an NVIDIA identity, matching nonzero epoch, copy/graphics/compute engines, timeline synchronization, nonzero VRAM and GART sizes, and at least 4 GiB of VA. An eligible snapshot returns that same initialization error until native NVKMD physical-device creation is available. No physical device is allocated in this profile.
+Mesa calls the native enumeration callback under its instance enumeration lock. A completed, epoch-bracketed query with a valid NVIDIA identity and all five capability values zero returns `VK_SUCCESS` with an empty device list. This is the current service response. An incomplete positive announcement returns an initialization error so Mesa can retry. Mesa caches successful enumeration per instance. Missing transport, service loss, mixed epochs or query failure returns `VK_ERROR_INITIALIZATION_FAILED`. Eligibility requires an NVIDIA identity, matching nonzero epoch, copy/graphics/compute engines, timeline synchronization, nonzero VRAM and GART sizes, and at least 4 GiB of VA. An eligible snapshot returns that same initialization error until native NVKMD physical-device creation is available. No physical device is allocated in this profile.
 
-Host dispatcher tests cover zero capabilities, an eligible snapshot, owner rejection, an interrupted query and epoch invalidation. The probe exits zero only when instance creation and enumeration succeed and the count is zero. The next runtime check is running it in a domain with a real owner and endpoint grant. The next GPU-enabled build dependency is a native NVKMD physical-device constructor with service-backed memory, VA, execution and sync.
+Host dispatcher tests cover zero capabilities, an eligible snapshot, owner rejection, an interrupted query and epoch invalidation. The probe exits zero only when instance creation and enumeration succeed and the count is zero. The next runtime check is running it in a domain with a real owner and endpoint grant. The native constructor currently stops at device admission.
+
+## Native NVKMD physical-device admission
+
+`nvkmd_sexos_try_create_pdev` clears its output before reading the task-owned dispatcher. After authenticating the service sender and matching both epoch reads, the candidate holds the actual `nv_device_info` chipset, PCI device ID, bus/device/function and VRAM bytes. It retains epoch, engine mask, GART/VA sizes and sync bits separately. Its zero-initialized class and topology members carry no hardware claim. A zero-capability response returns `VK_ERROR_INCOMPATIBLE_DRIVER` internally, which the native enumerator maps to the successful empty list. Missing identity, malformed replies, partial nonzero capabilities and eligible v1 responses return `VK_ERROR_INITIALIZATION_FAILED` without installing physical-device or queue operations.
+
+A future versioned, epoch-bound device-info query needs the following information for admission. No selector or wire version has been allocated by this port.
+
+| Mesa consumer | Missing authoritative input |
+| --- | --- |
+| `nv_device_info` identity | PCI segment and revision, GPU type; v1 already provides vendor, device ID, chipset and bus/device/function. |
+| Engine class selection | Hardware copy, graphics and compute class IDs, and 2D/M2MF class IDs when those engines are supported. The v1 engine bitmask supplies no class numbers. |
+| Compiler topology | Shader model, GPC count, total TPC count, SMs per TPC and maximum warps per SM. |
+| Memory and VA | CPU-visible BAR size, supported bind alignment for the common channel VA space and usable heap/VA limits. Current v1 fields can carry VRAM/GART/VA bytes but the service reports zero. |
+| Sync and execution | A timeline capability plus working native `vk_sync_type` methods, resource lifetime/epoch rules and NVKMD device/context/submit operations. Those implementations are a separate prerequisite from wire data. |
+
+The host constructor test uses Mesa’s actual structures and checks the private candidate mapping, explicit missing fields and null output on every current return path. The dispatcher suite separately exercises sender validation, epoch changes and pending replies. The next blocker is the authenticated extended device-info and the corresponding NVKMD operations. Compiling the skeleton leaves the service capability gate closed.
 
 Replay the focused checks in the output directory:
 

@@ -28,7 +28,7 @@ patch -d "$src" -p1 < "$here/sexos-process-name.patch"
 patch -d "$src" -p1 < "$here/nak-compiler-bindings.patch"
 patch -d "$src" -p1 < "$here/sexos-fourcc.patch"
 patch -d "$src" -p1 < "$here/sexos-instance.patch"
-cp "$here"/sexos-{enumerate.c,enumerate.h,probe-main.c,build-id.ld} "$src/src/nouveau/vulkan/"
+cp "$here"/nvkmd_sexos.{c,h} "$here"/sexos-{enumerate.c,enumerate.h,probe-main.c,build-id.ld} "$src/src/nouveau/vulkan/"
 mkdir "$src/src/nouveau/vulkan/sexos-pdx"
 cp "$here"/../*.h "$src/src/nouveau/vulkan/sexos-pdx/"
 make -C "$repo/ports/mesa-nvk" TARGET_CC="clang -fPIC" OUT="$out/discovery" "$out/discovery/libsexos_nvk_discovery.a"
@@ -212,3 +212,11 @@ python3 "$here/cc.py" "$(command -v clang)" \
     "$out/mesa-build/$misc_object" -o "$out/memory-info-smoke"
 ninja -C "$out/mesa-build" -j4 src/nouveau/compiler/libnak_rs.a 2>&1 | tee "$out/nak.log"
 meson compile -C "$out/mesa-build" -j 4 nvk_sexos_probe 2>&1 | tee "$out/build.log"
+
+# Exercise the constructor with Mesa's real NVKMD structures on the build host.
+cc -std=gnu11 -DHAVE_STRUCT_TIMESPEC -DHAVE_PTHREAD -I"$here/.." \
+    -I"$src/src" -I"$src/include" -I"$src/src/nouveau/vulkan" \
+    -I"$src/src/nouveau/headers" -I"$src/src/vulkan/runtime" -I"$src/src/vulkan/util" \
+    -I"$out/mesa-build/src/vulkan/runtime" -I"$out/mesa-build/src/vulkan/util" \
+    "$here/test-nvkmd.c" "$here/nvkmd_sexos.c" -o "$out/test-nvkmd"
+"$out/test-nvkmd"

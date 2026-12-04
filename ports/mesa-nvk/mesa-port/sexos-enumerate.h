@@ -15,5 +15,8 @@ struct nvk_sexos_inbox {
 };
 void nvk_sexos_set_inbox(const struct nvk_sexos_inbox *inbox);
 enum nvk_sexos_probe { NVK_SEXOS_ERROR, NVK_SEXOS_EMPTY, NVK_SEXOS_ELIGIBLE };
+/* Read only a complete domain-owner snapshot. Clear output on any failure. */
+int nvk_sexos_read_discovery(struct sexos_nvk_discovery *out);
+
 enum nvk_sexos_probe nvk_sexos_probe_inbox(void);
 #endif
