@@ -691,6 +691,33 @@ impl DisplayVram {
         scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], generation: u64,
         first_row: u16, rows: u16, pixels: &[u32]) -> Result<bool, Error> {
         use crate::{copy_vm::PAGE_BYTES, pramin};
+        let (start, bytes, visible, end) = Self::desktop_row_range(surface, generation, first_row, rows, pixels)?;
+        let extent = surface.extent;
+        let end_row = first_row + rows;
+        surface.content = ScanoutContent::Incomplete;
+        for offset in (start..start + bytes).step_by(PAGE_BYTES) {
+            for (index, word) in scratch.chunks_exact_mut(4).enumerate() {
+                let source = ((offset - start) / 4) as usize + index;
+                word.copy_from_slice(&(pixels[source] | 0xff00_0000).to_le_bytes());
+            }
+            unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
+        }
+        if end_row == 1080 {
+            scratch.fill(0);
+            for offset in (visible..extent.size).step_by(PAGE_BYTES) {
+                unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
+            }
+            surface.content = ScanoutContent::DesktopComplete { generation };
+            Ok(true)
+        } else {
+            surface.content = ScanoutContent::DesktopRows { generation, next_row: end_row };
+            Ok(false)
+        }
+    }
+
+    fn desktop_row_range(surface: &LinearScanout, generation: u64, first_row: u16, rows: u16,
+        pixels: &[u32]) -> Result<(u64, u64, u64, u64), Error> {
+        use crate::copy_vm::PAGE_BYTES;
         const WIDTH: u16 = 1920;
         const HEIGHT: u16 = 1080;
         const CHUNK: u16 = 32;
@@ -721,25 +748,38 @@ impl DisplayVram {
         {
             return Err(Error::Gsp("desktop scanout pages misaligned"));
         }
-        surface.content = ScanoutContent::Incomplete;
-        for offset in (start..start + bytes).step_by(PAGE_BYTES) {
-            for (index, word) in scratch.chunks_exact_mut(4).enumerate() {
-                let source = ((offset - start) / 4) as usize + index;
-                word.copy_from_slice(&(pixels[source] | 0xff00_0000).to_le_bytes());
-            }
-            unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
+        Ok((start, bytes, visible, end))
+    }
+
+    /// Use only after both qualified full-frame uploads (including padding)
+    /// and the current front's notifier. The channel can target only these
+    /// two retained images. A partial DMA failure permanently poisons the back.
+    /// # Safety
+    /// Retain this display and CE2 epoch and exclude other writers.
+    pub unsafe fn stage_retired_desktop_ce2(&mut self, uploader: &mut crate::copy_probe::desktop::Upload<'_>,
+        io: &mut impl crate::Mmio, clock: &mut impl crate::Clock, verify: Option<&mut [u8; 4096]>, generation: u64,
+        first_row: u16, rows: u16, pixels: &[u32]) -> Result<bool, Error> {
+        if self.staged_desktop_layout().is_none() || !self.instance.as_ref().is_some_and(|i| i.channels_reserved) {
+            return Err(Error::Gsp("CE2 upload needs active desktop"));
         }
-        if end_row == HEIGHT {
-            scratch.fill(0);
-            for offset in (visible..extent.size).step_by(PAGE_BYTES) {
-                unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
+        let back = self.second_scanout.as_mut().ok_or(Error::Gsp("missing retired desktop"))?;
+        let (start, _, _, _) = Self::desktop_row_range(back, generation, first_row, rows, pixels)?;
+        back.content = ScanoutContent::Incomplete;
+        unsafe { uploader.write(io, clock, back.extent.addr, start, pixels) }?;
+        if let Some(page) = verify {
+            for (index, chunk) in pixels.chunks_exact(1024).enumerate() {
+                let address = back.extent.addr + start + index as u64 * 4096;
+                unsafe { crate::pramin::read_page(io, back.extent.addr..back.extent.end(), address, page) }?;
+                if page.chunks_exact(4).zip(chunk).any(|(word, pixel)|
+                    word != (pixel | 0xff000000).to_le_bytes()) {
+                    return Err(Error::Gsp("CE2 first desktop upload readback mismatch"));
+                }
             }
-            surface.content = ScanoutContent::DesktopComplete { generation };
-            Ok(true)
-        } else {
-            surface.content = ScanoutContent::DesktopRows { generation, next_row: end_row };
-            Ok(false)
         }
+        let next_row = first_row + rows;
+        back.content = if next_row == 1080 { ScanoutContent::DesktopComplete { generation } }
+            else { ScanoutContent::DesktopRows { generation, next_row } };
+        Ok(next_row == 1080)
     }
 
     /// Discard a clean partial generation before any display binding. A new

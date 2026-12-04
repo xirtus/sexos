@@ -22,44 +22,6 @@ pub(super) const LABEL: &str = "[nvidia.copy.vram]";
 #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
 pub(super) const LABEL: &str = "[nvidia.copy.sysmem]";
 
-fn select_route(
-    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
-    info: &StaticInfo, chip: Chip, requested: Option<u8>,
-) -> Result<Option<CopyRoute>, Error> {
-    let mut routes = [const { None::<CopyRoute> }; n::COPY_ENGINE_COUNT as usize];
-    let mut base = 0;
-    loop {
-        let page = session.fifo_devices(bar0, clock, info, base)?;
-        for route in page.copy_routes() {
-            let index = route.index as usize;
-            if routes[index].is_some() || routes.iter().flatten().any(|other| {
-                other.descriptor == route.descriptor
-                    || (other.runlist == route.runlist) != (other.runlist_base == route.runlist_base)
-            }) {
-                return Err(Error::Gsp("conflicting R535 copy route identity"));
-            }
-            routes[index] = Some(route);
-        }
-        let Some(next) = page.next_base() else { break };
-        base = next;
-    }
-    for route in routes.into_iter().flatten()
-        .filter(|route| requested.is_none_or(|index| route.index == u32::from(index)))
-    {
-        let caps = match session.physical_copy_caps(bar0, clock, info, &route) {
-            Ok(caps) => caps,
-            Err(Error::Rm { status, .. }) => {
-                log!("{} ce={} unavailable rm_status={:#x}", LABEL, route.index, status);
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        if caps.supports_async_sysmem_copy() && route.ga104_geometry(bar0, chip).is_ok() {
-            return Ok(Some(route)); // Automatic selection prefers the lowest qualified CE.
-        }
-    }
-    Ok(None)
-}
 
 const BATCH_PASSES: u16 = 2;
 const EPOCH_PASSES: u16 = 4;
@@ -296,7 +258,7 @@ impl<'dma> Sweep<'dma> {
         }
         #[cfg(feature = "diagnostic-sysmem-sweep")]
         copy_status::route_step(n::SweepDetail::EngineRoute);
-        let Some(route) = select_route(session, bar0, &mut clock, info, chip, engine)? else {
+        let Some(route) = super::copy_route::select_route(session, bar0, &mut clock, info, chip, engine, LABEL)? else {
             check_events(session, bar0, &mut clock)?;
             if engine.is_some() {
                 // Only read-only queries ran. The next request can use the

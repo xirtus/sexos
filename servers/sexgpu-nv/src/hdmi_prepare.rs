@@ -165,7 +165,7 @@ fn run_once(
 
     let bus = runtime_dma.bus;
     let (core_cpu, rest) = runtime_dma.cpu.split_at_mut(4096);
-    let (window_cpu, _) = rest.split_at_mut(4096);
+    let (window_cpu, _upload_tail) = rest.split_at_mut(4096);
     let core_page = Dma::new(core_cpu, bus);
     let window_page = Dma::new(window_cpu, bus + 4096);
     let request = HdmiDiagnostic {
@@ -205,7 +205,7 @@ fn run_once(
     #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
     let mut prepared = unsafe { request.prepare_with_image(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page, |owner, bar0, clock, scratch, mode| {
-            first_snapshot = Some(stage_desktop_snapshot(owner, bar0, clock, scratch, mode, 0, |_, _| Ok(()))?);
+            first_snapshot = Some(stage_desktop_snapshot(owner, bar0, clock, scratch, mode, 0, None, |_, _| Ok(()))?);
             Ok(())
         }) }?;
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
@@ -454,7 +454,7 @@ fn run_once(
         // outlast the bounded CRC reader, so arm its capture after staging B.
         #[cfg(feature = "diagnostic-hdmi-desktop-refresh")]
         let second_snapshot = {
-            let fresh = stage_desktop_snapshot(owner, bar0, &mut clock, &mut scratch, source.mode, 1,
+            let fresh = stage_desktop_snapshot(owner, bar0, &mut clock, &mut scratch, source.mode, 1, None,
                 |bar0, clock| {
                     if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
                         return Err(Error::Gsp("desktop refresh lost HPD"));
@@ -545,6 +545,38 @@ fn run_once(
                 let stop_put = unsafe { prepared.channels.stop_crc_probe(bar0, &mut clock, crc, source.head) }?;
                 check_events(session, bar0, &mut clock)?;
                 log!("{} phase=desktop_crc_stop put={} finished=true overflow=false", LABEL, stop_put);
+                #[cfg(feature = "diagnostic-hdmi-desktop-ce2")]
+                let mut ce2 = {
+                    use sex_gpu_nv::{channel::HostCopyChannels, copy_probe::{CoherentConfig, desktop}, rm};
+                    if !super::copy_preflight::fault_free(clock.0.drained, clock.0.page_zero_reads, clock.0.unit_overflows) {
+                        return Err(Error::Gsp("desktop CE2 requires clean VT-d baseline"));
+                    }
+                    let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
+                    if ![0xc56f, 0xc7b5].iter().all(|c| classes.entries().contains(c)) {
+                        return Err(Error::Gsp("desktop CE2 classes unavailable"));
+                    }
+                    let route = super::copy_route::select_route(session, bar0, &mut clock, info, chip, Some(2), LABEL)?
+                        .ok_or(Error::Gsp("desktop CE2 route unavailable"))?;
+                    if route.runlist != 1 || route.ga104_channel_state(bar0, chip, 0)? != 0 {
+                        return Err(Error::Gsp("desktop CE2 fixed channel unavailable"));
+                    }
+                    // The HDMI diagnostic has allocated only display channels. This
+                    // is the epoch's first and only host FIFO channel allocation.
+                    let mut host = unsafe { HostCopyChannels::new() };
+                    let config = CoherentConfig { vaspace: 0x90fe0002,
+                        channel: host.reserve(bar0, chip, &route, 0)?, runqueue: 0, copy_object: 0x7777,
+                        method_bytes: session.copy_fault_method_buffer_size(bar0, &mut clock, info)?, window: 0x400000 };
+                    let pair = [owner.staged_desktop_layout().ok_or(Error::Gsp("missing A"))?.0,
+                        owner.require_complete_second_scanout()?];
+                    let upload = unsafe { desktop::prepare(session, bar0, &mut clock, config,
+                        Dma::new(_upload_tail, bus + 8192), pair) }?;
+                    check_events(session, bar0, &mut clock)?;
+                    log!("{} phase=desktop_ce2_ready chid=0 runlist=1 chunk_bytes={} images={:x?}",
+                        LABEL, desktop::STRIP_BYTES, pair);
+                    Some(upload)
+                };
+                #[cfg(not(feature = "diagnostic-hdmi-desktop-ce2"))]
+                let mut ce2 = None;
                 let mut front = address;
                 let mut completed = 2u64;
                 loop {
@@ -557,7 +589,7 @@ fn run_once(
                         check_events(session, bar0, clock)
                     };
                     let (generation, hash) = stage_desktop_snapshot(owner, bar0, &mut clock,
-                        &mut scratch, source.mode, completed, &mut health)?;
+                        &mut scratch, source.mode, completed, ce2.as_mut(), &mut health)?;
                     health(bar0, &mut clock)?;
                     session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
                         monitor.edid_bytes, monitor.edid_fingerprint)?;
@@ -852,6 +884,7 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
 fn stage_desktop_snapshot(
     owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
     scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode, completed: u64,
+    mut ce2: Option<&mut sex_gpu_nv::copy_probe::desktop::Upload<'_>>,
     mut health: impl FnMut(&mut Bar0, &mut GuardClock) -> Result<(), Error>,
 ) -> Result<(u64, u64), Error> {
     use sex_pdx::nvidia_desktop_strip::{hash_opaque_pixels, Consumer, HASH_SEED,
@@ -875,6 +908,8 @@ fn stage_desktop_snapshot(
     }
     let mut progress_at = sex_pdx::get_ticks();
     let mut last_health = progress_at;
+    let mut first_row_at = None;
+    let mut upload_ticks = 0;
     while next_row < MAX_HEIGHT {
         let now = sex_pdx::get_ticks();
         if now.wrapping_sub(last_health) >= 250 {
@@ -897,13 +932,20 @@ fn stage_desktop_snapshot(
             return Err(Error::Gsp("desktop snapshot strip discontinuity"));
         }
         let copied = &pixels[..strip.width * strip.rows];
-        let complete = if refresh {
+        let start = sex_pdx::get_ticks();
+        first_row_at.get_or_insert(start);
+        let complete = if let Some(upload) = ce2.as_deref_mut() {
+            unsafe { owner.stage_retired_desktop_ce2(upload, bar0, clock,
+                (completed == 2).then_some(&mut *scratch), strip.generation,
+                strip.first_row as u16, strip.rows as u16, copied) }?
+        } else if refresh {
             unsafe { owner.stage_unpublished_second_desktop_strip(bar0, scratch, strip.generation,
                 strip.first_row as u16, strip.rows as u16, copied) }?
         } else {
             unsafe { owner.stage_scanout_desktop_strip(bar0, scratch, strip.generation,
                 strip.first_row as u16, strip.rows as u16, copied) }?
         };
+        upload_ticks += sex_pdx::get_ticks().wrapping_sub(start);
         hash = hash_opaque_pixels(hash, copied);
         next_row += strip.rows;
         clock.check()?;
@@ -912,8 +954,14 @@ fn stage_desktop_snapshot(
             if next_row != MAX_HEIGHT || (!refresh && owner.staged_desktop_layout().map(|(_, _, _, g)| g) != generation) {
                 return Err(Error::Gsp("desktop snapshot completion mismatch"));
             }
-            log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified refresh={}",
-                LABEL, strip.generation, next_row, hash, refresh);
+            if let Some(upload) = ce2.as_deref() {
+                log!("{} phase=desktop_ce2_upload request={} bytes=8294400 chunks=34 fence={} full_readback={} upload_ticks={} first_strip_to_ready_ticks={}",
+                    LABEL, completed + 1, upload.terminal_token(), completed == 2, upload_ticks,
+                    progress_at.wrapping_sub(first_row_at.unwrap_or(progress_at)));
+            } else {
+                log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified refresh={}",
+                    LABEL, strip.generation, next_row, hash, refresh);
+            }
             return Ok((strip.generation, hash));
         }
     }

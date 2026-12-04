@@ -9,6 +9,8 @@ use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{
             external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session,
             memory_list::RegisteredCopyPage, tlb, Clock, Dma, Error, Mmio};
 
+pub mod desktop;
+
 const PAGE: u64 = PAGE_BYTES as u64;
 pub const FENCE_TOKEN: u32 = 1;
 pub const TERMINAL_FENCE_TOKEN: u32 = 2;
@@ -105,6 +107,7 @@ pub struct CoherentConfig {
 }
 
 enum ProbeBacking<'a> {
+    Desktop { _tables: Dma<'a>, _instance: Dma<'a> },
     Local { _reservation: CopyVramReservation },
     Coherent {
         _tables_and_instance: ManuallyDrop<Dma<'a>>,

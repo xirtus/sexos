@@ -76,7 +76,7 @@ mod hdmi_prepare;
 mod hdmi_raw_push;
 #[cfg(feature = "diagnostic-compute-admission")]
 mod compute_smoke;
-#[cfg(feature = "diagnostic-vram-roundtrip")]
+#[cfg(any(feature = "diagnostic-vram-roundtrip", feature = "diagnostic-hdmi-desktop-ce2"))]
 mod copy_preflight;
 mod inventory;
 #[cfg(feature = "diagnostic-gr-preflight")]
@@ -107,6 +107,8 @@ mod vtd_guard;
 mod reload;
 #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
 mod sysmem_copy;
+#[cfg(any(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")), feature = "diagnostic-hdmi-desktop-ce2"))]
+mod copy_route;
 #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
 mod copy_status;
 #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
