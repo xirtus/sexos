@@ -5,6 +5,7 @@
 extern crate alloc;
 
 mod captions;
+mod native;
 mod player;
 mod ui;
 
@@ -215,6 +216,7 @@ struct App {
     comments_new: bool,
     bridge: String,
     response: Vec<u8>,
+    native_request: Option<(net::Exchange, Option<Video>)>,
     pending: Option<PendingMedia>,
     transfer: Option<Transfer>,
     engine: Option<player::Playback>,
@@ -235,6 +237,11 @@ impl App {
     fn new(window: &mut Window) -> Self {
         let mut args = [0; sex_pdx::fs::ARGS_MAX];
         let args = core::str::from_utf8(files::args(window, &mut args)).unwrap_or("");
+        let (native_only, args) = match args.split_once(' ') {
+            Some(("--native", tail)) => (true, tail.trim()),
+            _ if args == "--native" => (true, ""),
+            _ => (false, args),
+        };
         let override_url = args.split_whitespace().next().and_then(bridge_origin);
         let given = override_url
             .as_ref()
@@ -244,18 +251,11 @@ impl App {
         if let Some(url) = override_url {
             let _ = files::write(window, b"bridge.txt", url.as_bytes());
             bridge = url;
-        } else if let Ok(len) = files::read(window, b"bridge.txt", &mut config) {
+        } else if !native_only && let Ok(len) = files::read(window, b"bridge.txt", &mut config) {
             bridge = core::str::from_utf8(&config[..len])
                 .ok()
                 .and_then(bridge_origin)
                 .unwrap_or_default();
-        }
-        if bridge.is_empty()
-            && let Ok(len) = files::read(window, b"@/system/tether.host", &mut config)
-            && let Ok(host) = core::str::from_utf8(&config[..len])
-        {
-            let host = host.trim().split(':').next().unwrap_or("");
-            bridge = bridge_origin(&format!("http://{host}:8797")).unwrap_or_default();
         }
         let mut settings = [0; 5];
         let settings_len = files::read(window, b"settings", &mut settings).unwrap_or(0);
@@ -303,6 +303,7 @@ impl App {
             comments_new: false,
             bridge,
             response: vec![0; 42_000],
+            native_request: None,
             pending: None,
             transfer: None,
             engine: None,
@@ -391,6 +392,18 @@ impl App {
         ui.draw(window, self);
         let started = sex_pdx::get_ticks();
         self.videos.clear();
+        if self.bridge.is_empty() {
+            if let Some(query) = route.strip_prefix("/search?q=") {
+                self.start_native(
+                    window,
+                    &format!("https://www.youtube.com/results?search_query={query}"),
+                    None,
+                );
+            } else {
+                self.status = "Native discovery supports video search.".into();
+            }
+            return;
+        }
         match self.request(window, route) {
             Ok((200, body)) => {
                 let rows = String::from_utf8_lossy(body);
@@ -433,7 +446,9 @@ impl App {
             self.detail_back = Page::Home;
             self.detail_tab = DetailTab::Video;
             self.page = Page::Detail;
-            self.start_auxiliary(window, Auxiliary::Metadata);
+            if !self.bridge.is_empty() {
+                self.start_auxiliary(window, Auxiliary::Metadata);
+            }
             self.start(video, false);
             return;
         }
@@ -548,6 +563,15 @@ impl App {
                 self.open_player(window, pending.video, local, false);
                 return true;
             }
+        }
+        if self.bridge.is_empty() {
+            if pending.download || pending.video.live {
+                self.status = "Native playback currently supports on-demand video.".into();
+            } else {
+                let url = format!("https://www.youtube.com/watch?v={}", pending.video.id);
+                self.start_native(window, &url, Some(pending.video));
+            }
+            return true;
         }
         let options = if let Some(stream) = pending.stream {
             segment_options(pending.quality, stream.segment())
@@ -683,7 +707,79 @@ impl App {
         self.playback_ended = false;
     }
 
+    fn start_native(&mut self, window: &mut Window, url: &str, video: Option<Video>) {
+        if let Some((mut exchange, _)) = self.native_request.take() {
+            exchange.cancel(window);
+        }
+        let request = sex_fetch::Request {
+            method: "GET",
+            url,
+            headers: &[("Accept-Language", "en-US")],
+            body: &[],
+            trusted_origin: false,
+            referrer: None,
+        };
+        match net::Exchange::start(window, &request, None, native::MAX_WATCH_DATA) {
+            Ok(exchange) => self.native_request = Some((exchange, video)),
+            Err(e) => self.status = String::from_utf8_lossy(net::message(e)).into_owned(),
+        }
+    }
+
+    fn poll_native(&mut self, window: &mut Window) -> bool {
+        let Some((mut exchange, video)) = self.native_request.take() else {
+            return false;
+        };
+        let reply = match exchange.poll(window) {
+            Ok(false) => {
+                self.native_request = Some((exchange, video));
+                return false;
+            }
+            Ok(true) => exchange.finish(),
+            Err(e) => Err(e),
+        };
+        match reply {
+            Ok(reply) if reply.head.status == 200 => {
+                let html = String::from_utf8_lossy(&reply.body);
+                if let Some(mut video) = video {
+                    match native::source(&html, &video.id, self.quality) {
+                        Ok((url, title)) => {
+                            video.title = title;
+                            sex_pdx::serial_record!("[streamtube.native.source] id={}", video.id);
+                            self.open_player(window, video, &url, true);
+                        }
+                        Err(e) => self.status = e.into(),
+                    }
+                } else {
+                    self.videos = native::search(&html)
+                        .into_iter()
+                        .map(|(id, title, channel)| {
+                            let mut video = Video::direct(&id);
+                            video.title = title;
+                            video.channel = channel;
+                            video
+                        })
+                        .collect();
+                    if self.page == Page::Search {
+                        self.search_results = self.videos.clone();
+                        self.apply_search_filter();
+                    }
+                    self.status = if self.videos.is_empty() {
+                        "YouTube returned no video results.".into()
+                    } else {
+                        String::new()
+                    };
+                }
+            }
+            Ok(reply) => self.status = format!("YouTube returned HTTP {}.", reply.head.status),
+            Err(e) => self.status = String::from_utf8_lossy(net::message(e)).into_owned(),
+        }
+        true
+    }
+
     fn stop(&mut self, window: &mut Window) {
+        if let Some((mut exchange, _)) = self.native_request.take() {
+            exchange.cancel(window);
+        }
         if let Some(mut request) = self.auxiliary.take() {
             request.exchange.cancel(window);
         }
@@ -1829,7 +1925,8 @@ extern "C" fn run() -> ! {
     loop {
         let delay = if app.engine.is_some() && !app.playback_ended {
             5
-        } else if app.transfer.is_some() || app.auxiliary.is_some() {
+        } else if app.transfer.is_some() || app.auxiliary.is_some() || app.native_request.is_some()
+        {
             10
         } else {
             100
@@ -1863,7 +1960,8 @@ extern "C" fn run() -> ! {
                     }
                     true
                 } else {
-                    app.check_playback(&mut window)
+                    app.poll_native(&mut window)
+                        || app.check_playback(&mut window)
                         || app.download(&mut window)
                         || app.maybe_suggest(&mut window)
                         || app.thumbnail(&mut window, &ui)

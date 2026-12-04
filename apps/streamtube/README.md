@@ -44,3 +44,11 @@ python3 apps/streamtube/bridge.py --bind MAC_IP --allow X17_IP --cache target/st
 The port includes discovery feeds, search and suggestions, public playlist links, video details and comments, related recommendations, public read-only live chat, local history, Watch later, Favorites, creator following, quality and audio-only settings, and inline video. SponsorBlock can prepare a copy with supported segment categories removed. DeArrow and Return YouTube Dislike are optional public lookups. Captions and transcripts currently use English. Cold videos may need to be prepared and cached on the Mac before playback. For on-demand media, the bridge selects compatible formats up to the requested resolution and skips known sources larger than 96 MiB. The prepared file must fit within 128 MiB. Use **Stream** to play a long video without caching the full file. Download and ordinary playback still use the full-file limit.
 
 Full upstream parity remains open. Google sign-in and account sync, posting to live chat, picture-in-picture, independent tabs, customizable captions, and import/export are among the missing features. The public discovery topics use YouTube search and local subscriptions use public channel feeds.
+
+## Native YouTube preview
+
+Use `run streamtube --native jNQXAC9IVRw` to try a watch URL or video ID while ignoring a saved bridge. Use `run streamtube --native animation` for native YouTube search. Fresh installations use this path by default. Explicitly configured bridges still provide the companion features.
+
+The preview fetches public search and watch pages on SexOS. If the watch page offers a direct muxed H.264/AAC MP4 URL within the selected quality limit, the existing decoder reads HTTPS byte ranges from Googlevideo. Some public watch pages offer only server-driven adaptive streaming. Those pages currently produce a source-selection error. Separate adaptive tracks, player-script transforms, live video and native downloads remain open.
+
+Run the parser fixtures with `cargo +stable test --manifest-path apps/streamtube/tests/native/Cargo.toml`. For device qualification, capture a fresh x17 launch using the native command above, then run `python3 apps/streamtube/tests/native/check_x17.py SERIAL_LOG jNQXAC9IVRw`. This gate checks source selection and the first decoded picture. Listen on the device to verify audio.

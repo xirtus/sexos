@@ -31,7 +31,7 @@ manifest.write_text(
     '[package]\nname = "streamtube"\nversion = "0.1.0"\nedition = "2024"\nbuild = ' +
     json.dumps(str(app / "build.rs")) + '\n[[bin]]\nname = "streamtube"\npath = ' + json.dumps(str(app / "src/main.rs")) +
     '\n[profile.release]\npanic = "abort"\nstrip = "symbols"\n'
-    '[dependencies]\n' + '\n'.join(dependencies) + '\n'
+    '[dependencies]\nserde_json = { version = "1", default-features = false, features = ["alloc"] }\n' + '\n'.join(dependencies) + '\n'
 )
 PY
 cd "$sdk"
