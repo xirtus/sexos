@@ -708,6 +708,19 @@ path = "fuzz_targets/fuzz_studio_office_tether_ui.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_sexnet_display_bell_files_pipe"
+path = "fuzz_targets/fuzz_sexnet_display_bell_files_pipe.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_qupid_tether_fetch_brootlite"
+path = "fuzz_targets/fuzz_qupid_tether_fetch_brootlite.rs"
+test = false
+doc = false
+
+
 
 
 
