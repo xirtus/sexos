@@ -1,0 +1,31 @@
+--- a/src/util/os_time.c
++++ b/src/util/os_time.c
+@@ -42 +42 @@
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE || defined(__sexos__)
+@@ -58,0 +59,3 @@
++#ifdef __sexos__
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++#else
+@@ -59,0 +63 @@
++#endif
+@@ -72,0 +77,10 @@
++
++#elif defined(__sexos__)
++   if (usecs <= 0)
++      return;
++   struct timespec delay = {
++      .tv_sec = usecs / 1000000,
++      .tv_nsec = (usecs % 1000000) * 1000,
++   };
++   while (nanosleep(&delay, &delay) < 0 && errno == EINTR)
++      ;
+@@ -123 +137 @@
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE || defined(__sexos__)
+@@ -137 +151 @@
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE || defined(__sexos__)
+@@ -159 +173 @@
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE || defined(__sexos__)

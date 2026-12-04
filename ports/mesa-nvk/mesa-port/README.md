@@ -34,13 +34,15 @@ Meson generated the nouveau ICD build graph (195 project targets). Ninja produce
 
 The port supplies the variadic `asprintf` entry through SexOS `vasprintf` and enables BSD prototype visibility in the SDK headers. The host test checks formatting, empty output and a formatter failure. The target executable links both symbols and the target `anon_file.c` object compiles. Shared-file semantics for Mesa consumers remain a separate runtime dependency.
 
-The next clean Ninja failure is `src/util/os_time.c:51` and `:84`. Both issue `#error Unsupported OS` when Mesa selects headers and its sleep implementation.
+The time patch selects SexOS only inside Mesa’s `os_time.c`. Its monotonic reads use `clock_gettime(CLOCK_MONOTONIC)`, relative sleeps use `nanosleep`, and polling loops use `sched_yield`. The pilot links the actual Mesa object with a C smoke program against the target CRT. The resulting static PIE has no undefined symbols. Runtime timing on x17 remains untested.
+
+The next clean Ninja failure is `src/util/os_misc.c`. Clang reports unsupported platforms at lines 80 (platform headers), 336 (`os_get_total_physical_memory`), and 436 (`os_get_page_size`). Resolving those checks requires accurate system-memory and page-size reporting or the API’s documented failure result when unavailable.
 
 Replay the focused checks in the output directory:
 
 ```sh
 llvm-nm crt-smoke | rg ' (_start|runtime_entry|__wrap_main|main|calloc|asprintf|vasprintf|__udivti3)$'
-llvm-nm -u crt-smoke
+llvm-nm -u crt-smoke time-smoke
 rg '64bit atomics|atomic builtins required|clock_gettime|Build targets in project' configure.log
 rg -m 2 'FAILED:|error:' build.log
 ```
