@@ -13,13 +13,19 @@ const ROW_BYTES: usize = 8;
 pub(super) fn staged(
     puts: ScanoutPuts, core: &[u8], window: &[u8], mut emit: impl FnMut(Arguments<'_>),
 ) -> Result<(), Error> {
-    if puts.core_init != 52 || puts.owner_update != 108 || puts.core_update != 120
-        || puts.window_update != 44 || core.len() != 480 || window.len() != 176
-    {
+    let expected = match (puts.core_init, puts.owner_update, puts.window_update, puts.core_update) {
+        (52, 108, 44, 120) => Some((480, 176)),
+        // The R535 second-stage parity packet is shorter than the initial
+        // raw-push capture. Keep the logger read-only for both fixed layouts.
+        (44, 100, 37, 114) => Some((456, 148)),
+        _ => None,
+    };
+    if expected != Some((core.len(), window.len())) {
         return Err(Error::Gsp("unexpected staged HDMI raw push lengths"));
     }
-    emit(format_args!("{} phase=staged puts=52,108,44,120 core_bytes={} window_bytes={}",
-        LABEL, core.len(), window.len()));
+    emit(format_args!("{} phase=staged puts={},{},{},{} core_bytes={} window_bytes={}",
+        LABEL, puts.core_init, puts.owner_update, puts.window_update,
+        puts.core_update, core.len(), window.len()));
     for (side, bytes) in [("core", core), ("window", window)] {
         emit(format_args!("{} side={} bytes={} rows={} sha256={:x}",
             LABEL, side, bytes.len(), bytes.len() / ROW_BYTES, Sha256::digest(bytes)));
@@ -69,5 +75,13 @@ mod tests {
         assert!(staged(ScanoutPuts { core_update: 121, ..puts }, &[0; 480], &[0; 176],
             |args| lines.push(args.to_string())).is_err());
         assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn accepts_r535_second_stage_parity_lengths() {
+        let puts = ScanoutPuts { core_init: 44, owner_update: 100, window_update: 37, core_update: 114 };
+        let mut lines = Vec::new();
+        staged(puts, &[0; 456], &[0; 148], |args| lines.push(args.to_string())).unwrap();
+        assert!(lines[0].contains("puts=44,100,37,114"));
     }
 }
