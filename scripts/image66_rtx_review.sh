@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the six replacement modules and overlay them on the verified Image 66 FAT.
+# Build the seven replacement modules and overlay them on the verified Image 66 FAT.
 # The build uses the moanplug helper from the same CI artifact as the FAT.
 set -euo pipefail
 if [[ $# != 2 ]]; then
@@ -28,7 +28,7 @@ build=(cargo build --locked --release --target x86_64-unknown-none)
 RUSTFLAGS='-C relocation-model=static -C code-model=kernel -C link-arg=-Tkernel/linker.ld' \
   "${build[@]}" -p sex-kernel --bin sex-kernel --features diagnostic-nvidia-desktop-snapshot
 pie='-C relocation-model=pic -C link-arg=-pie'
-RUSTFLAGS="$pie" "${build[@]}" -p sexgpu-nv -p sexdisplay -p sexbell -p spindle \
+RUSTFLAGS="$pie" "${build[@]}" -p sexgpu-nv -p sexdisplay -p sexbell -p silk-shell -p spindle \
   --features 'sexdisplay/diagnostic-nvidia-desktop-snapshot sexgpu-nv/diagnostic-hdmi-desktop-ce2 sexgpu-nv/diagnostic-hdmi-hda-persistent'
 RUSTFLAGS="$pie --cfg aes_force_soft --cfg polyval_force_soft --cfg chacha20_force_soft --cfg poly1305_force_soft" \
   "${build[@]}" -p sexfiles
@@ -36,7 +36,7 @@ elf="$CARGO_TARGET_DIR/x86_64-unknown-none/release"
 image="$out/sexos-boot.img"
 cp "$base" "$image"
 mcopy -o -i "$image" "$elf/sex-kernel" ::/sexos-kernel
-for module in sexgpu-nv sexdisplay sexbell sexfiles; do
+for module in sexgpu-nv sexdisplay sexbell sexfiles silk-shell; do
   mcopy -o -i "$image" "$elf/$module" "::/servers/$module"
 done
 mcopy -o -i "$image" "$elf/spindle" ::/apps/spindle
