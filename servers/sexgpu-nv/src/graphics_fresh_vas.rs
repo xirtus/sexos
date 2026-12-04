@@ -22,7 +22,7 @@ use sex_gpu_nv::{
 use sex_gpu_nv::{
     gr_channel_context::ChannelContextOwner, gr_child_dma::ChildDma, Dma, Mmio,
 };
-#[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+#[cfg(any(feature = "diagnostic-compute-gr-mesa-add-one", feature = "diagnostic-compute-gr-vram-add-one"))]
 use sex_gpu_nv::{
     compute_owned::{ComputePages, ScratchPages, SLM_TPC_STRIDE},
     compute_probe,
@@ -36,16 +36,18 @@ use sex_pdx::{nvidia_gpu as n, serial_record as log};
 
 use super::{graphics_smoke, park, Bar0, Tsc};
 
-#[cfg(feature = "diagnostic-nvk-execution-preflight")]
-fn check_execution_preflight_epoch() -> Result<(), Error> {
+#[cfg(any(feature = "diagnostic-nvk-execution-preflight", feature = "diagnostic-compute-gr-vram-add-one"))]
+fn require_first_execution_epoch() -> Result<(), Error> {
     if n::current_epoch(n::SLOT) == Ok(1) && sex_pdx::crash_log::self_epoch() == Ok(1) {
         Ok(())
     } else {
-        Err(Error::Gsp("NVK execution preflight requires the first GPU epoch"))
+        Err(Error::Gsp("GR execution diagnostic requires the first GPU epoch"))
     }
 }
 
 const LABEL: &str = "[nvidia.gr.fresh_vas]";
+#[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+const VRAM_SHADER: &str = "[nvidia.compute.vram_add_one]";
 const PAGE: usize = 4096;
 const IMAGE_BYTES: usize = gr_vm::TABLE_PAGES * PAGE;
 const GOLDEN_VA: u64 = 0x0200_0000;
@@ -64,7 +66,7 @@ struct Prepared<'a> {
     golden: GoldenContext<'a>,
     image: R535LocalImage<'static>,
     route: GrRoute,
-    #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
+    #[cfg(any(feature = "diagnostic-nvk-execution-preflight", feature = "diagnostic-compute-gr-vram-add-one", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
     resource_vram: sex_gpu_nv::display_vram::CopyVramReservation,
 }
 
@@ -82,8 +84,8 @@ pub(super) fn probe(
 ) -> ! {
     let mut owner = DisplayVram::default();
     let mut clock = Tsc;
-    #[cfg(feature = "diagnostic-nvk-execution-preflight")]
-    check_execution_preflight_epoch().unwrap_or_else(|error| stopped("execution_epoch", error));
+    #[cfg(any(feature = "diagnostic-nvk-execution-preflight", feature = "diagnostic-compute-gr-vram-add-one"))]
+    require_first_execution_epoch().unwrap_or_else(|error| stopped("execution_epoch", error));
     #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
     let (resource_dma, runtime_dma) = {
         super::nvk_resource::first_epoch()
@@ -96,7 +98,7 @@ pub(super) fn probe(
         golden,
         image,
         route: _route,
-        #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
+        #[cfg(any(feature = "diagnostic-nvk-execution-preflight", feature = "diagnostic-compute-gr-vram-add-one", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
         resource_vram,
     } = prepare(
         session,
@@ -244,7 +246,9 @@ pub(super) fn probe(
             #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
             super::nvk_dispatch::Dispatcher::new(1, resource_dma, resource_vram),
             #[cfg(feature = "diagnostic-nvk-execution-preflight")]
-            Some(resource_vram));
+            Some(resource_vram),
+            #[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+            resource_vram);
         #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
         {
             core::hint::black_box(&channels);
@@ -370,9 +374,11 @@ fn probe_compute_child(
     mut dispatcher: super::nvk_dispatch::Dispatcher<'static>,
     #[cfg(feature = "diagnostic-nvk-execution-preflight")]
     preflight_vram: Option<sex_gpu_nv::display_vram::CopyVramReservation>,
+    #[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+    shader_vram: sex_gpu_nv::display_vram::CopyVramReservation,
 ) -> ! {
     use super::{
-        compute_child::{command_spans, log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
+        compute_child::{log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
         vtd_guard::{self, check_events, GuardClock},
     };
     const CHILD: &str = "[nvidia.compute.fresh_c56f]";
@@ -395,7 +401,7 @@ fn probe_compute_child(
 
     let (mut dma, unused) = ChildDma::reserve(tail, method_bytes)
         .unwrap_or_else(|error| stop(CHILD, "dma", error));
-    #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
+    #[cfg(any(feature = "diagnostic-compute-gr-mesa-add-one", feature = "diagnostic-compute-gr-vram-add-one"))]
     let shader_scratch = {
         let bytes = usize::try_from(info.tpcs).ok()
             .and_then(|n| n.checked_mul(SLM_TPC_STRIDE))
@@ -423,7 +429,36 @@ fn probe_compute_child(
             info.tpcs, shader_scratch.bytes(), plan.input_word(), plan.expected_word());
         plan
     };
-    let commands = command_spans(&dma.command)
+    #[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+    let mut shader_readback = [0; PAGE];
+    #[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+    let external = {
+        let mut pages = ComputePages::new(dma.command, 0x0060_0000)
+            .unwrap_or_else(|error| stop(VRAM_SHADER, "fixture_pages", error));
+        let external = pages.stage_external_add_one(
+            &[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS],
+            sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
+            0xc7c0_0001, &shader_scratch, &shader_vram,
+        ).unwrap_or_else(|error| stop(VRAM_SHADER, "fixture_stage", error));
+        dma.command = pages.into_dma()
+            .unwrap_or_else(|error| stop(VRAM_SHADER, "fixture_dma", error));
+        require_first_execution_epoch()
+            .and_then(|()| check_events(session, bar0, &mut clock))
+            .unwrap_or_else(|error| stop(VRAM_SHADER, "initial_epoch", error));
+        // The typed page belongs to the same retained host allocator as
+        // the golden context. No GPU mapping of this page is live yet.
+        unsafe { external.initialize(bar0, &mut shader_readback) }
+            .unwrap_or_else(|error| stop(VRAM_SHADER, "initialize", error));
+        log!("{} phase=initialized va={:#x} phys={:#x} bytes={} access=rw input={:#010x} expected={:#010x} backing=retained",
+            VRAM_SHADER, sex_gpu_nv::compute_owned::EXTERNAL_ADD_ONE_VA,
+            shader_vram.extent().addr, PAGE, sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
+            sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT);
+        external
+    };
+    #[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+    let commands = external.command_spans().clone();
+    #[cfg(not(feature = "diagnostic-compute-gr-vram-add-one"))]
+    let commands = super::compute_child::command_spans(&dma.command)
         .unwrap_or_else(|error| stop(CHILD, "command_spans", error));
     let tables = golden.reserve_child_buffer(IMAGE_BYTES as u64, PAGE as u64)
         .unwrap_or_else(|error| stop(CHILD, "tables", error));
@@ -446,9 +481,11 @@ fn probe_compute_child(
     }
     // Reuse the otherwise unused DMA table slice as a CPU comparison image.
     // Only the local VRAM directory addresses are passed to RM.
+    #[cfg(not(feature = "diagnostic-compute-gr-vram-add-one"))]
     let extent = tables.extent();
+    #[cfg(not(feature = "diagnostic-compute-gr-vram-add-one"))]
     let context = &owner.plan().spans;
-    #[cfg(not(feature = "diagnostic-compute-gr-mesa-add-one"))]
+    #[cfg(not(any(feature = "diagnostic-compute-gr-mesa-add-one", feature = "diagnostic-compute-gr-vram-add-one")))]
     let spans: [_; 16] = core::array::from_fn(|index| {
         if index < commands.len() {
             commands[index].clone()
@@ -462,10 +499,26 @@ fn probe_compute_child(
         else if index < commands.len() + context.len() { context[index - commands.len()].clone() }
         else { shader_scratch.extent() }
     });
+    #[cfg(not(feature = "diagnostic-compute-gr-vram-add-one"))]
     let image = gr_vm::stage_r535_local_image(dma.tables.cpu, extent.addr..extent.end(), &spans)
         .unwrap_or_else(|error| stop(CHILD, "table_image", error));
-    let tree = open_child_tree(CHILD, session, bar0, &mut clock, &image);
-    let vas = stage_child_vas(CHILD, session, bar0, &mut clock, &tree, &tables, &image);
+    let tree;
+    let vas;
+    #[cfg(not(feature = "diagnostic-compute-gr-vram-add-one"))]
+    {
+        tree = open_child_tree(CHILD, session, bar0, &mut clock, &image);
+        vas = stage_child_vas(CHILD, session, bar0, &mut clock, &tree, &tables, &image);
+    }
+    #[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+    {
+        let mappings = gr_vm::ExecutionMappings::build_external_add_one(
+            &external, &dma.command, &shader_scratch, owner.plan(),
+        ).unwrap_or_else(|error| stop(VRAM_SHADER, "table_plan", error));
+        let image = mappings.stage(dma.tables.cpu, &tables)
+            .unwrap_or_else(|error| stop(VRAM_SHADER, "table_image", error));
+        tree = open_child_tree(VRAM_SHADER, session, bar0, &mut clock, &image);
+        vas = stage_child_vas(VRAM_SHADER, session, bar0, &mut clock, &tree, &tables, &image);
+    }
     let client = rm_tree::CHILD_CLIENT;
 
     unsafe { owner.accept_fresh_vas(&tree, &vas, dma.command, dma.channel, &commands) }
@@ -1087,6 +1140,29 @@ fn probe_compute_child(
                                 );
                                 core::hint::black_box(&control);
                             }
+                            #[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+                            {
+                                require_first_execution_epoch()
+                                    .and_then(|()| check_events(session, bar0, &mut clock))
+                                    .unwrap_or_else(|error| stop(VRAM_SHADER, "before_submit", error));
+                                // The child consumed the physical directories just verified
+                                // with this plan. The allocator, channel, scratch and resource
+                                // owners all remain live through the terminal park.
+                                let launch = unsafe { owner.submit_external_add_one(
+                                    bar0, chip, &vas, &reservation, &route, object, token,
+                                    &external, &shader_scratch, &mut shader_readback,
+                                ) }.unwrap_or_else(|error| {
+                                    stop_vram_shader("publication", error, "uncertain")
+                                });
+                                let started = sex_pdx::get_ticks();
+                                log!("{} phase=published put=1 dispatches=1 backing=retained", VRAM_SHADER);
+                                wait_vram_shader(session, bar0, &mut clock, &launch, &mut shader_readback,
+                                    started, chip, &route)
+                                    .unwrap_or_else(|(phase, error)| {
+                                        stop_vram_shader(phase, error, "shader_published")
+                                    });
+                                core::hint::black_box((&launch, &external, &shader_vram, &shader_scratch));
+                            }
                             #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
                             {
                                 const SHADER: &str = "[nvidia.compute.mesa_add_one]";
@@ -1167,7 +1243,9 @@ fn probe_compute_child(
     }
     #[cfg(not(feature = "nvk-submit-service"))]
     {
-        core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
+        #[cfg(not(feature = "diagnostic-compute-gr-vram-add-one"))]
+        core::hint::black_box(&image);
+        core::hint::black_box((&owner, &tree, &vas, &tables, &channels, &reservation));
         park()
     }
 }
@@ -1244,7 +1322,7 @@ fn run_execution_preflight(
     if bar0.read(chram) != 0 {
         stop(PREFLIGHT, "pre_control_chram", Error::Gsp("private GR CHRAM slot changed"));
     }
-    check_execution_preflight_epoch()
+    require_first_execution_epoch()
         .and_then(|()| check_events(session, bar0, clock))
         .unwrap_or_else(|error| stop(PREFLIGHT, "pre_control_epoch", error));
     let tree = open_child_tree(PREFLIGHT, session, bar0, clock, &image);
@@ -1256,7 +1334,7 @@ fn run_execution_preflight(
         .unwrap_or_else(|error| stop(PREFLIGHT, "quiet", error));
     image.capture_after_control(|address, page| read(bar0, &image, address, page))
         .unwrap_or_else(|error| stop(PREFLIGHT, "post_quiet_readback", error));
-    check_execution_preflight_epoch()
+    require_first_execution_epoch()
         .and_then(|()| check_events(session, bar0, clock))
         .unwrap_or_else(|error| stop(PREFLIGHT, "postflight", error));
     if bar0.read(chram) != 0 {
@@ -1320,7 +1398,7 @@ fn prepare<'a>(
     let mut epoch =
         unsafe { HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[]) }?;
     let tables = epoch.reserve_gr_context(IMAGE_BYTES as u64, PAGE as u64)?;
-    #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
+    #[cfg(any(feature = "diagnostic-nvk-execution-preflight", feature = "diagnostic-compute-gr-vram-add-one", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
     let resource_vram = super::vram_memlist::reserve_from_epoch(&mut epoch, host)?;
     let golden = GoldenContext::reserve(epoch, plan)?;
     #[cfg(any(
@@ -1389,7 +1467,7 @@ fn prepare<'a>(
         golden,
         image,
         route,
-        #[cfg(any(feature = "diagnostic-nvk-execution-preflight", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
+        #[cfg(any(feature = "diagnostic-nvk-execution-preflight", feature = "diagnostic-compute-gr-vram-add-one", all(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
         resource_vram,
     })
 }
@@ -1506,6 +1584,60 @@ fn wait_fresh_control(
         clock.pause()
             .unwrap_or_else(|error| stop_control(label, "control_wait", error, true));
     }
+}
+
+#[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+#[allow(clippy::too_many_arguments)]
+fn wait_vram_shader(
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock,
+    launch: &sex_gpu_nv::compute_owned::ExternalAddOneLaunch<'_, '_>,
+    readback: &mut [u8; PAGE],
+    started: u64,
+    chip: Chip,
+    route: &GrRoute,
+) -> Result<(), (&'static str, Error)> {
+    use super::{compute_child::CHID, vtd_guard::{check_events, QUIET_MS}};
+    use sex_gpu_nv::fifo::gr_channel_fence_quiet;
+
+    let mut quiet_since = None;
+    loop {
+        require_first_execution_epoch().map_err(|error| ("dispatch_epoch", error))?;
+        check_events(session, bar0, clock).map_err(|error| ("dispatch_events", error))?;
+        let chram = route.ga104_channel_state(bar0, chip, CHID)
+            .map_err(|error| ("dispatch_chram", error))?;
+        let idle = gr_channel_fence_quiet(chram).map_err(|error| ("dispatch_chram", error))?;
+        let now = sex_pdx::get_ticks();
+        if now.wrapping_sub(started) >= 1_000 {
+            log!("{} phase=timeout chram={:#010x} idle={} backing=retained", VRAM_SHADER, chram, idle as u8);
+            return Err(("dispatch_timeout", Error::Gsp("VRAM add-one completion timeout")));
+        }
+        // The route identifies the original live child. The sampler also
+        // requires GET=PUT=1 before reading the page through PRAMIN.
+        let sample = unsafe { launch.sample(bar0, idle, readback) }
+            .map_err(|error| ("dispatch_readback", error))?;
+        if let Some(sample) = sample {
+            let quiet_ms = now.wrapping_sub(*quiet_since.get_or_insert(now));
+            if quiet_ms >= QUIET_MS {
+                require_first_execution_epoch().map_err(|error| ("dispatch_epoch", error))?;
+                check_events(session, bar0, clock).map_err(|error| ("dispatch_events", error))?;
+                log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} chram={:#010x} page_verified=1 fence=0 quiet_ms={} rm_fault_delta=0 vtd_delta=0 backing=retained",
+                    VRAM_SHADER, sample.gp_get, sample.gp_put, sample.input, sample.output, chram, quiet_ms);
+                return Ok(());
+            }
+        } else {
+            quiet_since = None;
+        }
+        clock.pause().map_err(|error| ("dispatch_wait", error))?;
+    }
+}
+
+#[cfg(feature = "diagnostic-compute-gr-vram-add-one")]
+fn stop_vram_shader(phase: &str, error: Error, submission: &str) -> ! {
+    log!("{} stopped phase={} reason={:?} backing=retained submission={}",
+        VRAM_SHADER, phase, error, submission);
+    park()
 }
 
 #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
