@@ -286,7 +286,7 @@ impl App {
 
     fn request(&mut self, window: &mut Window, path: &str) -> Result<(u32, &[u8]), String> {
         if self.bridge.is_empty() {
-            return Err("Start with run +net streamtube http://MAC-IP:8797".into());
+            return Err("Set bridge address with run streamtube http://MAC-IP:8797".into());
         }
         let url = format!("{}{path}", self.bridge);
         let (code, len) = net::get(window, url.as_bytes(), &mut self.response)

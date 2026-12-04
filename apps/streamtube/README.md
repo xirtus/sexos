@@ -5,12 +5,14 @@ Stream Tube is a native Rust YouTube client for SexOS. This port uses the Apple 
 ## Run on the x17
 
 ```text
-run +net streamtube
-run +net streamtube https://www.youtube.com/watch?v=aqz-KE-bpKQ
-run +net streamtube rust programming
+run streamtube
+run streamtube https://www.youtube.com/watch?v=aqz-KE-bpKQ
+run streamtube rust programming
 ```
 
-The first launch can take the bridge address as its first argument, for example `run +net streamtube http://MAC-IP:8797`. Stream Tube saves that address to its own data folder.
+Accept the network prompt on first launch, or use `pkg allow streamtube network` after installation. SexOS remembers that authorization for later launches. If you copied the executable directly to `/bin/streamtube`, use `run +net streamtube` until you install the signed package.
+
+The first launch can take the bridge address as its first argument, for example `run streamtube http://MAC-IP:8797`. Stream Tube saves that address to its own data folder.
 
 Use Enter or click a card to watch. While playing, Space pauses, Left and Right seek, Up and Down change volume, M mutes, C toggles English captions, brackets change speed, and F fills the app window. Ctrl+S saves to Watch later, Ctrl+B toggles Favorites, Ctrl+U follows the creator locally, Ctrl+D downloads to the app's SexOS data folder, and Ctrl+T saves an English transcript from the watch view. Ctrl+F focuses search.
 
@@ -22,7 +24,14 @@ Build with a current SexOS SDK checkout that provides `x86_64-sex-app.json`, `se
 SEXOS_FFMPEG=/path/to/sexos/target/ffmpeg apps/streamtube/build.sh /path/to/sexos
 ```
 
-The build output is `target/streamtube/x86_64-sex-app/release/streamtube`. Install that ELF as `/bin/streamtube` on the device. The build includes the SexOS loader's executable scan.
+The build output is `target/streamtube/x86_64-sex-app/release/streamtube`. The build includes the SexOS loader's executable scan. Use the SDK's `sexpkg` tool and a trusted publisher's signing key to package the executable:
+
+```sh
+sexpkg build /path/to/signing-key apps/streamtube/package.manifest streamtube.sexpkg \
+  bin/streamtube=target/streamtube/x86_64-sex-app/release/streamtube
+```
+
+On the device, run `pkg graft /path/to/streamtube.sexpkg`. If the publisher is new to the device, register its verified public key once with `pkg trust PUBLIC_KEY`. If `/bin/streamtube` was copied manually, move that executable to a backup path before grafting. Keep `/data/streamtube` to retain the bridge address and library.
 
 On the Mac, install Python 3, yt-dlp, FFmpeg, and a yt-dlp-supported JavaScript runtime such as Deno. Bind the bridge to the Mac's LAN IP and allow the x17's current IP:
 
