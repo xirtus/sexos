@@ -117,15 +117,33 @@
   RUN set, `status=0x20`, sticky errors `0x00`, pin sense `0xc0000000`
   (present and ELD-valid), and `stream_qualified=1`. The RTX VT-d counters
   remained zero in the sampled boot phases. Persistent app audio is separate.
+- v293 gave the RTX HDA function `01:00.1` an isolated VT-d DID 6 with only
+  its dedicated `0x4301` 256 KiB pool. Bell opened a persistent route at GPU
+  epoch 1 after R535 audio-enable and ELD verification. Spindle listed the LG
+  as output 3; `volume output 3` selected it. The user confirmed **Stream Tube
+  audio played through the LG**. This proves app PCM to HDMI on this boot.
+  Same-boot GPU reload, hotplug retirement, longer playback, and simultaneous
+  laptop-plus-HDMI selection still need physical checks.
+- v294 stopped before an SCDC write: R535 returned status 87 on the final
+  `GET_CONNECT_STATE` because the EDID inventory had already closed its
+  `DISPLAY_COMMON` handle. It made no sink write. v295 reopened that object
+  only for the final connection/EDID check, closed it, then used the uniquely
+  matched LG DDC port 5. The sink changed `TMDS_CONFIG` from `0x00` to `0x03`,
+  read back `0x03`, and restored/read back `0x00`. Sampled RTX VT-d faults
+  and overflows were zero. This proves SCDC write/readback/restore on the x17,
+  not a 4K60 display link. The first 4K60 pattern remains held until the
+  1080p/4K30 fallback clears bits 0–1 before enabling the low-rate source.
 
 ## Next hardware gates
 
-1. Use the uniquely matched R535 I2C port 5 to read the LG's SCDC capability,
-   then stage a gated SCDC write/readback and 4K60 pattern test. Keep the
-   source TMDS/scrambling setup and rollback explicit.
-2. Test the reviewed persistent HDMI PCM route with real app audio. Keep the
-   laptop HDA pool separate and confirm per-requester IOMMU isolation on the
-   x17, plus safe teardown on GPU reload and monitor unplug.
+1. Add an EDID-matched low-rate SCDC clear/readback before enabling 1080p or
+   4K30, preserving unrelated sink bits. Then run the gated 4K60 pattern and
+   verify visible bars, 3840×2160 at 60 Hz, sink scrambler status, and clean
+   faults. Keep post-UPDATE failure state quarantined until source idle is
+   proven; HPD wake/retraining is a separate gate.
+2. Check the persistent app route on a long playback, controlled GPU reload,
+   monitor unplug/replug, and simultaneous laptop-plus-HDMI output. Confirm
+   route retirement never releases DMA before HDA quiesce.
 3. Investigate desktop-producer idle gaps and serial copy/flip work until
    sustained motion reaches the 60 Hz LG mode without long frame gaps.
 4. Physically check Qupid's video double-click and fullscreen button. Keep
@@ -135,5 +153,5 @@
 Raw serial captures, SHA-256 manifests, exact image hashes, and the package
 hash are in private `sexosdotfiles`, commits `3ba78b5`, `3643cdc`, `65dac0c`,
 `2214d5d`, `4d59259`, `684d074`, `7137fe5`, `282df52`, `ef40109`, and
-`e0c11c9`, and `3304e43`. All source changes are on
+`e0c11c9`, `3304e43`, `5aedae0`, and `9313a1d`. All source changes are on
 `codex/ga104-compute-graphics-integration`.
