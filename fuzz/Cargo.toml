@@ -744,6 +744,18 @@ path = "fuzz_targets/fuzz_store_jot_spindle_pkg_mirror.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_ga_wire_protocols"
+path = "fuzz_targets/fuzz_ga_wire_protocols.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_chaos_recovery_paths"
+path = "fuzz_targets/fuzz_chaos_recovery_paths.rs"
+test = false
+doc = false
+
 
 
 
