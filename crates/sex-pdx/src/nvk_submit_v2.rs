@@ -10,6 +10,16 @@ pub const MAX_SCATTER: usize = 6;
 const HEADER_BYTES: usize = 24;
 const ENTRY_BYTES: usize = 24;
 pub const MAX_RECORD_BYTES: usize = HEADER_BYTES + MAX_SCATTER * ENTRY_BYTES;
+/// Submit owns this prefix of the one-page staging grant for the context's
+/// lifetime. Resource Upload/Download must use only the remainder.
+pub const TRANSFER_STAGING_OFFSET: u16 = MAX_RECORD_BYTES as u16;
+pub const TRANSFER_CHUNK_BYTES: usize = PAGE as usize - MAX_RECORD_BYTES;
+
+pub fn transfer_clear_of_record(staging_offset: u16, bytes: u16) -> bool {
+    bytes != 0
+        && staging_offset >= TRANSFER_STAGING_OFFSET
+        && u32::from(staging_offset) + u32::from(bytes) <= PAGE as u32
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -192,7 +202,9 @@ enum Phase {
     Lost,
 }
 
-/// One-shot state for the original activated context. Serialization, the
+/// One-shot state for the original activated context. An accepted record
+/// remains accepted after completion: a new record needs a new context.
+/// Serialization, the
 /// client staging grant, and actual GPU ownership all belong to PD53.
 pub struct Queue {
     token: u64,
@@ -564,6 +576,20 @@ mod tests {
             Err(Error::Busy)
         );
         assert_eq!(queue.poll(&context, OWNER, EPOCH, poll), Ok(POINT));
+    }
+
+    #[test]
+    fn staging_transfers_cannot_touch_submit_record() {
+        assert_eq!(MAX_RECORD_BYTES, 168);
+        assert_eq!(TRANSFER_CHUNK_BYTES, 3928);
+        assert!(!transfer_clear_of_record(0, 1));
+        assert!(!transfer_clear_of_record(167, 1));
+        assert!(!transfer_clear_of_record(168, 0));
+        assert!(transfer_clear_of_record(168, 3928));
+        assert!(transfer_clear_of_record(4095, 1));
+        assert!(!transfer_clear_of_record(168, 3929));
+        assert!(!transfer_clear_of_record(4095, 2));
+        assert!(!transfer_clear_of_record(u16::MAX, u16::MAX));
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub enum BackendError {
 }
 
 /// The borrowed bytes are exchanged through the context's authorized
-/// staging page, starting at staging offset zero.
+/// staging page. Upload/Download begin after the reserved Submit record.
 pub enum Exchange<'a> {
     None,
     Upload(&'a [u8]),
@@ -71,6 +71,8 @@ pub enum PointState {
 /// Correlate replies to PD53, the owner, and the request. Copy the exact
 /// submit record into the beginning of the context's authorized staging
 /// grant before enqueuing the wire call. Hold that range until its reply.
+/// A Submit reply acknowledges publication, never execution completion;
+/// only Poll can report a verified completion point.
 pub trait Backend {
     fn inventory(&mut self) -> Result<Inventory, BackendError>;
     fn resource(&mut self, wire: Wire, bytes: Exchange<'_>) -> Result<u64, BackendError>;
@@ -83,7 +85,7 @@ pub trait Backend {
 }
 
 const CONTEXT_LOW_MASK: u64 = (1 << 20) - 1;
-const EXCHANGE_BYTES: usize = resource::STAGING_BYTES as usize;
+const EXCHANGE_BYTES: usize = submit::TRANSFER_CHUNK_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Device {
@@ -331,6 +333,8 @@ impl<B: Backend> Context<'_, B> {
         if point != submit::POINT {
             return self.poison(Error::Protocol);
         }
+        // The acknowledgement is only publication. Keep buffers pinned and
+        // deny mutations until Poll reports verified completion.
         self.phase = Phase::Pending;
         Ok(Fence {
             context: self.token,
@@ -480,7 +484,7 @@ fn buffer_slot(buffer: Buffer) -> usize {
 fn transfer_word(offset: u64, bytes: usize) -> u64 {
     Transfer {
         object_offset: offset as u32,
-        staging_offset: 0,
+        staging_offset: submit::TRANSFER_STAGING_OFFSET,
         bytes: bytes as u16,
     }
     .word()

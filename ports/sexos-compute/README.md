@@ -20,6 +20,7 @@ symbols, or generic kernel entry point.
    The sentinel is `0xdecafbad` unless that equals `seed.wrapping_add(1)`,
    in which case use its bitwise complement. The rest of the page is zero.
 3. Launch `launch_add_one(buffer)` and retain the returned point.
+   Its reply acknowledges publication only; the buffer remains pinned.
    `synchronize(fence, poll_limit)` checks status at most that many
    times. If the polling budget expires, keep the context and retry
    polling the same point. The client rejects memory operations until
@@ -31,8 +32,11 @@ symbols, or generic kernel entry point.
 
 General allocations in this subset follow the v2 limits of six live
 objects, 128 KiB per object, and 248 KiB total. Transfer offsets are
-checked against the complete object and copies use at most 4 KiB per
-request. A failed multi-chunk copy can leave earlier chunks transferred.
+checked against the complete object. The first 168 bytes of the 4 KiB
+staging page belong to Submit; copies use the remaining 3928 bytes per
+request with object offsets advanced separately. A failed multi-chunk copy
+can leave earlier chunks transferred. This context accepts one launch only;
+another launch needs a fresh context with a unique ID in the service epoch.
 The pinned shader itself always uses the one local page at `VA_START`.
 
 ## Service prerequisites
