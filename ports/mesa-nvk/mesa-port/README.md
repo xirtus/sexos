@@ -40,7 +40,9 @@ Mesa’s `os_misc.c` uses the target’s `sysconf`. SexOS implements `_SC_PAGE_S
 
 The SexOS C runtime supplies neither GNU invocation-name global. Its startup also initializes `argv[0]` to the literal `program`. The pilot skips Mesa’s header-only GNU name probe for SexOS so `util_get_process_name` honors an explicit `MESA_PROCESS_NAME` or returns Mesa’s empty default. Automatic per-application matching is unavailable. The C++ profile places libc++ wrappers before musl’s C headers and enables the GNU declarations required by this SDK’s libc++ locale headers. The C profile retains its existing BSD/POSIX visibility.
 
-Fresh offline Ninja produced x86-64 objects for both `u_process.c` and `u_qsort.cpp`. Its next failure is `src/util/u_dl.c:51` and `:65`: Mesa’s unsupported-platform dynamic-loader branch returns `NULL` without including a header defining it. The configured build still uses the direct-linked profile.
+Fresh offline Ninja produced x86-64 objects for both `u_process.c` and `u_qsort.cpp`. The no-loader patch also includes standard `<stddef.h>` in `u_dl.c`. The resulting target object has no undefined symbols. A host build of the same fallback returned null from library open and symbol lookup, accepted a null close and returned the upstream error string.
+
+The next blocker is Rust binding generation for NAK. At `src/nouveau/compiler/nak_bindings.h:13`, libclang reports missing `xf86drm.h`. The release header also exports the Nouveau execution ioctl number. The SexOS SDK has no libdrm interface. The Rust references to that ioctl constant are in `nak/hw_runner.rs`, compiled under `#[cfg(test)]`. The production compiler still needs its NAK and NIR binding declarations.
 
 Replay the focused checks in the output directory:
 
