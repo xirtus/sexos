@@ -290,3 +290,9 @@ name = "fuzz_wifi_tbt_kms_edid"
 path = "fuzz_targets/fuzz_wifi_tbt_kms_edid.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_brootlite_qupid_cinema"
+path = "fuzz_targets/fuzz_brootlite_qupid_cinema.rs"
+test = false
+doc = false
