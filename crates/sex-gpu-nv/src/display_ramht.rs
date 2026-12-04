@@ -223,11 +223,12 @@ pub fn fresh_r535_bindings(
         add(3 + (i as usize) * 2, user, global_handle,
             0x2060 + i * 0x40, global, 0x45)?;
     }
-    // v244's absolute SET_OFFSET with a nonzero descriptor START faulted the
-    // window FE. R535 Nouveau uses START=0 and an absolute image offset. This
-    // opt-in comparator retains SexOS's owned upper bound while changing only
-    // START; it does not grant the whole FB range used by the Linux oracle.
-    let image_context = if cfg!(feature = "diag-r535-zero-base-image") {
+    // The Linux R535 oracle uses the full FB as this context's address range.
+    // This diagnostic changes only its upper bound; the surface reservation,
+    // staged pixels, and absolute C67E offset remain owned and unchanged.
+    let image_context = if cfg!(feature = "diag-r535-full-fb-image") {
+        global
+    } else if cfg!(feature = "diag-r535-zero-base-image") {
         Range { addr: 0, size: image_end }
     } else {
         image

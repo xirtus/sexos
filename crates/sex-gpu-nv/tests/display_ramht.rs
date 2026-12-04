@@ -117,7 +117,8 @@ fn fresh_r535_bindings_match_onn_and_lg_first_owner_layout() {
         assert_eq!(global_binding.descriptor, b[1].descriptor);
     }
     let image_start = if cfg!(feature = "diag-r535-zero-base-image") { 0 } else { 0x20900 };
+    let image_limit = if cfg!(feature = "diag-r535-full-fb-image") { 0x1ff_ffff } else { 0x287ff };
     assert_eq!((b[18].slot, b[18].entry, b[18].descriptor),
-        (0x3f3, [0xfb00_0000, 0x0244_8001], [5, image_start, 0, 0x287ff, 0]));
+        (0x3f3, [0xfb00_0000, 0x0244_8001], [5, image_start, 0, image_limit, 0]));
     assert!(fresh_r535_bindings(0, 1, 0xf000_0000, 1, image, sync, 0).is_err());
 }

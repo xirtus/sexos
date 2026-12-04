@@ -553,6 +553,22 @@ fn post_commit_health(
         log!("{} phase=post_health_notifier skipped=no_owned_sync_page", LABEL);
     }
 
+    // Read the GPU-visible image descriptor after the completed display
+    // commit. This is observational: the instance remains owned and no DMA
+    // mapping or display method is changed by the readback.
+    #[cfg(feature = "diagnostic-hdmi-r535-full-fb-image")]
+    if let Some(instance) = owner.instance() {
+        let base = instance.address();
+        let owned = base..base + sex_gpu_nv::display_vram::INSTANCE_SIZE;
+        let descriptor = unsafe { pramin::read_page(bar0, owned, base + 0x2000, scratch) }
+            .map(|()| {
+                let at = 0x240usize; // R535 selected-window image descriptor.
+                core::array::from_fn::<_, 5, _>(|i| u32::from_le_bytes(
+                    scratch[at + i * 4..at + i * 4 + 4].try_into().unwrap()))
+            });
+        log!("{} phase=post_health_image_descriptor offset=0x2240 words={:08x?}", LABEL, descriptor);
+    }
+
     // Sample one first-row pixel near the center of every RGB bar. Each page
     // read is constrained to the retained surface and restores PRAMIN's selector.
     if let Some((extent, pitch, width)) = owner.staged_scanout_layout() {
