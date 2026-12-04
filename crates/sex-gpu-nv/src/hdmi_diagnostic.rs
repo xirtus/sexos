@@ -187,6 +187,9 @@ pub struct HdmiDiagnostic<'a> {
     pub live_vram: &'a [Range],
     /// Select the bounded single-image 4K30 pattern instead of automatic mode selection.
     pub plain_tmds_4k30: bool,
+    /// Explicit RGB888 594 MHz trial. The caller must configure SCDC on the
+    /// EDID-matched sink and verify its readback before configuring the SOR.
+    pub high_tmds_4k60: bool,
     pub image_handle: u32,
     pub sync_handle: u32,
     /// One exact Linux-oracle instance placement for an opt-in diagnostic.
@@ -664,13 +667,20 @@ impl HdmiDiagnostic<'_> {
             .ok_or(Error::Gsp("HDMI diagnostic connector does not match RM"))?;
         let edid = current_hdmi_edid(session, m, c, self.display_id)?
             .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
-        let mode = if self.plain_tmds_4k30 {
+        let mode = if self.plain_tmds_4k30 || self.high_tmds_4k60 {
             if self.instance_override.is_some() || self.scanout_override.is_some()
                 || self.second_scanout_override.is_some() || self.head != 0 || self.window != 0
             {
-                return Err(Error::Gsp("4K30 pattern requires an unmodified single-image head0/window0"));
+                return Err(Error::Gsp("4K pattern requires an unmodified single-image head0/window0"));
             }
-            scanout::qualify_plain_tmds_4k30(&edid)?
+            if self.plain_tmds_4k30 && self.high_tmds_4k60 {
+                return Err(Error::Gsp("conflicting 4K HDMI mode profiles"));
+            }
+            if self.high_tmds_4k60 {
+                scanout::qualify_scrambled_tmds_4k60(&edid)?
+            } else {
+                scanout::qualify_plain_tmds_4k30(&edid)?
+            }
         } else {
             scanout::select_hdmi_mode(&edid)?
         };

@@ -74,8 +74,10 @@ mod hdmi_probe;
 mod scdc_readback;
 #[cfg(feature = "diagnostic-hdmi-i2c-402c-ports")]
 mod i2c_402c;
-#[cfg(feature = "diagnostic-hdmi-i2c-402c-read")]
+#[cfg(any(feature = "diagnostic-hdmi-i2c-402c-read", feature = "diagnostic-hdmi-4k60-pattern"))]
 mod i2c_402c_read;
+#[cfg(all(feature = "diagnostic-hdmi-4k30-pattern", feature = "diagnostic-hdmi-4k60-pattern"))]
+compile_error!("4K30 and 4K60 pattern diagnostics require separate GPU boots");
 #[cfg(feature = "diagnostic-hdmi-prepare")]
 mod hdmi_prepare;
 #[cfg(feature = "diagnostic-hdmi-raw-push")]

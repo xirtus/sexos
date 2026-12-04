@@ -618,6 +618,18 @@ impl<'m, 'a> Session<'m, 'a> {
         crate::scdc::nv402c_byte_read_reply(&request, reply)
     }
 
+    /// Write only SCDC TMDS_CONFIG on a previously EDID-matched DDC port.
+    /// The caller must verify the sink readback before enabling the source.
+    pub fn nv402c_tmds_config_write_open(&mut self, m: &mut impl Mmio,
+        c: &mut impl Clock, port: u8, value: u8) -> Result<(), Error>
+    {
+        const OBJECT: u32 = 0x1c2c_0000;
+        let request = crate::scdc::nv402c_tmds_config_write_request(port, value)?;
+        let reply = self.control(m, c, CLIENT, OBJECT,
+            crate::scdc::NV402C_I2C_TRANSACTION, &request)?;
+        crate::scdc::nv402c_tmds_config_write_reply(&request, reply)
+    }
+
     pub fn nv402c_close(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         const OBJECT: u32 = 0x1c2c_0000;
         match self.free_receipt(m, c, CLIENT, OBJECT)? {

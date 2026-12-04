@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Pure HDMI 2.0 SCDC TMDS-config planning. This module performs no DDC I/O.
-//! The x17 GA104 driver has no validated sink-side I2C backend yet.
+//! The x17 v290 GA104 read diagnostic correlated the active EDID to NV40_I2C
+//! port 5 and read TMDS_CONFIG. Sink writes still require a separate trial.
 use crate::Error;
 use sex_kms::{edid::Edid, mode::cta_vic};
 
@@ -62,6 +63,29 @@ pub fn nv402c_byte_read_reply(request: &[u8; NV402C_TRANSACTION_BYTES], reply: &
         return Err(Error::Gsp("NV402C byte-read output untouched"));
     }
     Ok(reply[18])
+}
+
+/// The only write this diagnostic exposes: SCDC TMDS_CONFIG on a DDC port
+/// already correlated to the active display EDID. RM's successful control
+/// reply is not treated as proof; the caller must read the byte back.
+pub fn nv402c_tmds_config_write_request(port: u8, value: u8)
+    -> Result<[u8; NV402C_TRANSACTION_BYTES], Error>
+{
+    let mut params = nv402c_byte_read_request(port, I2C_ADDRESS, TMDS_CONFIG)?;
+    params[16] = 1; // NvBool bWrite, R535 SMBUS_BYTE_RW inline union.
+    params[18] = value;
+    Ok(params)
+}
+
+pub fn nv402c_tmds_config_write_reply(
+    request: &[u8; NV402C_TRANSACTION_BYTES], reply: &[u8],
+) -> Result<(), Error> {
+    if reply.len() != NV402C_TRANSACTION_BYTES || reply[..18] != request[..18]
+        || reply[19..] != request[19..]
+    {
+        return Err(Error::Gsp("uncorrelated NV402C TMDS_CONFIG write reply"));
+    }
+    Ok(())
 }
 /// `NV2080_CTRL_I2C_MAX_REG_LEN` in R535.113.01 ctrl2080i2c.h.
 pub const RM_I2C_MAX_REG_LEN: u8 = 8;
@@ -339,6 +363,19 @@ mod tests {
         assert_eq!(nv402c_byte_read_reply(&request, &reply), Ok(3));
         reply[16] = 1; // a reply that changed the write direction is invalid
         assert!(nv402c_byte_read_reply(&request, &reply).is_err());
+    }
+
+    #[test]
+    fn nv402c_tmds_write_is_one_inline_scdc_byte() {
+        let request = nv402c_tmds_config_write_request(5, 3).unwrap();
+        assert_eq!(request.len(), NV402C_TRANSACTION_BYTES);
+        assert_eq!(&request[..19], &[5, 0, 0, 0, 0, 0, 0, 0, 0xa8, 0, 0, 0,
+            4, 0, 0, 0, 1, TMDS_CONFIG, 3]);
+        assert!(request[19..].iter().all(|&byte| byte == 0));
+        assert_eq!(nv402c_tmds_config_write_reply(&request, &request), Ok(()));
+        let mut unrelated = request;
+        unrelated[8] = 0xa0;
+        assert!(nv402c_tmds_config_write_reply(&request, &unrelated).is_err());
     }
 
     fn sink() -> Edid {

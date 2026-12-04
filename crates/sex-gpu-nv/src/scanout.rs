@@ -29,6 +29,7 @@ pub enum HdmiMode {
     P1080p60 = 16,
     P720p60 = 4,
     P2160p30 = 95,
+    P2160p60 = 97,
 }
 
 impl HdmiMode {
@@ -63,6 +64,14 @@ pub fn qualify_plain_tmds_4k30(edid: &Edid) -> Result<HdmiMode, Error> {
         return Err(Error::Gsp("sink does not qualify for 297 MHz RGB 4K30"));
     }
     Ok(mode)
+}
+
+/// RGB888 at CTA VIC 97 requires a 594 MHz TMDS character rate. This mode
+/// must be paired with verified sink-side SCDC scrambling/1:40 setup before
+/// source configuration; this pure gate performs no link operation.
+pub fn qualify_scrambled_tmds_4k60(edid: &Edid) -> Result<HdmiMode, Error> {
+    crate::scdc::plan_lg_4k60(edid, 0)?;
+    Ok(HdmiMode::P2160p60)
 }
 
 /// The owner update is committed independently and must complete before the
@@ -302,7 +311,7 @@ impl ScanoutPlan {
         // present in the first-owner stream. Keep this comparison opt-in.
         let second_stage = notified && cfg!(feature = "diag-r535-second-stage-parity");
         if second_stage {
-            if !matches!(self.mode, HdmiMode::P1080p60 | HdmiMode::P2160p30)
+            if !matches!(self.mode, HdmiMode::P1080p60 | HdmiMode::P2160p30 | HdmiMode::P2160p60)
                 || self.head != 0 || self.window != 0
             {
                 return Err(Error::Gsp("packed R535 stage needs a qualified head0/window0 mode"));
@@ -507,6 +516,37 @@ mod tests {
         edid.max_tmds_clock_khz = Some(297_000);
         edid.hdmi_forum = None;
         assert!(qualify_plain_tmds_4k30(&edid).is_err());
+    }
+
+    #[test]
+    fn high_tmds_4k60_requires_scrambling_and_exact_vic97() {
+        let mut edid = Edid {
+            digital: true, hdmi: true, max_tmds_clock_khz: Some(600_000),
+            hdmi_forum: Some(sex_kms::edid::HdmiForumCaps {
+                scdc: true, scrambling: true, ..Default::default()
+            }), ..Edid::default()
+        };
+        assert!(qualify_scrambled_tmds_4k60(&edid).is_err());
+        edid.modes.push(HdmiMode::P2160p60.timing());
+        assert_eq!(qualify_scrambled_tmds_4k60(&edid), Ok(HdmiMode::P2160p60));
+        edid.max_tmds_clock_khz = Some(593_999);
+        assert!(qualify_scrambled_tmds_4k60(&edid).is_err());
+        edid.max_tmds_clock_khz = Some(600_000);
+        edid.hdmi_forum.as_mut().unwrap().scrambling = false;
+        assert!(qualify_scrambled_tmds_4k60(&edid).is_err());
+    }
+
+    #[test]
+    fn high_tmds_4k60_uses_594mhz_core_clock_and_vic97() {
+        let image = LinearImage {
+            context: 0xfb00_0000, offset: 0x220_0000,
+            allocation_bytes: 33_177_600, pitch_bytes: 15_360,
+        };
+        let plan = plan_mode(HdmiMode::P2160p60, 0, 0, 0xf, 0xff, image).unwrap();
+        assert_eq!(plan.core_setup[8], Method(0x200c, 594_000_000));
+        assert_eq!(plan.core_setup[9], Method(0x2028, 594_000_000));
+        assert_eq!(plan.window_setup[1], Method(0x0224, pair(3840, 2160)));
+        assert_eq!(crate::hdmi::avi_control(HdmiMode::P2160p60, 0x1000, false, true).unwrap()[28], 97);
     }
 
     #[cfg(feature = "diag-r535-second-stage-parity")]

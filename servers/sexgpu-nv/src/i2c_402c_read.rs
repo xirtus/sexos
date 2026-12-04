@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Read-only R535 NV40_I2C HDMI EDID correlation and SCDC observation.
 
-use sex_gpu_nv::{chip::Chip, hdmi_diagnostic::HdmiInventory, rm::Session,
+use sex_gpu_nv::{chip::Chip, hdmi_diagnostic::{HdmiInventory, HdmiMonitor}, rm::Session,
     scdc, vbios::Vbios, Error};
 use sex_pdx::serial_record as log;
 use super::{vtd_guard::{self, GuardClock}, Bar0};
@@ -12,8 +12,10 @@ const EDID_HEADER: [u8; 8] = [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0];
 
 pub(super) fn probe(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8]) -> ! {
     match run(session, bar0, chip, rom) {
-        Ok((port, value)) => log!("{} complete port={} tmds_config={:#04x} writes=0", LABEL, port, value),
-        Err(error) => log!("{} stopped reason={:?} writes=0", LABEL, error),
+        Ok((port, value)) => log!("{} complete port={} tmds_config={:#04x} roundtrip_feature={}",
+            LABEL, port, value, cfg!(feature = "diagnostic-hdmi-scdc-write-roundtrip") as u8),
+        Err(error) => log!("{} stopped reason={:?} roundtrip_feature={}", LABEL, error,
+            cfg!(feature = "diagnostic-hdmi-scdc-write-roundtrip") as u8),
     }
     super::park()
 }
@@ -45,7 +47,75 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
         monitor.display_id, path.edid_port, monitor.edid_fingerprint);
 
     session.nv402c_open(bar0, &mut clock)?;
-    let info = session.nv402c_port_info_open(bar0, &mut clock)?;
+    let port = match_active_edid_port(session, bar0, &mut clock, &monitor)?;
+    if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+        return Err(Error::Gsp("HDMI HPD lost before SCDC read"));
+    }
+    let value = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+        port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
+    clock.check()?;
+    #[cfg(feature = "diagnostic-hdmi-scdc-write-roundtrip")]
+    {
+        let plan = scdc::plan_lg_4k60(&monitor.edid, value)?;
+        // The no-op case is still a readback proof. Avoid an unnecessary
+        // sink write when a prior owner already configured high TMDS.
+        if plan.requested != plan.previous {
+            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                return Err(Error::Gsp("HDMI HPD lost before SCDC write"));
+            }
+            log!("{} phase=write planned port={} old={:#04x} requested={:#04x}",
+                LABEL, port, plan.previous, plan.requested);
+            let write = session.nv402c_tmds_config_write_open(bar0, &mut clock, port, plan.requested);
+            if let Err(error) = write {
+                // RM may fail after a partial sink mutation. Attempt to put
+                // the old byte back before leaving this diagnostic epoch.
+                let restored = restore_config(session, bar0, &mut clock, port, plan.previous);
+                log!("{} phase=write_error restore={:?}", LABEL, restored);
+                restored.map_err(|_| Error::Gsp("SCDC write failed and sink restore unverified"))?;
+                return Err(error);
+            }
+            let observed = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+                port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG);
+            let verified = observed.and_then(|observed| {
+                scdc::verify_high_tmds_readback(plan, observed)?;
+                Ok(observed)
+            });
+            log!("{} phase=written readback={:?}", LABEL, verified);
+            let restored = restore_config(session, bar0, &mut clock, port, plan.previous);
+            log!("{} phase=restored result={:?}", LABEL, restored);
+            verified?;
+            restored?;
+            clock.check()?;
+        } else {
+            scdc::verify_high_tmds_readback(plan, value)?;
+            log!("{} phase=already_configured port={} value={:#04x} writes=0", LABEL, port, value);
+        }
+    }
+    session.nv402c_close(bar0, &mut clock)?;
+    clock.check()?;
+    Ok((port, value))
+}
+
+#[cfg(feature = "diagnostic-hdmi-scdc-write-roundtrip")]
+fn restore_config(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut GuardClock, port: u8, previous: u8) -> Result<(), Error>
+{
+    session.nv402c_tmds_config_write_open(bar0, clock, port, previous)?;
+    let observed = session.nv402c_smbus_byte_read_open(bar0, clock,
+        port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
+    if observed != previous { return Err(Error::Gsp("SCDC rollback readback mismatch")); }
+    Ok(())
+}
+
+/// The same EDID correlation gate is used before any 4K60 SCDC write. The
+/// caller owns the open NV40_I2C object and checks HPD around this operation.
+pub(super) fn match_active_edid_port(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
+    monitor: &HdmiMonitor,
+) -> Result<u8, Error> {
+    let info = session.nv402c_port_info_open(bar0, clock)?;
     clock.check()?;
     let mut matched = None;
     let mut candidates = 0u8;
@@ -62,7 +132,7 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
                 complete = false;
                 break;
             }
-            match session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+            match session.nv402c_smbus_byte_read_open(bar0, clock,
                 port, EDID_SLAVE, register as u8) {
                 Ok(value) => prefix[register] = value,
                 Err(Error::Rm { .. }) => { complete = false; break; }
@@ -82,20 +152,12 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
     }
     log!("{} candidates={} unique_match={}", LABEL, candidates, matched.is_some());
     let port = matched.ok_or(Error::Gsp("no NV402C port matches active HDMI EDID"))?;
-    if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
-        return Err(Error::Gsp("HDMI HPD lost before SCDC read"));
-    }
     // Recheck the EDID identity before touching the SCDC address.
     for (register, expected) in monitor.edid_prefix.iter().copied().enumerate() {
-        let value = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+        let value = session.nv402c_smbus_byte_read_open(bar0, clock,
             port, EDID_SLAVE, register as u8)?;
         if value != expected { return Err(Error::Gsp("HDMI EDID changed before SCDC read")); }
         clock.check()?;
     }
-    let value = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
-        port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
-    clock.check()?;
-    session.nv402c_close(bar0, &mut clock)?;
-    clock.check()?;
-    Ok((port, value))
+    Ok(port)
 }
