@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Realtek Wi-Fi 6/6E PCIe for SexOS, starting with the RTL8852CE
+//! (PCI 10ec:c852, 2x2 802.11ax, 2.4/5/6 GHz) in the ASUS TUF A14 (2026).
+//!
+//! This crate is the chip-specific half of the driver: chip identification,
+//! the firmware file format, the power-on sequence, and (next) the DMA rings
+//! and the firmware download. It is `no_std`, never allocates, and every piece
+//! is driven one bounded step at a time against a register trait, so the host
+//! tests run it against a simulated chip (`tests/sim`). The 802.11 frames,
+//! CCMP, SAE, EAPOL and RSN handshakes are chip-neutral and come from
+//! `sex-wifi`; the network service (sexnet) owns the leased device.
+//!
+//! Behaviour follows Linux rtw89, which Realtek publishes under
+//! "GPL-2.0 OR BSD-3-Clause". This is a Rust re-implementation written from
+//! that driver's documented behaviour (register offsets, bit meanings and
+//! ordering are hardware facts), not a translation of its code.
+#![no_std]
+
+pub mod devices;
+pub mod fw;
+pub mod power;
+pub mod regs;
+
+/// Register access to the chip's BAR. The service maps BAR2 (the MMIO BAR of
+/// rtw89-class PCIe chips); the host tests implement this on a model.
+pub trait Mmio {
+    fn read32(&mut self, offset: u32) -> u32;
+    fn write32(&mut self, offset: u32, value: u32);
+    /// A real one-byte write: some enables (PLATFORM_ENABLE) are toggled by byte.
+    fn write8(&mut self, offset: u32, value: u8);
+    fn read8(&mut self, offset: u32) -> u8 {
+        let shift = (offset & 3) * 8;
+        (self.read32(offset & !3) >> shift) as u8
+    }
+}
