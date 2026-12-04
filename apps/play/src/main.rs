@@ -817,7 +817,7 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
     let mut stalled = false;
     let mut saved_at = sex_pdx::get_ticks();
     let mut flash = false;
-    let outcome = loop {
+    let outcome = 'playing: loop {
         if let Some(o) = keys(window, &mut player, ui) { break o; }
         if let Some(card) = ui.up_next.as_mut() {
             match card.at(player.time_ms().max(0) as u64) {
@@ -862,6 +862,23 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
             Step::Paused => {
                 // Controls fade a moment after the last key even while paused.
                 let _ = sex_pdx::sys_wait_self_ticks(30);
+            }
+            Step::Ended if ui.next_label.is_none() && !player.picture().is_empty() => {
+                // The final decoded picture remains the window's content after EOF.
+                // Keep the live Player and Ui so resize/fullscreen input can repaint it;
+                // do no decode or scaling work while there is no event.
+                let ms = sex_pdx::get_ticks() - begun;
+                sex_pdx::serial_record!("[play.done] frames={} ms={} w={} h={} sound_frames={} played={} late_ms={}",
+                    player.shown, ms, w, h, player.heard, player.played(), player.late_ms);
+                let at = player.time_ms();
+                present(window, &mut player, ui, at);
+                loop {
+                    if let Some(o) = keys(window, &mut player, ui) { break 'playing o; }
+                    // Seeking or replaying from the retained controls resumes the
+                    // ordinary playback loop without losing the final picture.
+                    if !player.ended() { continue 'playing; }
+                    let _ = sex_pdx::sys_wait_self_ticks(30);
+                }
             }
             Step::Ended => break Outcome::Ended,
         }
