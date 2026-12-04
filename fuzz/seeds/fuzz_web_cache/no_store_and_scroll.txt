@@ -1,0 +1,3 @@
+private, no-store, no-cache, max-age="0"
+Kaleidoscope browser smooth scroll and AssetCache LRU eviction test.
+cache
