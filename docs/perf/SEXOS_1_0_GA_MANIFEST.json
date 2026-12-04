@@ -17,12 +17,12 @@
   },
   "live_counts": {
     "budgeted_binaries": 31,
-    "formal_proof_suites": 11,
-    "ci_fuzz_bins": 83,
-    "fuzz_cargo_bins": 109,
-    "seeded_fuzz_targets": 109,
-    "wave_count": 39,
-    "latest_wave_id": "wave-38"
+    "formal_proof_suites": 12,
+    "ci_fuzz_bins": 85,
+    "fuzz_cargo_bins": 111,
+    "seeded_fuzz_targets": 111,
+    "wave_count": 40,
+    "latest_wave_id": "wave-39"
   },
   "artifact_count": 10,
   "artifacts": [
@@ -97,5 +97,5 @@
       "sha256": "799eb3ce7578c02c5c8e70e355a186a23947f5fe5e6d2ba0db1d7c35d3e27f2a"
     }
   ],
-  "manifest_sha256": "425477bc8a0c22d36faf2ff7adabfae9ead797379ea0e7636761ee49ce1bd758"
+  "manifest_sha256": "a97d8d0e9852416882cf7a8441de25eb06f929bf03d39ab4974c4a5d89cd4479"
 }
