@@ -941,6 +941,11 @@ fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32,
         }
         return;
     };
+    paint_image(target, img, x, y, w, h);
+}
+
+/// Scales a decoded picture into the target with the same filtering as page images.
+pub fn paint_image(target: &mut Target, img: &Image, x: i32, y: i32, w: i32, h: i32) {
     let (iw, ih) = (img.width as i64, img.height as i64);
     if iw == 0 || ih == 0 || w <= 0 || h <= 0 { return; }
     let sy0 = y - target.scroll + target.top;

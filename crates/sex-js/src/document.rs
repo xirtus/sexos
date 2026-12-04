@@ -797,8 +797,9 @@ impl Page for Document {
                 if !matches!(self.dom.tag(n), Some("video" | "audio")) { return None; }
                 // A page calling in a loop must not fill memory before the browser looks.
                 if self.media.len() >= 256 { return None; }
-                self.media.push((n, String::from(*a.get(1)?), String::from(a.get(2).copied().unwrap_or(""))));
-                None
+                let verb = *a.get(1)?;
+                self.media.push((n, String::from(verb), String::from(a.get(2).copied().unwrap_or(""))));
+                matches!(verb, "fullscreen-enter" | "fullscreen-exit").then(|| String::from("1"))
             }
             _ => None,
         }

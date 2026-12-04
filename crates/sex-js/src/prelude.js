@@ -780,7 +780,10 @@
     set slot(v) { this.setAttribute('slot', v); }
     animate(frames, opts) { const a = new Animation(new KeyframeEffect(this, frames, opts)); a.play(); return a; }
     getAnimations() { return (this._anims || []).filter(a => a.playState === 'running' || a.playState === 'paused'); }
-    requestFullscreen() { return Promise.reject(domError('Full screen is not available.', 'NotAllowedError')); }
+    requestFullscreen() {
+      return this.localName === 'video' ? askVideoFullscreen(this, true)
+        : Promise.reject(domError('Full screen is not available.', 'NotAllowedError'));
+    }
     computedStyleMap() { return new Map(); }
     scrollTo() {}
     scrollBy() {}
@@ -1470,6 +1473,21 @@
   }
   HTMLMediaElement.HAVE_NOTHING = 0; HTMLMediaElement.HAVE_METADATA = 1; HTMLMediaElement.HAVE_CURRENT_DATA = 2;
   HTMLMediaElement.HAVE_FUTURE_DATA = 3; HTMLMediaElement.HAVE_ENOUGH_DATA = 4;
+  let videoFullscreenAvailable = false, fullscreenVideo = null, fullscreenRequest = null, nextFullscreenRequest = 0;
+  function askVideoFullscreen(video, entering) {
+    if (!videoFullscreenAvailable || !video.isConnected || fullscreenRequest) {
+      return Promise.reject(domError('Video fullscreen is not available.', 'NotAllowedError'));
+    }
+    return new Promise((resolve, reject) => {
+      const id = ++nextFullscreenRequest;
+      if (H(OP.MEDIA, video._id, entering ? 'fullscreen-enter' : 'fullscreen-exit', '' + id) !== '1') {
+        reject(domError('Video fullscreen is not available.', 'NotAllowedError'));
+        return;
+      }
+      fullscreenRequest = { id, resolve, reject };
+    });
+  }
+
   class HTMLVideoElement extends HTMLMediaElement {
     get videoWidth() { return this._s().w; }
     get videoHeight() { return this._s().h; }
@@ -3052,10 +3070,12 @@
 
   class Document extends Node {
     constructor() { super(0); this._active = null; this.readyState = 'loading'; this.pointerLockElement = null; this.currentScript = null; }
-    get fullscreenEnabled() { return false; }
-    get fullscreenElement() { return null; }
-    get fullscreen() { return false; }
-    exitFullscreen() { return Promise.resolve(); }
+    get fullscreenEnabled() { return videoFullscreenAvailable; }
+    get fullscreenElement() { return fullscreenVideo; }
+    get fullscreen() { return fullscreenVideo !== null; }
+    exitFullscreen() {
+      return fullscreenVideo ? askVideoFullscreen(fullscreenVideo, false) : Promise.resolve();
+    }
     get pictureInPictureEnabled() { return false; }
     get pictureInPictureElement() { return null; }
     get adoptedStyleSheets() { return adoption(this).proxy; }
@@ -6057,7 +6077,8 @@
   }, configurable: false, writable: false, enumerable: false });
   // Mouse input: `mouse\tKIND\tNODE\tX\tY\tBUTTON\tBUTTONS\tSTEPS`, X and Y in
   // viewport pixels, NODE the element under the pointer (empty for none). Answers 1
-  // when the page cancelled the default action (a click's link, a wheel's scroll).
+  // when the page cancelled a click or wheel default, and 2 for a cancelled
+  // double-click when the click itself was not cancelled.
   const mouse = { over: null, down: null, capture: null, lock: null, x: 0, y: 0, last: 0, lastAt: null, count: 0 };
   function fireMouse(el, type, Kind, init, bubbles) {
     const ev = new Kind(type, Object.assign({}, init, { bubbles: bubbles !== false, cancelable: bubbles !== false }));
@@ -6111,8 +6132,9 @@
         mouse.count = mouse.lastAt === target && now - mouse.last < 500 ? mouse.count + 1 : 1;
         mouse.last = now; mouse.lastAt = target;
         const click = fireMouse(target, 'click', MouseEvent, Object.assign({}, init, { detail: mouse.count }));
-        if (mouse.count === 2) fireMouse(target, 'dblclick', MouseEvent, Object.assign({}, init, { detail: 2 }));
-        return click.defaultPrevented || kept ? 1 : 0;
+        const double = mouse.count === 2 && fireMouse(target, 'dblclick', MouseEvent, Object.assign({}, init, { detail: 2 })).defaultPrevented;
+        if (click.defaultPrevented || kept) return 1;
+        return double ? 2 : 0;
       }
       case 'wheel': {
         const w = fireMouse(el, 'wheel', WheelEvent, Object.assign({}, init, { button: 0, deltaY: -steps * 100, deltaMode: 0 }));
@@ -6140,6 +6162,23 @@
       case 'fetched': fetched(f[1], +f[2], +f[3]); return 0;
       case 'ws': wsEvent(f); return 0;
       case 'media': mediaState(f); return 0;
+      case 'video-fullscreen-support': videoFullscreenAvailable = !ISOLATED; return 0;
+      case 'video-fullscreen': {
+        if (!videoFullscreenAvailable) return 0;
+        const before = fullscreenVideo;
+        fullscreenVideo = (f[2] && wrap(f[2])) || null;
+        if (fullscreenRequest && fullscreenRequest.id === +f[1]) {
+          const request = fullscreenRequest;
+          fullscreenRequest = null;
+          if (f[3] === '1') request.resolve();
+          else request.reject(domError('The browser denied video fullscreen.', 'NotAllowedError'));
+        }
+        if (fullscreenVideo !== before) {
+          const target = fullscreenVideo || before;
+          fire(target.isConnected ? target : document, 'fullscreenchange');
+        }
+        return 0;
+      }
       case 'mse': mseState(f); return 0;
       case 'capture': captureAnswer(f); return 0;
       case 'capturegone': captureGone(f[1]); return 0;

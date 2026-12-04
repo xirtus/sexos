@@ -1,0 +1,5 @@
+name=streamtube
+version=0.1.8
+summary=Stream Tube for SexOS
+program=streamtube
+grant=network
