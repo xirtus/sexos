@@ -248,7 +248,16 @@ impl Scan {
         self.frames = self.frames.saturating_add(1);
         if let Some(n) = self.networks.iter_mut().flatten().find(|n| n.bss.bssid == bss.bssid) {
             n.frames = n.frames.saturating_add(1);
-            if rssi > n.rssi { n.rssi = rssi; n.bss = bss; n.heard_on = channel; }
+            // A hidden beacon can arrive before a named probe response (or in
+            // a previous scan retained by `keep_networks`). Keep the usable
+            // name even if that later frame has a weaker RSSI. Likewise, a
+            // stronger hidden beacon must not erase a name already learned.
+            let named = !bss.ssid().is_empty() && bss.ssid().iter().any(|&c| c != 0);
+            let had_name = !n.bss.ssid().is_empty() && n.bss.ssid().iter().any(|&c| c != 0);
+            if named && (!had_name || rssi > n.rssi) || !had_name && rssi > n.rssi {
+                n.bss = bss;
+            }
+            if rssi > n.rssi { n.rssi = rssi; n.heard_on = channel; }
             return;
         }
         match self.networks.iter_mut().find(|n| n.is_none()) {

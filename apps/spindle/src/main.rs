@@ -103,6 +103,7 @@ mod display_delivery;
 mod sextime_command;
 mod volume_command;
 mod wifi_command;
+mod wifi_selection;
 mod tui_commands;
 mod hw_command;
 mod tether_command;
