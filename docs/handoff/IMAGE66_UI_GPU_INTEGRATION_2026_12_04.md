@@ -66,6 +66,9 @@ any signed x17 shader test.
    zero Mesa fence, adjacent guard, `GP_GET=GP_PUT=1`, idle CHRAM for at least
    250 ms, and zero RM/VT-d fault deltas. See
    [the add-one runbook](X17_GA104_ADD_ONE_V320_OVERLAY_2026_12_04.md).
+   A separate `diagnostic-compute-gr-vram-add-one` now has a source/target
+   build receipt for the stronger owned slot-15 VRAM page test; it retains
+   backing on any uncertain result. Neither shader variant has run on x17.
 2. Qualify the Bell ring-silence fix on HDMI after v322: playback, mute,
    output switching, and no repeated stale tone.
 3. Bind client resource mappings into the GR channel's **same** VAS, prove
