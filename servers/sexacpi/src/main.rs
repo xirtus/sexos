@@ -635,13 +635,13 @@ pub extern "C" fn _start() -> ! {
     // Vendor extras over WMI: Alienware fans and thermal profiles, Dell hotkeys and
     // battery charge modes (tokens from the SMBIOS table).
     let smbios_table = smbios();
-    let (mut awcc, hotkeys, mut charge) = bounded(|| {
+    let (mut awcc, hotkeys, mut charge, mut asus) = bounded(|| {
         let wmi_devices = wmi::find(aml, &acpi_devices(aml));
         let charge = wmi::Charging::find(aml, &wmi_devices, smbios_table.as_deref());
-        (wmi::Awcc::find(aml, &wmi_devices), wmi::Hotkeys::find(&wmi_devices), charge)
+        (wmi::Awcc::find(aml, &wmi_devices), wmi::Hotkeys::find(&wmi_devices), charge, wmi::Asus::find(aml, &wmi_devices))
     });
-    serial_println!("[sexacpi.vendor] awcc={} hotkeys={} charge={} smbios={}", awcc.is_some() as u8, hotkeys.is_some() as u8,
-        charge.is_some() as u8, smbios_table.as_ref().map_or(0, |t| t.len()));
+    serial_println!("[sexacpi.vendor] awcc={} hotkeys={} charge={} asus={} smbios={}", awcc.is_some() as u8, hotkeys.is_some() as u8,
+        charge.is_some() as u8, asus.is_some() as u8, smbios_table.as_ref().map_or(0, |t| t.len()));
 
     let mut next_read = 0u64;
     let mut last = w::Sensors::default();
@@ -659,8 +659,8 @@ pub extern "C" fn _start() -> ! {
         if !touchpads.is_empty() { touchpad::send(&mut touchpads); }
         // Firmware events: EC queries run `_Qxx`, which notify devices.
         if let Some(dev) = &ec { laptop::ec_events(aml, dev); }
-        let mut refresh = laptop::controls(aml, &mut light, &mut awcc, &mut charge);
-        for event in laptop::notifications(aml, &devices, &light, hotkeys.as_ref()) {
+        let mut refresh = laptop::controls(aml, &mut light, &mut awcc, &mut charge, &mut asus);
+        for event in laptop::notifications(aml, &devices, &light, hotkeys.as_ref(), &mut asus) {
             match event {
                 laptop::Event::Brightness(up) => { light.step(aml, up, "key"); refresh = true; }
                 laptop::Event::GModeToggle => {
@@ -686,6 +686,7 @@ pub extern "C" fn _start() -> ! {
             let mut s = bounded(|| {
                 light.refresh(aml);
                 if let Some(a) = awcc.as_mut() { a.refresh(aml); }
+                if let Some(a) = asus.as_mut() { a.refresh(aml); }
                 laptop::read(aml, &devices, &light, awcc.as_ref())
             });
             s.mic_mute_events = mic_mute_events;
