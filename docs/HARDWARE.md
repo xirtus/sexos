@@ -9,7 +9,7 @@ What SexOS drives today, device by device, and what real machines have shown. Tw
 
 Any device not named below falls under the class rules at the end. To add a device, add its row to `crates/sex-hwdb`; to write its driver, start from the driver SDK (`docs/sdk/DRIVER_SDK.md`).
 
-71 named devices, 44 of them working on master. 0 real machines reported.
+82 named devices, 50 of them working on master. 0 real machines reported.
 
 ## Support levels
 
@@ -43,6 +43,7 @@ No real-machine report yet. The first will come from the Alienware x17 R1 (`docs
 | Samsung NVMe SSD (970 EVO/PM981) | `144d:a808` | driven |  |
 | Samsung NVMe SSD (980 PRO/PM9A1) | `144d:a80a` | driven |  |
 | Samsung NVMe SSD (980) | `144d:a809` | driven |  |
+| Samsung NVMe SSD (Samsung PM9C1a) | `144d:a80d` | driven |  |
 | Western Digital NVMe SSD (PC SN730/SN750) | `15b7:5006` | driven |  |
 | virtio block device | `1af4:1001` | planned |  |
 | virtio block device | `1af4:1042` | planned |  |
@@ -51,6 +52,7 @@ No real-machine report yet. The first will come from the Alienware x17 R1 (`docs
 
 | Device | PCI id | Support | Seen on |
 |---|---|---|---|
+| AMD/ATI Radeon 8060S / 8050S (Strix Halo, RDNA 3.5) | `1002:1586` | firmware |  |
 | Intel Iris Xe Graphics (Tiger Lake GT2) | `8086:9a49` | firmware |  |
 | Intel UHD Graphics (Tiger Lake-H GT1) | `8086:9a60` | firmware |  |
 | Intel UHD Graphics (Tiger Lake-H) | `8086:9a68` | firmware |  |
@@ -89,13 +91,16 @@ No real-machine report yet. The first will come from the Alienware x17 R1 (`docs
 | Realtek RTL8111/8168 Gigabit | `10ec:8168` | driven |  |
 | Realtek RTL8125 2.5GbE | `10ec:8125` | driven |  |
 | Realtek RTL8139 Fast Ethernet | `10ec:8139` | none |  |
-| virtio network device | `1af4:1000` | planned |  |
-| virtio network device | `1af4:1041` | planned |  |
+| Realtek Realtek RTL8852CE Wi-Fi 6E | `10ec:c852` | planned |  |
+| virtio network device | `1af4:1041` | driven |  |
+| virtio network device (legacy) | `1af4:1000` | planned |  |
 
 ## Sound (`sexbell`)
 
 | Device | PCI id | Support | Seen on |
 |---|---|---|---|
+| AMD AMD Audio Coprocessor (ACP, built-in mics) | `1022:15e2` | planned |  |
+| AMD/ATI Radeon HD Audio (HDMI/DP, Strix Halo) | `1002:1640` | planned |  |
 | Intel ICH9 HD Audio (QEMU) | `8086:293e` | driven |  |
 | Intel Tiger Lake-H HD Audio (cAVS) | `8086:43c8` | driven |  |
 | Intel Tiger Lake-LP HD Audio (cAVS) | `8086:a0c8` | driven |  |
@@ -108,10 +113,13 @@ No real-machine report yet. The first will come from the Alienware x17 R1 (`docs
 
 | Device | PCI id | Support | Seen on |
 |---|---|---|---|
+| AMD AMD USB 3.x xHCI (Strix Halo) | `1022:1587` | driven |  |
 | Intel Maple Ridge Thunderbolt 4 NHI | `8086:1137` | planned |  |
-| Intel Tiger Lake Thunderbolt 4 NHI | `8086:9a1b` | planned |  |
-| Intel Tiger Lake Thunderbolt 4 NHI | `8086:9a1d` | planned |  |
+| Intel Tiger Lake Thunderbolt 4 NHI | `8086:9a1b` | in_progress |  |
+| Intel Tiger Lake Thunderbolt 4 NHI | `8086:9a1d` | in_progress |  |
 | Intel Tiger Lake Thunderbolt 4 USB xHCI | `8086:9a13` | driven |  |
+| Intel Tiger Lake-H Thunderbolt 4 NHI | `8086:9a1f` | in_progress |  |
+| Intel Tiger Lake-H Thunderbolt 4 NHI | `8086:9a21` | in_progress |  |
 | Intel Tiger Lake-H USB 3.2 xHCI | `8086:43ed` | driven |  |
 | Intel Tiger Lake-LP USB 3.2 xHCI | `8086:a0ed` | driven |  |
 | NEC/Renesas uPD720200 xHCI (QEMU nec-usb-xhci) | `1033:0194` | driven |  |
@@ -133,9 +141,17 @@ No real-machine report yet. The first will come from the Alienware x17 R1 (`docs
 
 | Device | PCI id | Support | Seen on |
 |---|---|---|---|
+| AMD AMD Platform Security Processor (CCP/ASP) | `1022:17e0` | platform |  |
 | Intel ICH9 LPC bridge (QEMU) | `8086:2918` | platform |  |
 | Intel ICH9 SMBus (QEMU) | `8086:2930` | platform |  |
 | Intel Q35 host bridge (QEMU) | `8086:29c0` | platform |  |
+| Intel Tiger Lake-H SPI Flash | `8086:43a4` | platform |  |
+
+## Other (`none`)
+
+| Device | PCI id | Support | Seen on |
+|---|---|---|---|
+| AMD AMD XDNA 2 NPU | `1022:17f0` | planned |  |
 
 ## Any other device, by kind
 
@@ -153,6 +169,7 @@ Ids the table does not name are decided by their PCI class (first matching rule 
 | display controller | 03.*.* |  | sexdisplay | firmware |
 | HD Audio controller | 04.03.* | not NVIDIA or AMD/ATI | sexbell | driven |
 | HD Audio controller | 04.03.* |  | sexbell | planned |
+| audio device | 04.01.* | Intel | sexbell | driven |
 | multimedia controller | 04.*.* |  | none | none |
 | memory controller | 05.*.* |  | kernel | platform |
 | bridge | 06.*.* |  | kernel | platform |

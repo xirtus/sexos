@@ -5,7 +5,8 @@
 //!
 //! The display side (the GPU's transcoder turning audio on, and its power well)
 //! belongs to the display driver; until it runs, a monitor can be found and named
-//! here but may stay silent.
+//! here but may stay silent. On AMD (Radeon) the display driver also hands the
+//! codec the monitor's ELD and builds the InfoFrame, so Bell only routes the stream.
 
 /// Pin capability bits (HDA spec 7.3.4.9).
 pub const PIN_CAP_OUT: u32 = 1 << 4;
@@ -34,6 +35,18 @@ pub const INTEL_GET_VENDOR: u32 = 0xf81;
 pub const INTEL_SET_VENDOR: u32 = 0x781;
 pub const INTEL_ALL_PINS: u32 = 1 << 1;
 pub const fn is_intel_display_codec(vendor: u32) -> bool { vendor >> 16 == 0x8086 }
+
+/// AMD (ATI) display codecs, `1002:aaxx` (Radeon HDMI/DP audio). They send the
+/// audio InfoFrame the GPU builds from the display side, and take no DIP verbs.
+pub const fn is_amd_display_codec(vendor: u32) -> bool { vendor >> 16 == 0x1002 }
+
+/// Whether Bell loads the audio InfoFrame through the codec's DIP verbs.
+pub const fn takes_dip(codec_vendor: u32) -> bool { !is_amd_display_codec(codec_vendor) }
+
+/// AMD HD Audio controllers (Radeon HDMI/DP audio `1002:xxxx`, Ryzen platform audio
+/// `1022:xxxx`) may fetch and write their rings without snooping the CPU caches,
+/// so Bell flushes ring memory by hand for them.
+pub const fn uncached_dma(pci_vendor: u16) -> bool { matches!(pci_vendor, 0x1002 | 0x1022) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display { Hdmi, DisplayPort }
