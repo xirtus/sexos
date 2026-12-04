@@ -63,3 +63,17 @@ Checks: `cargo test -p sex-html -p sex-canvas -p sex-gl` (host); release build
 of `apps/web` for `x86_64-sex-app.json`; the four fuzz targets built without
 sanitizer (debug assertions on), run over their seeds and fuzzed 45-60 s each,
 clean after the fixes above.
+
+Review fixes (Codex review on the PR):
+- `css4_selectors_funcs`: `[attr^=..]`, `[attr$=..]` and `[attr|=..]` sliced
+  the attribute value by the expected value's byte length and panicked on
+  values like "é"; they compare bytes now (case-insensitive path too). Test.
+- `offscreen_canvas::fill_rect` without a filter only composited inside the
+  rectangle, so `copy`, `source-in`, `destination-in` and the like left the
+  outside untouched; operators that change pixels under a transparent source now
+  composite the whole canvas (transparent outside the rect), as the filtered
+  path already did. Test.
+- `canvas_filters::apply_filter_chain` fused consecutive colour matrices and so
+  skipped the clamp between them (`brightness(2) brightness(0.5)` came out
+  unchanged). A matrix is fused with the next only when it can never leave
+  `[0, 1]`; otherwise it is applied first. Test.

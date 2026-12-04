@@ -130,6 +130,20 @@ impl ColorMatrix {
         libm::fabsf(self.alpha_scale - 1.0) <= EPS
     }
 
+    /// True if this matrix maps every input in `[0, 1]` into `[0, 1]` on every channel,
+    /// so the clamp after it never changes a value and fusing it with the next matrix
+    /// gives the same result as applying both.
+    pub fn never_clips(&self) -> bool {
+        const EPS: f32 = 1e-6;
+        let rows_ok = (0..3).all(|row| {
+            let coeffs = &self.m[row * 3..row * 3 + 3];
+            let lo: f32 = coeffs.iter().filter(|c| **c < 0.0).sum::<f32>() + self.bias[row];
+            let hi: f32 = coeffs.iter().filter(|c| **c > 0.0).sum::<f32>() + self.bias[row];
+            lo >= -EPS && hi <= 1.0 + EPS
+        });
+        rows_ok && self.alpha_scale >= 0.0 && self.alpha_scale <= 1.0 + EPS
+    }
+
     /// Composes `self` followed by `next` (`next(self(rgb))`).
     pub fn compose(&self, next: &ColorMatrix) -> ColorMatrix {
         let a = &self.m;
@@ -1113,6 +1127,13 @@ pub fn apply_filter_chain(
     for &filter in filters {
         if let Some(mat) = ColorMatrix::from_filter(filter) {
             pending = Some(match pending {
+                // Fusing would skip the clamp between the two passes, which changes the
+                // result whenever the first one can leave `[0, 1]` (e.g. brightness(2)
+                // then brightness(0.5)); apply it on its own in that case.
+                Some(acc) if !acc.never_clips() => {
+                    acc.apply_buffer(slice);
+                    mat
+                }
                 Some(acc) => acc.compose(&mat),
                 None => mat,
             });
@@ -1346,5 +1367,25 @@ mod tests {
         assert_eq!((sh >> 16) & 0xFF, 0, "shadow should not contain red");
         // Far corner remains transparent.
         assert_eq!(img[0], 0);
+    }
+
+    #[test]
+    fn chain_keeps_the_clamp_between_matrix_filters() {
+        // brightness(2) saturates 200 to 255, then brightness(0.5) gives ~128, not 200.
+        let mut buf = [0xFF_C8_40_10u32];
+        apply_filter_chain(&mut buf, 1, 1, &[CanvasFilter::Brightness(2.0), CanvasFilter::Brightness(0.5)]);
+        let r = (buf[0] >> 16) & 0xFF;
+        assert!((126..=129).contains(&r), "r={r}");
+        assert_eq!((buf[0] >> 8) & 0xFF, 0x40);
+        // A chain whose first matrix stays in range is still fused with the same result.
+        let mut fused = [0xFF_C8_40_10u32];
+        let mut separate = fused;
+        apply_filter_chain(&mut fused, 1, 1, &[CanvasFilter::Brightness(0.5), CanvasFilter::Brightness(1.5)]);
+        apply_filter_chain(&mut separate, 1, 1, &[CanvasFilter::Brightness(0.5)]);
+        apply_filter_chain(&mut separate, 1, 1, &[CanvasFilter::Brightness(1.5)]);
+        for shift in [0, 8, 16, 24] {
+            let (a, b) = ((fused[0] >> shift) & 0xFF, (separate[0] >> shift) & 0xFF);
+            assert!(a.abs_diff(b) <= 1, "shift {shift}: {a} vs {b}");
+        }
     }
 }

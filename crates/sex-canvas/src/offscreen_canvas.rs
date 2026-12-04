@@ -532,16 +532,23 @@ impl OffscreenCanvas {
             let y0 = y.max(0) as u32;
             let x1 = (x.saturating_add(w)).max(0).min(self.width as i32) as u32;
             let y1 = (y.saturating_add(h)).max(0).min(self.height as i32) as u32;
-            if x0 >= x1 || y0 >= y1 {
+            // Operators such as `copy`, `source-in` and `destination-in` change pixels
+            // where the source is transparent, so outside the rectangle they must be
+            // composited with a transparent source too (as the filtered path does).
+            let unbounded = composite_pixel(0, 0xFF80_8080, op) != 0xFF80_8080
+                || composite_pixel(0, 0x4020_2020, op) != 0x4020_2020;
+            if !unbounded && (x0 >= x1 || y0 >= y1) {
                 return Ok(());
             }
-            let width = self.width;
+            let (width, height) = (self.width, self.height);
             let buf = self.pixels_mut()?;
-            for py in y0..y1 {
+            let (ry0, ry1, rx0, rx1) = if unbounded { (0, height, 0, width) } else { (y0, y1, x0, x1) };
+            for py in ry0..ry1 {
                 let row = (py * width) as usize;
-                for px in x0..x1 {
+                for px in rx0..rx1 {
+                    let inside = px >= x0 && px < x1 && py >= y0 && py < y1;
                     let slot = &mut buf[row + px as usize];
-                    *slot = composite_pixel(src_px, *slot, op);
+                    *slot = composite_pixel(if inside { src_px } else { 0 }, *slot, op);
                 }
             }
             return Ok(());
@@ -879,5 +886,27 @@ mod tests {
         approx_eq_u8(r, 55, 2, "inverted multiply r");
         approx_eq_u8(g, 155, 2, "inverted multiply g");
         approx_eq_u8(b, 205, 2, "inverted multiply b");
+    }
+
+    #[test]
+    fn unbounded_operators_clear_outside_the_rect_without_a_filter() {
+        use GlobalCompositeOperation as Op;
+        for op in [Op::Copy, Op::SourceIn, Op::DestinationIn] {
+            let mut canvas = OffscreenCanvas::new(6, 6).unwrap();
+            canvas.fill_rect(0, 0, 6, 6, Color::rgb(10, 200, 30)).unwrap();
+            canvas.set_global_composite_operation(op);
+            canvas.fill_rect(2, 2, 2, 2, Color::rgb(250, 0, 0)).unwrap();
+            // Outside the rect the transparent source clears the backdrop.
+            assert_eq!(canvas.pixel(0, 0).unwrap(), Some(0), "{op:?}");
+            assert_eq!(canvas.pixel(5, 5).unwrap(), Some(0), "{op:?}");
+            assert_ne!(canvas.pixel(2, 2).unwrap(), Some(0), "{op:?}");
+        }
+        // Bounded operators leave the outside alone.
+        let mut canvas = OffscreenCanvas::new(6, 6).unwrap();
+        canvas.fill_rect(0, 0, 6, 6, Color::rgb(10, 200, 30)).unwrap();
+        let before = canvas.pixel(0, 0).unwrap();
+        canvas.set_global_composite_operation(Op::SourceOver);
+        canvas.fill_rect(2, 2, 2, 2, Color::rgb(250, 0, 0)).unwrap();
+        assert_eq!(canvas.pixel(0, 0).unwrap(), before);
     }
 }

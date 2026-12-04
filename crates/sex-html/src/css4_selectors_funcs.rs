@@ -860,19 +860,22 @@ fn match_simple(tree: &DomTree, node: NodeId, simple: &SimpleSelector) -> bool {
             let Some(actual) = el.attributes.get(name) else { return false };
             if *op == AttrOp::Exists { return true; }
             let Some(exp) = value.as_deref() else { return false };
-            let eq = |a: &str, b: &str| if *case_insensitive { a.eq_ignore_ascii_case(b) } else { a == b };
+            // Byte comparisons: prefix/suffix lengths come from `exp` and need not fall on
+            // a char boundary of `actual` (e.g. `[title^=a]` against "é").
+            let eq = |a: &[u8], b: &[u8]| if *case_insensitive { a.eq_ignore_ascii_case(b) } else { a == b };
+            let (actual_b, exp_b) = (actual.as_bytes(), exp.as_bytes());
             match op {
                 AttrOp::Exists => true,
-                AttrOp::Exact => eq(actual, exp),
-                AttrOp::Includes => actual.split_ascii_whitespace().any(|w| eq(w, exp)),
+                AttrOp::Exact => eq(actual_b, exp_b),
+                AttrOp::Includes => actual.split_ascii_whitespace().any(|w| eq(w.as_bytes(), exp_b)),
                 AttrOp::DashMatch => {
-                    eq(actual, exp)
-                        || (actual.len() > exp.len()
-                            && actual.as_bytes().get(exp.len()) == Some(&b'-')
-                            && eq(&actual[..exp.len()], exp))
+                    eq(actual_b, exp_b)
+                        || (actual_b.len() > exp_b.len()
+                            && actual_b.get(exp_b.len()) == Some(&b'-')
+                            && eq(&actual_b[..exp_b.len()], exp_b))
                 }
-                AttrOp::Prefix => !exp.is_empty() && actual.len() >= exp.len() && eq(&actual[..exp.len()], exp),
-                AttrOp::Suffix => !exp.is_empty() && actual.len() >= exp.len() && eq(&actual[actual.len() - exp.len()..], exp),
+                AttrOp::Prefix => !exp.is_empty() && actual_b.len() >= exp_b.len() && eq(&actual_b[..exp_b.len()], exp_b),
+                AttrOp::Suffix => !exp.is_empty() && actual_b.len() >= exp_b.len() && eq(&actual_b[actual_b.len() - exp_b.len()..], exp_b),
                 AttrOp::Substring => {
                     !exp.is_empty()
                         && if *case_insensitive {
@@ -2282,5 +2285,18 @@ mod tests {
         assert!(!eval_supports_standard("(display: grid) and (foo: bar)"));
         assert!(eval_supports_standard("(foo: bar) or (display: flex)"));
         assert!(eval_supports_standard("selector(:has(> img))"));
+    }
+
+    #[test]
+    fn test_attribute_prefix_suffix_on_multibyte_values_do_not_panic() {
+        let mut dom = DomTree::new();
+        let e = dom.add_node(DomElement::new("p").with_attr("title", "\u{e9}"));
+        let f = dom.add_node(DomElement::new("p").with_attr("title", "caf\u{e9}-x"));
+        for sel in ["[title^=a]", "[title$=a]", "[title|=a]", "[title^=a i]", "[title$=a i]"] {
+            assert!(!Selector4::parse(sel).unwrap().matches(&dom, e), "{sel}");
+        }
+        assert!(Selector4::parse("[title^=\"caf\u{e9}\"]").unwrap().matches(&dom, f));
+        assert!(Selector4::parse("[title$=X i]").unwrap().matches(&dom, f));
+        assert!(Selector4::parse("[title|=\"caf\u{e9}\"]").unwrap().matches(&dom, f));
     }
 }
