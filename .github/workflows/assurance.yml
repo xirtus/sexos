@@ -32,6 +32,9 @@ name: Kernel models and nightly fuzzing
       - 'kernel/src/interrupts.rs'
       - 'tests/model_*.rs'
       - 'fuzz/models/**'
+      - 'fuzz/Cargo.toml'
+      - 'fuzz/fuzz_targets/**'
+      - 'fuzz/seeds/**'
       - 'apps/fuzz/**'
       - 'scripts/isolation_matrix_gate.py'
       - '.github/workflows/assurance.yml'
@@ -218,5 +221,59 @@ jobs:
           ${{ runner.temp }}/sexos-fuzz-nightly/*.log
           ${{ runner.temp }}/sexos-fuzz-nightly/*.ppm
           ${{ runner.temp }}/fuzz-result.txt
+        if-no-files-found: ignore
+        retention-days: 30
+
+  net-parser-fuzz:
+    name: Network parser fuzzing (cargo-fuzz)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust toolchain cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.rustup/toolchains
+          ~/.rustup/update-hashes
+          ~/.rustup/settings.toml
+        key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: fuzz
+        shared-key: net-parser-fuzz
+    - name: cargo-fuzz
+      run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
+    - name: Fuzz network-facing parsers
+      working-directory: fuzz
+      run: |
+        set -euo pipefail
+        if [ "$DEEP" = true ]; then MAX_TIME=60; else MAX_TIME=5; fi
+        TARGETS=(
+          fuzz_tls
+          fuzz_dtls
+          fuzz_srtp
+          fuzz_rtp
+          fuzz_sdp
+          fuzz_ice
+          fuzz_wg
+          fuzz_ssh
+          fuzz_dav
+          fuzz_wifi_eapol_sae
+          fuzz_bt_hci_l2cap
+        )
+        for t in "${TARGETS[@]}"; do
+          echo "=== [net-parser-fuzz] $t (max_total_time=${MAX_TIME}s) ==="
+          mkdir -p "corpus/$t"
+          cargo fuzz run --fuzz-dir . "$t" "corpus/$t" "seeds/$t" -- \
+            -max_total_time="$MAX_TIME" -rss_limit_mb=2048 -timeout=10
+        done
+    - name: Preserve crashes
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: net-parser-fuzz-artifacts-${{ github.run_id }}
+        path: fuzz/artifacts/
         if-no-files-found: ignore
         retention-days: 30
