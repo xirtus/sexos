@@ -1307,8 +1307,15 @@ pub fn push_pcm(words: [u64; 3]) -> bool {
     take == frames.len()
 }
 
-/// Notes still to play, direct PCM queued, streams playing, or periods still with the device.
-pub fn busy() -> bool { player().is_some_and(|p| p.len > 0 || p.pcm_len > 0 || p.flying > 0 || p.streaming() || p.hearing || p.asked > 0) }
+/// Notes, streams, or either HDA ring still holding sound. Reap HDMI even
+/// after the primary card's last token has completed, so an idle Bell clears
+/// its cyclic BDL before disarming interrupts.
+pub fn busy() -> bool {
+    let display_pending = display_route().filter(|r| r.wanted)
+        .is_some_and(|r| r.hda.playback_pending());
+    display_pending || player().is_some_and(|p| p.len > 0 || p.pcm_len > 0
+        || p.flying > 0 || p.streaming() || p.hearing || p.asked > 0)
+}
 
 /// A program row says its ring has sound: play it from where Bell last took.
 /// False when there's no card or the caller has no ring.
