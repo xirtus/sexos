@@ -9,6 +9,7 @@
 //!   per-frame size quota enforcement.
 //! - Fast integer BT.601 and BT.709 `yuy2_to_rgba8` and `nv12_to_rgba8` converters.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 /// UVC 1.5 `bmHeaderInfo` bit flags (USB Video Class 1.5 Specification, Table 2-5).
@@ -230,6 +231,9 @@ pub struct UvcFrameAssembler {
     current_corrupted: bool,
     next_sequence: u64,
     stats: AssemblerStats,
+    /// Completed frames not yet handed out. One packet can complete two frames
+    /// (an FID toggle ends the previous frame and its EOF ends the new one).
+    ready: VecDeque<AssembledFrame>,
 }
 
 impl UvcFrameAssembler {
@@ -246,6 +250,7 @@ impl UvcFrameAssembler {
             current_corrupted: false,
             next_sequence: 0,
             stats: AssemblerStats::default(),
+            ready: VecDeque::new(),
         }
     }
 
@@ -279,6 +284,11 @@ impl UvcFrameAssembler {
     /// - `Ok(None)` when the packet was buffered (or ignored as part of a dropped frame).
     /// - `Err(err)` when the packet header is malformed, has `ERR` set, or exceeds
     ///   `max_frame_size`.
+    ///
+    /// A packet can complete two frames (an `FID` toggle plus `EOF`), and a frame
+    /// ended by an `FID` toggle survives an `ERR` or oversize error on the same
+    /// packet. Such extra frames wait in a queue: call [`Self::pop_frame`] until it
+    /// returns `None` after each packet.
     pub fn push_packet(&mut self, packet: &[u8]) -> Result<Option<AssembledFrame>, UvcPipelineError> {
         self.stats.packets_received = self.stats.packets_received.wrapping_add(1);
         self.stats.bytes_received = self.stats.bytes_received.wrapping_add(packet.len() as u64);
@@ -286,7 +296,6 @@ impl UvcFrameAssembler {
         let header = UvcPacketHeader::parse(packet)?;
         let payload = &packet[header.header_len as usize..];
 
-        let mut completed: Option<AssembledFrame> = None;
 
         // Detect FID transition: finishes previous frame (if clean & non-empty) and resets state.
         let fid_toggled = match self.current_fid {
@@ -296,7 +305,8 @@ impl UvcFrameAssembler {
 
         if fid_toggled {
             if !self.current_corrupted && !self.buffer.is_empty() {
-                completed = Some(self.finalize_current_frame(self.current_fid.unwrap_or(!header.fid)));
+                let frame = self.finalize_current_frame(self.current_fid.unwrap_or(!header.fid));
+                self.ready.push_back(frame);
             } else {
                 self.buffer.clear();
             }
@@ -335,7 +345,7 @@ impl UvcFrameAssembler {
             if header.eof {
                 self.reset_frame();
             }
-            return Ok(completed);
+            return Ok(self.ready.pop_front());
         }
 
         // Latch frame timestamps and flags.
@@ -381,13 +391,17 @@ impl UvcFrameAssembler {
         if header.eof {
             if !self.buffer.is_empty() {
                 let frame = self.finalize_current_frame(header.fid);
-                self.reset_frame();
-                return Ok(Some(frame));
+                self.ready.push_back(frame);
             }
             self.reset_frame();
         }
 
-        Ok(completed)
+        Ok(self.ready.pop_front())
+    }
+
+    /// Hands out the next completed frame still queued after [`Self::push_packet`].
+    pub fn pop_frame(&mut self) -> Option<AssembledFrame> {
+        self.ready.pop_front()
     }
 
     fn finalize_current_frame(&mut self, fid: bool) -> AssembledFrame {
@@ -655,6 +669,32 @@ mod tests {
         assert_eq!(f2.pts, Some(3000));
         assert_eq!(f2.sequence, 2);
         assert_eq!(asm.stats().frames_completed, 3);
+    }
+
+    #[test]
+    fn fid_toggle_and_eof_in_one_packet_yields_both_frames() {
+        let mut asm = UvcFrameAssembler::new(UvcPixelFormat::H264, 4096);
+        // Frame A (FID 0) has no EOF; one packet with FID 1 + EOF both ends A
+        // and is the whole of frame B.
+        let a = make_packet(false, false, None, None, false, &[1, 2]);
+        let b = make_packet(true, true, None, None, false, &[3]);
+        assert_eq!(asm.push_packet(&a).unwrap(), None);
+        let first = asm.push_packet(&b).unwrap().expect("frame A");
+        assert_eq!(first.data, vec![1, 2]);
+        assert!(!first.fid);
+        let second = asm.pop_frame().expect("frame B queued");
+        assert_eq!(second.data, vec![3]);
+        assert!(second.fid);
+        assert_eq!(second.sequence, first.sequence + 1);
+        assert_eq!(asm.pop_frame(), None);
+        assert_eq!(asm.stats().frames_completed, 2);
+
+        // A frame ended by an FID toggle survives an ERR on the toggling packet.
+        let c = make_packet(false, false, None, None, false, &[7]);
+        let d = make_packet(true, false, None, None, true, &[8]);
+        assert_eq!(asm.push_packet(&c).unwrap(), None);
+        assert_eq!(asm.push_packet(&d), Err(UvcPipelineError::CorruptPacketErrorBit));
+        assert_eq!(asm.pop_frame().expect("frame C kept").data, vec![7]);
     }
 
     #[test]

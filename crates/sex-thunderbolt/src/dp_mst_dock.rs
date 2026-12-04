@@ -335,6 +335,8 @@ pub enum MstError {
     InvalidMode,
     /// A monitor is already connected at this MST relative address.
     AddressInUse,
+    /// A monitor with this identity is already connected (at another address).
+    IdentityInUse,
     /// Adding this monitor would exceed the 63 usable VC payload slots.
     LinkOversubscribed {
         needed_slots: u8,
@@ -435,6 +437,11 @@ impl MstTopology {
         if self.monitors.values().any(|m| m.address == address) {
             return Err(MstError::AddressInUse);
         }
+        // The same panel reported at a second address would reuse its remembered
+        // ID and overwrite the first entry, orphaning that entry's VC slots.
+        if self.monitors.values().any(|m| m.identity == identity) {
+            return Err(MstError::IdentityInUse);
+        }
         let slot_count = self.required_vc_slots(mode, dsc)?;
         let required_mbps = mode.required_mbps(dsc);
 
@@ -491,7 +498,18 @@ impl MstTopology {
             .remove(&id)
             .ok_or(MstError::MonitorNotFound(id))?;
         self.vc_table.remove_monitor(id);
+        self.refresh_vc_allocations();
         Ok(removed)
+    }
+
+    /// Compaction moves the surviving streams' start slots; copy the table's
+    /// current allocations back into each connected monitor.
+    fn refresh_vc_allocations(&mut self) {
+        for alloc in self.vc_table.allocations() {
+            if let Some(mon) = self.monitors.get_mut(&alloc.monitor_id) {
+                mon.vc_allocation = alloc.clone();
+            }
+        }
     }
 
     /// Disconnect the MST dock, tearing down all active monitors and VC payload
@@ -682,6 +700,31 @@ mod tests {
     }
 
     #[test]
+    fn same_identity_at_a_second_address_is_refused() {
+        let mut mst = MstTopology::new(DpLinkRate::Hbr3, 4).unwrap();
+        mst.attach_monitor(
+            MON_LEFT,
+            MstRelativeAddress::new(&[1]),
+            DisplayMode::UHD_4K_120HZ_8BPC,
+            DscCompression::Ratio3x,
+        )
+        .unwrap();
+        let used = mst.vc_table().used_slots();
+        assert_eq!(
+            mst.attach_monitor(
+                MON_LEFT,
+                MstRelativeAddress::new(&[2]),
+                DisplayMode::UHD_4K_120HZ_8BPC,
+                DscCompression::Ratio3x,
+            ),
+            Err(MstError::IdentityInUse)
+        );
+        assert_eq!(mst.connected_monitor_count(), 1);
+        assert_eq!(mst.vc_table().used_slots(), used);
+        assert_eq!(mst.vc_table().allocations().len(), 1);
+    }
+
+    #[test]
     fn monitor_id_and_layout_preserved_across_dock_reconnect_and_compaction() {
         let mut mst = MstTopology::new(DpLinkRate::Hbr3, 4).unwrap();
         let left = mst
@@ -716,10 +759,16 @@ mod tests {
         mst.set_monitor_layout(left.id, left_layout).unwrap();
         mst.set_monitor_layout(right.id, right_layout).unwrap();
 
-        // Detaching left monitor compacts right monitor down to start_slot = 1.
+        // Detaching left monitor compacts right monitor down to start_slot = 1,
+        // and the connected monitor's own copy of its allocation follows.
+        assert_ne!(right.vc_allocation.start_slot, 1);
         mst.detach_monitor(left.id).unwrap();
         assert_eq!(mst.vc_table().allocations().len(), 1);
         assert_eq!(mst.vc_table().allocations()[0].start_slot, 1);
+        assert_eq!(
+            mst.monitor(right.id).unwrap().vc_allocation,
+            mst.vc_table().allocations()[0]
+        );
 
         // Full dock disconnect clears active streams and VC table.
         let dropped = mst.disconnect_dock();

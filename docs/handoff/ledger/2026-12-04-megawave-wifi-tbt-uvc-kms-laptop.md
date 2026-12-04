@@ -42,6 +42,20 @@ Changed on the way:
   64 slots where the planner has 63 payload slots (slot 0 is the MTP header),
   so it failed on its first input. It now checks `USABLE_VC_SLOTS`.
 
+Review fixes (Codex review on the PR):
+- `dp_mst_dock`: attaching a monitor identity that is already connected at
+  another address reused its ID and orphaned the first VC allocation; it is now
+  refused (`MstError::IdentityInUse`). After a detach compacts the VC table,
+  each connected monitor's copy of its allocation is refreshed.
+- `uvc15_pipeline`: a packet that toggles FID and carries EOF ended two frames
+  but returned only the second; completed frames now go through a queue, and
+  `pop_frame` hands out the rest. A frame ended by an FID toggle also survives
+  an ERR or oversize error on the same packet.
+- `atomic_modeset`: routing changes were compared as a 64-bit connector mask,
+  so connector IDs of 64 and up were invisible; the comparison now uses the
+  sorted connector ID lists.
+Each fix has a test.
+
 Left out:
 - `fuzz_fde_uvc_ipp_ctap2` (mixes uvc with sexfiles/FDE and CTAP2 code that
   is held or not on master).

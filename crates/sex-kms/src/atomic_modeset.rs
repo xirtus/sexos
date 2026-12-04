@@ -374,7 +374,7 @@ impl ModesetPlanner {
             let old = &self.crtcs[c_id as usize];
             let new = &next_crtcs[c_id as usize];
             let routing_changed =
-                crtc_connector_mask(&self.connectors, c_id) != crtc_connector_mask(&next_connectors, c_id);
+                crtc_connector_ids(&self.connectors, c_id) != crtc_connector_ids(&next_connectors, c_id);
             let mode_changed = new.active && old.mode != new.mode;
             let vrr_changed = old.vrr_enabled != new.vrr_enabled;
             if old.active != new.active || mode_changed || vrr_changed || routing_changed {
@@ -665,14 +665,15 @@ impl ModesetPlanner {
     }
 }
 
-fn crtc_connector_mask(connectors: &[ConnectorBinding], crtc_id: u32) -> u64 {
-    let mut mask = 0u64;
-    for c in connectors {
-        if c.crtc_id == Some(crtc_id) && c.connector_id < 64 {
-            mask |= 1u64 << c.connector_id;
-        }
-    }
-    mask
+/// Sorted IDs of the connectors routed to `crtc_id` (any `u32` ID, no bitmask).
+fn crtc_connector_ids(connectors: &[ConnectorBinding], crtc_id: u32) -> Vec<u32> {
+    let mut ids: Vec<u32> = connectors
+        .iter()
+        .filter(|c| c.crtc_id == Some(crtc_id))
+        .map(|c| c.connector_id)
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 #[cfg(test)]
@@ -913,6 +914,29 @@ mod tests {
             _ => panic!("expected Committed outcome"),
         }
         assert_eq!(planner.planes()[0].fb_id, Some(99));
+    }
+
+    #[test]
+    fn rerouting_connectors_with_ids_above_63_needs_a_modeset() {
+        let mut planner = sample_planner();
+        let mut first = valid_4k_vrr_commit(false);
+        first.connectors[0].connector_id = 64;
+        planner.commit(&first).expect("initial commit succeeds");
+
+        // Move the CRTC from connector 64 to connector 65 without allowing a
+        // modeset: the routing changed, so the commit must be refused.
+        let mut off = first.connectors[0].clone();
+        off.crtc_id = None;
+        let mut on = first.connectors[0].clone();
+        on.connector_id = 65;
+        let reroute = AtomicCommit::new()
+            .with_allow_modeset(false)
+            .add_connector(off)
+            .add_connector(on);
+        assert_eq!(
+            planner.validate(&reroute).map(|_| ()),
+            Err(ModesetError::ModesetNotAllowed)
+        );
     }
 
     #[test]
