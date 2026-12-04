@@ -656,6 +656,19 @@ pub extern "C" fn _start() -> ! {
         }
         if app_custody.is_retired(msg.caller_pd) {continue}
 
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1.is_power_of_two() && msg.arg2 < 4;
+            let probe = valid.then(sound::verify_ga104_display_audio).flatten();
+            let reply = probe.map_or(0, |p| sex_pdx::nvidia_gpu::HDA_ELD_VERIFIED
+                | u64::from(p.pins) << 16 | u64::from(p.routed) << 8 | u64::from(p.nid));
+            sex_pdx::serial_record!("[bell.hdmi.ga104.verify] caller={} display={:#x} head={} valid={} reply={:#018x} dma=0 bus_master=0",
+                msg.caller_pd, msg.arg1, msg.arg2, valid as u8, reply);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
+
         if msg.type_id == OP_BELL_SUBSCRIBE && msg.caller_pd == 15 {
             static mut PAGING_CHECKS: u8 = 0;
             unsafe {

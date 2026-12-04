@@ -1013,6 +1013,12 @@ pub fn init() {
             crate::app_resource_state::LifecycleGrant{target_pd:id,task_id:unsafe{(*task).id},holder_pd:id,rights:crate::app_resource_state::QUERY,ack_bit:0}));
     }
     if sexgpu_id != 0 {
+        if sexbell_id != 0 {
+            let pd = crate::ipc::DOMAIN_REGISTRY.get(sexgpu_id).expect("BOOT_NVIDIA_PD");
+            assert!(pd.find_capability(sex_pdx::SLOT_BELL as u32).is_none(), "BOOT_NVIDIA_BELL_COLLISION");
+            pd.grant_capability(sex_pdx::SLOT_BELL, crate::capability::CapabilityData::Domain(sexbell_id));
+            serial_println!("[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=1 purpose=hda_eld_verify]", sexgpu_id, sexbell_id);
+        }
         let slot = sex_pdx::nvidia_gpu::SWEEP_SLOT;
         for id in sex_pdx::app_catalog::SPINDLE_TARGETS {
             let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(id) else { continue };

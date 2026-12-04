@@ -126,7 +126,10 @@ const SPIN: u32 = 200_000;
 /// Reset and inspect a display-only HDA controller through immediate commands.
 /// The controller is returned to reset on every exit; no stream or DMA register is
 /// touched. This diagnostic deliberately reports evidence rather than opening audio.
-pub fn probe_display_codec(view: m::RegionView) -> Result<(), &'static str> {
+#[derive(Clone, Copy)]
+pub struct DisplayProbe { pub pins: u8, pub routed: u8, pub nid: u8 }
+
+pub fn probe_display_codec(view: m::RegionView) -> Result<DisplayProbe, &'static str> {
     if view.virtual_address == 0 || view.length < 0x6c { return Err("short_view"); }
     let base = view.virtual_address as usize;
     let r16 = |at: u32| unsafe { ((base + at as usize) as *const u16).read_volatile() };
@@ -161,8 +164,10 @@ pub fn probe_display_codec(view: m::RegionView) -> Result<(), &'static str> {
         w16(ICIS, ICIS_VALID);
         Some(answer)
     };
-    let discovery = (|| -> Result<u32, &'static str> {
-      let mut found = 0u32;
+    let discovery = (|| -> Result<(u8, u8, u8), &'static str> {
+      let mut found = 0u8;
+      let mut routed = 0u8;
+      let mut routed_nid = 0u8;
       for cad in 0..15u32 {
         if codecs & 1 << cad == 0 { continue; }
         let vendor = verb(cad, 0, GET_PARAMETER, P_VENDOR).ok_or("root_vendor")?;
@@ -178,7 +183,7 @@ pub fn probe_display_codec(view: m::RegionView) -> Result<(), &'static str> {
                 let Some(kind) = crate::hdmi::display_pin(caps, config) else { continue };
                 let sense = verb(cad, nid, GET_PIN_SENSE, 0).unwrap_or(0);
                 let size = (verb(cad, nid, crate::hdmi::GET_HDMI_DIP_SIZE, 0x08).unwrap_or(0) & 0xff) as usize;
-                let mut eld = [0u8; 32];
+                let mut eld = [0u8; 96];
                 let take = size.min(eld.len());
                 for (i, byte) in eld[..take].iter_mut().enumerate() {
                     *byte = verb(cad, nid, crate::hdmi::GET_HDMI_ELDD, i as u32).unwrap_or(0) as u8;
@@ -188,17 +193,26 @@ pub fn probe_display_codec(view: m::RegionView) -> Result<(), &'static str> {
                     cad, nid, kind, caps, config, sense, (sense & crate::hdmi::SENSE_PRESENT != 0) as u8,
                     (sense & crate::hdmi::SENSE_ELD_VALID != 0) as u8, size, parsed.is_some() as u8,
                     parsed.map_or(0, |e| e.pcm_channels), parsed.is_some_and(|e| e.plays_48k()) as u8);
-                found += 1;
+                found = found.saturating_add(1);
+                if sense & crate::hdmi::SENSE_PRESENT != 0
+                    && sense & crate::hdmi::SENSE_ELD_VALID != 0
+                    && parsed.is_some_and(|e| e.plays_48k())
+                {
+                    routed = routed.saturating_add(1);
+                    if routed_nid == 0 { routed_nid = nid as u8; }
+                }
             }
         }
       }
-      Ok(found)
+      Ok((found, routed, routed_nid))
     })();
     w32(GCTL, original & !1);
     if !wait(&|| r32(GCTL) & 1 == 0) { return Err("restore_reset"); }
-    let found = discovery?;
-    sex_pdx::serial_record!("[bell.hdmi.ga104.done] display_pins={} restored_reset=1 dma=0 bus_master=0", found);
-    if codecs == 0 { Err("no_codec") } else if found == 0 { Err("no_display_pin") } else { Ok(()) }
+    let (found, routed, nid) = discovery?;
+    sex_pdx::serial_record!("[bell.hdmi.ga104.done] display_pins={} routed_48k={} nid={} restored_reset=1 dma=0 bus_master=0", found, routed, nid);
+    if codecs == 0 { Err("no_codec") } else if found == 0 { Err("no_display_pin") }
+    else if routed == 0 { Err("no_routed_48k_eld") }
+    else { Ok(DisplayProbe { pins: found, routed, nid }) }
 }
 
 pub struct Hda {

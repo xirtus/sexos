@@ -25,6 +25,12 @@ pub const SLOT_FIRMWARE: u64 = 24;
 pub const SWEEP_SLOT: u64 = 265;
 pub const SWEEP_OP: u64 = 0x4e56_5301;
 pub const SWEEP_STATUS_OP: u64 = 0x4e56_5302;
+/// PD53 -> Bell: RM has published ELD for this display/head; Bell must verify
+/// the routed HDA pin before display audio may be enabled.
+pub const HDA_ELD_VERIFY_OP: u64 = 0x4e56_4844;
+pub const HDA_ELD_VERIFY_VERSION: u64 = 1;
+pub const HDA_ELD_VERIFIED: u64 = 0x4844_4100_0000_0000;
+pub const HDA_ELD_REPLY_MASK: u64 = 0xffff_ff00_0000_0000;
 /// A sequence occupies 47 bits of a status receipt, below the reply tag.
 pub const SWEEP_MAX_SEQUENCE: u64 = (1 << 47) - 1;
 const SWEEP_STATUS_TAG: u64 = 1 << 63;

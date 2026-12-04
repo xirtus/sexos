@@ -487,6 +487,20 @@ fn run_once(
             log!("{} phase=hda_eld complete display={:#x} head={} sor={} transport=HDMI command={:#010x} device_entry={} pcm=2ch_48k pin_nid=rm_routed",
                 LABEL, source.display_id, source.head, source.sor,
                 sex_gpu_nv::hdmi::SET_ELD_AUDIO_CAPS, source.head);
+            let (status, _) = sex_pdx::pdx_call_wait(sex_pdx::SLOT_BELL,
+                sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_OP,
+                sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION,
+                u64::from(source.display_id), u64::from(source.head));
+            if status != 0 { return Err(Error::Gsp("Bell HDA ELD verification call failed")); }
+            let reply = sex_pdx::pdx_listen_raw(0);
+            if reply.type_id != 1 || reply.arg0 & sex_pdx::nvidia_gpu::HDA_ELD_REPLY_MASK
+                != sex_pdx::nvidia_gpu::HDA_ELD_VERIFIED
+            {
+                return Err(Error::Gsp("Bell did not verify routed 48-kHz HDMI ELD"));
+            }
+            log!("{} phase=hda_eld_verify complete reply={:#018x} pins={} routed={} nid={} dma=0 bus_master=0",
+                LABEL, reply.arg0, reply.arg0 >> 16 & 0xff, reply.arg0 >> 8 & 0xff,
+                reply.arg0 & 0xff);
         }
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
