@@ -32,12 +32,14 @@ Mesa next looked for `dlopen` and required `-ldl`. The release's `src/util/u_dl.
 
 Meson generated the nouveau ICD build graph (195 project targets). Ninja produced Mesa compiler C objects, generated NIR headers, and Rust bindings. For libclang, the pilot supplies the x86-64 freestanding triple and target headers through `BINDGEN_EXTRA_CLANG_ARGS`. Meson's automatically forwarded Rust target is a JSON filename, which libclang cannot parse as a triple. The SDK's C headers use POSIX.1-2008 feature visibility for declarations such as `nanosleep` and `clock_gettime`.
 
-In `src/util/anon_file.c:146`, Clang reports an undeclared `asprintf` while compiling the fallback that creates a temporary, unlinked file for Mesa. The SDK's musl header exposes that prototype under BSD/GNU feature visibility. The target runtime exports `vasprintf` but lacks the variadic `asprintf` entry. Exposing every GNU prototype instead also creates a conflicting `secure_getenv` declaration in Mesa's fallback when its symbol probe correctly fails. A scoped libc port could forward the variadic arguments to the existing formatter and publish matching declarations. The separate question for a native ICD is which consumers need shared file descriptors or genuinely shared memory; GPU resources need owner-authorized PD53 mappings.
+The port supplies the variadic `asprintf` entry through SexOS `vasprintf` and enables BSD prototype visibility in the SDK headers. The host test checks formatting, empty output and a formatter failure. The target executable links both symbols and the target `anon_file.c` object compiles. Shared-file semantics for Mesa consumers remain a separate runtime dependency.
+
+The next clean Ninja failure is `src/util/os_time.c:51` and `:84`. Both issue `#error Unsupported OS` when Mesa selects headers and its sleep implementation.
 
 Replay the focused checks in the output directory:
 
 ```sh
-llvm-nm crt-smoke | rg ' (_start|runtime_entry|__wrap_main|main|calloc|__udivti3)$'
+llvm-nm crt-smoke | rg ' (_start|runtime_entry|__wrap_main|main|calloc|asprintf|vasprintf|__udivti3)$'
 llvm-nm -u crt-smoke
 rg '64bit atomics|atomic builtins required|clock_gettime|Build targets in project' configure.log
 rg -m 2 'FAILED:|error:' build.log
