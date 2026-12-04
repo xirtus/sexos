@@ -1,0 +1,8 @@
+[package]
+name = "sex-wifi-rtw"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "Realtek Wi-Fi 6/6E PCIe driver core for SexOS: RTL8852CE (rtw89-class chips)"
+
+[dependencies]
