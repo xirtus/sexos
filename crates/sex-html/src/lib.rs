@@ -9,15 +9,83 @@
 #![no_std]
 extern crate alloc;
 
+pub mod a11y_tree;
+pub mod aria_roles;
+pub mod cascade_layers;
+pub mod container_queries;
 pub mod css;
+pub mod css4_selectors_funcs;
+pub mod css_animations;
+pub mod css_modern;
 pub mod dom;
+pub mod editing_forms;
+pub mod event_dispatch;
+pub mod flexbox_layout;
+pub mod grid;
+pub mod html5_tree_builder;
+pub mod invalidation;
 mod query;
 pub mod layout;
+pub mod mutation_range;
+pub mod observers_raf;
 pub mod parse;
+pub mod shadow_dom;
+pub mod stacking_scroll;
 pub mod style;
 pub mod url;
 
+pub use a11y_tree::{
+    compute_accessible_description, compute_accessible_name, A11yNode, A11yNodeId, A11yTree,
+    FocusWalker, LiveAnnouncement, LiveRegionDiff,
+};
+pub use aria_roles::{
+    implicit_heading_level, implicit_role, parse_aria_props, parse_explicit_role, resolve_role,
+    resolve_role_in_dom, AriaLive, AriaProps, AriaRole, TriState,
+};
+
+pub use cascade_layers::{
+    parse_subgrid_template, CascadeEntry, LayerId, LayerTree, ParentGridAxis, ResolvedSubgridAxis,
+    Specificity, SubgridAxis, SubgridItemContribution, SubgridPlacement, SubgridTemplate,
+    SubgridTrackResolver,
+};
+pub use container_queries::{
+    parse_container_length, parse_container_names, CompareOp, ContainerCondition, ContainerContext,
+    ContainerQuery, ContainerQueryError, ContainerType, ContainerUnit, ContainmentRequirement,
+    Orientation, QueryValue, SizeDimension, SizeFeature, StyleQuery, WritingMode,
+};
+pub use css_animations::{
+    classify_property_dirty_flags, AnimatedValue, AnimationId, AnimationTimeline, CssTransition,
+    DirtyFlags, FillMode, IterationCount, Keyframe, KeyframeAnimation, KeyframeTrack,
+    PlaybackDirection, Rgba, TimelineSample, Transform2d,
+};
+pub use css_modern::{
+    eval_cubic_bezier, eval_keyframes, DomRect, IntersectionEntry, IntersectionObserver,
+    KeyframeStop, KeyframeValue, Keyframes, ResizeBox, ResizeObserver, ResizeObserverEntry,
+    StepPosition, TimingFunction, Transform, TransformOp, VarScope,
+};
+pub use event_dispatch::{
+    build_propagation_path, composed_path_for_listener, retarget, DispatchResult, DomEvent,
+    EventDispatcher, EventPhase, ListenerId, ListenerOptions, PropagationStep,
+};
+pub use grid::{
+    expand_template, layout_grid, parse_track_list, repeat, repeat_list, AutoFlow, GridContainer,
+    GridItem, GridLayout, GridLine, GridPlacement, PlacedItem, ResolvedTrack, TrackSize,
+    TrackTemplate,
+};
+pub use invalidation::{classify_style_change, InvalidationKind, LayoutInvalidation};
 pub use layout::{render, FontKey, Host, Item, Link, Page};
+pub use mutation_range::{
+    compare_points, node_length, BoundaryCompare, BoundaryPoint, DomRange, DomSelection,
+    MutationObserver, MutationObserverError, MutationObserverHub, MutationObserverInit,
+    MutationRecord, MutationType, ObserverId, RangeError,
+};
+pub use shadow_dom::{
+    can_style_match, flatten_composed_tree, flatten_composed_tree_detailed,
+    is_valid_custom_element_name, is_valid_shadow_host_tag, parse_scoping_selector, ComposedNode,
+    CustomElementDef, CustomElementError, CustomElementState, CustomElementsRegistry,
+    LifecycleReaction, ScopingSelector, ShadowDom, ShadowError, ShadowRoot, ShadowRootInit,
+    ShadowRootMode, SlotAssignment, SlotAssignmentMode,
+};
 
 use alloc::vec::Vec;
 use dom::{Dom, Kind};
@@ -73,7 +141,7 @@ pub fn styles_at(dom: &Dom, extra_css: &[&str], width: i32, height: i32, now_ms:
     for &id in &order {
         if !matches!(dom.nodes[id].kind, Kind::Element { .. }) { continue; }
         let parent = dom.nodes[id].parent.and_then(|p| out[p].as_ref()).unwrap_or(&root);
-        let s = style::compute(dom, &cascade, id, &parent.clone(), root_font, (width, height));
+        let s = style::compute(dom, &cascade, id, parent, root_font, (width, height));
         if dom.tag(id) == Some("html") { root_font = s.font_size; }
         out[id] = Some(s);
     }

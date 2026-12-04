@@ -47,6 +47,8 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+sex-canvas = { path = "../crates/sex-canvas" }
+sex-gl = { path = "../crates/sex-gl" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -210,4 +212,26 @@ path = "fuzz_targets/fuzz_swingers_rpc.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_css_container_xr"
+path = "fuzz_targets/fuzz_css_container_xr.rs"
+test = false
+doc = false
 
+[[bin]]
+name = "fuzz_html5_flex_stacking_css4"
+path = "fuzz_targets/fuzz_html5_flex_stacking_css4.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_html_a11y_tree"
+path = "fuzz_targets/fuzz_html_a11y_tree.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wgsl_webgl2_threejs_svg2"
+path = "fuzz_targets/fuzz_wgsl_webgl2_threejs_svg2.rs"
+test = false
+doc = false
