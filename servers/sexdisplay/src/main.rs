@@ -7000,9 +7000,10 @@ pub extern "C" fn _start() -> ! {
                 if let Some((request, frame)) = mirror.step(store.generation(), store.last_damage(),
                     layout.width(), layout.height(), front, cursor, sex_pdx::get_ticks)
                 {
-                    if request <= 2 {
-                        sex_pdx::serial_record!("[display.nvidia.snapshot] request={} generation={} rows=1080 argb_fnv64={:016x} capture_ticks={} intel_cursor={:?}",
+                    if request <= 2 || request % 60 == 0 {
+                        sex_pdx::serial_record!("[display.nvidia.snapshot] request={} generation={} rows=1080 argb_fnv64={:016x} capture_ticks={} cursor_delta={} last_damage={} intel_cursor={:?}",
                             request, frame.generation, frame.qualification_hash, frame.published_ticks.wrapping_sub(frame.capture_ticks),
+                            mirror.used_cursor_delta() as u8, store.last_damage(),
                             mirror.captured_plane());
                     }
                 }

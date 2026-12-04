@@ -66,9 +66,59 @@ fn copy_changed(dst: &mut [u32], src: &[u32], cursor: Option<PlaneCursor>) -> bo
     changes != 0
 }
 
+/// The Intel front is unchanged when `last_damage` has not advanced. In that
+/// case only the old and new hardware-cursor rectangles can differ from the
+/// previous mailbox image. Restore the old rectangle from the front, then
+/// draw the new one; overlap belongs entirely to the new rectangle.
+fn copy_cursor_delta(
+    dst: &mut [u32], src: &[u32], old: Option<PlaneCursor>, new: Option<PlaneCursor>,
+) -> bool {
+    let bounds = |cursor: PlaneCursor| {
+        ((1..=4).contains(&cursor.scale) && cursor.x < MAX_WIDTH && cursor.y < MAX_HEIGHT)
+            .then(|| {
+                (cursor.x, cursor.y, (MAX_WIDTH - cursor.x).min(8 * cursor.scale),
+                    (MAX_HEIGHT - cursor.y).min(16 * cursor.scale))
+            })
+    };
+    let new_bounds = new.and_then(bounds);
+    let mut changes = 0;
+    if let Some((x, y, cols, rows)) = old.and_then(bounds) {
+        for row in y..y + rows {
+            for col in x..x + cols {
+                if new_bounds.is_some_and(|(nx, ny, nw, nh)| {
+                    (nx..nx + nw).contains(&col) && (ny..ny + nh).contains(&row)
+                }) {
+                    continue;
+                }
+                let at = row * MAX_WIDTH + col;
+                let pixel = src[at] | OPAQUE;
+                changes |= dst[at] ^ pixel;
+                dst[at] = pixel;
+            }
+        }
+    }
+    if let (Some(cursor), Some((x, y, cols, rows))) = (new, new_bounds) {
+        for row in 0..rows {
+            let bits = cursor.bitmap[row / cursor.scale];
+            for col in 0..cols {
+                let at = (y + row) * MAX_WIDTH + x + col;
+                let pixel = if bits & (0x80 >> (col / cursor.scale)) != 0 {
+                    cursor.color
+                } else {
+                    src[at]
+                } | OPAQUE;
+                changes |= dst[at] ^ pixel;
+                dst[at] = pixel;
+            }
+        }
+    }
+    changes != 0
+}
+
 pub struct SnapshotPublisher {
     bank: Producer,
     last_candidate: Option<(u64, Option<PlaneCursor>)>,
+    last_cursor_delta: bool,
 }
 
 impl SnapshotPublisher {
@@ -83,6 +133,7 @@ impl SnapshotPublisher {
         Self {
             bank,
             last_candidate: None,
+            last_cursor_delta: false,
         }
     }
 
@@ -92,6 +143,8 @@ impl SnapshotPublisher {
             .and_then(|(_, cursor)| cursor)
             .map(|c| (c.x, c.y, c.scale))
     }
+
+    pub fn used_cursor_delta(&self) -> bool { self.last_cursor_delta }
 
     pub fn step(
         &mut self,
@@ -113,10 +166,18 @@ impl SnapshotPublisher {
         {
             return None;
         }
+        let cursor_only = self.last_candidate
+            .filter(|(damage, _)| *damage == last_damage)
+            .map(|(_, previous_cursor)| previous_cursor);
         self.last_candidate = Some(candidate);
+        self.last_cursor_delta = cursor_only.is_some();
         let frame = self.bank.publish(request, |snapshot| {
             let capture_ticks = ticks();
-            let changed = copy_changed(snapshot, pixels, cursor);
+            let changed = if let Some(previous_cursor) = cursor_only {
+                copy_cursor_delta(snapshot, pixels, previous_cursor, cursor)
+            } else {
+                copy_changed(snapshot, pixels, cursor)
+            };
             if request != 1 && !changed {
                 // Exact equality leaves the previous image and request intact.
                 return None;
@@ -143,6 +204,32 @@ mod tests {
     extern crate std;
     use sex_pdx::nvidia_desktop_strip::{Consumer, ACK_BYTES, DATA_BYTES};
     use std::vec;
+
+    #[test]
+    fn cursor_delta_matches_full_frame_at_edges_and_overlap() {
+        let src: std::vec::Vec<u32> = (0..FRAME_PIXELS)
+            .map(|i| (i as u32).wrapping_mul(0x9e37_79b9) & 0x00ff_ffff)
+            .collect();
+        let cursor = |x, y, scale| PlaneCursor {
+            x, y, scale, bitmap: &[0x81; 16], color: 0x00f0_8030,
+        };
+        for (old, new) in [
+            (None, Some(cursor(0, 0, 1))),
+            (Some(cursor(0, 0, 1)), Some(cursor(2, 1, 1))),
+            (Some(cursor(2, 1, 1)), Some(cursor(MAX_WIDTH - 1, MAX_HEIGHT - 1, 4))),
+            (Some(cursor(MAX_WIDTH - 1, MAX_HEIGHT - 1, 4)), None),
+            (None, None),
+        ] {
+            let mut actual = vec![0; FRAME_PIXELS];
+            let mut expected = vec![0; FRAME_PIXELS];
+            copy_changed(&mut actual, &src, old);
+            copy_changed(&mut expected, &src, old);
+            let changed = copy_cursor_delta(&mut actual, &src, old, new);
+            let full_changed = copy_changed(&mut expected, &src, new);
+            assert_eq!(actual, expected);
+            assert_eq!(changed, full_changed);
+        }
+    }
 
     #[test]
     fn exact_comparison_ignores_alpha_and_pixels_hidden_by_cursor() {
