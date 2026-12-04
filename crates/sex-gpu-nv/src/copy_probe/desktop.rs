@@ -97,7 +97,7 @@ impl Upload<'_> {
         let terminal = copy.checked_add(1).ok_or(Error::Gsp("CE2 fence exhausted"))?;
         self.ready = false;
         let probe = &mut self.probe;
-        if !probe.userd.consumed_at(io, probe.ring.put())? {
+        if !probe.userd.upload_consumed(io, probe.ring.put())? {
             return Err(Error::Gsp("CE2 upload ring not drained"));
         }
         for (word, &pixel) in self.staging.cpu[..bytes].chunks_exact_mut(4).zip(pixels) {
@@ -127,7 +127,7 @@ impl Upload<'_> {
         for _ in 0..20_000 {
             if unsafe { probe.dma.terminal_fence_reached(terminal) }
                 && probe.dma.fence_words() == (copy, terminal)
-                && probe.userd.consumed_at(io, probe.ring.put())? {
+                && probe.userd.upload_consumed(io, probe.ring.put())? {
                 clock.checkpoint()?;
                 self.sequence = terminal;
                 self.ready = true;

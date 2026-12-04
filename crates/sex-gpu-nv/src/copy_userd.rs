@@ -143,6 +143,12 @@ impl<'a> CopyUserd<'a> {
         Ok(get == put)
     }
 
+    /// One outstanding entry in a previously drained ring. At the boundary,
+    /// GET may still be 511 while PUT has wrapped to zero.
+    pub(crate) fn upload_consumed(&self, mmio: &mut impl Mmio, expected: u32) -> Result<bool, Error> {
+        upload_indices(self.indices(mmio)?, expected)
+    }
+
     pub(crate) fn indices_at(&self, mmio: &mut impl Mmio, expected_put: u32)
         -> Result<(u32, u32), Error> {
         let (get, put) = self.indices(mmio)?;
@@ -190,6 +196,14 @@ impl<'a> CopyUserd<'a> {
     }
 }
 
+fn upload_indices((get, put): (u32, u32), expected: u32) -> Result<bool, Error> {
+    if expected >= RING_ENTRIES || put != expected
+        || (get != expected && get != (expected + RING_ENTRIES - 1) % RING_ENTRIES) {
+        return Err(Error::Gsp("unexpected desktop CE2 FIFO indices"));
+    }
+    Ok(get == expected)
+}
+
 fn require_ga104(mmio: &mut impl Mmio) -> Result<(), Error> {
     if !Chip::decode(mmio.read(regs::PMC_BOOT_0)).is_some_and(|chip| chip.chipset == 0x174) {
         return Err(Error::Gsp("GA104 became unreachable during copy publication"));
@@ -201,6 +215,16 @@ fn require_ga104(mmio: &mut impl Mmio) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_accepts_exactly_one_pending_entry_across_wrap() {
+        assert_eq!(upload_indices((511, 0), 0), Ok(false));
+        assert_eq!(upload_indices((0, 0), 0), Ok(true));
+        assert!(upload_indices((510, 0), 0).is_err());
+        assert!(upload_indices((0, 511), 0).is_err());
+        assert!(upload_indices((512, 0), 0).is_err());
+        assert_eq!(upload_indices((2, 3), 3), Ok(false));
+    }
 
     #[test]
     fn coherent_userd_snapshot_reads_only_the_selected_slot() {
