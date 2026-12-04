@@ -8262,6 +8262,7 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "linked_list_allocator",
+ "sex-i2c-dw",
  "sex-laptop",
  "sex-pdx",
 ]
@@ -8343,6 +8344,7 @@ dependencies = [
  "linked_list_allocator",
  "sex-hid-touch",
  "sex-i2c-dw",
+ "sex-laptop",
  "sex-pdx",
  "sex-rt",
  "x86_64",

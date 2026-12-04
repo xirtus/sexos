@@ -36,8 +36,9 @@ pub const OP_MASK: u64 = 2;
 pub const OP_TAKE: u64 = 3;
 /// rdi=line index, rsi=gsi | `LINE_EDGE` | `LINE_ACTIVE_LOW` → rax=the line's pending bit.
 /// Points a line BOOT reserved for this service at I/O APIC input `gsi`, masked. Once
-/// per line; refused for inputs under 16 (ISA, the kernel's own), inputs already bound
-/// and inputs no I/O APIC has.
+/// per line; refused for an input under 16 the kernel drives (unmasked: keyboard, SCI),
+/// inputs already bound and inputs no I/O APIC has. A masked ISA input is free: the AMD
+/// FCH GPIO controller's shared line is 7.
 pub const OP_LINE_BIND: u64 = 4;
 /// rdi=line index, rsi=1 mask / 0 unmask → 0.
 pub const OP_LINE_MASK: u64 = 5;

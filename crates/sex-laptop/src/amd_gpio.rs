@@ -133,12 +133,21 @@ pub struct Serviced {
     pub others: u32,
 }
 
+/// Lets a held pin interrupt again once its device is quiet: Linux's
+/// `amd_gpio_irq_unmask` (read, set the mask bit, write back).
+pub fn unmask(reg: u32) -> u32 { reg | INT_UNMASK }
+
 /// One service of the shared line: every pending, delivering pin is acknowledged (so
 /// the line can drop), pins other than `pin` are masked, the master EOI is written,
 /// and `ours` says whether `pin` fired. `read` and `write` take byte offsets from the
 /// controller's base. The pin is read again before its write, as Linux does, since
 /// it may have changed while the caller looked at the summary.
-pub fn service(pin: u16, mut read: impl FnMut(u32) -> u32, mut write: impl FnMut(u32, u32)) -> Serviced {
+///
+/// `hold`: `pin` is level triggered, so it stays masked after its acknowledgement
+/// until the caller has read its device and calls [`unmask`] (Linux runs a level pin
+/// through `handle_level_irq`, which masks it, and the threaded I2C HID handler
+/// unmasks it when done). An edge pin is acknowledged and left delivering.
+pub fn service(pin: u16, hold: bool, mut read: impl FnMut(u32) -> u32, mut write: impl FnMut(u32, u32)) -> Serviced {
     let mut out = Serviced::default();
     let (s0, s1) = (read(SUMMARY0), read(SUMMARY1));
     for g in pending_groups(s0, s1) {
@@ -147,7 +156,7 @@ pub fn service(pin: u16, mut read: impl FnMut(u32) -> u32, mut write: impl FnMut
             if !Pin(read(at)).pending() { continue; }
             let mine = p == pin;
             let now = read(at);
-            write(at, ack(now, mine));
+            write(at, ack(now, mine && !hold));
             if mine { out.ours = true } else { out.others += 1 }
         }
     }
@@ -189,7 +198,22 @@ mod tests {
 
     fn run(f: &mut Fake, pin: u16) -> Serviced {
         let cell = core::cell::RefCell::new(f);
-        service(pin, |a| cell.borrow().read(a), |a, v| cell.borrow_mut().write(a, v))
+        service(pin, false, |a| cell.borrow().read(a), |a, v| cell.borrow_mut().write(a, v))
+    }
+
+    #[test]
+    fn a_held_level_pin_stays_masked_until_unmasked() {
+        let mut f = Fake::default();
+        let at = pin_offset(9).unwrap();
+        f.write(at, configure(0, true, Active::Low));
+        f.fire(9);
+        let r = { let cell = core::cell::RefCell::new(&mut f); service(9, true, |a| cell.borrow().read(a), |a, v| cell.borrow_mut().write(a, v)) };
+        assert_eq!(r, Serviced { ours: true, others: 0 });
+        assert_eq!(f.eois, 1);
+        let held = f.read(at);
+        assert!(held & PENDING == 0 && held & INT_UNMASK == 0 && held & INT_ENABLE != 0, "acknowledged, enabled, masked");
+        f.write(at, unmask(held));
+        assert!(Pin(f.read(at)).delivers());
     }
 
     #[test]

@@ -40,6 +40,20 @@ pub fn amd_clock(hid: &str) -> Option<u32> {
     }
 }
 
+/// Linux's counts when firmware gives none (`i2c_dw_set_timings_master` with the
+/// default 300 ns SCL/SDA fall times): HCNT + 3 = clock x (tHIGH + tf), LCNT + 1 =
+/// clock x (tLOW + tf), rounded to nearest, tHIGH/tLOW 4.0/4.7 µs standard and
+/// 0.6/1.3 µs fast. Used for AMD FCH controllers, whose firmware rarely has `FMCN`.
+/// The SDA hold is left to [`crate::Controller::keep_sda_hold`] (Linux keeps the
+/// controller's own value), so `sda_hold` is 0.
+pub fn linux_counts(clock_hz: u32, speed: Speed) -> Counts {
+    const FALL_NS: u64 = 300;
+    let (high_ns, low_ns) = match speed { Speed::Standard => (4000u64, 4700u64), Speed::Fast => (600, 1300) };
+    let khz = clock_hz as u64 / 1000;
+    let round = |ns: u64| (khz * (ns + FALL_NS) + 500_000) / 1_000_000;
+    Counts { high: round(high_ns).saturating_sub(3).min(0xffff) as u16, low: round(low_ns).saturating_sub(1).min(0xffff) as u16, sda_hold: 0 }
+}
+
 fn cycles(clock_hz: u32, ns: u32) -> u32 { ((clock_hz as u64 * ns as u64 + 999_999_999) / 1_000_000_000) as u32 }
 
 /// Counts for `speed` at `clock_hz`, with an SDA hold of `hold_ns`.
@@ -83,6 +97,15 @@ mod tests {
         assert_eq!(intel_clock(0x02e8), INTEL_CNL_HZ);
         assert_eq!(intel_clock(0x43e8), INTEL_TGL_HZ);
         assert_eq!(intel_clock(0xa0e8), INTEL_TGL_HZ);
+    }
+
+    #[test]
+    fn linux_counts_for_the_amd_fch_clock() {
+        // 150 MHz: fast 135-3 / 240-1, standard 645-3 / 750-1 (i2c-designware-master.c).
+        assert_eq!(linux_counts(AMD_FCH_HZ, Speed::Fast), Counts { high: 132, low: 239, sda_hold: 0 });
+        assert_eq!(linux_counts(AMD_FCH_HZ, Speed::Standard), Counts { high: 642, low: 749, sda_hold: 0 });
+        let c = linux_counts(AMD_FCH_HZ, Speed::Fast);
+        assert!(rate(AMD_FCH_HZ, c) <= 400_000);
     }
 
     #[test]

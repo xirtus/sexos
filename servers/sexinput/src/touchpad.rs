@@ -14,6 +14,13 @@
 //! and is unmasked once the read quieted the pad. Without a line, or once the line
 //! proves stuck or silent (`sex_hid_touch::pace`), the pad is polled: ~125 reads a
 //! second while a finger is down, ~20 when idle.
+//!
+//! AMD Ryzen laptops: the controller is an FCH I2C block in a page BOOT lent this
+//! service (`Found::platform`), run like Linux's `i2c-designware-platdrv` (no LPSS
+//! page, the FCH clock, Linux's counts and SDA hold). The pad's pin sits on the FCH
+//! GPIO controller (`Found::amd_pin`), whose shared line is the one bound here: when it
+//! fires, the controller is serviced first (`sex_laptop::amd_gpio::service`), a level
+//! pin stays masked at the controller until the read quieted the pad, then is unmasked.
 use sex_hid_touch::gesture::{Config, Event, Recognizer, Tuning};
 use sex_hid_touch::i2c_hid::{self, HidDescriptor};
 use sex_hid_touch::pace::{Next, Pace, Read};
@@ -21,7 +28,8 @@ use sex_hid_touch::session::{Bus, ProbeError, Report, Touchpad, MAX_REPORT_DESCR
 use sex_i2c_dw::{timing, Controller, Counts, Regs, Speed};
 use sex_pdx::memory_region as m;
 use sex_pdx::serial_println;
-use sex_pdx::touchpad::{Found, Irq, CONTROLLER_SLOT};
+use sex_laptop::amd_gpio;
+use sex_pdx::touchpad::{self as t, AmdPin, Found, Irq, CONTROLLER_SLOT};
 
 struct Mmio { base: usize, length: usize }
 impl Regs for Mmio {
@@ -50,8 +58,18 @@ impl Bus for OnBus<'_> {
     }
 }
 
+/// The pad's pin on the AMD FCH GPIO controller.
+struct FchPin { regs: Mmio, pin: AmdPin }
+impl FchPin {
+    fn update(&mut self, f: impl Fn(u32) -> u32) {
+        if let Some(at) = amd_gpio::pin_offset(self.pin.pin) { let v = self.regs.read(at); self.regs.write(at, f(v)); }
+    }
+}
+
 struct Pad {
     ctrl: Controller<Mmio>,
+    /// AMD: the pin behind the shared line (`line_bit`).
+    fch: Option<FchPin>,
     address: u16,
     tp: Touchpad,
     rec: Recognizer,
@@ -140,6 +158,36 @@ fn init_controller(slot: u64, lease: sex_pdx::device::Lease, khz: u32, fw_counts
     Ok(ctrl)
 }
 
+/// An AMD FCH I2C controller in a lent page, set up as Linux's platform driver does.
+fn init_fch(f: &Found, base: u32) -> Result<Controller<Mmio>, &'static str> {
+    let slot = t::amd_slot(base).ok_or("controller_not_lent")?;
+    let view = sex_pdx::memory_region_full_view(slot, m::QUERY_VIEW | m::READ | m::WRITE).map_err(|_| "no_view")?;
+    if f.clock_mhz == 0 { return Err("no_clock"); }
+    let speed = if f.khz >= 400 { Speed::Fast } else { Speed::Standard };
+    let counts = f.counts
+        .filter(|&(h, l, _)| h > 0 && l > 0)
+        .map(|(high, low, sda_hold)| Counts { high, low, sda_hold })
+        .unwrap_or_else(|| timing::linux_counts(f.clock_mhz as u32 * 1_000_000, speed));
+    let offset = (base & 0xfff) as usize;
+    let mmio = Mmio { base: view.virtual_address as usize + offset, length: (view.length as usize).saturating_sub(offset) };
+    let mut ctrl = Controller::new(mmio, speed, counts, false).map_err(|e| {
+        serial_println!("[touchpad.i2c.fail] fch={:#x} err={:?}", base, e);
+        "not_designware"
+    })?;
+    let hold = ctrl.keep_sda_hold();
+    let (tx, rx) = ctrl.fifo_depths();
+    serial_println!("[sexinput.i2c.ready] fch={:#x} clock_mhz={} speed={} high={} low={} hold={:#x} from_firmware={} fifo={}/{} version={:#x}",
+        base, f.clock_mhz, f.khz.min(400), counts.high, counts.low, hold, f.counts.is_some() as u8, tx, rx, ctrl.version);
+    Ok(ctrl)
+}
+
+/// The AMD FCH GPIO controller's registers for `pin`, in the lent GPIO page.
+fn fch_pin(pin: AmdPin) -> Option<FchPin> {
+    let view = sex_pdx::memory_region_full_view(t::amd_slot(t::AMD_GPIO_PAGE)?, m::QUERY_VIEW | m::READ | m::WRITE).ok()?;
+    let offset = pin.offset as usize;
+    Some(FchPin { regs: Mmio { base: view.virtual_address as usize + offset, length: (view.length as usize).saturating_sub(offset) }, pin })
+}
+
 /// Safe read-only probe for a valid HID-over-I2C 1.00 descriptor on `ctrl`.
 fn scan_bus_readonly(ctrl: &mut Controller<Mmio>, preferred_reg: Option<u16>) -> Option<(u16, u16)> {
     let mut raw = [0u8; i2c_hid::DESCRIPTOR_LEN];
@@ -153,15 +201,15 @@ fn scan_bus_readonly(ctrl: &mut Controller<Mmio>, preferred_reg: Option<u16>) ->
     None
 }
 
-fn finish_pad(ctrl: Controller<Mmio>, lease: sex_pdx::device::Lease, address: u16, hid_reg: u16, tp: Touchpad, irq: Option<Irq>) -> Pad {
+fn finish_pad(ctrl: Controller<Mmio>, at: (u8, u8, u8), address: u16, hid_reg: u16, tp: Touchpad, irq: Option<Irq>, fch: Option<FchPin>) -> Pad {
     let mode_str = if tp.touch_mode { "ptp" } else if tp.layout.touch_report.is_some() { "touch" } else { "mouse" };
     serial_println!("[sexinput.touchpad.ready] vendor={:#06x} product={:#06x} extent={}x{} fingers={} touch_mode={} report={:?} input_len={}",
         tp.hid.vendor_id, tp.hid.product_id, tp.extent.0, tp.extent.1, tp.layout.fingers, tp.touch_mode as u8, tp.layout.touch_report, tp.input_len());
     serial_println!("[touchpad.ready] pci={:02x}:{:02x}.{} addr={:#x} reg={:#x} vid={:#06x} pid={:#06x} rdesc={} mode={} fingers={}",
-        lease.bus, lease.dev, lease.func, address, hid_reg, tp.hid.vendor_id, tp.hid.product_id, tp.hid.report_desc_length, mode_str, tp.layout.fingers);
+        at.0, at.1, at.2, address, hid_reg, tp.hid.vendor_id, tp.hid.product_id, tp.hid.report_desc_length, mode_str, tp.layout.fingers);
     let rec = Recognizer::new(Config::tuned(tp.extent.0, unsafe { TUNING }));
     let mut pad = Pad {
-        ctrl, address, tp, rec, pace: Pace::polling(), line_bit: None, fired: false, again: false,
+        ctrl, fch, address, tp, rec, pace: Pace::polling(), line_bit: None, fired: false, again: false,
         next_poll: 0, failures: 0, last_error: None, asleep: false, mouse_buttons: 0, first_report_logged: false,
         in_continuous_swipe: false,
     };
@@ -173,8 +221,17 @@ fn finish_pad(ctrl: Controller<Mmio>, lease: sex_pdx::device::Lease, address: u1
 }
 
 fn open(f: &Found) -> Result<Pad, &'static str> {
-    let (slot, lease) = slot_of(f).ok_or("controller_not_leased")?;
-    let mut ctrl = init_controller(slot, lease, f.khz, f.counts)?;
+    let at = (f.bus, f.device, f.function);
+    let mut ctrl = match f.platform {
+        Some(base) => init_fch(f, base)?,
+        None => {
+            let (slot, lease) = slot_of(f).ok_or("controller_not_leased")?;
+            init_controller(slot, lease, f.khz, f.counts)?
+        }
+    };
+    // An AMD pin without its lent GPIO page cannot be serviced: poll instead.
+    let fch = f.amd_pin.and_then(fch_pin);
+    let irq = if f.amd_pin.is_some() && fch.is_none() { serial_println!("[sexinput.touchpad.gpio] amd=1 lent=0"); None } else { f.irq };
     let mut address = f.address;
     let mut hid_reg = f.hid_register;
     let mut last_error = None;
@@ -187,7 +244,7 @@ fn open(f: &Found) -> Result<Pad, &'static str> {
                 // Safe read-only check for alternate address/register on the same controller.
                 if let Some((alt_addr, alt_reg)) = scan_bus_readonly(&mut ctrl, Some(hid_reg)) {
                     serial_println!("[touchpad.probe.alt] pci={:02x}:{:02x}.{} addr={:#x}->{:#x} reg={:#x}->{:#x}",
-                        lease.bus, lease.dev, lease.func, address, alt_addr, hid_reg, alt_reg);
+                        at.0, at.1, at.2, address, alt_addr, hid_reg, alt_reg);
                     address = alt_addr;
                     hid_reg = alt_reg;
                 }
@@ -202,7 +259,7 @@ fn open(f: &Found) -> Result<Pad, &'static str> {
             Err(e) => { serial_println!("[sexinput.touchpad.fail] error={:?} bus={:?}", e, last_error); return Err("probe"); }
         }
     };
-    Ok(finish_pad(ctrl, lease, address, hid_reg, tp, f.irq))
+    Ok(finish_pad(ctrl, at, address, hid_reg, tp, irq, fch))
 }
 
 /// Safe one-time fallback scan across leased Serial IO I2C controllers if ACPI did not
@@ -220,7 +277,7 @@ pub fn fallback_scan(now: u64) {
         let mut last_error = None;
         let mut bus = OnBus { c: &mut ctrl, address: addr, last_error: &mut last_error };
         if let Ok(tp) = Touchpad::probe(&mut bus, reg, unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) }) {
-            let pad = finish_pad(ctrl, lease, addr, reg, tp, None);
+            let pad = finish_pad(ctrl, (lease.bus, lease.dev, lease.func), addr, reg, tp, None, None);
             unsafe { *core::ptr::addr_of_mut!(PAD) = Some(pad); }
             return;
         }
@@ -233,11 +290,22 @@ fn arm(p: &mut Pad, irq: sex_pdx::touchpad::Irq) {
     let mut bus = OnBus { c: &mut p.ctrl, address: p.address, last_error: &mut p.last_error };
     let mut emptied = false;
     for _ in 0..DRAIN_READS { if p.tp.poll_report(&mut bus).is_ok() && p.tp.last_empty { emptied = true; break; } }
+    // AMD: the pin raises the shared line as its `GpioInt` says (Linux `amd_gpio_irq_set_type`
+    // then unmask); the pad's own trigger, not the line's, paces the reads.
+    let mut edge = irq.edge;
+    if let Some(f) = p.fch.as_mut() {
+        let active = if f.pin.active_low { amd_gpio::Active::Low } else { amd_gpio::Active::High };
+        let (pin, level) = (f.pin.pin, !f.pin.edge);
+        let regs = core::cell::RefCell::new(&mut f.regs);
+        let settled = amd_gpio::configure_pin(pin, level, active, 1000, |a| regs.borrow_mut().read(a), |a, v| regs.borrow_mut().write(a, v));
+        serial_println!("[sexinput.touchpad.gpio] amd=1 pin={} level={} active_low={} settled={}", pin, level as u8, f.pin.active_low as u8, settled as u8);
+        edge = f.pin.edge;
+    }
     let bound = d::line_bind(0, irq.gsi, irq.edge, irq.active_low).and_then(|bit| d::line_mask(0, false).map(|()| bit));
     match bound {
         Ok(bit) => {
             p.line_bit = Some(bit);
-            p.pace = Pace::line(irq.edge, sex_pdx::get_ticks());
+            p.pace = Pace::line(edge, sex_pdx::get_ticks());
             serial_println!("[sexinput.touchpad.mode] mode=interrupt gsi={} edge={} active_low={} bit={} emptied={}", irq.gsi, irq.edge as u8, irq.active_low as u8, bit, emptied as u8);
             serial_println!("[touchpad.mode] mode=irq gsi={} edge={} active_low={}", irq.gsi, irq.edge as u8, irq.active_low as u8);
         }
@@ -253,7 +321,37 @@ fn arm(p: &mut Pad, irq: sex_pdx::touchpad::Irq) {
 pub fn take_interrupt() {
     let Some(p) = (unsafe { (*core::ptr::addr_of_mut!(PAD)).as_mut() }) else { return };
     let Some(bit) = p.line_bit else { return };
-    if sex_pdx::device::irq_take() & 1 << bit != 0 { p.fired = true; }
+    if sex_pdx::device::irq_take() & 1 << bit == 0 { return; }
+    let Some(f) = p.fch.as_mut() else { p.fired = true; return };
+    // The shared line: acknowledge every pin and EOI, then the line can come back at
+    // once, since a level pad pin stays masked at the controller until it is read.
+    let (pin, hold) = (f.pin.pin, !f.pin.edge);
+    let regs = core::cell::RefCell::new(&mut f.regs);
+    let s = amd_gpio::service(pin, hold, |a| regs.borrow_mut().read(a), |a, v| regs.borrow_mut().write(a, v));
+    let _ = sex_pdx::device::line_mask(0, false);
+    if s.others != 0 { serial_println!("[sexinput.touchpad.gpio.others] masked={}", s.others); }
+    if s.ours { p.fired = true; }
+}
+
+/// The read quieted the pad: its line (or, on AMD, its held pin) may interrupt again.
+fn release(p: &mut Pad) {
+    match p.fch.as_mut() {
+        Some(f) if !f.pin.edge => f.update(amd_gpio::unmask),
+        Some(_) => {}
+        None => { let _ = sex_pdx::device::line_mask(0, false); }
+    }
+}
+
+/// Stops (or restarts) the pad's interrupt: the line, or on AMD the pin, whose shared
+/// line other pins may still need serviced (`stop` also masks the line: polling).
+fn hold(p: &mut Pad, masked: bool, stop: bool) {
+    match p.fch.as_mut() {
+        Some(f) => {
+            f.update(|v| if masked { v & !amd_gpio::INT_UNMASK } else { amd_gpio::unmask(v) });
+            if stop { let _ = sex_pdx::device::line_mask(0, true); }
+        }
+        None => { let _ = sex_pdx::device::line_mask(0, masked); }
+    }
 }
 
 /// The ACPI service's word: bring that touchpad up (once).
@@ -328,7 +426,7 @@ fn translate(in_continuous: &mut bool, e: Event) -> Option<Out> {
 pub fn device_sleep(asleep: bool, now: u64) {
     let Some(p) = (unsafe { (*core::ptr::addr_of_mut!(PAD)).as_mut() }) else { return };
     if p.asleep == asleep { return; }
-    if p.line_bit.is_some() { let _ = sex_pdx::device::line_mask(0, asleep); }
+    if p.line_bit.is_some() { hold(p, asleep, false); }
     let mut bus = OnBus { c: &mut p.ctrl, address: p.address, last_error: &mut p.last_error };
     let ok = if asleep { p.tp.sleep(&mut bus) } else { p.tp.wake(&mut bus) };
     p.asleep = asleep;
@@ -399,7 +497,7 @@ pub fn poll(now: u64, mut out: impl FnMut(Out)) {
                 }
                 if p.failures >= GIVE_UP_AFTER {
                     serial_println!("[sexinput.touchpad.stopped] reports={} interrupts={}", p.tp.reports, p.pace.interrupts);
-                    if p.line_bit.is_some() { let _ = sex_pdx::device::line_mask(0, true); }
+                    if p.line_bit.is_some() { hold(p, true, true); }
                     unsafe { *core::ptr::addr_of_mut!(PAD) = None; }
                     return;
                 }
@@ -408,9 +506,9 @@ pub fn poll(now: u64, mut out: impl FnMut(Out)) {
         };
         match p.pace.after(now, read) {
             Next::Again => { p.again = true; p.next_poll = now; return; }
-            Next::Unmask => { let _ = sex_pdx::device::line_mask(0, false); }
+            Next::Unmask => release(p),
             Next::Fallback(why) => {
-                let _ = sex_pdx::device::line_mask(0, true);
+                hold(p, true, true);
                 p.line_bit = None;
                 serial_println!("[sexinput.touchpad.mode] mode=poll reason={} interrupts={} reports={}", why, p.pace.interrupts, p.tp.reports);
                 serial_println!("[touchpad.mode] mode=poll reason={}", why);

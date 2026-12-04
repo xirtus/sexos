@@ -805,6 +805,26 @@ pub fn virtio_dma(pd_id:u32){
     dma(pd_id,sex_pdx::virtio::DMA_REGION_ID,sex_pdx::virtio::DMA_BYTES);
 }
 
+/// AMD FCH I2C controllers and the GPIO page as plain register views for Input
+/// (`sex_pdx::touchpad::AMD_FCH_PAGES`). They are ACPI devices, not PCI functions, so no
+/// BAR names them; every Zen FCH puts them at the same addresses, and the ACPI service
+/// later tells Input which one a touchpad's `_CRS` uses. Pages RAM or firmware memory
+/// overlaps are skipped. True if any was lent.
+pub fn amd_fch(pd_id: u32) -> bool {
+    require_boot();
+    let Some(pd) = DOMAIN_REGISTRY.get(pd_id).filter(|_| pd_id != 0) else { return false };
+    let mut any = false;
+    for (i, &page) in sex_pdx::touchpad::AMD_FCH_PAGES.iter().enumerate() {
+        let slot = sex_pdx::touchpad::AMD_FCH_SLOT + i as u64;
+        if crate::hal::acpi::memory_refused(page as u64, 4096, true) { crate::serial_println!("[boot.amd_fch.skip] page={:#x} reason=memory", page); continue; }
+        let virtual_base = alias(pd, page as u64, 4096, true, true);
+        grant(pd, slot, RegionGrant { region_id: 0x10000 + pd.id * 1024 + slot as u32, virtual_base, length: 4096,
+            rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: None });
+        any = true;
+    }
+    any
+}
+
 /// The display-register prefix of a GPU's register BAR (Intel BAR0's GTTMMADR, AMD
 /// BAR5), if present and at least that long.
 pub fn display_register_bar(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,bar:u8,length:u64)->Option<RegionGrant>{

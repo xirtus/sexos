@@ -42,6 +42,9 @@ pub const IC_COMP_VERSION: u32 = 0xF8;
 pub const IC_COMP_TYPE: u32 = 0xFC;
 /// What `IC_COMP_TYPE` reads on every DesignWare I2C block ("DW" 0x0140).
 pub const COMP_TYPE: u32 = 0x4457_0140;
+/// `IC_SDA_HOLD` has an RX hold field (bits 23:16) from version "111*".
+pub const SDA_HOLD_MIN_VERSION: u32 = 0x3131_312A;
+pub const SDA_HOLD_RX_MASK: u32 = 0xff << 16;
 
 /// Intel Serial IO private registers, after the DesignWare block in the same BAR.
 pub const LPSS_PRIVATE: u32 = 0x200;
@@ -160,6 +163,19 @@ impl<R: Regs> Controller<R> {
     }
 
     pub fn fifo_depths(&self) -> (u32, u32) { (self.tx_depth, self.rx_depth) }
+
+    /// Linux's `i2c_dw_set_sda_hold` when firmware named no hold time: keep the
+    /// controller's own `IC_SDA_HOLD` and, on blocks from version 1.11 (`0x3131312A`),
+    /// add an RX hold of one clock if it has none, which stops the arbitration losses
+    /// a device that pulls SDA low early causes. Call right after [`Self::new`], while
+    /// the controller is still disabled. Returns the value in use.
+    pub fn keep_sda_hold(&mut self) -> u32 {
+        let v = self.regs.read(IC_SDA_HOLD);
+        if self.version < SDA_HOLD_MIN_VERSION || v & SDA_HOLD_RX_MASK != 0 { return v; }
+        let v = v | 1 << 16;
+        self.regs.write(IC_SDA_HOLD, v);
+        v
+    }
 
     fn drain_rx(&mut self) {
         let limit = self.rx_depth.max(64);
@@ -341,6 +357,18 @@ mod tests {
         assert_eq!(con & (3 << 1), CON_SPEED_FAST);
         assert_eq!((sim.reg(IC_FS_SCL_HCNT), sim.reg(IC_FS_SCL_LCNT), sim.reg(IC_SDA_HOLD)), (104, 138, 30));
         assert_eq!(sim.reg(IC_INTR_MASK), 0);
+    }
+
+    #[test]
+    fn keeps_the_sda_hold_and_adds_an_rx_hold_like_linux() {
+        for (version, before, after) in [(0x3132_312A, 0x0000_001E, 0x0001_001E), (0x3132_312A, 0x0004_001E, 0x0004_001E), (0x3130_302A, 0x1E, 0x1E)] {
+            let mut sim = Sim::new(0x50, Eeprom { mem: [0; 256], at: 0 });
+            sim.write(IC_COMP_VERSION, version);
+            sim.write(IC_SDA_HOLD, before);
+            let mut c = Controller::new(sim, Speed::Fast, timing::linux_counts(timing::AMD_FCH_HZ, Speed::Fast), false).unwrap();
+            assert_eq!(c.keep_sda_hold(), after);
+            assert_eq!(c.into_regs().reg(IC_SDA_HOLD), after, "version {version:#x}");
+        }
     }
 
     #[test]

@@ -107,8 +107,13 @@ fn line_call(pd: u32, op: u64, index: u64, arg: u64) -> u64 {
         x86_64::instructions::interrupts::without_interrupts(|| set_line_mask(rte, arg & 1 != 0));
         return 0;
     }
-    // ISA inputs (timer, keyboard, SCI) are the kernel's; one owner per input.
-    if line.gsi.is_some() || gsi < 16 || taken { return sex_pdx::ERR_CAP_INVALID; }
+    // One owner per input. An ISA input (under 16) the kernel already drives (keyboard,
+    // SCI) is unmasked and stays the kernel's; a masked one (the AMD GPIO line 7) is free.
+    let isa_busy = gsi < 16 && x86_64::instructions::interrupts::without_interrupts(|| {
+        let _held = IOAPIC.lock();
+        line_entry(gsi).map_or(true, |(address, entry)| ioapic(address, 0x10 + 2 * entry, None) & 1 << 16 == 0)
+    });
+    if line.gsi.is_some() || isa_busy || taken { return sex_pdx::ERR_CAP_INVALID; }
     let level = arg & LINE_EDGE == 0;
     let low = (FIRST_VECTOR as u32 + line.vector as u32) | (level as u32) << 15 | ((arg & LINE_ACTIVE_LOW != 0) as u32) << 13 | 1 << 16;
     let found = x86_64::instructions::interrupts::without_interrupts(|| {

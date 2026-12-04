@@ -14,15 +14,22 @@
 //! `sex_laptop::intel_gpio`): when firmware routed that pad to the I/O APIC, its
 //! `INTSEL` is the input. The pad is only read, never changed. Anything else leaves
 //! `irq` empty and Input polls.
+//!
+//! AMD Ryzen laptops: the controller is an FCH I2C block with no `_ADR` (`AMDI0010`),
+//! found by its `_CRS` address among the pages BOOT lent Input; the pad's `GpioInt`
+//! names a pin on the FCH GPIO controller (`AMDI0030`), whose own `_CRS` `Interrupt` is
+//! the shared line Input binds. `AMDI0019` controllers share their bus with the PSP
+//! (Linux takes a semaphore first) and are refused.
 use crate::{eval, eval_int, int_of, name, Aml};
 use acpi::aml::namespace::AmlName;
 use acpi::aml::object::{Object, WrappedObject};
 use alloc::vec::Vec;
+use sex_laptop::amd_gpio;
 use sex_laptop::intel_gpio::{self as gpio, Chip, Pad};
 use sex_laptop::resources::{self, Resource};
 use sex_pdx::power as w;
 use sex_pdx::serial_println;
-use sex_pdx::touchpad::{self as t, Found, Irq};
+use sex_pdx::touchpad::{self as t, AmdPin, Found, Irq};
 
 /// One 32-bit register read through the kernel's firmware window.
 fn read32(address: u64) -> Option<u32> {
@@ -62,6 +69,41 @@ fn gpio_line(aml: &Aml, dev: &AmlName, pin: u16, active_low: bool, controller: &
         gpio::NotRouted::NoLine => "gpio_no_line",
     })?;
     Ok(Irq { gsi: l.gsi, edge: l.edge, active_low: l.active_low })
+}
+
+/// The first memory range and interrupt in a device's `_CRS`.
+fn crs_memory_irq(aml: &Aml, dev: &AmlName) -> Result<((u32, u32), Option<Irq>), &'static str> {
+    let crs = eval(aml, dev, "_CRS", Vec::new()).ok_or("no_crs")?;
+    let Object::Buffer(bytes) = &*crs else { return Err("crs_not_buffer") };
+    let (mut mem, mut irq) = (None, None);
+    resources::parse(bytes, |r| match r {
+        Resource::Memory { base, length } if mem.is_none() => mem = Some((base, length)),
+        Resource::Interrupt { number, edge, active_low } if irq.is_none() && number <= 0x3ff => irq = Some(Irq { gsi: number as u16, edge, active_low }),
+        _ => {}
+    });
+    Ok((mem.ok_or("no_memory")?, irq))
+}
+
+/// An AMD FCH I2C controller (no `_ADR`): its register address, which must be one of
+/// the pages BOOT lent Input, and its input clock in MHz.
+fn fch_controller(aml: &Aml, controller: &AmlName) -> Result<(u32, u8), &'static str> {
+    let hid = hid_of(aml, controller).ok_or("controller_no_adr")?;
+    if hid == "AMDI0019" { return Err("controller_shared_with_psp"); }
+    let mhz = sex_i2c_dw::timing::amd_clock(&hid).ok_or("controller_no_adr")? / 1_000_000;
+    let ((base, _), _) = crs_memory_irq(aml, controller).map_err(|_| "controller_no_crs")?;
+    serial_println!("[sexacpi.touchpad.fch] controller={} hid={} base={:#x} lent={}", controller, hid, base, t::amd_slot(base).is_some() as u8);
+    if base & 0xfff != 0 || t::amd_slot(base).is_none() || base & !0xfff == t::AMD_GPIO_PAGE { return Err("controller_not_lent"); }
+    Ok((base, mhz as u8))
+}
+
+/// A pad pin on the AMD FCH GPIO controller: the controller's shared line and the pin.
+fn amd_line(aml: &Aml, path: &AmlName, pin: u16, edge: bool, active_low: bool) -> Result<(Irq, AmdPin), &'static str> {
+    let ((base, _), irq) = crs_memory_irq(aml, path).map_err(|_| "gpio_no_crs")?;
+    let irq = irq.ok_or("gpio_no_line")?;
+    serial_println!("[sexacpi.touchpad.gpio] chip=amd pin={} base={:#x} line={} edge={} active_low={}", pin, base, irq.gsi, edge as u8, active_low as u8);
+    if base & !0xfff != t::AMD_GPIO_PAGE { return Err("gpio_not_lent"); }
+    if amd_gpio::pin_offset(pin).is_none() { return Err("gpio_pin_unknown"); }
+    Ok((irq, AmdPin { pin, edge, active_low, offset: (base & 0xfff) as u16 }))
 }
 
 fn path_from(bytes: &[u8], scope: &AmlName) -> Option<AmlName> {
@@ -179,25 +221,38 @@ pub fn describe(aml: &Aml, dev: &AmlName) -> Result<Found, &'static str> {
     let (mut bus, mut gpio, mut apic) = (None, None, None);
     resources::parse(bytes, |r| match r {
         Resource::I2c { address, ten_bit, hz, controller } if bus.is_none() => bus = Some((address, ten_bit, hz, controller.to_vec())),
-        Resource::GpioInt { pin, active_low, controller, .. } if gpio.is_none() => gpio = Some((pin, active_low, controller.to_vec())),
+        Resource::GpioInt { pin, edge, active_low, controller } if gpio.is_none() => gpio = Some((pin, edge, active_low, controller.to_vec())),
         Resource::Interrupt { number, edge, active_low } if apic.is_none() && number <= 0x3ff => apic = Some(Irq { gsi: number as u16, edge, active_low }),
         _ => {}
     });
     let (address, ten_bit, hz, controller) = bus.ok_or("no_i2c")?;
     let controller = path_from(&controller, dev).ok_or("bad_controller_path")?;
-    let adr = eval_int(aml, &controller, "_ADR").ok_or("controller_no_adr")?;
+    // A PCI function (Intel Serial IO), or an AMD FCH block found by its address.
+    let (adr, platform) = match eval_int(aml, &controller, "_ADR") {
+        Some(adr) => (adr, None),
+        None => (0, Some(fch_controller(aml, &controller)?)),
+    };
     let hid = hid_register(aml, dev).ok_or("no_dsm")?;
     for p in [&controller, dev] { power_on(aml, p); }
     let khz = (hz / 1000).clamp(100, 1000);
+    let mut amd_pin = None;
     let irq = match (apic, &gpio) {
         (Some(i), _) => Ok(i),
-        (None, Some((pin, active_low, source))) => gpio_line(aml, dev, *pin, *active_low, source),
+        (None, Some((pin, edge, active_low, source))) => {
+            let path = path_from(source, dev);
+            let amd = path.as_ref().and_then(|p| hid_of(aml, p)).is_some_and(|h| amd_gpio::is_controller(&h));
+            match (amd, path) {
+                (true, Some(path)) => amd_line(aml, &path, *pin, *edge, *active_low).map(|(irq, p)| { amd_pin = Some(p); irq }),
+                _ => gpio_line(aml, dev, *pin, *active_low, source),
+            }
+        }
         (None, None) => Err("none_named"),
     };
     if let Err(why) = irq { serial_println!("[sexacpi.touchpad.irq] path={} line=none reason={}", dev, why); }
     Ok(Found {
         bus: 0, device: (adr >> 16) as u8 & 31, function: (adr & 7) as u8, address, ten_bit, khz, hid_register: hid,
         counts: counts(aml, &controller, khz), gpio_pin: gpio.map(|g| g.0), irq: irq.ok(),
+        platform: platform.map(|p| p.0), clock_mhz: platform.map_or(0, |p| p.1), amd_pin,
     })
 }
 
@@ -207,9 +262,9 @@ pub fn find(aml: &Aml, devices: &[AmlName]) -> Vec<Found> {
     for dev in devices {
         match describe(aml, dev) {
             Ok(f) => {
-                serial_println!("[sexacpi.touchpad] path={} pci={:02x}:{:02x}.{} address={:#x} ten_bit={} khz={} hid_register={:#x} gpio={} counts={} irq={}",
-                    dev, f.bus, f.device, f.function, f.address, f.ten_bit as u8, f.khz, f.hid_register,
-                    f.gpio_pin.map_or(-1, |p| p as i32), f.counts.map_or(alloc::string::String::from("none"), |(h, l, s)| alloc::format!("{h}/{l}/{s}")),
+                serial_println!("[sexacpi.touchpad] path={} pci={:02x}:{:02x}.{} platform={:#x} address={:#x} ten_bit={} khz={} hid_register={:#x} gpio={} amd_pin={} counts={} irq={}",
+                    dev, f.bus, f.device, f.function, f.platform.unwrap_or(0), f.address, f.ten_bit as u8, f.khz, f.hid_register,
+                    f.gpio_pin.map_or(-1, |p| p as i32), f.amd_pin.is_some() as u8, f.counts.map_or(alloc::string::String::from("none"), |(h, l, s)| alloc::format!("{h}/{l}/{s}")),
                     f.irq.map_or(alloc::string::String::from("none"), |i| alloc::format!("{}/{}/{}", i.gsi, if i.edge { "edge" } else { "level" }, if i.active_low { "low" } else { "high" })));
                 out.push(f);
             }

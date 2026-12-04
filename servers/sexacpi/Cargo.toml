@@ -7,5 +7,6 @@ license = "GPL-3.0-only"
 [dependencies]
 sex-pdx = { path = "../../crates/sex-pdx" }
 sex-laptop = { path = "../../crates/sex-laptop" }
+sex-i2c-dw = { path = "../../crates/sex-i2c-dw" }
 linked_list_allocator = "0.10.5"
 acpi = { version = "6.1.1", default-features = false, features = ["alloc", "aml"] }

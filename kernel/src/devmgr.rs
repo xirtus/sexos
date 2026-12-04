@@ -25,6 +25,8 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
     // Thunderbolt/USB4 and dock ports that take devices after BOOT.
     crate::hotplug::init(&devices);
     let behind_vmd = devices.iter().any(|d| sex_hwdb::is_vmd(id(d)));
+    // The FCH SMBus function marks an AMD chipset (every Zen part).
+    let amd_fch = devices.iter().any(|d| d.vendor_id == 0x1022 && d.device_id == 0x790b);
     let services = Services { drive: sexdrive_pd_id, display: sexdisplay_pd_id, usb: sexusb_pd_id, net: sexnet_pd_id, bell: sexbell_pd_id, input: sexinput_pd_id, gpu: sexgpu_pd_id,
         // Saddle is optional: BOOT spawned it at its fixed id only when its module is present.
         saddle: sex_pdx::pci_command::SADDLE_PD };
@@ -106,6 +108,9 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
         let index = sex_hwdb::manifest::ALL.iter().position(|m| m.service == service).unwrap_or(0);
         if held[index] != 0 { crate::device_irq::reserve_lines(services.owner(service), lines); }
     }
+    // AMD laptops: the touchpad's I2C controller and GPIO pin are FCH (ACPI) devices.
+    let input = sex_hwdb::manifest::ALL.iter().position(|m| m.service == sex_hwdb::Service::Input).unwrap_or(0);
+    if amd_fch && !safe && crate::boot_memory::amd_fch(services.input) && held[input] == 0 { crate::device_irq::reserve_lines(services.input, 1); }
     let held_by = |s: sex_hwdb::Service| sex_hwdb::manifest::ALL.iter().position(|m| m.service == s).map_or(0, |i| held[i]);
     {
         use sex_hwdb::Service::*;

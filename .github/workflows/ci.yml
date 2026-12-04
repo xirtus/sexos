@@ -341,8 +341,8 @@ jobs:
       run: cargo test --locked -p sex-laptop
     - name: Touchpad model (I2C HID, report descriptors, contacts, gestures)
       run: cargo test --locked -p sex-hid-touch
-    - name: DesignWare I2C bus (simulated controller)
-      run: cargo test --locked -p sex-i2c-dw
+    - name: DesignWare I2C bus (simulated controller) and the touchpad hand-off wire
+      run: cargo test --locked -p sex-i2c-dw && cargo test --locked -p sex-pdx --test touchpad_found
     - name: PCIe power management (ASPM, L1 substates, LTR, D-states on a simulated config space)
       run: cargo test --locked -p sex-pcipm
     - name: CPU idle states (which MWAIT C-state an idle core enters)
