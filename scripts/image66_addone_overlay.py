@@ -1,51 +1,109 @@
 #!/usr/bin/env python3
-"""Build a one-module GA104 compute probe from an exact accepted image."""
+"""Prepare an unsigned one-module GA104 add-one FAT image and JSON receipt."""
 import argparse
 import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from check_image66_rtx import extract, verify_elf
+from check_image66_rtx import extract, require, verify_elf
 
-V319_SHA256 = "05c8f28c81eb7a58e417bca9dd31254e3fd451bba3a0b6aaea419b2957a243c2"
 MODULE = "servers/sexgpu-nv"
+FIXTURE = Path(__file__).resolve().parent / "ga104_nak_sm86/fixture/compute_add_one.sm86.bin"
+DIAGNOSTICS = {
+    "mesa": ("diagnostic-compute-gr-mesa-add-one", b"[nvidia.compute.mesa_add_one]"),
+    "vram": ("diagnostic-compute-gr-vram-add-one", b"[nvidia.compute.vram_add_one]"),
+}
+# mtools honors SOURCE_DATE_EPOCH when creating the target's FAT entry.
+MTOOLS_EPOCH = "315532800"  # 1980-01-01T00:00:00Z, the first FAT timestamp.
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def sha256(value):
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", value):
+        raise argparse.ArgumentTypeError("expected 64 hexadecimal digits")
+    return value.lower()
+
+
+def build(base, base_sha, replacement, output, diagnostic, expected_image_sha=None):
+    require(not output.exists() and not output.is_symlink(), "output already exists")
+    feature, marker = DIAGNOSTICS[diagnostic]
+    with tempfile.TemporaryDirectory(prefix=".ga104-overlay-", dir=output.parent) as temp:
+        root = Path(temp)
+        candidate = root / "candidate.img"
+        module = root / "sexgpu-nv"
+        shutil.copyfile(base, candidate)
+        require(digest(candidate) == base_sha, "base image does not match --base-sha256")
+        shutil.copyfile(replacement, module)
+        elf = verify_elf(module, kernel=False, static_pie=True)
+        module_bytes = module.read_bytes()
+        require(marker in module_bytes and FIXTURE.read_bytes() in module_bytes,
+                f"sexgpu-nv lacks the {feature} marker or pinned SM86 program")
+        require(not any(other in module_bytes for _, other in DIAGNOSTICS.values() if other != marker)
+                and b"NVK fixture requires first boot epoch" not in module_bytes
+                and b"[nvidia.nvk.execution_preflight]" not in module_bytes,
+                "sexgpu-nv contains a different shader diagnostic or NVK service path")
+        module_sha = digest(module)
+
+        original = root / "before"
+        combined = root / "after"
+        before = extract(candidate, original)
+        require(MODULE in before, "base does not contain servers/sexgpu-nv")
+        paths = re.findall(r"^\s*MODULE_PATH=boot:///([^\s]+)", (original / "limine.cfg").read_text(), re.MULTILINE)
+        require(MODULE in paths, "base limine.cfg does not load servers/sexgpu-nv")
+        require(module_sha != before[MODULE], "replacement is identical to the base module")
+
+        env = {**os.environ, "SOURCE_DATE_EPOCH": MTOOLS_EPOCH, "TZ": "UTC", "LC_ALL": "C"}
+        subprocess.run(["mcopy", "-o", "-i", str(candidate), str(module), f"::/{MODULE}"],
+                       env=env, check=True)
+        after = extract(candidate, combined)
+        require(before.keys() == after.keys(), "FAT file inventory changed")
+        require({p.relative_to(original) for p in original.rglob("*") if p.is_dir()}
+                == {p.relative_to(combined) for p in combined.rglob("*") if p.is_dir()},
+                "FAT directory inventory changed")
+        changed = {name for name in before if before[name] != after[name]}
+        require(changed == {MODULE} and after[MODULE] == module_sha,
+                f"unexpected replacement set: {sorted(changed)}")
+        image_sha = digest(candidate)
+        if expected_image_sha is not None:
+            require(image_sha == expected_image_sha, "candidate does not match --expect-image-sha256")
+
+        # Publish only after verification. A racing output creation also fails
+        # rather than replacing somebody else's artifact.
+        os.link(candidate, output)
+
+    return {
+        "base_sha256": base_sha, "image_sha256": image_sha,
+        "gpu_base_sha256": before[MODULE], "gpu_sha256": module_sha,
+        "feature": feature, "gpu_elf": elf, "files": len(after), "changed": sorted(changed),
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base", type=Path)
-    parser.add_argument("sexgpu_nv", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--base-sha256", default=V319_SHA256,
-                        help="expected SHA-256 of the exact accepted base image")
+    parser.add_argument("base", type=Path, help="exact accepted FAT image")
+    parser.add_argument("sexgpu_nv", type=Path, help="standalone diagnostic ELF")
+    parser.add_argument("output", type=Path, help="new unsigned FAT image")
+    parser.add_argument("--base-sha256", type=sha256, required=True,
+                        help="SHA-256 recorded for the accepted image")
+    parser.add_argument("--diagnostic", choices=DIAGNOSTICS, default="mesa")
+    parser.add_argument("--expect-image-sha256", type=sha256,
+                        help="expected final image SHA-256 for a reproduction check")
     args = parser.parse_args()
-    if len(args.base_sha256) != 64 or any(c not in "0123456789abcdef" for c in args.base_sha256):
-        parser.error("--base-sha256 must be 64 lowercase hexadecimal digits")
-    if digest(args.base) != args.base_sha256:
-        parser.error("base image does not match --base-sha256")
-    verify_elf(args.sexgpu_nv, kernel=False)
-    if args.output.exists():
-        parser.error("output already exists")
-    shutil.copyfile(args.base, args.output)
-    subprocess.run(["mcopy", "-o", "-i", str(args.output), str(args.sexgpu_nv), f"::/{MODULE}"], check=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        before = extract(args.base, root / "before")
-        after = extract(args.output, root / "after")
-        if before.keys() != after.keys():
-            raise ValueError("FAT inventory changed")
-        changed = {name for name in before if before[name] != after[name]}
-        if changed != {MODULE} or after[MODULE] != digest(args.sexgpu_nv):
-            raise ValueError(f"unexpected replacement set: {changed}")
-    print(json.dumps({"base_sha256": args.base_sha256, "image_sha256": digest(args.output),
-                      "gpu_sha256": digest(args.sexgpu_nv), "changed": [MODULE]}, indent=2))
+    try:
+        receipt = build(args.base, args.base_sha256, args.sexgpu_nv, args.output,
+                        args.diagnostic, args.expect_image_sha256)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+    print(json.dumps(receipt, indent=2))
 
 
 if __name__ == "__main__":
