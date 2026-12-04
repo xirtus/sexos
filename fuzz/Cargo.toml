@@ -57,6 +57,7 @@ sex-wifi = { path = "../crates/sex-wifi" }
 sex-thunderbolt = { path = "../crates/sex-thunderbolt", features = ["alloc"] }
 sex-kms = { path = "../crates/sex-kms" }
 moan = { path = "../apps/moan", default-features = false }
+sex-collar = { path = "../crates/sex-collar" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -301,5 +302,11 @@ doc = false
 [[bin]]
 name = "fuzz_moan_spectral_reverb"
 path = "fuzz_targets/fuzz_moan_spectral_reverb.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_collar_rules"
+path = "fuzz_targets/fuzz_collar_rules.rs"
 test = false
 doc = false
