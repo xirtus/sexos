@@ -643,6 +643,12 @@ fn run_once(
                 let mut last_begun = sex_pdx::get_ticks();
                 let mut sample_at = last_begun;
                 let mut sample_request = completed;
+                let mut sample_max_gap = 0u64;
+                let mut sample_capture = 0u64;
+                let mut sample_upload = 0u64;
+                let mut sample_wait = 0u64;
+                let mut sample_sink = 0u64;
+                let mut sample_flip = 0u64;
                 loop {
                     unsafe { owner.retire_desktop_front(front) }?;
                     let mut health = |bar0: &mut Bar0, clock: &mut GuardClock| {
@@ -666,14 +672,29 @@ fn run_once(
                     let begun = sex_pdx::get_ticks();
                     check_events(session, bar0, &mut clock)?;
                     completed = completed.checked_add(1).ok_or(Error::Gsp("desktop request exhausted"))?;
+                    sample_max_gap = sample_max_gap.max(begun.wrapping_sub(last_begun));
+                    sample_capture = sample_capture.saturating_add(staged.frame.published_ticks.wrapping_sub(staged.frame.capture_ticks));
+                    sample_upload = sample_upload.saturating_add(staged.upload_ticks);
+                    sample_wait = sample_wait.saturating_add(staged.producer_wait_ticks);
+                    sample_sink = sample_sink.saturating_add(sink_done.wrapping_sub(sink_start));
+                    sample_flip = sample_flip.saturating_add(begun.wrapping_sub(sink_done));
                     if desktop_receipt_due(completed) {
                         log!("{} phase=desktop_flip request={} generation={} image={:#x} retired={:#x} put={} begun=true capture_to_begun_ticks={} ready_to_begun_ticks={} sink_check_ticks={} flip_wait_ticks={} inter_flip_ticks={} sample_frames={} sample_ticks={}",
                             LABEL, completed, staged.frame.generation, next, front, put,
                             begun.wrapping_sub(staged.frame.capture_ticks), begun.wrapping_sub(staged.ready_at),
                             sink_done.wrapping_sub(sink_start), begun.wrapping_sub(sink_done),
                             begun.wrapping_sub(last_begun), completed - sample_request, begun.wrapping_sub(sample_at));
+                        log!("[nvidia.hdmi.pace] f={} t={} max={} cap={} up={} wait={} sink={} flip={}",
+                            completed - sample_request, begun.wrapping_sub(sample_at), sample_max_gap,
+                            sample_capture, sample_upload, sample_wait, sample_sink, sample_flip);
                         sample_at = begun;
                         sample_request = completed;
+                        sample_max_gap = 0;
+                        sample_capture = 0;
+                        sample_upload = 0;
+                        sample_wait = 0;
+                        sample_sink = 0;
+                        sample_flip = 0;
                     }
                     last_begun = begun;
                     front = next;
@@ -959,6 +980,8 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
 struct StagedDesktop {
     frame: sex_pdx::nvidia_desktop_strip::Frame,
     ready_at: u64,
+    upload_ticks: u64,
+    producer_wait_ticks: u64,
 }
 
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
@@ -1040,7 +1063,9 @@ fn stage_desktop_snapshot(
                         LABEL, frame.generation, MAX_HEIGHT, frame.qualification_hash, refresh);
                 }
             }
-            Ok(StagedDesktop { frame, ready_at })
+            let upload_ticks = ready_at.wrapping_sub(start);
+            let producer_wait_ticks = start.wrapping_sub(frame.published_ticks);
+            Ok(StagedDesktop { frame, ready_at, upload_ticks, producer_wait_ticks })
         })?;
         if let Some(staged) = staged {
             return Ok(staged);
