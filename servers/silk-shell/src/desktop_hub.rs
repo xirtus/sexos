@@ -62,6 +62,8 @@ pub mod oobe_wizard;
 pub mod x9_continuity;
 #[path = "shell_ui_actions.rs"]
 pub mod shell_ui_actions;
+#[path = "hotswap_state.rs"]
+pub mod hotswap_state;
 
 #[cfg(not(test))]
 use crate::{
@@ -113,6 +115,11 @@ pub use spaces_mgr::{SpaceError, SpacesManager};
 pub use switcher::{SwitcherAction, SwitcherWindow, WindowSwitcher};
 pub use window_rules::{
     MatchPattern, MatchSpec, PlacementMode, RuleAction, RuleEngine, WindowActions, WindowRule,
+};
+pub use hotswap_state::{
+    HotswapCapsuleError, HydrationReport, PreservedLockState, PreservedOobeState,
+    PreservedWindowEntry, PreservedWindowRule, PreservedWorkspace, PreservedX9Peer,
+    ShellHotswapCapsule, export_shell_state, hydrate_shell_state, hydrate_shell_state_bytes,
 };
 pub use x9_continuity::{
     ClipboardOffer, ContinuityError, ContinuityLimits, ContinuitySummary, DragCancelReason,
