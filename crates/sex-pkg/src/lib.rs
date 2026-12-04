@@ -17,6 +17,7 @@
 //! Entry names say where each file goes: `bin/PROGRAM` is the one program (installed as
 //! `/bin/PROGRAM`), `data/PATH` lands in the program's own folder `/data/PROGRAM/PATH`.
 #![no_std]
+#![forbid(unsafe_code)]
 extern crate alloc;
 
 use alloc::string::{String, ToString};
@@ -335,7 +336,10 @@ pub fn parse_keys(text: &[u8]) -> Vec<[u8; 32]> {
     text.split(|b| *b == b'\n').map(|l| l.split(|b| *b == b'#').next().unwrap_or(l)).filter_map(unhex::<32>).collect()
 }
 
+pub mod build_cache;
 pub mod index;
+pub mod lockfile_audit;
+pub mod registry_mirror;
 pub mod repo;
 pub mod rollback;
 
