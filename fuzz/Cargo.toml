@@ -210,4 +210,8 @@ path = "fuzz_targets/fuzz_swingers_rpc.rs"
 test = false
 doc = false
 
-
+[[bin]]
+name = "fuzz_brootlite_qupid_cinema"
+path = "fuzz_targets/fuzz_brootlite_qupid_cinema.rs"
+test = false
+doc = false
