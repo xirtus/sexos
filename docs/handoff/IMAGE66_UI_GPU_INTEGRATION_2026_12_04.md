@@ -102,9 +102,13 @@ that same build, because installed copies override the program store.
   build ID, RELATIVE-only relocations, and no imported Linux symbols. Host
   dispatcher tests return Vulkan success with zero devices for authenticated
   zero capabilities, and reject incomplete or lost positive-capability
-  enumeration until native NVKMD can construct a physical device. No x17
-  probe has run. Publishing a device still needs typed chipset/class/GPC/TPC
-  and memory data, same-VAS execution, timeline sync, and honest queue flags.
+  enumeration. A native `nvkmd_sexos` constructor now stages authenticated
+  PD53 v1 identity/capacity data into Mesa's device boundary but returns
+  no physical device or queue for incomplete/positive v1 data. A clean
+  offline replay completed 567 build actions and host constructor tests.
+  No x17 probe has run. Publishing a device still needs PCI segment/type,
+  authoritative engine class and GPC/TPC/SM data, VRAM/BAR layout and
+  limits, same-VAS execution, native timeline sync, and honest queue flags.
   See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
