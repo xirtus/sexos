@@ -6,9 +6,11 @@ the HDMI/primary HDA ring-silence fixes. It is a merge target, not a signed
 or accepted x17 release. The separate UI v321 and Bell v322 image builds own their
 release numbers; the add-one hardware diagnostic must use v323 or later on
 an exact accepted base.
-The v321 signed image was produced from `596c28737` and installed on the
-x17 according to the OTA thread on PR #1024; its acceptance checks and
-`/bin` refresh still need separate receipts. The canonical repository is
+The v321 signed image was produced from `596c28737` and accepted on the
+x17 according to the OTA thread on PR #1024: slot B healthy, all 91 matching
+`/bin` programs refreshed, and visible UI checks passed. Its HDMI and audio
+behavior remains untested while the LG is off. Bell-only v322 is the next
+release gate. The canonical repository is
 `Xaebia/sexos`, with PR numbers retained after the transfer.
 
 The UI base already contains Qupid's fullscreen/scaling source
@@ -59,8 +61,12 @@ that same build, because installed copies override the program store.
   hardware runner. Pinning Meson's native rustc to the target compiler
   revision produced a 55 MiB x86-64 `libnak_rs.a` with
   `nak_compiler_create` and `nak_compile_shader` exports. This archive is a
-  generated build product, not a committed binary. The next observed full
-  build stop is `sys/ioccom.h` in headless WSI. See
+  generated build product, not a committed binary. A scoped FourCC header
+  patch also compiled Mesa's headless WSI object with upstream XR24 and
+  modifier values intact. The next observed full build stop is the Nouveau
+  winsys (`nouveau_bo.c` and `nouveau_context.c`) reaching DRM's
+  `sys/ioccom.h`; its GEM/VM_BIND and NVIF/channel calls need a native
+  SexOS backend. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
   resources and a versioned resource-bound launch/poll wire. Its fake service
