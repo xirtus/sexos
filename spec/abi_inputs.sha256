@@ -34,7 +34,7 @@ b1018b600797885f519a469c00eed0818ed927c1ffaeb0bde47b137541b8c2fa  crates/sex-pdx
 
 215fc8fd9bde03aa71ba6b1d5f10b53183bd8616b3945f26de50c84914b73c0e  crates/sex-pdx/src/device.rs
 
-64e1991bba91432c87b5fc3fb9bde6dd1a8941df5f0f1cb51a946f790a3a1cce  crates/sex-pdx/src/display_boot.rs
+45a6319b6280f80bfe45393682407cb3f6135b0b7a35643c7d15fe0705a0c016  crates/sex-pdx/src/display_boot.rs
 
 3900828e1e8d1c6e6afd94e652525bba2b338bb56ece5bc91c4ffd694c455071  crates/sex-pdx/src/display_frames.rs
 
@@ -174,7 +174,7 @@ cae67c2ff9adc1e53c84114f80246865f1b7dd70b6a2718098d45738ed846fda  kernel/src/ipc
 
 61c23d34744793d69bcfde0d6e0b4044a2867134754204cd58759ee5ab37164b  kernel/src/paging_state.rs
 
-a948ba6b9d0fdfbd6da6e57c12256ea4ed4e5d4d5960a60a836c9e259fe54fb1  kernel/src/pci_command.rs
+7f7d006b92498234fb2fa1c0b4714b5df4f6a6b2cfce3fd9a532556b643d7c1a  kernel/src/pci_command.rs
 
 f3b955fe83bb0dc5d50cec8fb51d9e2d31f925c6cc61d47d48cfa964584ef946  kernel/src/service_restart.rs
 
