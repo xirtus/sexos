@@ -514,6 +514,12 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
     for index in 0..16 {
         let info = dgpu(w::DGPU_INFO, index, 0, 0);
         if info[0] != w::OK { break; }
+        // DGPU_INFO bit 17 marks a driver-owned GPU enrolled for crash recovery.
+        // Its firmware power methods must stay idle during boot enumeration.
+        if info[1] & (1 << 17) != 0 {
+            serial_println!("[gpu.power] at={} action=keep reason=driver recovery_enrolled=1", unpack(info[1] & 0xFFFF));
+            continue;
+        }
         let len = ((info[1] >> 20) & 15) as usize;
         if len == 0 { continue; }
         let chain = (0..len.min(8)).map(|i| unpack(info[2 + i / 4] >> ((i % 4) * 16) & 0xFFFF)).collect();
