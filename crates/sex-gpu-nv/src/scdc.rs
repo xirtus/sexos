@@ -87,6 +87,21 @@ pub fn nv402c_tmds_config_write_reply(
     }
     Ok(())
 }
+
+/// Apply the rollback barrier to every check after high-rate sink setup but
+/// before the first display UPDATE. A failed restore takes precedence because
+/// the sink state is then unknown. Do not use this after an UPDATE is kicked.
+pub fn pre_publish_or_restore<T>(
+    checked: Result<T, Error>, restore: impl FnOnce() -> Result<(), Error>,
+) -> Result<T, Error> {
+    match checked {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            restore().map_err(|_| Error::Gsp("4K60 pre-publish failed and sink restore unverified"))?;
+            Err(error)
+        }
+    }
+}
 /// `NV2080_CTRL_I2C_MAX_REG_LEN` in R535.113.01 ctrl2080i2c.h.
 pub const RM_I2C_MAX_REG_LEN: u8 = 8;
 const RM_I2C_READ_SENTINEL: [u8; RM_I2C_MAX_REG_LEN as usize] =
@@ -376,6 +391,31 @@ mod tests {
         let mut unrelated = request;
         unrelated[8] = 0xa0;
         assert!(nv402c_tmds_config_write_reply(&request, &unrelated).is_err());
+    }
+
+    #[test]
+    fn every_pre_publish_error_restores_and_restore_failure_takes_precedence() {
+        use core::cell::Cell;
+        // These are the fallible checks after stage_acquired and before the
+        // first owner UPDATE in hdmi_prepare.
+        for stage in ["events_after_stage", "raw_push", "edid_snapshot", "events_before_publish"] {
+            let restores = Cell::new(0);
+            let original = Error::Gsp(stage);
+            let result = pre_publish_or_restore::<()>(Err(original), || {
+                restores.set(restores.get() + 1);
+                Ok(())
+            });
+            assert!(matches!(result, Err(Error::Gsp(s)) if s == stage));
+            assert_eq!(restores.get(), 1, "{stage}");
+        }
+        let restores = Cell::new(0);
+        assert_eq!(pre_publish_or_restore(Ok(7), || {
+            restores.set(restores.get() + 1); Ok(())
+        }).unwrap(), 7);
+        assert_eq!(restores.get(), 0);
+        assert!(matches!(pre_publish_or_restore::<()>(Err(Error::Gsp("snapshot")),
+            || Err(Error::Gsp("restore"))),
+            Err(Error::Gsp("4K60 pre-publish failed and sink restore unverified"))));
     }
 
     fn sink() -> Edid {

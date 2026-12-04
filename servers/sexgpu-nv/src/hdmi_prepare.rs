@@ -434,6 +434,40 @@ fn run_once(
         };
         #[cfg(not(feature = "diagnostic-hdmi-4k60-pattern"))]
         let puts = staged?;
+        // Keep NV40_I2C open through every fallible pre-publish check. Once
+        // the first owner UPDATE is kicked, failure no longer proves that the
+        // source is idle, so a sink restore would be unsafe without teardown.
+        let pre_publish = (|| {
+            check_events(session, bar0, &mut clock)?;
+            log!("{} phase=stage_channels complete puts={:?} channels={:?}", LABEL,
+                (puts.core_init, puts.owner_update, puts.window_update, puts.core_update), prepared.channels.stage());
+
+            #[cfg(feature = "diagnostic-hdmi-raw-push")]
+            {
+                let (core, window) = prepared.channels.staged_notified_push_bytes(puts)?;
+                super::hdmi_raw_push::staged(puts, core, window, |args| log!("{}", args))?;
+            }
+
+            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            check_events(session, bar0, &mut clock)?;
+            Ok::<(), Error>(())
+        })();
+        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+        let pre_publish = scdc::pre_publish_or_restore(pre_publish, || {
+            let restored = restore_high_tmds_scdc(session, bar0, &mut clock,
+                scdc_restore.0, scdc_restore.1);
+            log!("{} phase=scdc_pre_publish_rollback restore={:?}", LABEL, restored);
+            restored
+        });
+        #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+        if let Err(error) = pre_publish {
+            let closed = session.nv402c_close(bar0, &mut clock);
+            log!("{} phase=scdc_pre_publish_close result={:?}", LABEL, closed);
+            return Err(error);
+        }
+        #[cfg(not(feature = "diagnostic-hdmi-4k60-pattern"))]
+        pre_publish?;
         #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
         if let Err(error) = session.nv402c_close(bar0, &mut clock) {
             let rollback = restore_high_tmds_scdc(session, bar0, &mut clock,
@@ -444,19 +478,6 @@ fn run_once(
             }
             return Err(error);
         }
-        check_events(session, bar0, &mut clock)?;
-        log!("{} phase=stage_channels complete puts={:?} channels={:?}", LABEL,
-            (puts.core_init, puts.owner_update, puts.window_update, puts.core_update), prepared.channels.stage());
-
-        #[cfg(feature = "diagnostic-hdmi-raw-push")]
-        {
-            let (core, window) = prepared.channels.staged_notified_push_bytes(puts)?;
-            super::hdmi_raw_push::staged(puts, core, window, |args| log!("{}", args))?;
-        }
-
-        session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
-            monitor.edid_bytes, monitor.edid_fingerprint)?;
-        check_events(session, bar0, &mut clock)?;
 
         log!("{} phase=publish attempt=1 mode={:?} sor={} scrambled={}",
             LABEL, prepared.plan.mode(), acquired.sor(), request.high_tmds_4k60 as u8);
@@ -473,6 +494,8 @@ fn run_once(
                 LABEL, trace.exception, trace.event_error);
         }
         if let Err(error) = published {
+            #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+            log!("{} phase=scdc_post_kick_quarantine reason=publish_failed sink_restored=0 teardown_required=1", LABEL);
             log!("{} phase=publish_owner_kick sample={:08x?} block_after={:#010x}",
                 LABEL, prepared.channels.owner_kick(), bar0.read(0x611408));
             if let Some(sync) = owner.sync_page() {
