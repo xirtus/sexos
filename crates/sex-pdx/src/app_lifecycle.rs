@@ -110,15 +110,34 @@ pub const WATCHER: u64 = u64::MAX;
 pub const EXIT_WATCHED: u64 = 1;
 /// Asks to be told when the run of `caller` ends. Only while this service is answering a
 /// call from `caller`. Returns the run's task: the `OP_APP_EXIT` for it carries the same.
-/// The page a service lends the run, and its own records, are the service's to end then.
 #[cfg(target_arch = "x86_64")]
 pub fn watch(caller: u32) -> Result<u32,u64> {
     let (status,task): (u64,u64);
-    unsafe { core::arch::asm!("syscall",inlateout("rax") SYS_INFO=>status,
-        in("rdi") WATCHER,inlateout("rsi") caller as u64=>_,lateout("rdx") task,
-        lateout("r10") _,lateout("r8") _,out("rcx") _,out("r11") _,options(nostack)); }
-    if status == OK { u32::try_from(task).map_err(|_|INVALID) } else { Err(status) }
+    watcher(WATCH,caller,0).and_then(|task|u32::try_from(task).map_err(|_|INVALID))
 }
+/// What a watcher asks with `SYS_INFO` (third word).
+pub const WATCH: u64 = 0;
+pub const LEND: u64 = 1;
+pub const LEND_WRITE: u64 = 2;
+pub const TAKE_BACK: u64 = 3;
+/// Pages one run can be lent at a time, by all its watchers together.
+pub const LOANS: usize = 16;
+#[cfg(target_arch = "x86_64")]
+fn watcher(op: u64, caller: u32, word: u64) -> Result<u64,u64> {
+    let (status,out): (u64,u64);
+    unsafe { core::arch::asm!("syscall",inlateout("rax") SYS_INFO=>status,
+        in("rdi") WATCHER,inlateout("rsi") caller as u64=>_,inlateout("rdx") op=>out,
+        inlateout("r10") word=>_,lateout("r8") _,out("rcx") _,out("r11") _,options(nostack)); }
+    if status == OK { Ok(out) } else { Err(status) }
+}
+/// Lends the watched run of `caller` one page of this service's own memory (`page`, its
+/// address here). Returns the address the program sees it at. The page stays this
+/// service's; the kernel hides it from the program when the run ends or on `take_back`.
+#[cfg(target_arch = "x86_64")]
+pub fn lend(caller: u32, page: u64, write: bool) -> Result<u64,u64> { watcher(if write { LEND_WRITE } else { LEND },caller,page) }
+/// Takes back the page `caller` sees at `va`. On return no core reaches it through `caller`.
+#[cfg(target_arch = "x86_64")]
+pub fn take_back(caller: u32, va: u64) -> Result<(),u64> { watcher(TAKE_BACK,caller,va).map(|_|()) }
 /// The watcher has ended what it held for run `task` of `caller`. `LIVE` while it runs.
 #[cfg(target_arch = "x86_64")]
 pub fn unwatch(caller: u32, task: u32) -> Result<(),u64> {

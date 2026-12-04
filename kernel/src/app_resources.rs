@@ -34,7 +34,16 @@ struct App {
     stack:alloc::vec::Vec<PrivatePage>,
     /// Services that asked to hear when a run of this row ends (`watch`).
     watch:[Watch;2],
+    /// Pages services lend this run (`lend`): slot `i` is page `arena_pages+i` of the
+    /// arena's address space, past the stack, in spans only this row's view opens.
+    loans:[Lent;LOANS],
 }
+const LOANS:usize=16;
+/// A lender's own page a run may use until the lender takes it back or the run ends.
+/// The frame stays the lender's: nothing here ever frees it.
+#[derive(Clone,Copy)]
+struct Lent{lender:u32,restarts:u32}
+impl Lent{const NONE:Self=Self{lender:0,restarts:0};}
 /// One service's watch on one run. The row's fixed holders gate the row's reuse; a
 /// watcher never does: it is told, with the same backoff, until it answers or is gone.
 #[derive(Clone,Copy)]
@@ -42,7 +51,7 @@ struct Watch{holder:u32,task:u32,last:u64,tries:u8,sent:bool}
 impl Watch{const NONE:Self=Self{holder:0,task:0,last:0,tries:0,sent:false};}
 impl App {const fn new()->Self{Self{target:0,task:0,main:0,trampoline:0,pkey:0,surface:0,
     pages:alloc::vec::Vec::new(),count:0,captured:false,ready:false,pool:0,
-    coordinator:0,pager:0,services:[0;5],acked:0,identity:Incarnation::EMPTY,predecessor:0,activated:false,retired:false,reusable:false,boot_task:0,generation:0,rebirthing:false,pristine:0,entry:0,forced:false,stack_top:0,boot_pages:[PrivatePage::EMPTY;64],boot_count:0,arena:0,arena_pages:0,image_pages:0,grown:0,stack_pages:0,out:0,stack:alloc::vec::Vec::new(),last_hint:[0;6],hinted:0,kicked:false,waits:0,tries:[0;6],watch:[Watch::NONE;2]}}}
+    coordinator:0,pager:0,services:[0;5],acked:0,identity:Incarnation::EMPTY,predecessor:0,activated:false,retired:false,reusable:false,boot_task:0,generation:0,rebirthing:false,pristine:0,entry:0,forced:false,stack_top:0,boot_pages:[PrivatePage::EMPTY;64],boot_count:0,arena:0,arena_pages:0,image_pages:0,grown:0,stack_pages:0,out:0,stack:alloc::vec::Vec::new(),last_hint:[0;6],hinted:0,kicked:false,waits:0,tries:[0;6],watch:[Watch::NONE;2],loans:[Lent::NONE;LOANS]}}}
 impl App {
     /// Sets manifest entry `i`, growing the manifest by one when `i` is its end.
     fn put(&mut self,i:usize,page:PrivatePage){
@@ -193,7 +202,7 @@ pub fn reserve_successor_from(predecessor:u32,successor:u32,holder:u32,slot:usiz
         |va|crate::smp::tlb::flush(va)).expect("SUCCESSOR_RESERVE_LEAVES");
     if app.reusable{
         let (arena,pages)=crate::boot_memory::reserve_arena(app.pkey);
-        app.arena=arena;app.arena_pages=pages;crate::program_tenancy::arena(app.target,arena,(pages*4096) as u64);
+        app.arena=arena;app.arena_pages=pages.saturating_sub(LOANS);crate::program_tenancy::arena(app.target,arena,(pages*4096) as u64);
     }
     let coordinator=crate::ipc::DOMAIN_REGISTRY.get(holder).expect("SUCCESSOR_NO_HOLDER");
     assert!(coordinator.find_capability(slot as u32).is_none());
@@ -785,14 +794,67 @@ pub fn unwatch(pd:&ProtectionDomain,caller:u64,task:u64)->u64{
     if !ended(app,task as u32){return LIVE}
     app.watch[at]=Watch::NONE;0
 }
+fn loan_va(app:&App,at:usize)->u64{app.arena+((app.arena_pages+at)*4096) as u64}
+/// A watcher lends the run it watches one page of its own service memory, to read or
+/// also write. Returns where the run sees it. The run must be alive, and watched by the
+/// lender, so the lender hears of its end; the kernel takes the page out of the run's
+/// sight then by itself (`end_loans`), before the row can run anything else.
+pub fn lend(pd:&ProtectionDomain,caller:u64,page:u64,write:bool)->[u64;2]{
+    let result=(||{let mut apps=apps_lock!().ok_or(RETRY)?;
+        let app=apps.iter_mut().find(|a|a.ready&&a.target as u64==caller).ok_or(DENIED)?;
+        let main=app.main as *const crate::scheduler::Task;
+        if app.arena==0||app.retired||app.rebirthing||app.forced||main.is_null()||!app.watch.iter().any(|w|w.holder==pd.id&&w.task==app.task){return Err(DENIED)}
+        if unsafe{(*main).id}!=app.task||unsafe{(*main).state.snapshot().exited}{return Err(DENIED)}
+        let frame=crate::service_memory::frame(pd.id,page).ok_or(INVALID)?;
+        let at=app.loans.iter().position(|l|l.lender==0).ok_or(DENIED)?;
+        let va=loan_va(app,at);
+        let leaf=crate::boot_memory::arena_leaf(va,app.pkey).ok_or(DENIED)?;
+        if unsafe{core::ptr::read_volatile(leaf as *const u64)}!=0{return Err(DENIED)}
+        // Present, user, never executable, the run's key. The leaf was clear and every
+        // core dropped it when it was last cleared, so none holds a translation.
+        unsafe{core::ptr::write_volatile(leaf as *mut u64,frame|5|((write as u64)<<1)|((app.pkey as u64)<<59)|(1<<63));}
+        app.loans[at]=Lent{lender:pd.id,restarts:crate::service_restart::restarts_of(pd.id)};
+        Ok(va)})();
+    result.map_or_else(|e|[e,0],|va|[0,va])
+}
+/// The lender takes back the page the run sees at `va`. When this returns no core can
+/// reach it through the run. Taking back what is not lent changes nothing.
+pub fn take_back(pd:&ProtectionDomain,caller:u64,va:u64)->u64{
+    let Some(mut apps)=apps_lock!()else{return RETRY};
+    let Some(app)=apps.iter_mut().find(|a|a.ready&&a.target as u64==caller)else{return DENIED};
+    let at=(va.wrapping_sub(loan_va(app,0))/4096) as usize;
+    if app.arena==0||va&0xFFF!=0||va<loan_va(app,0)||at>=LOANS{return INVALID}
+    if app.loans[at].lender==0{return 0}
+    if app.loans[at].lender!=pd.id{return DENIED}
+    end_loans(app,|l,i|i==at&&l.lender!=0);0
+}
+/// Whether `pd` has lent out the page of its service memory whose frame is `frame`.
+pub fn lent(pd:u32,frame:u64)->Option<bool>{
+    let apps=apps_lock!()?;
+    Some(apps.iter().any(|a|a.arena!=0&&(0..LOANS).any(|i|a.loans[i].lender==pd
+        &&crate::boot_memory::existing_leaf_address(loan_va(a,i)).is_some_and(|leaf|unsafe{core::ptr::read_volatile(leaf as *const u64)}&PHYSICAL_MASK==frame))))
+}
+/// Takes the chosen loans out of the run's sight, on every core, before returning.
+fn end_loans(app:&mut App,which:impl Fn(&Lent,usize)->bool){
+    let mut ended=[0u64;LOANS];let mut count=0;
+    for at in 0..LOANS{
+        if app.loans[at].lender==0||!which(&app.loans[at],at){continue}
+        let va=loan_va(app,at);
+        if let Some(leaf)=crate::boot_memory::existing_leaf_address(va){unsafe{core::ptr::write_volatile(leaf as *mut u64,0);}}
+        app.loans[at]=Lent::NONE;ended[count]=va;count+=1;
+    }
+    if count!=0{crate::smp::tlb::flush_pages(count,ended[..count].iter().copied());}
+}
 /// Tells each watcher of an ended run, again after a doubling gap until it answers.
 /// Returns whether a watcher was told for the first few times (keep scanning soon).
 fn tell_watchers(app:&mut App,now:u64)->bool{
     let mut busy=false;
+    // A lender that started again knows nothing of what its last run lent.
+    end_loans(app,|l,_|l.restarts!=crate::service_restart::restarts_of(l.lender));
     for at in 0..app.watch.len(){
         let w=app.watch[at];
         if w.holder==0{continue}
-        if crate::service_restart::gone(w.holder){app.watch[at]=Watch::NONE;continue}
+        if crate::service_restart::gone(w.holder){app.watch[at]=Watch::NONE;end_loans(app,|l,_|l.lender==w.holder);continue}
         if !ended(app,w.task){continue}
         busy|=w.tries<4;
         if w.sent&&now.wrapping_sub(w.last)<gap(w.tries){continue}
@@ -816,6 +878,8 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
             return Err(status);
         }
         TERMINAL[index].store(true,Ordering::Release);
+        // Nothing lent to the run outlives it in its row.
+        end_loans(app,|_,_|true);
         let id=app.target;crate::program_tenancy::release(id);
         // The run's VMs end before any of its frames can go to another run.
         crate::vmx::revoke(id);
@@ -912,6 +976,7 @@ pub fn poll_exit_notifications()->bool{
             if let Some(pd)=crate::ipc::DOMAIN_REGISTRY.get(holder){crate::scheduler::unpark_thread(pd.main_task.load(Ordering::Acquire));}
         }app.kicked=true;}
         if dead(app).is_err(){continue}TERMINAL[index].store(true,Ordering::Release);
+        end_loans(app,|_,_|true);
         for recipient in 0..6{
             if recipient<5 && app.acked&(1<<recipient)==0{gone(app,recipient);}
             if recipient<5 && app.acked&(1<<recipient)!=0{continue}
