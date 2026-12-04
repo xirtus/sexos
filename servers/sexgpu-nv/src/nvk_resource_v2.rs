@@ -7,7 +7,7 @@ use core::ops::Range;
 use sex_gpu_nv::{
     display_vram::GrVramReservation,
     gr_vm::{ExecutionResource, MappedExtent},
-    pte::Access,
+    pte::{Access, Aperture},
     Dma,
 };
 use sex_pdx::nvidia_gpu::resource_v2::{self as r, Action, Error, Placement, Wire};
@@ -220,7 +220,7 @@ impl<'a> Engine<'a> {
         arenas: Arenas<'a>,
     ) -> Result<Self, Error> {
         let context = r::Context::open(owner, epoch, unique_id, wire)?;
-        validate_native_spans(native_spans)?;
+        validate_native_spans(&arenas, native_spans)?;
         Ok(Self {
             owner,
             epoch,
@@ -235,6 +235,20 @@ impl<'a> Engine<'a> {
 
     pub(super) fn token(&self) -> u64 {
         self.context.token()
+    }
+
+    pub(super) fn owner_epoch(&self) -> ((u32, u32), u32) {
+        (self.owner, self.epoch)
+    }
+
+    pub(super) fn validate_open(&self, wire: Wire) -> Result<(), Error> {
+        let id = ((self.token() >> 20) & 0xfff) as u16;
+        r::Context::open(self.owner, self.epoch, id, wire).map(|_| ())
+    }
+
+    /// Retain every arena and object while withdrawing protocol authority.
+    pub(super) fn quarantine(&mut self) {
+        self.state = State::Lost;
     }
 
     fn authenticate(&mut self, owner: (u32, u32), epoch: u32) -> Result<(), Error> {
@@ -304,7 +318,7 @@ impl<'a> Engine<'a> {
         if self.state != State::Ready {
             return Err(Error::Busy);
         }
-        validate_native_spans(native_spans)?;
+        validate_native_spans(&self.arenas, native_spans)?;
         let bindings = self.objects.map(|entry| entry.and_then(Object::binding));
         if bindings.iter().all(Option::is_none) {
             return Err(Error::Invalid);
@@ -350,13 +364,26 @@ impl<'a> Engine<'a> {
     }
 }
 
-fn validate_native_spans(native_spans: &[MappedExtent]) -> Result<(), Error> {
+fn validate_native_spans(arenas: &Arenas<'_>, native_spans: &[MappedExtent]) -> Result<(), Error> {
+    let (local_start, local_bytes) = arenas.base_and_size(Placement::Local);
+    let (gart_start, gart_bytes) = arenas.base_and_size(Placement::Gart);
+    let local = local_start..local_start + local_bytes;
+    let gart = gart_start..gart_start + gart_bytes;
+    let staging = arenas.staging.bus..arenas.staging.bus + r::STAGING_BYTES;
     if native_spans.is_empty()
         || native_spans.iter().any(|span| {
-            span.backing
-                .end
-                .checked_sub(span.backing.start)
-                .is_none_or(|bytes| !r::clears_resource_window(span.gpu_va, bytes))
+            let aliases = match span.aperture {
+                Aperture::LocalVideo => overlaps(&span.backing, &local),
+                Aperture::CoherentSystem => {
+                    overlaps(&span.backing, &gart) || overlaps(&span.backing, &staging)
+                }
+            };
+            aliases
+                || span
+                    .backing
+                    .end
+                    .checked_sub(span.backing.start)
+                    .is_none_or(|bytes| !r::clears_resource_window(span.gpu_va, bytes))
         })
     {
         return Err(Error::Invalid);
@@ -476,7 +503,7 @@ fn plan(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use r::{Method, Transfer};
     use sex_gpu_nv::{
@@ -492,7 +519,7 @@ mod tests {
     const EPOCH: u32 = 3;
     const PAGE: usize = r::PAGE as usize;
 
-    fn fixture(test: impl FnOnce(Engine<'_>)) {
+    pub(crate) fn fixture(test: impl FnOnce(Engine<'_>)) {
         let fb = 8u64 << 30;
         let base = 0x0208_0000u64;
         let mut bytes = [0; STATIC_INFO_SIZE];
@@ -763,6 +790,42 @@ mod tests {
                 engine.transact(OWNER, EPOCH, close, |_, _| panic!("closed context")),
                 Err(Error::Lost)
             );
+        });
+    }
+
+    #[test]
+    fn native_backing_cannot_alias_local_gart_or_staging() {
+        fixture(|mut engine| {
+            let token = engine.token();
+            let handle = run(&mut engine, Method::AllocLocal, token, r::PAGE).unwrap();
+            assert_eq!(run(&mut engine, Method::Bind, handle, r::VA_START), Ok(0));
+            let local = engine.arenas.local.extent();
+            let gart = engine.arenas.gart.bus;
+            let staging = engine.arenas.staging.bus;
+            for (aperture, start) in [
+                (Aperture::LocalVideo, local.addr + r::PAGE),
+                (Aperture::CoherentSystem, gart + r::PAGE),
+                (Aperture::CoherentSystem, staging),
+            ] {
+                let aliased = MappedExtent {
+                    aperture,
+                    backing: start..start + r::PAGE,
+                    ..native_span(0x0060_0000, 1)
+                };
+                assert_eq!(
+                    engine.begin_execution(OWNER, EPOCH, &[aliased]).err(),
+                    Some(Error::Invalid)
+                );
+            }
+            // The same address numbers in different apertures do not alias.
+            let cross_aperture = MappedExtent {
+                aperture: Aperture::CoherentSystem,
+                backing: local.addr..local.addr + r::PAGE,
+                ..native_span(0x0060_0000, 1)
+            };
+            assert!(engine
+                .begin_execution(OWNER, EPOCH, &[cross_aperture])
+                .is_ok());
         });
     }
 
