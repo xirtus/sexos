@@ -180,6 +180,9 @@ fn run_once(
         scanout_override: if cfg!(feature = "diagnostic-hdmi-oracle-image-placement") {
             Some(0x220_0000)
         } else { None },
+        second_scanout_override: if cfg!(feature = "diagnostic-hdmi-onn-two-image") {
+            Some(0x2a0_0000)
+        } else { None },
         native_bar_flush: cfg!(feature = "diagnostic-hdmi-bar-flush"),
     };
     if request.native_bar_flush {
@@ -436,8 +439,13 @@ fn run_once(
                 .ok_or(Error::Gsp("same-mode window has no retained sync page"))?;
             log!("{} phase=same_mode_second begin first_window_put={} alternate_notifier=0x70",
                 LABEL, puts.window_update);
-            let second_put = unsafe { prepared.channels.commit_same_mode_second_window(
-                bar0, &mut clock, sync, &prepared.plan, request.sync_handle) }?;
+            let second_offset = if cfg!(feature = "diagnostic-hdmi-onn-two-image") {
+                Some(owner.require_complete_second_scanout()?.addr)
+            } else { None };
+            log!("{} phase=same_mode_second image_offset={:?}", LABEL, second_offset);
+            let second_put = unsafe { prepared.channels.commit_same_mode_second_window_at(
+                bar0, &mut clock, sync, &prepared.plan, request.sync_handle,
+                second_offset) }?;
             log!("{} phase=same_mode_second complete window_put={} window_get={} notifier={:?} exception={:08x?}",
                 LABEL, second_put,
                 sex_gpu_nv::display_dma::user_cursor(bar0.read(0x690004 + u32::from(window) * 0x1000)),
@@ -446,6 +454,25 @@ fn run_once(
                 [bar0.read(0x611020 + (1 + u32::from(window)) * 12),
                  bar0.read(0x611024 + (1 + u32::from(window)) * 12),
                  bar0.read(0x611028 + (1 + u32::from(window)) * 12)]);
+            #[cfg(feature = "diagnostic-hdmi-onn-two-image")]
+            for (name, layout) in [("first", owner.staged_scanout_layout()),
+                                   ("second", owner.staged_second_scanout_layout())] {
+                if let Some((extent, pitch, width)) = layout {
+                    let pixels = core::array::from_fn::<_, 8, _>(|bar| {
+                        let x = ((2 * bar + 1) * usize::from(width) / 16) as u64;
+                        let address = extent.addr + x * 4;
+                        let page = address & !4095;
+                        unsafe { pramin::read_page(bar0, extent.addr..extent.end(), page, &mut scratch) }
+                            .map(|()| u32::from_le_bytes(
+                                scratch[(address - page) as usize..(address - page) as usize + 4]
+                                    .try_into().unwrap()))
+                    });
+                    log!("{} phase=same_mode_second_readback image={} base={:#x} pitch={} pixels={:?}",
+                        LABEL, name, extent.addr, pitch, pixels);
+                } else {
+                    log!("{} phase=same_mode_second_readback image={} skipped=incomplete", LABEL, name);
+                }
+            }
         }
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }

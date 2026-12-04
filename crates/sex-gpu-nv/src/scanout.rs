@@ -159,9 +159,19 @@ impl ScanoutPlan {
     /// the first publication's record intact for a separate observation.
     pub fn encode_same_mode_second_window(&self, out: &mut [u8], prior_put: u32,
         sync_handle: u32) -> Result<u32, Error> {
+        self.encode_same_mode_second_window_at(out, prior_put, sync_handle, None)
+    }
+
+    /// Same captured ONN C67E packet shape, with an optional second owned
+    /// image address replacing only SET_OFFSET_ORIGIN (method 0x260).
+    pub fn encode_same_mode_second_window_at(&self, out: &mut [u8], prior_put: u32,
+        sync_handle: u32, second_offset: Option<u64>) -> Result<u32, Error> {
         if self.mode != HdmiMode::P1080p60 || self.head != 0 || self.window != 0
             || prior_put != 37 {
             return Err(Error::Gsp("R535 same-mode window needs first 1080p head0 packet"));
+        }
+        if second_offset.is_some_and(|offset| offset % 256 != 0 || offset >> 8 > u32::MAX as u64) {
+            return Err(Error::Gsp("invalid second HDMI image offset"));
         }
         let [arm_context, arm_offset] =
             crate::display_notifier::window_arm(sync_handle, self.window, true)?;
@@ -172,6 +182,7 @@ impl ScanoutPlan {
         methods[..2].copy_from_slice(&[arm_context, arm_offset]);
         methods[2..12].copy_from_slice(&self.window_setup[..10]);
         methods[5].1 = 0xcf; // captured R535 XRGB8888 C67E format
+        if let Some(offset) = second_offset { methods[8].1 = (offset >> 8) as u32; }
         methods[12..].copy_from_slice(&update);
         let start = prior_put as usize * 4;
         let bytes = CorePacking::Window.bytes(&methods);
@@ -538,5 +549,15 @@ mod tests {
         assert_eq!(&page[prior..62 * 4], &golden);
         assert!(page[..prior].iter().all(|b| *b == 0xa5));
         assert!(page[62 * 4..].iter().all(|b| *b == 0xa5));
+
+        // Working ONN R535 changes 0x260 from its first image to 0x2a000.
+        let mut second = [0xa5; 4096];
+        assert_eq!(plan.encode_same_mode_second_window_at(&mut second, 37,
+            0xf000_0000, Some(0x2a0_0000)), Ok(62));
+        let oracle = include_bytes!("../tests/fixtures/r535_onn_window_same_mode.bin");
+        assert_eq!(&second[prior..62 * 4], oracle);
+        assert_eq!(plan.encode_same_mode_second_window_at(&mut second, 37,
+            0xf000_0000, Some(0x2a0_0001)),
+            Err(Error::Gsp("invalid second HDMI image offset")));
     }
 }

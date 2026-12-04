@@ -598,6 +598,21 @@ impl DisplayChannels {
         plan: &crate::scanout::ScanoutPlan,
         sync_handle: u32,
     ) -> Result<u32, Error> {
+        unsafe { self.commit_same_mode_second_window_at(m, c, sync, plan, sync_handle, None) }
+    }
+
+    /// Same retained-channel publication, with a separately owned second
+    /// image selected by SET_OFFSET_ORIGIN when supplied.
+    ///
+    /// # Safety
+    /// The caller must retain and fully stage the second image until channel
+    /// teardown/reset, including a timeout or partial publication.
+    pub unsafe fn commit_same_mode_second_window_at(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage,
+        plan: &crate::scanout::ScanoutPlan,
+        sync_handle: u32, second_offset: Option<u64>,
+    ) -> Result<u32, Error> {
         use crate::display_notifier::{Record, Status};
         if self.stage != ChannelStage::Completed || self.window != plan.window {
             return Err(Error::Gsp("same-mode window requires completed first commit"));
@@ -610,8 +625,8 @@ impl DisplayChannels {
         let record = Record::Window { id: self.window, alternate: true };
         unsafe { sync.reset(m, record) }?;
         self.stage = ChannelStage::CommitUnconfirmed;
-        let next_put = plan.encode_same_mode_second_window(
-            self.pages[1].cpu, prior_put, sync_handle)?;
+        let next_put = plan.encode_same_mode_second_window_at(
+            self.pages[1].cpu, prior_put, sync_handle, second_offset)?;
         advance(m, self.window_user(), prior_put, next_put)?;
         for _ in 0..20_000 {
             if unsafe { sync.status(m, record) }? != Status::NotBegun {

@@ -185,6 +185,8 @@ pub struct HdmiDiagnostic<'a> {
     pub instance_override: Option<u64>,
     /// Source-observed initial image placement for a bounded x17 comparator.
     pub scanout_override: Option<u64>,
+    /// Second image for the ONN same-mode, offset-changing publication.
+    pub second_scanout_override: Option<u64>,
     /// Compare a native GA104 BAR0 flush after staging the R535 RAMHT.
     pub native_bar_flush: bool,
 }
@@ -659,6 +661,15 @@ impl HdmiDiagnostic<'_> {
         let sync_extent = owner
             .reserve_sync_page(info, limit, live)?
             .extent();
+        let second_extent = if let Some(address) = self.second_scanout_override {
+            if self.scanout_override != Some(0x220_0000)
+                || mode != HdmiMode::P1080p60 || address != 0x2a0_0000
+            {
+                return Err(Error::Gsp("exact x17 second image comparator unavailable"));
+            }
+            Some(owner.reserve_second_scanout_at(info, limit, live,
+                timing.hdisplay, timing.vdisplay, address)?.extent())
+        } else { None };
         // The oracle image overlaps v250's sync address. The unchanged
         // allocator therefore selects the next safe sync page at 0x2090000;
         // image and sync addresses both change in this comparator.
@@ -674,9 +685,18 @@ impl HdmiDiagnostic<'_> {
         {
             return Err(Error::Gsp("x17 display comparator changed VRAM placement"));
         }
+        if self.second_scanout_override.is_some()
+            && second_extent != Some(Range { addr: 0x2a0_0000, size: 0x7f_0000 })
+        {
+            return Err(Error::Gsp("x17 second image placement changed"));
+        }
 
         stage(owner, m, c, scratch, mode)?;
         owner.require_complete_scanout()?;
+        if second_extent.is_some() {
+            unsafe { owner.stage_second_scanout_test_pattern(m, scratch) }?;
+            owner.require_complete_second_scanout()?;
+        }
         let image = unsafe {
             owner.bind_r535_scanout_and_sync(
                 m,

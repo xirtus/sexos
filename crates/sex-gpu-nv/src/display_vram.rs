@@ -21,6 +21,11 @@ fn scanout_bar_pixel(x: u64, width: u64) -> u32 {
     SCANOUT_BARS_ARGB[(x * SCANOUT_BARS_ARGB.len() as u64 / width) as usize]
 }
 
+fn second_bar_pixel(x: u64, width: u64) -> u32 {
+    SCANOUT_BARS_ARGB[SCANOUT_BARS_ARGB.len() - 1
+        - (x * SCANOUT_BARS_ARGB.len() as u64 / width) as usize]
+}
+
 #[derive(Debug)]
 pub struct DisplayInstance {
     address: u64,
@@ -334,6 +339,7 @@ pub struct DisplayVram {
     copy_batch: Option<Range>,
     gr_context: [Option<Range>; GR_CONTEXT_SLOTS],
     scanout: Option<LinearScanout>,
+    second_scanout: Option<LinearScanout>,
     sync: Option<crate::display_notifier::SyncPage>,
 }
 
@@ -342,11 +348,13 @@ impl DisplayVram {
 
     pub(crate) fn instance_mut(&mut self) -> Option<&mut DisplayInstance> { self.instance.as_mut() }
 
-    fn reservations(&self) -> [Option<Range>; 4 + GR_CONTEXT_SLOTS] {
-        let mut all = [None; 4 + GR_CONTEXT_SLOTS];
-        all[..4].copy_from_slice(&[self.instance().map(DisplayInstance::extent), self.copy_batch,
-            self.scanout.as_ref().map(LinearScanout::extent), self.sync.as_ref().map(|p| p.extent())]);
-        all[4..].copy_from_slice(&self.gr_context);
+    fn reservations(&self) -> [Option<Range>; 5 + GR_CONTEXT_SLOTS] {
+        let mut all = [None; 5 + GR_CONTEXT_SLOTS];
+        all[..5].copy_from_slice(&[self.instance().map(DisplayInstance::extent), self.copy_batch,
+            self.scanout.as_ref().map(LinearScanout::extent),
+            self.second_scanout.as_ref().map(LinearScanout::extent),
+            self.sync.as_ref().map(|p| p.extent())]);
+        all[5..].copy_from_slice(&self.gr_context);
         all
     }
 
@@ -496,6 +504,37 @@ impl DisplayVram {
         }))
     }
 
+    /// Reserve a second, disjoint image under the same retained GPU owner.
+    /// The first image, sync page and all earlier reservations remain pinned.
+    pub fn reserve_second_scanout_at(
+        &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
+        width: u16, height: u16, address: u64,
+    ) -> Result<&LinearScanout, Error> {
+        let live = live.ok_or(Error::Gsp("unknown live VRAM allocations"))?;
+        if self.scanout.is_none() || self.second_scanout.is_some() || self.sync.is_none()
+            || width == 0 || height == 0 {
+            return Err(Error::Gsp("second linear scanout unavailable"));
+        }
+        let pitch_bytes = (u32::from(width) * 4).next_multiple_of(64);
+        let bytes = (u64::from(pitch_bytes) * u64::from(height)).next_multiple_of(INSTANCE_SIZE);
+        let end = address.checked_add(bytes)
+            .ok_or(Error::Gsp("invalid second linear scanout extent"))?;
+        let limit = firmware_start.min(info.fb_length).min(1 << 37);
+        if address % INSTANCE_SIZE != 0 || end > limit
+            || !info.regions().iter().any(|r| r.display_heap_eligible()
+                && address >= r.base && end - 1 <= r.limit)
+            || live.iter().any(|r| r.size == 0 || r.addr.checked_add(r.size).is_none())
+            || live.iter().copied().chain(self.reservations().into_iter().flatten())
+                .any(|r| r.addr < end && address < r.end())
+        {
+            return Err(Error::Gsp("second linear scanout placement unavailable"));
+        }
+        Ok(self.second_scanout.insert(LinearScanout {
+            extent: Range { addr: address, size: bytes }, pitch_bytes, width, height,
+            content: ScanoutContent::Unstaged,
+        }))
+    }
+
     /// Write and verify an opaque eight-bar ARGB test image, zeroing row and allocation
     /// padding. Call before binding the image or reserving display channels.
     ///
@@ -506,11 +545,50 @@ impl DisplayVram {
     pub unsafe fn stage_scanout_test_pattern(
         &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
     ) -> Result<(), Error> {
-        use crate::{copy_vm::PAGE_BYTES, pramin};
         if self.instance.as_ref().is_some_and(|i| i.ramht_attempted || i.channels_reserved) {
             return Err(Error::Gsp("display scanout may already be bound"));
         }
         let surface = self.scanout.as_mut().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        unsafe { Self::stage_test_pattern(surface, m, scratch, false) }
+    }
+
+    /// Stage a reversed opaque bar order into a second owned image before
+    /// channel binding. The distinct colors identify an actual offset flip.
+    ///
+    /// # Safety
+    /// The caller has the same exclusive ownership and unpublished-image
+    /// guarantees as `stage_scanout_test_pattern`.
+    pub unsafe fn stage_second_scanout_test_pattern(
+        &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
+    ) -> Result<(), Error> {
+        if self.instance.as_ref().is_some_and(|i| i.ramht_attempted || i.channels_reserved) {
+            return Err(Error::Gsp("second scanout may already be bound"));
+        }
+        let surface = self.second_scanout.as_mut()
+            .ok_or(Error::Gsp("missing second scanout reservation"))?;
+        unsafe { Self::stage_test_pattern(surface, m, scratch, true) }
+    }
+
+    pub fn staged_second_scanout_layout(&self) -> Option<(Range, u32, u16)> {
+        let surface = self.second_scanout.as_ref()?;
+        (surface.content == ScanoutContent::TestBars)
+            .then_some((surface.extent, surface.pitch_bytes, surface.width))
+    }
+
+    pub fn require_complete_second_scanout(&self) -> Result<Range, Error> {
+        let surface = self.second_scanout.as_ref()
+            .ok_or(Error::Gsp("missing second scanout"))?;
+        if surface.content != ScanoutContent::TestBars {
+            return Err(Error::Gsp("second scanout incomplete before binding"));
+        }
+        Ok(surface.extent)
+    }
+
+    unsafe fn stage_test_pattern(
+        surface: &mut LinearScanout, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], reversed: bool,
+    ) -> Result<(), Error> {
+        use crate::{copy_vm::PAGE_BYTES, pramin};
         if surface.content != ScanoutContent::Unstaged {
             return Err(Error::Gsp("scanout test pattern already attempted"));
         }
@@ -535,7 +613,9 @@ impl DisplayVram {
                 if byte >= visible { break; }
                 let x = (byte % pitch) / 4;
                 if x < width {
-                    word.copy_from_slice(&scanout_bar_pixel(x, width).to_le_bytes());
+                    let pixel = if reversed { second_bar_pixel(x, width) }
+                                else { scanout_bar_pixel(x, width) };
+                    word.copy_from_slice(&pixel.to_le_bytes());
                 }
             }
             unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
@@ -826,6 +906,37 @@ mod gr_context_tests {
     use std::vec;
 
     #[test]
+    fn second_image_stages_reversed_opaque_bars() {
+        use crate::{copy_vm::PAGE_BYTES, Mmio};
+        struct Page { selector: u32, words: [u32; PAGE_BYTES / 4] }
+        impl Mmio for Page {
+            fn write(&mut self, register: u32, value: u32) {
+                if register == 0x1700 { self.selector = value; }
+                else { self.words[((register - 0x700000) as usize & 4095) / 4] = value; }
+            }
+            fn read(&mut self, register: u32) -> u32 {
+                if register == 0x1700 { self.selector }
+                else { self.words[((register - 0x700000) as usize & 4095) / 4] }
+            }
+        }
+        let mut page = Page { selector: 0, words: [u32::MAX; PAGE_BYTES / 4] };
+        let mut scratch = [0xff; PAGE_BYTES];
+        let mut image = LinearScanout {
+            extent: Range { addr: 0x2a0_0000, size: PAGE_BYTES as u64 },
+            pitch_bytes: 64, width: 8, height: 1,
+            content: ScanoutContent::Unstaged,
+        };
+        unsafe { DisplayVram::stage_test_pattern(&mut image, &mut page, &mut scratch, true) }.unwrap();
+        assert_eq!(page.selector, 0);
+        assert_eq!(image.content, ScanoutContent::TestBars);
+        for (actual, expected) in page.words[..8].iter()
+            .zip(SCANOUT_BARS_ARGB.iter().rev()) {
+            assert_eq!(actual, expected);
+        }
+        assert!(page.words[8..].iter().all(|word| *word == 0));
+    }
+
+    #[test]
     fn desktop_strips_stage_opaque_pages_in_order_before_binding() {
         use crate::{copy_vm::PAGE_BYTES, Mmio};
 
@@ -1015,6 +1126,16 @@ mod gr_context_tests {
             Range { addr: 0x220_0000, size: 0x7f_0000 });
         assert_eq!(oracle_owner.reserve_sync_page(&info, info.fb_length, Some(&low_guard))
             .unwrap().extent(), Range { addr: 0x209_0000, size: 0x1000 });
+        assert!(oracle_owner.reserve_second_scanout_at(&info, info.fb_length, None,
+            1920, 1080, 0x2a0_0000).is_err());
+        assert!(oracle_owner.reserve_second_scanout_at(&info, info.fb_length, Some(&low_guard),
+            1920, 1080, 0x220_0000).is_err());
+        assert_eq!(oracle_owner.reserve_second_scanout_at(&info, info.fb_length,
+            Some(&low_guard), 1920, 1080, 0x2a0_0000).unwrap().extent(),
+            Range { addr: 0x2a0_0000, size: 0x7f_0000 });
+        assert_eq!(oracle_owner.require_complete_second_scanout(),
+            Err(Error::Gsp("second scanout incomplete before binding")));
+        assert_eq!(oracle_owner.staged_second_scanout_layout(), None);
         assert!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length,
             Some(&low_guard), 1920, 1080, 0x2a0_0000).is_err());
     }
