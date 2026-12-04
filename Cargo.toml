@@ -171,6 +171,7 @@ members = [
     "apps/stdhello",
     "apps/stdspawn",
     "apps/chello",
+    "apps/cxxhello",
     "apps/stdnet",
     "apps/zebra",
     "apps/ssh",
