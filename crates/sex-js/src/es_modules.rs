@@ -1051,7 +1051,7 @@ fn split_clause_and_from(s: &str) -> Option<(&str, &str)> {
             b'\'' | b'"' => in_quote = Some(b),
             b'{' => brace_depth += 1,
             b'}' => brace_depth = brace_depth.saturating_sub(1),
-            _ if brace_depth == 0 && s[i..].starts_with("from") => {
+            _ if brace_depth == 0 && bytes[i..].starts_with(b"from") => {
                 let before_ok = i == 0 || !is_ident_char(bytes[i - 1] as char);
                 let after_ok = i + 4 >= bytes.len() || !is_ident_char(bytes[i + 4] as char);
                 if before_ok && after_ok {
@@ -1610,5 +1610,14 @@ mod tests {
                 name: String::from("nope"),
             })
         );
+    }
+
+    #[test]
+    fn non_ascii_identifiers_before_from_do_not_panic() {
+        // `split_clause_and_from` stepped byte by byte and sliced the string at a
+        // non-boundary when an identifier held a multi-byte character.
+        let _ = parse_module_source("import { caf\u{e9} } from \"./x.js\";");
+        let _ = parse_module_source("import \u{e9}t\u{e9} from './y.js';");
+        assert!(split_clause_and_from("{ caf\u{e9} } from \"./x.js\"").is_some());
     }
 }

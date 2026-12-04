@@ -64,3 +64,6 @@ Review fixes (Codex review on the PR):
   not shaded and could be collected. Marking now shades it Gray (traced by
   `step_mark`); during sweeping, everything it reaches that is unswept and White
   is turned Black. Test covers both phases.
+- Also: `es_modules::split_clause_and_from` stepped byte by byte and sliced the
+  source with `s[i..]`, which panicked on a non-ASCII identifier before `from`;
+  it compares bytes now. Test added.
