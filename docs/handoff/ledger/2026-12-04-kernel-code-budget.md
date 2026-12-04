@@ -7,7 +7,7 @@ Measured on master bd160b7b: 24,251 counted lines = 20,426 code + 3,825 comments
 code is written squeezed to fit; laid out by rustfmt it is 33,686 code lines.
 
 Change: `scripts/tests/test_kernel_design_guardrails.py` now copies `kernel/src` aside,
-runs rustfmt on the copy and counts code lines (`KERNEL_CODE_BUDGET = 34_400`). Comments
+runs rustfmt on the copy and counts code lines (`KERNEL_CODE_BUDGET = 34_100`, after the dead-code removal in the same PR). Comments
 are free. The kernel source itself is not reformatted here, so open kernel PRs do not
 conflict. The Host regressions job adds the rustfmt component before the test.
 
