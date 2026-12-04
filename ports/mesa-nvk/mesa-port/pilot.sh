@@ -24,6 +24,7 @@ src="$out/mesa-25.0.3"
 patch -d "$src" -p1 < "$here/sexos-no-libdl.patch"
 patch -d "$src" -p1 < "$here/sexos-time.patch"
 patch -d "$src" -p1 < "$here/sexos-memory-info.patch"
+patch -d "$src" -p1 < "$here/sexos-process-name.patch"
 
 # Mesa verifies source_hash in each wrap. An optional pre-fetched cache
 # lets nodownload builds resolve the NAK host proc-macro dependencies.
@@ -129,7 +130,7 @@ def args(values):
 cc = program('clang')
 triple = '--target=x86_64-unknown-none-elf'
 common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC', '-D_POSIX_C_SOURCE=200809L', '-D_BSD_SOURCE=1', '-D__sexos__=1']
-cxx = ['-nostdinc++', '-isystem', sdk/'libcxx/include/c++/v1']
+cxx = ['-nostdinc++', '-D_GNU_SOURCE=1', '-isystem', sdk/'libcxx/include/c++/v1']
 target_deps = out/'rust-build/x86_64-sex-std/release/deps'
 host_deps = out/'rust-build/release/deps'
 runtime, = target_deps.glob('libsex_std-*.rlib')
@@ -163,7 +164,7 @@ pkg_config_libdir = {args([sdk/'lib/pkgconfig', sdk/'share/pkgconfig'])}
 
 [built-in options]
 c_args = {args(common)}
-cpp_args = {args(common + cxx)}
+cpp_args = {args(cxx + common)}
 c_link_args = {args(['--sysroot=' + str(sdk)])}
 cpp_link_args = {args(['--sysroot=' + str(sdk), '-L' + str(sdk/'libcxx/lib')])}
 """
