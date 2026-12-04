@@ -31,6 +31,10 @@ that same build, because installed copies override the program store.
   the v2 planner and authenticated inbox adapter are feature gated and do not
   advertise a live device. Host tests cover six bounded objects, same-epoch
   tickets, owed replies, and physical alias rejection against native spans.
+  An R535 prepublication helper now stages and reads back one shared hierarchy
+  for all six resources (62 present leaf PTEs in the measured admission case)
+  and models exact-ticket channel retirement. Live OPEN/BIND still needs a
+  proven activation order or guarded slot-15 update/invalidation path.
   The resource+submit combined feature remains compile-guarded: one shared
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
