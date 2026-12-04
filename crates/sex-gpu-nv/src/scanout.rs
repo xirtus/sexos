@@ -168,15 +168,25 @@ impl ScanoutPlan {
     /// image address replacing only SET_OFFSET_ORIGIN (method 0x260).
     pub fn encode_same_mode_second_window_at(&self, out: &mut [u8], prior_put: u32,
         sync_handle: u32, second_offset: Option<u64>) -> Result<u32, Error> {
+        if prior_put != 37 {
+            return Err(Error::Gsp("R535 same-mode window needs first 1080p head0 packet"));
+        }
+        self.encode_same_mode_flip(out, prior_put, sync_handle, second_offset)
+    }
+
+    /// v261 A→B appends at 37 using record 0x70. Its bounded B→A return
+    /// appends at 62 using 0x60, the same notifier alternation as LG v4.
+    pub(crate) fn encode_same_mode_flip(&self, out: &mut [u8], prior_put: u32,
+        sync_handle: u32, second_offset: Option<u64>) -> Result<u32, Error> {
         if self.mode != HdmiMode::P1080p60 || self.head != 0 || self.window != 0
-            || prior_put != 37 {
+            || !(prior_put == 37 || (prior_put == 62 && second_offset.is_none())) {
             return Err(Error::Gsp("R535 same-mode window needs first 1080p head0 packet"));
         }
         if second_offset.is_some_and(|offset| offset % 256 != 0 || offset >> 8 > u32::MAX as u64) {
             return Err(Error::Gsp("invalid second HDMI image offset"));
         }
         let [arm_context, arm_offset] =
-            crate::display_notifier::window_arm(sync_handle, self.window, true)?;
+            crate::display_notifier::window_arm(sync_handle, self.window, prior_put == 37)?;
         let mut update = self.window_update;
         // Nouveau's same-mode ONN modeset has no window/core interlock here.
         update[0].1 = 0;
@@ -589,5 +599,19 @@ mod tests {
         let mut expected = *oracle;
         expected[13 * 4..14 * 4].copy_from_slice(&0x42000u32.to_le_bytes());
         assert_eq!(&lg[prior..62 * 4], &expected);
+
+        // LG v4 flip2/hdmi.bin [208,308): primary notifier and no core
+        // interlock. Normalize only the surface offset to this plan's A.
+        let before = lg;
+        assert!(plan.encode_same_mode_flip(&mut lg[..87 * 4 - 1], 62, 0xf000_0000, None).is_err());
+        assert!(plan.encode_same_mode_flip(&mut lg, 62, 0xf000_0000, Some(0x420_0000)).is_err());
+        assert!(plan.encode_same_mode_flip(&mut lg, 87, 0xf000_0000, None).is_err());
+        assert_eq!(lg, before);
+        assert_eq!(plan.encode_same_mode_flip(&mut lg, 62, 0xf000_0000, None), Ok(87));
+        let mut back = *include_bytes!("../tests/fixtures/r535_lg_window_flip.bin");
+        back[13 * 4..14 * 4].copy_from_slice(&0x20900u32.to_le_bytes());
+        assert_eq!(&lg[62 * 4..87 * 4], &back);
+        assert_eq!(&lg[..62 * 4], &before[..62 * 4]);
+        assert_eq!(&lg[87 * 4..], &before[87 * 4..]);
     }
 }

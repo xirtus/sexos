@@ -28,6 +28,7 @@ diagnostic-hdmi-post-commit-health = ["diagnostic-hdmi-r535-second-stage-parity"
 diagnostic-hdmi-r535-zero-base-image = ["diagnostic-hdmi-post-commit-health", "sex-gpu-nv/diag-r535-zero-base-image"]
 diagnostic-hdmi-r535-full-fb-image = ["diagnostic-hdmi-r535-zero-base-image", "diagnostic-hdmi-raw-push", "sex-gpu-nv/diag-r535-full-fb-image"]
 diagnostic-hdmi-same-mode-second-pass = ["diagnostic-hdmi-r535-zero-base-image"]
+diagnostic-hdmi-return-flip = ["diagnostic-hdmi-identity-luts"]
 diagnostic-hdmi-identity-luts = ["diagnostic-hdmi-live-crc", "diagnostic-hdmi-lg-second-address", "sex-gpu-nv/diag-r535-identity-luts"]
 diagnostic-hdmi-live-crc = ["diagnostic-hdmi-onn-two-image", "sex-gpu-nv/diag-r535-live-crc"]
 diagnostic-hdmi-oracle-image-placement = ["diagnostic-hdmi-r535-full-fb-image", "diagnostic-hdmi-instance-oracle", "diagnostic-hdmi-same-mode-second-pass"]

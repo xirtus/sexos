@@ -514,6 +514,42 @@ fn run_once(
                         else { "crc_unchanged_after_accepted_flip" }
                     } else { "inconclusive" });
                 check_events(session, bar0, &mut clock)?;
+                #[cfg(feature = "diagnostic-hdmi-return-flip")]
+                {
+                    // The two unmodified v261 bar images produced these three
+                    // CRCs on both successful LG boots. Only this diagnostic
+                    // treats those exact values as evidence for image identity.
+                    const A: [u32; 3] = [0x20dd7f75, 0x48857edd, 0xdb3509a3];
+                    const B: [u32; 3] = [0xf1bd8287, 0x0e656630, 0x1f7fe23e];
+                    if crc_progress.latest != Some(A) || post.latest != Some(B)
+                        || post.next <= crc_progress.next || !post.alt_begun {
+                        return Err(Error::Gsp("return flip requires fresh v261 A and B CRCs"));
+                    }
+                    let crc = owner.crc_page().ok_or(Error::Gsp("return flip lost CRC page"))?;
+                    if unsafe { crc.status_word(bar0) }? & 0x7f != 0 {
+                        return Err(Error::Gsp("return flip CRC context ended or overflowed"));
+                    }
+                    if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
+                        return Err(Error::Gsp("return flip lost HDMI HPD"));
+                    }
+                    session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                        monitor.edid_bytes, monitor.edid_fingerprint)?;
+                    check_events(session, bar0, &mut clock)?;
+                    let put = unsafe { prepared.channels.return_to_first_window(
+                        bar0, &mut clock, sync, &prepared.plan, request.sync_handle) }?;
+                    let from = CrcProgress { next: post.next, ..CrcProgress::default() };
+                    let back = crc_snapshot(owner, bar0, &mut clock, "first_image_return",
+                        from, window, false)?;
+                    session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                        monitor.edid_bytes, monitor.edid_fingerprint)?;
+                    check_events(session, bar0, &mut clock)?;
+                    if back.next <= post.next || back.latest != Some(A)
+                        || unsafe { crc.status_word(bar0) }? & 0x7f != 0 {
+                        return Err(Error::Gsp("return flip missing fresh original image CRC"));
+                    }
+                    log!("{} phase=return_flip put={} notifier=0x60 fresh={} crc={:08x?}",
+                        LABEL, put, back.next - post.next, A);
+                }
             }
             #[cfg(feature = "diagnostic-hdmi-onn-two-image")]
             for (name, layout) in [("first", owner.staged_scanout_layout()),
