@@ -114,7 +114,7 @@ fn run_once(
     }
     #[cfg(feature = "nvk-resource-service")]
     {
-        client.serve(session, bar0, &mut clock, Some(extent), runtime_dma)?;
+        client.serve(session, bar0, &mut clock, Some(&reservation), runtime_dma)?;
         check_events(session, bar0, &mut clock)?;
     }
     log!("{} free_attempt client={:#x} handle={:#x}", LABEL, rm::CLIENT, HANDLE);
@@ -178,14 +178,23 @@ pub(super) unsafe fn reserve(
     // asleep. This service has made no host VRAM allocations at this point.
     // SAFETY: each caller independently qualifies the original lease and
     // keeps this sole host allocator alive through park().
-    let reservation = unsafe {
+    let mut epoch = unsafe {
         HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[])?
-    }.reserve_copy_batch()?;
+    };
+    let reservation = reserve_from_epoch(&mut epoch, host_pool)?;
+    log!("{} host_pool addr={:#x} bytes={:#x} bar_roots=reserved driver_epoch={}",
+        LABEL, host_pool.addr, host_pool.size, gpu_epoch);
+    Ok(reservation)
+}
+
+/// Reserve the memlist extent from the caller's existing host allocator.
+pub(super) fn reserve_from_epoch(
+    epoch: &mut HostVramEpoch<'_>, host_pool: sex_gpu_nv::layout::Range,
+) -> Result<CopyVramReservation, Error> {
+    let reservation = epoch.reserve_copy_batch()?;
     let extent = reservation.extent();
     if extent.addr < host_pool.addr || extent.end() > host_pool.end() {
         return Err(Error::Gsp("copy reservation lies outside the boot VRAM host region"));
     }
-    log!("{} host_pool addr={:#x} bytes={:#x} bar_roots=reserved driver_epoch={}",
-        LABEL, host_pool.addr, host_pool.size, gpu_epoch);
     Ok(reservation)
 }
