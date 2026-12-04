@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! ACPI-WMI devices (`PNP0C14`) and the vendor services built on them: Alienware Command
-//! Center fans, temperatures and thermal profiles, and Dell hotkey events.
+//! Center fans, temperatures and thermal profiles, Dell hotkey events and charge modes,
+//! and ASUS thermal modes, charge limit, keyboard light, fans and hotkeys.
 //!
-//! `_WDG` parsing and the vendor protocols live in `sex_laptop::{wmi, awcc, dell_wmi}`;
+//! `_WDG` parsing and the vendor protocols live in `sex_laptop::{wmi, awcc, dell_wmi, asus}`;
 //! this file only runs the AML: `WMxx(instance, method, buffer)` and `_WED(notify)`.
 use crate::{bounded, eval, Aml};
 use acpi::aml::namespace::AmlName;
@@ -10,7 +11,7 @@ use acpi::aml::object::{Object, WrappedObject};
 use alloc::vec::Vec;
 use sex_laptop::profile::Profile;
 use sex_laptop::wmi::{self as wmi_data, guids, Block};
-use sex_laptop::{awcc, dell_smbios, dell_wmi, smbios};
+use sex_laptop::{asus, awcc, dell_smbios, dell_wmi, smbios};
 use sex_pdx::serial_println;
 
 pub struct Device { pub path: AmlName, wdg: Vec<u8> }
@@ -239,5 +240,123 @@ impl Charging {
         self.tokens = tokens;
         serial_println!("[sexacpi.charge.set] value={} mode={} ok={}", value, mode.name(), ok as u8);
         self.refresh(aml);
+    }
+}
+
+/// ASUS laptop controls (`WMNB`): thermal modes, charge limit, keyboard light, fan speeds
+/// and hotkeys. The protocol is in `sex_laptop::asus`.
+pub struct Asus { dev: AmlName, method: [u8; 4], event: Option<(AmlName, u8)>, pub inventory: asus::Inventory,
+    pub mode: asus::Mode, kbd: u8, kbd_on: u8, kbd_before_sleep: Option<u8>, reads: u32 }
+
+struct Wmnb<'a> { aml: &'a Aml, dev: &'a AmlName, method: [u8; 4] }
+
+impl asus::Firmware for Wmnb<'_> {
+    fn call(&mut self, method: u32, a: [u32; 6]) -> Option<u32> {
+        let name = core::str::from_utf8(&self.method).ok()?;
+        let args = alloc::vec![
+            WrappedObject::new(Object::Integer(0)),
+            WrappedObject::new(Object::Integer(method as u64)),
+            WrappedObject::new(Object::Buffer(asus::args_bytes(a).to_vec())),
+        ];
+        bounded(|| eval(self.aml, self.dev, name, args)).as_deref().and_then(word_of)
+    }
+}
+
+impl Asus {
+    pub fn find(aml: &Aml, devices: &[Device]) -> Option<Self> {
+        let (dev, block) = devices.iter().find_map(|d| d.block(&guids::ASUS_MGMT).map(|b| (d, b)))?;
+        let method = block.method_name()?;
+        let event = devices.iter().find_map(|d| d.block(&guids::ASUS_EVENT).and_then(|b| b.notify_id()).map(|n| (d.path.clone(), n)));
+        let mut fw = Wmnb { aml, dev: &dev.path, method };
+        let Some(inventory) = asus::probe(&mut fw) else {
+            serial_println!("[sexacpi.asus] path={} method={} answered=0", dev.path, core::str::from_utf8(&method).unwrap_or("?"));
+            return None;
+        };
+        let kbd = asus::kbd_level(&mut fw, &inventory).unwrap_or(0);
+        let mode = inventory.policy
+            .and_then(|p| asus::read(&mut fw, &inventory, p.device()).and_then(|v| p.mode(v & 0xFF)))
+            .unwrap_or(asus::Mode::Balanced);
+        serial_println!("[sexacpi.asus] path={} method={} read={} spec={:#x} policy={} mode={} charge_limit={} kbd_light={} kbd={} fans={}{}{} hotkeys={}",
+            dev.path, core::str::from_utf8(&method).unwrap_or("?"), if inventory.read_method == asus::DSTS { "DSTS" } else { "DCTS" },
+            inventory.spec.unwrap_or(0), match inventory.policy { Some(asus::Policy::Tuf) => "tuf", Some(asus::Policy::Vivo) => "vivo", None => "none" },
+            mode.name(), inventory.charge_limit as u8, inventory.kbd_light as u8, kbd,
+            inventory.fans[0] as u8, inventory.fans[1] as u8, inventory.fans[2] as u8, event.is_some() as u8);
+        let mut a = Self { dev: dev.path.clone(), method, event, inventory, mode, kbd, kbd_on: kbd.max(1), kbd_before_sleep: None, reads: 0 };
+        a.refresh(aml);
+        Some(a)
+    }
+
+    fn fw<'a>(&'a self, aml: &'a Aml) -> Wmnb<'a> { Wmnb { aml, dev: &self.dev, method: self.method } }
+
+    /// Fan speeds, logged about once a minute.
+    pub fn refresh(&mut self, aml: &Aml) {
+        let inv = self.inventory;
+        let rpm = asus::fan_rpm(&mut self.fw(aml), &inv);
+        if self.reads % 60 == 0 {
+            serial_println!("[sexacpi.asus.reading] cpu_rpm={} gpu_rpm={} mid_rpm={} mode={} kbd={}",
+                rpm[0].map_or(-1, |v| v as i64), rpm[1].map_or(-1, |v| v as i64), rpm[2].map_or(-1, |v| v as i64), self.mode.name(), self.kbd);
+        }
+        self.reads = self.reads.wrapping_add(1);
+    }
+
+    pub fn set_mode(&mut self, aml: &Aml, m: asus::Mode, why: &str) {
+        let inv = self.inventory;
+        let ok = asus::set_mode(&mut self.fw(aml), &inv, m);
+        if ok { self.mode = m; }
+        serial_println!("[sexacpi.asus.set] mode={} by={} ok={}", m.name(), why, ok as u8);
+    }
+
+    /// Follows the desktop's power profile.
+    pub fn follow(&mut self, aml: &Aml, p: Profile) { self.set_mode(aml, asus::Mode::for_profile(p), "profile") }
+
+    /// A vendor thermal profile (`CTL_THERMAL_PROFILE`), the nearest ASUS mode.
+    pub fn set_kind(&mut self, aml: &Aml, k: awcc::Kind) {
+        use awcc::Kind::*;
+        let m = match k { Quiet | Cool | LowPower => asus::Mode::Quiet, Balanced | Custom => asus::Mode::Balanced,
+            BalancedPerformance | Performance | GMode => asus::Mode::Performance };
+        self.set_mode(aml, m, "thermal")
+    }
+
+    /// A `CTL_CHARGE` value: modes map to 100/80/60 %, 55..=100 is the stop percent.
+    pub fn charge(&mut self, aml: &Aml, value: u8) {
+        let inv = self.inventory;
+        let stop = asus::charge_stop(value);
+        let ok = stop.map_or(false, |s| asus::set_charge_limit(&mut self.fw(aml), &inv, s));
+        serial_println!("[sexacpi.asus.charge] value={} stop={} ok={}", value, stop.map_or(-1, |s| s as i32), ok as u8);
+    }
+
+    fn set_kbd(&mut self, aml: &Aml, level: u8, why: &str) {
+        let inv = self.inventory;
+        let ok = asus::set_kbd_level(&mut self.fw(aml), &inv, level);
+        if ok { self.kbd = level; if level > 0 { self.kbd_on = level; } }
+        serial_println!("[sexacpi.asus.kbd] level={} by={} ok={}", level, why, ok as u8);
+    }
+
+    /// Sleep turns the keyboard light off; waking brings it back.
+    pub fn sleep(&mut self, aml: &Aml, enter: bool) {
+        if !self.inventory.kbd_light { return; }
+        if enter {
+            if self.kbd_before_sleep.is_none() { self.kbd_before_sleep = Some(self.kbd); }
+            self.set_kbd(aml, 0, "sleep");
+        } else if let Some(l) = self.kbd_before_sleep.take() {
+            self.set_kbd(aml, l, "wake");
+        }
+    }
+
+    /// For a `Notify(path, value)`: the hotkey it carried, when it is ours. Light and fan
+    /// keys are handled here; the rest go back to the caller.
+    pub fn take(&mut self, aml: &Aml, path: &AmlName, value: u64) -> Option<Option<asus::Key>> {
+        let (dev, notify) = self.event.as_ref()?;
+        if path != dev || value != *notify as u64 { return None; }
+        let dev = dev.clone();
+        let code = bounded(|| eval(aml, &dev, "_WED", alloc::vec![WrappedObject::new(Object::Integer(value))])).as_deref().and_then(word_of);
+        let key = code.and_then(asus::Key::decode);
+        if let Some(k) = key {
+            let raw = code.unwrap_or(0) & 0xFFFF;
+            serial_println!("[sexacpi.hotkey] vendor=asus key={} code={:#06x}", k.name(), raw);
+            if let Some(l) = asus::kbd_after(k, self.kbd, self.kbd_on) { self.set_kbd(aml, l, "key"); return Some(None); }
+            if k == asus::Key::FanMode { let m = self.mode.next(); self.set_mode(aml, m, "key"); return Some(None); }
+        }
+        Some(key)
     }
 }

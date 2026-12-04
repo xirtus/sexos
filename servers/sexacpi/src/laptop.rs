@@ -133,10 +133,22 @@ fn path_of(aml: &Aml, target: &WrappedObject) -> Option<AmlName> {
 /// What a firmware notification asks of us.
 pub enum Event { Refresh, Brightness(bool), GModeToggle, MicMute, None }
 
-pub fn notifications(aml: &Aml, d: &Devices, light: &Backlight, hotkeys: Option<&crate::wmi::Hotkeys>) -> Vec<Event> {
+pub fn notifications(aml: &Aml, d: &Devices, light: &Backlight, hotkeys: Option<&crate::wmi::Hotkeys>, asus: &mut Option<crate::wmi::Asus>) -> Vec<Event> {
     let mut out = Vec::new();
     for (target, value) in take_notified() {
         let path = path_of(aml, &target);
+        // ASUS hotkeys: light and fan keys are handled in `wmi`; the rest come back here.
+        if let (Some(a), Some(p)) = (asus.as_mut(), &path) {
+            if let Some(key) = a.take(aml, p, value) {
+                match key {
+                    Some(sex_laptop::asus::Key::BrightnessUp) => out.push(Event::Brightness(true)),
+                    Some(sex_laptop::asus::Key::BrightnessDown) => out.push(Event::Brightness(false)),
+                    Some(sex_laptop::asus::Key::MicMute) => out.push(Event::MicMute),
+                    _ => out.push(Event::Refresh),
+                }
+                continue;
+            }
+        }
         // Dell/Alienware WMI hotkeys: logged and decoded in `wmi`.
         if let (Some(h), Some(p)) = (hotkeys, &path) {
             if let Some(keys) = h.take(aml, p, value) {
@@ -216,7 +228,8 @@ impl Backlight {
 }
 
 /// Drains brightness requests the desktop queued through the kernel.
-pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::Awcc>, charge: &mut Option<crate::wmi::Charging>) -> bool {
+pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::Awcc>, charge: &mut Option<crate::wmi::Charging>,
+                asus: &mut Option<crate::wmi::Asus>) -> bool {
     let mut any = false;
     for _ in 0..8 {
         let r = w::call4(w::FW_CONTROL, 0, 0, 0);
@@ -225,13 +238,20 @@ pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::
         match r[1] & 0xFF {
             w::CTL_BRIGHTNESS_STEP => light.step(aml, value == 1, "desktop"),
             w::CTL_BRIGHTNESS_SET => light.to_percent(aml, value),
-            w::CTL_SLEEP => sleep(aml, light, value == 1),
+            w::CTL_SLEEP => {
+                sleep(aml, light, value == 1);
+                if let Some(a) = asus.as_mut() { a.sleep(aml, value == 1); }
+            }
             // The kernel already set the CPU's preference; the fans follow here.
-            w::CTL_CHARGE => match charge.as_mut() {
-                Some(c) => c.set(aml, value),
-                None => serial_println!("[sexacpi.charge.set] value={} supported=0", value),
+            w::CTL_CHARGE => match (charge.as_mut(), asus.as_mut()) {
+                (Some(c), _) => c.set(aml, value),
+                (None, Some(a)) => a.charge(aml, value),
+                (None, None) => serial_println!("[sexacpi.charge.set] value={} supported=0", value),
             },
-            w::CTL_PROFILE => if let (Some(a), Some(p)) = (awcc.as_mut(), sex_laptop::profile::Profile::from_u8(value)) { a.follow(aml, p) },
+            w::CTL_PROFILE => if let Some(p) = sex_laptop::profile::Profile::from_u8(value) {
+                if let Some(a) = awcc.as_mut() { a.follow(aml, p) }
+                if let Some(a) = asus.as_mut() { a.follow(aml, p) }
+            },
             w::CTL_THERMAL_PROFILE => {
                 use sex_laptop::awcc::Kind;
                 let k = match value {
@@ -246,6 +266,7 @@ pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::
                     _ => None,
                 };
                 if let (Some(a), Some(k)) = (awcc.as_mut(), k) { a.set_kind(aml, k); }
+                if let (Some(a), Some(k)) = (asus.as_mut(), k) { a.set_kind(aml, k); }
             }
             _ => {}
         }

@@ -117,6 +117,10 @@ pub mod guids {
     pub const DELL_DESCRIPTOR: [u8; 16] = guid("8D9DDCBC-A997-11DA-B012-B622A1EF5492");
     /// Dell DDV: battery and thermal sensor details (`dell-wmi-ddv`).
     pub const DELL_DDV: [u8; 16] = guid("8A42EA14-4F2A-FD45-6422-0087F7A7E608");
+    /// ASUS management methods (`WMNB`): thermal modes, charge limit, keyboard light, fans.
+    pub const ASUS_MGMT: [u8; 16] = crate::asus::GUID_MGMT;
+    /// ASUS hotkey events, notify 0xFF.
+    pub const ASUS_EVENT: [u8; 16] = crate::asus::GUID_EVENT;
     /// The MOF data block every WMI device carries.
     pub const MOF: [u8; 16] = guid("05901221-D566-11D1-B2F0-00A0C9062910");
 }
@@ -125,7 +129,7 @@ pub mod guids {
 pub fn known(g: &[u8; 16]) -> Option<&'static str> {
     use guids::*;
     [(ALIENWARE_WMAX, "alienware_wmax"), (DELL_EVENT, "dell_event"), (DELL_SMBIOS, "dell_smbios"),
-     (DELL_DESCRIPTOR, "dell_descriptor"), (DELL_DDV, "dell_ddv"), (MOF, "mof")]
+     (DELL_DESCRIPTOR, "dell_descriptor"), (DELL_DDV, "dell_ddv"), (ASUS_MGMT, "asus_mgmt"), (ASUS_EVENT, "asus_event"), (MOF, "mof")]
         .iter().find(|(k, _)| k == g).map(|(_, n)| *n)
 }
 

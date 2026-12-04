@@ -5,10 +5,12 @@
 //! host: the ACPI embedded controller protocol (over any port pair), battery arithmetic
 //! (`_BST`/`_BIX` to a percentage, time left and wear), backlight steps from `_BCL`, thermal
 //! trip checks, `_CRS` resource parsing, CPU power profiles, ACPI-WMI `_WDG` parsing, and
-//! the vendor WMI protocols (Alienware AWCC fans/profiles, Dell hotkey events).
+//! the vendor WMI protocols (Alienware AWCC fans/profiles, Dell hotkey events, ASUS
+//! thermal modes, charge limit, keyboard light and hotkeys).
 #![cfg_attr(not(test), no_std)]
 
 pub mod als_autobright;
+pub mod asus;
 pub mod awcc;
 pub mod backlight;
 pub mod battery;
