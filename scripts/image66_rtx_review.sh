@@ -40,4 +40,4 @@ for module in sexgpu-nv sexdisplay sexbell sexfiles; do
   mcopy -o -i "$image" "$elf/$module" "::/servers/$module"
 done
 mcopy -o -i "$image" "$elf/spindle" ::/apps/spindle
-shasum -a 256 "$image"
+python3 scripts/check_image66_rtx.py "$base" "$image" | tee "$out/verification.json"
