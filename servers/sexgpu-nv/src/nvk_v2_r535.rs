@@ -69,6 +69,22 @@ pub(super) struct RetireTarget {
     chid: u16,
 }
 
+impl RetireTarget {
+    pub(super) fn matches(&self, scope: Scope, ticket: ExecutionTicket) -> bool {
+        self.root.scope == scope && self.root.ticket == ticket
+    }
+
+    #[cfg(test)]
+    pub(super) fn modeled(scope: Scope, ticket: ExecutionTicket) -> Self {
+        Self {
+            root: RootReceipt::modeled(scope, ticket),
+            channel: 22,
+            object: 33,
+            chid: 0,
+        }
+    }
+}
+
 impl RootReceipt {
     pub(super) fn scope_for(&self, ticket: ExecutionTicket) -> Option<Scope> {
         (self.ticket == ticket).then_some(self.scope)
@@ -157,6 +173,11 @@ pub(super) struct RetiredChannel {
 }
 
 impl RetiredChannel {
+    #[cfg(test)]
+    pub(super) fn modeled(scope: Scope, ticket: ExecutionTicket) -> Self {
+        Self { scope, ticket }
+    }
+
     pub(super) fn matches(&self, scope: Scope, ticket: ExecutionTicket) -> bool {
         self.scope == scope && self.ticket == ticket
     }
@@ -295,7 +316,7 @@ pub(super) mod hardware {
     /// access. Keep all channels, VAS, tables and backing pinned on failure.
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn retire_exclusive_channel(
-        target: RetireTarget,
+        target: &RetireTarget,
         vas: &R535Vas<'_>,
         session: &mut Session<'_, '_>,
         io: &mut Bar0,

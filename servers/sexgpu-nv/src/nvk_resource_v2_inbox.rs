@@ -2,8 +2,12 @@
 //! One authenticated PD53 resource-v2 route. The outer dispatcher still owns
 //! the inbox. An owed reply must be retried before the next v2 call is consumed.
 
-use super::nvk_resource_v2::{
-    Arenas, BoundLaunch, Engine, Execution, ExecutionOutcome, ExecutionTicket, HardwareOp, Region,
+use super::{
+    nvk_resource_v2::{
+        Arenas, BoundLaunch, Engine, Execution, ExecutionOutcome, ExecutionTicket, HardwareOp,
+        PrimaryPage, Region,
+    },
+    nvk_v2_r535::{RetireTarget, RetiredChannel},
 };
 use sex_gpu_nv::gr_vm::MappedExtent;
 use sex_pdx::{
@@ -83,6 +87,9 @@ pub(super) unsafe trait Backend {
     fn observe_scope(&mut self) -> Result<Scope, Error>;
     /// Provision the caller's staging grant while keeping the GR VAS live.
     fn open(&mut self, scope: Scope, owner: (u32, u32), token: u64) -> Result<(), Error>;
+    /// Revoke only the original caller's CPU staging grant. It may be
+    /// called after scope loss or task exit. Keep the DMA backing and PTEs.
+    fn revoke_staging(&mut self, scope: Scope, owner: (u32, u32)) -> Result<(), Error>;
     /// Apply an operation synchronously. Close revokes the resource context
     /// and staging grant. The shared VAS must remain live for postflight.
     fn apply(&mut self, scope: Scope, op: HardwareOp, arenas: &Arenas<'_>) -> Result<(), Error>;
@@ -103,7 +110,15 @@ pub(super) unsafe trait BoundBackend: Backend {
         backing: Region,
     ) -> Result<[u8; s::MAX_RECORD_BYTES], Error>;
 
-    fn launch_bound(&mut self, scope: Scope, launch: &BoundLaunch<'_>) -> Result<(), Error>;
+    fn launch_bound(
+        &mut self,
+        scope: Scope,
+        launch: &BoundLaunch<'_>,
+    ) -> Result<RetireTarget, Error>;
+
+    /// None means work is still pending. Success must certify the retirement
+    /// of this exact channel/root/ticket, with all backing still retained.
+    fn retire_bound(&mut self, target: &RetireTarget) -> Result<Option<RetiredChannel>, Error>;
 }
 
 pub(super) enum Route {
@@ -126,9 +141,12 @@ pub(super) struct Adapter<'a, B> {
     scope: Scope,
     layout_frozen: bool,
     state: State,
-    owed: Option<(u32, u64)>,
+    owed: Option<(u32, u64, u8)>,
+    staging_live: bool,
     execution: Option<ExecutionTicket>,
     submit_queue: Option<s::Queue>,
+    bound_primary: Option<PrimaryPage<'a>>,
+    bound_retire_target: Option<RetireTarget>,
 }
 
 impl<'a, B: Backend> Adapter<'a, B> {
@@ -143,8 +161,11 @@ impl<'a, B: Backend> Adapter<'a, B> {
             layout_frozen: false,
             state: State::Unopened,
             owed: None,
+            staging_live: false,
             execution: None,
             submit_queue: None,
+            bound_primary: None,
+            bound_retire_target: None,
         };
         adapter.check_scope()?;
         Ok(adapter)
@@ -157,6 +178,7 @@ impl<'a, B: Backend> Adapter<'a, B> {
         engine: Engine<'a>,
         scope: Scope,
         backend: B,
+        submit_queue: Option<s::Queue>,
     ) -> Self {
         Self {
             engine,
@@ -165,8 +187,11 @@ impl<'a, B: Backend> Adapter<'a, B> {
             layout_frozen: true,
             state: State::Open,
             owed: None,
+            staging_live: true,
             execution: None,
-            submit_queue: None,
+            submit_queue,
+            bound_primary: None,
+            bound_retire_target: None,
         }
     }
 
@@ -184,42 +209,83 @@ impl<'a, B: Backend> Adapter<'a, B> {
         self.engine.quarantine();
     }
 
-    /// True when no v2 reply obligation remains. On false, the caller must
-    /// arrange another wake even if no new call reaches the inbox.
+    fn revoke_owner_grant(&mut self) -> Result<(), Error> {
+        if self.staging_live {
+            self.backend
+                .revoke_staging(self.scope, self.engine.owner_epoch().0)?;
+            self.staging_live = false;
+        }
+        Ok(())
+    }
+
+    /// # Safety
+    /// This is a trusted lifecycle notification, not a PDX request. The
+    /// caller must deliver it before the original task identity can be reused.
+    pub(super) unsafe fn owner_exited(&mut self, owner: (u32, u32)) -> Result<(), Error> {
+        if owner != self.engine.owner_epoch().0 {
+            return Err(Error::Denied);
+        }
+        self.owed = None;
+        self.lose();
+        self.revoke_owner_grant()
+    }
+
+    /// True when no v2 reply obligation remains. On false, the inbox owner
+    /// schedules another bounded retry even if no new request arrives.
     pub(super) fn retry_reply(&mut self, send: impl FnOnce(u32, u64) -> bool) -> bool {
-        if let Some((pd, word)) = self.owed {
+        if let Some((pd, word, attempts_left)) = self.owed {
             if send(pd, word) {
                 self.owed = None;
+            } else if attempts_left > 1 {
+                self.owed = Some((pd, word, attempts_left - 1));
+            } else {
+                self.owed = None;
+                self.lose();
+                let _ = self.revoke_owner_grant();
             }
         }
         self.owed.is_none()
     }
 
-    /// Route one message stamped by the kernel. Deferred returns the message
-    /// unchanged to the inbox owner. Other belongs to the outer dispatcher.
+    fn route_owner(
+        &mut self,
+        message: PdxMessage,
+        mut send: impl FnMut(u32, u64) -> bool,
+        handler: impl FnOnce(&mut Self, PdxMessage) -> Result<u64, Error>,
+    ) -> Route {
+        let owner = (message.caller_pd, message.caller_task);
+        if owner != self.engine.owner_epoch().0 {
+            if !self.owed.is_some_and(|(pd, _, _)| pd == message.caller_pd) {
+                let _ = send(message.caller_pd, Error::Denied as u64);
+            }
+            return Route::Handled;
+        }
+        if !self.retry_reply(&mut send) {
+            return Route::Deferred(message);
+        }
+        let word = handler(self, message).unwrap_or_else(|error| error as u64);
+        self.owed = Some((message.caller_pd, word, 16));
+        self.retry_reply(&mut send);
+        Route::Handled
+    }
+
+    /// The resource route must not defer unrelated PD53 traffic.
     pub(super) fn route(
         &mut self,
         message: PdxMessage,
         send: impl FnMut(u32, u64) -> bool,
     ) -> Route {
-        let mut send = send;
-        if !self.retry_reply(&mut send) {
-            return Route::Deferred(message);
-        }
         if message.type_id != r::OP {
             return Route::Other(message);
         }
-        let owner = (message.caller_pd, message.caller_task);
-        let wire = Wire {
-            opcode: message.type_id,
-            args: [message.arg0, message.arg1, message.arg2],
-        };
-        let word = self
-            .request(owner, wire)
-            .unwrap_or_else(|error| error as u64);
-        self.owed = Some((message.caller_pd, word));
-        self.retry_reply(&mut send);
-        Route::Handled
+        self.route_owner(message, send, |adapter, message| {
+            let owner = (message.caller_pd, message.caller_task);
+            let wire = Wire {
+                opcode: message.type_id,
+                args: [message.arg0, message.arg1, message.arg2],
+            };
+            adapter.request(owner, wire)
+        })
     }
 
     fn request(&mut self, owner: (u32, u32), wire: Wire) -> Result<u64, Error> {
@@ -230,11 +296,35 @@ impl<'a, B: Backend> Adapter<'a, B> {
             return Err(Error::Lost);
         }
         self.check_scope()?;
+        if self.layout_frozen && wire == Wire::new(r::Method::Close, self.engine.token(), 0) {
+            if self.execution.is_some() {
+                return Err(Error::Busy);
+            }
+            match self.revoke_owner_grant() {
+                Ok(()) => {
+                    self.engine.quarantine();
+                    self.state = State::Closed;
+                }
+                Err(Error::Lost) => {
+                    self.lose();
+                    return Err(Error::Lost);
+                }
+                Err(error) => return Err(error),
+            }
+            self.check_scope()?;
+            return Ok(0);
+        }
+        let reserved_staging = self
+            .submit_queue
+            .as_ref()
+            .map(|_| self.engine.submit_staging().bytes());
         let result = match self.state {
             State::Unopened => {
                 self.engine.validate_open(wire)?;
                 let token = self.engine.token();
-                self.backend.open(self.scope, owner, token).map(|()| {
+                let result = self.backend.open(self.scope, owner, token);
+                self.staging_live = matches!(result, Ok(()) | Err(Error::Lost));
+                result.map(|()| {
                     self.state = State::Open;
                     token
                 })
@@ -252,11 +342,29 @@ impl<'a, B: Backend> Adapter<'a, B> {
                         {
                             return Err(Error::Busy);
                         }
+                        if let HardwareOp::Upload { staging, .. }
+                        | HardwareOp::Download { staging, .. } = op
+                        {
+                            if let Some(reserved) = &reserved_staging {
+                                let bytes = staging.bytes();
+                                let offset = bytes
+                                    .start
+                                    .checked_sub(reserved.start)
+                                    .and_then(|offset| u16::try_from(offset).ok());
+                                let len = u16::try_from(bytes.end - bytes.start).ok();
+                                if !offset.zip(len).is_some_and(|(offset, len)| {
+                                    s::transfer_clear_of_record(offset, len)
+                                }) {
+                                    return Err(Error::Invalid);
+                                }
+                            }
+                        }
                         self.backend.apply(self.scope, op, arenas)?;
                         close = op == HardwareOp::Close;
                         Ok(())
                     });
                 if close {
+                    self.staging_live = false;
                     self.state = State::Closed;
                 }
                 result
@@ -312,10 +420,15 @@ impl<'a, B: Backend> Adapter<'a, B> {
             }
             Err(error) => {
                 // SAFETY: Backend promises an ordinary error made no publication.
-                unsafe {
+                if unsafe {
                     self.engine
                         .finish_execution(ticket, ExecutionOutcome::Retired)
-                }?;
+                }
+                .is_err()
+                {
+                    self.lose();
+                    return Err(Error::Lost);
+                }
                 self.execution = None;
                 Err(error)
             }
@@ -347,10 +460,15 @@ impl<'a, B: Backend> Adapter<'a, B> {
             }
             Retirement::Verified => {
                 // SAFETY: Backend certifies retirement for this ticket in this VAS.
-                unsafe {
+                if unsafe {
                     self.engine
                         .finish_execution(ticket, ExecutionOutcome::Retired)
-                }?;
+                }
+                .is_err()
+                {
+                    self.lose();
+                    return Err(Error::Lost);
+                }
                 self.execution = None;
                 Ok(true)
             }
@@ -358,18 +476,10 @@ impl<'a, B: Backend> Adapter<'a, B> {
     }
 }
 
-impl<B: BoundBackend> Adapter<'_, B> {
-    pub(super) fn enable_bound_submit(&mut self) -> Result<(), Error> {
-        if !self.layout_frozen
-            || self.state != State::Open
-            || self.execution.is_some()
-            || self.submit_queue.is_some()
-        {
-            return Err(Error::Busy);
-        }
-        let (owner, epoch) = self.engine.owner_epoch();
-        self.submit_queue = Some(s::Queue::new(self.engine.protocol(), owner, epoch)?);
-        Ok(())
+impl<'a, B: BoundBackend> Adapter<'a, B> {
+    /// Install the page validated before the grant was opened.
+    pub(super) fn install_primary(&mut self, primary: PrimaryPage<'a>) {
+        self.bound_primary = Some(primary);
     }
 
     /// Share the one reply obligation with the resource route. Poll remains
@@ -378,20 +488,14 @@ impl<B: BoundBackend> Adapter<'_, B> {
         &mut self,
         message: PdxMessage,
         native_spans: &[MappedExtent],
-        mut send: impl FnMut(u32, u64) -> bool,
+        send: impl FnMut(u32, u64) -> bool,
     ) -> Route {
         if message.type_id != s::OP {
             return self.route(message, send);
         }
-        if !self.retry_reply(&mut send) {
-            return Route::Deferred(message);
-        }
-        let word = self
-            .bound_request(message, native_spans)
-            .unwrap_or_else(|error| error as u64);
-        self.owed = Some((message.caller_pd, word));
-        self.retry_reply(&mut send);
-        Route::Handled
+        self.route_owner(message, send, |adapter, message| {
+            adapter.bound_request(message, native_spans)
+        })
     }
 
     fn bound_request(
@@ -446,17 +550,28 @@ impl<B: BoundBackend> Adapter<'_, B> {
             };
         self.check_scope()?;
         let queue = self.submit_queue.as_mut().ok_or(Error::Unsupported)?;
+        let primary = self.bound_primary.as_ref().ok_or(Error::Lost)?;
+        let mut retire_target = None;
         let result = self.engine.submit_bound(
             queue,
             owner,
             epoch,
             expected_submit,
             &staging,
+            primary,
             native_spans,
-            |launch| self.backend.launch_bound(self.scope, launch),
+            |launch| {
+                let target = self.backend.launch_bound(self.scope, launch)?;
+                if !target.matches(self.scope, launch.execution.ticket) {
+                    return Err(Error::Lost);
+                }
+                retire_target = Some(target);
+                Ok(())
+            },
         );
         if let Ok((_, Some(ticket))) = result {
             self.execution = Some(ticket);
+            self.bound_retire_target = retire_target;
         } else if result == Err(Error::Lost) {
             self.lose();
         }
@@ -466,25 +581,52 @@ impl<B: BoundBackend> Adapter<'_, B> {
 
     /// Called by the single inbox owner, outside the read-only Poll path.
     pub(super) fn advance_bound_retirement(&mut self) -> Result<bool, Error> {
+        if self.state == State::Lost {
+            return Err(Error::Lost);
+        }
         if self.submit_queue.is_none() {
             return Err(Error::Unsupported);
         }
         let ticket = self.execution.ok_or(Error::Stale)?;
-        let (owner, epoch) = self.engine.owner_epoch();
-        let token = self.engine.token();
-        let result = self.poll_execution_retirement(ticket);
-        if matches!(result, Ok(true) | Err(Error::Lost))
-            && self
-                .submit_queue
-                .as_mut()
-                .ok_or(Error::Unsupported)?
-                .complete(owner, epoch, token, s::POINT, result == Ok(true))
-                .is_err()
+        self.check_scope()?;
+        let receipt = match self.bound_retire_target.as_ref() {
+            Some(target) if target.matches(self.scope, ticket) => self.backend.retire_bound(target),
+            _ => Err(Error::Lost),
+        };
+        self.check_scope()?;
+        match receipt {
+            Ok(None) => return Ok(false),
+            Ok(Some(ref receipt)) if receipt.matches(self.scope, ticket) => {}
+            _ => {
+                self.lose();
+                return Err(Error::Lost);
+            }
+        }
+        // SAFETY: the only typed receipt certifies this exact channel and ticket.
+        if unsafe {
+            self.engine
+                .finish_execution(ticket, ExecutionOutcome::Retired)
+        }
+        .is_err()
         {
             self.lose();
             return Err(Error::Lost);
         }
-        result
+        let (owner, epoch) = self.engine.owner_epoch();
+        let token = self.engine.token();
+        if self
+            .submit_queue
+            .as_mut()
+            .ok_or(Error::Unsupported)?
+            .complete(owner, epoch, token, s::POINT, true)
+            .is_err()
+        {
+            self.lose();
+            return Err(Error::Lost);
+        }
+        self.execution = None;
+        self.bound_retire_target = None;
+        Ok(true)
     }
 }
 
@@ -500,6 +642,7 @@ mod tests {
     struct Fake {
         scope: Scope,
         opens: usize,
+        revokes: usize,
         applies: usize,
         launches: usize,
         retirement: Retirement,
@@ -517,6 +660,12 @@ mod tests {
             assert_eq!(owner, OWNER);
             assert_eq!(token >> 32, u64::from(scope.epoch));
             self.opens += 1;
+            Ok(())
+        }
+
+        fn revoke_staging(&mut self, _: Scope, owner: (u32, u32)) -> Result<(), Error> {
+            assert_eq!(owner, OWNER);
+            self.revokes += 1;
             Ok(())
         }
 
@@ -558,6 +707,7 @@ mod tests {
             Fake {
                 scope,
                 opens: 0,
+                revokes: 0,
                 applies: 0,
                 launches: 0,
                 retirement: Retirement::Pending,
@@ -628,7 +778,9 @@ mod tests {
                 type_id: 42,
                 ..allocate
             };
-            assert!(matches!(a.route(other, |_, _| false), Route::Deferred(m) if m == other));
+            assert!(
+                matches!(a.route(other, |_, _| panic!("other route")), Route::Other(m) if m == other)
+            );
             assert_eq!(a.backend.applies, 0);
             assert_eq!(a.backend.opens, 1);
 
@@ -644,6 +796,58 @@ mod tests {
             assert_ne!(handle, token);
             assert_eq!(a.backend.applies, 1);
             assert_eq!(call(&mut a, open_message), Error::Invalid as u64);
+        });
+    }
+
+    #[test]
+    fn foreign_denial_and_owed_reply_do_not_block_other_routes() {
+        fixture(|engine| {
+            let mut a = adapter(engine);
+            let open_message = message(Method::Open, a.scope.epoch.into(), 0);
+            let foreign = PdxMessage {
+                caller_pd: OWNER.0 + 1,
+                ..open_message
+            };
+            assert!(matches!(
+                a.route(foreign, |_, word| {
+                    assert_eq!(word, Error::Denied as u64);
+                    false
+                }),
+                Route::Handled
+            ));
+            assert!(a.retry_reply(|_, _| panic!("foreign request never owns an owed reply")));
+            assert!(matches!(
+                a.route(open_message, |_, _| false),
+                Route::Handled
+            ));
+            let other = PdxMessage {
+                type_id: 42,
+                ..open_message
+            };
+            assert!(
+                matches!(a.route(other, |_, _| panic!("other route")), Route::Other(m) if m == other)
+            );
+            for _ in 0..14 {
+                assert!(!a.retry_reply(|_, _| false));
+            }
+            assert!(a.retry_reply(|_, _| false));
+            assert_eq!(a.backend.revokes, 1);
+            assert_eq!(call(&mut a, open_message), Error::Lost as u64);
+        });
+    }
+
+    #[test]
+    fn owner_exit_revokes_staging_and_blocks_reuse() {
+        fixture(|engine| {
+            let mut a = adapter(engine);
+            let token = open(&mut a);
+            // SAFETY: this model supplies the original owner's lifecycle event.
+            unsafe { a.owner_exited(OWNER) }.unwrap();
+            assert_eq!(a.backend.revokes, 1);
+            assert_eq!(
+                call(&mut a, message(Method::AllocLocal, token, r::PAGE)),
+                Error::Lost as u64
+            );
         });
     }
 
