@@ -42,7 +42,11 @@ The SexOS C runtime supplies neither GNU invocation-name global. Its startup als
 
 Fresh offline Ninja produced x86-64 objects for both `u_process.c` and `u_qsort.cpp`. The no-loader patch also includes standard `<stddef.h>` in `u_dl.c`. The resulting target object has no undefined symbols. A host build of the same fallback returned null from library open and symbol lookup, accepted a null close and returned the upstream error string.
 
-The next blocker is Rust binding generation for NAK. At `src/nouveau/compiler/nak_bindings.h:13`, libclang reports missing `xf86drm.h`. The release header also exports the Nouveau execution ioctl number. The SexOS SDK has no libdrm interface. The Rust references to that ioctl constant are in `nak/hw_runner.rs`, compiled under `#[cfg(test)]`. The production compiler still needs its NAK and NIR binding declarations.
+NAK’s production bindgen input is `nak_private.h`, the compiler header included by upstream `nak_bindings.h`. Only the Rust hardware runner uses the latter’s additional DRM and Nouveau winsys declarations. With `-Dbuild-tests=true`, the recipe retains the original input and dependencies. With tests disabled, the generated bindings contain `nak_compiler` and `nak_compile_shader` and omit the runner’s `drmIoctl`, `DRM_RS_IOCTL_NOUVEAU_EXEC` and winsys declarations.
+
+A focused Ninja build produced `libnak_bindings.rlib`. The subsequent `src/nouveau/compiler/libnak_rs.a` target stopped in rustc. The target compiler rejected Meson’s arm64 host proc-macro paths `libnak_ir_proc.dylib` and `libpaste.dylib`, expecting a `.so` or `.rlib` filename. This occurs after binding generation.
+
+The next failure in the full nouveau ICD build is the headless Vulkan WSI. At `src/vulkan/wsi/wsi_common_headless.c:39`, Mesa includes `drm_fourcc.h`, which includes `drm.h`. Its non-Linux path requests `sys/ioccom.h` at line 47, absent from the SexOS SDK. The headless source uses `DRM_FORMAT_MOD_INVALID` in image setup.
 
 Replay the focused checks in the output directory:
 
