@@ -1586,7 +1586,18 @@ impl HttpCache {
         }
     }
 
-    /// Store a response. Refuses `no-store`, `private` (in shared caches), `Vary: *`, or oversized items.
+    fn has_authorization(req_headers: &[(String, String)]) -> bool {
+        req_headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+    }
+
+    /// RFC 9111 section 3.5: a shared cache may keep a response to an authenticated request only
+    /// when `public`, `s-maxage` or `must-revalidate` explicitly allows it.
+    fn shared_auth_ok(cc: &CacheControl) -> bool {
+        cc.public || cc.s_maxage.is_some() || cc.must_revalidate
+    }
+
+    /// Store a response. Refuses `no-store`, `private` (in shared caches), authenticated responses
+    /// a shared cache may not keep, `Vary: *`, or oversized items.
     pub fn store(
         &mut self,
         url: &str,
@@ -1596,6 +1607,7 @@ impl HttpCache {
     ) -> bool {
         if response.cache_control.no_store
             || (self.is_shared && response.cache_control.private)
+            || (self.is_shared && Self::has_authorization(req_headers) && !Self::shared_auth_ok(&response.cache_control))
             || response.vary_headers.iter().any(|v| v == "*")
         {
             return false;
@@ -1702,7 +1714,10 @@ impl HttpCache {
         }
 
         let refreshed = CachedResponse::from_response(entry.response.status, merged, entry.response.body.clone(), now_secs);
-        if refreshed.cache_control.no_store {
+        let shared_forbidden = self.is_shared
+            && (refreshed.cache_control.private
+                || (Self::has_authorization(req_headers) && !Self::shared_auth_ok(&refreshed.cache_control)));
+        if refreshed.cache_control.no_store || shared_forbidden {
             if let Some(removed) = self.entries.remove(&key) {
                 self.current_bytes = self.current_bytes.saturating_sub(removed.byte_size);
             }
@@ -2018,6 +2033,46 @@ mod tests {
         );
         assert!(shared.store("https://cdn.test/logo", &[], pub_resp, 100));
         assert!(matches!(shared.lookup("https://cdn.test/logo", &[], 180), CacheLookup::Fresh { .. }));
+    }
+
+    #[test]
+    fn shared_cache_refuses_authenticated_responses_without_permission() {
+        let auth = vec![("Authorization".to_string(), "Bearer secret".to_string())];
+        let mut shared = HttpCache::new_shared(4096);
+        let resp = CachedResponse::from_response(
+            200,
+            vec![("Cache-Control".into(), "max-age=600".into())],
+            b"account".to_vec(),
+            100,
+        );
+        assert!(!shared.store("https://api.test/me", &auth, resp, 100));
+        assert!(!matches!(shared.lookup("https://api.test/me", &[], 120), CacheLookup::Fresh { .. }));
+        let ok = CachedResponse::from_response(
+            200,
+            vec![("Cache-Control".into(), "public, max-age=600".into())],
+            b"shared".to_vec(),
+            100,
+        );
+        assert!(shared.store("https://api.test/pub", &auth, ok, 100));
+        // A private cache may keep it.
+        let mut private = HttpCache::new(4096);
+        let resp = CachedResponse::from_response(200, vec![("Cache-Control".into(), "max-age=600".into())], b"a".to_vec(), 100);
+        assert!(private.store("https://api.test/me", &auth, resp, 100));
+    }
+
+    #[test]
+    fn shared_cache_evicts_when_304_makes_response_private() {
+        let mut shared = HttpCache::new_shared(4096);
+        let resp = CachedResponse::from_response(
+            200,
+            vec![("Cache-Control".into(), "max-age=60".into()), ("ETag".into(), "\"v1\"".into())],
+            b"page".to_vec(),
+            100,
+        );
+        assert!(shared.store("https://cdn.test/p", &[], resp, 100));
+        let r = shared.revalidate_304("https://cdn.test/p", &[], &[("Cache-Control".into(), "private, max-age=600".into())], 200);
+        assert!(r.is_none());
+        assert!(!matches!(shared.lookup("https://cdn.test/p", &[], 210), CacheLookup::Fresh { .. }));
     }
 
     #[test]
