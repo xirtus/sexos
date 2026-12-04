@@ -15,6 +15,7 @@ pub mod browser_sources;
 pub mod uiir;
 pub mod display_ready;
 pub mod shell_ready;
+pub mod boot_routes;
 pub mod memory_region;
 pub mod screen_capture;
 pub mod screen_share;

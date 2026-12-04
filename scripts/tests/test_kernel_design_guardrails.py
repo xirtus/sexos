@@ -20,7 +20,7 @@ KERNEL = ROOT / "kernel"
 # statements on one line or deleting comments does not lower the count. Raising it is
 # allowed: say why in the budget table of docs/DESIGN_GUARDRAILS.md in the same PR.
 # The goal is 17,000 (half of the 2026-12-04 kernel); each shrink stage lowers it.
-KERNEL_CODE_BUDGET = 34_100
+KERNEL_CODE_BUDGET = 33_500
 
 # Compatibility layers and userspace stacks: libraries a program links, never the kernel.
 COMPAT_CRATES = {

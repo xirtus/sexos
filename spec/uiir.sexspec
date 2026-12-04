@@ -136,8 +136,8 @@
           "anchor": "shell_ready_publisher.poll()"
         },
         {
-          "path": "kernel/src/init.rs",
-          "anchor": "SHELL_READY_INPUT_SLOT_COLLISION"
+          "path": "crates/sex-pdx/src/boot_routes.rs",
+          "anchor": "\"SLOT_SHELL_INPUT_READY\", Input, FRESH)"
         }
       ],
       "checks": [

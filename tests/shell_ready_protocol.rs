@@ -229,6 +229,11 @@ fn reverse_edge_is_granted_at_boot_with_identity_and_collision_checks() {
         .split("[bootgraph.phase25.complete]").next().unwrap();
     assert!(grants.contains("assert_eq!(silkshell_id, sex_pdx::shell_ready::SHELL_PD_ID"));
     assert!(grants.contains("assert_eq!(sexinput_id, sex_pdx::shell_ready::INPUT_PD_ID"));
-    assert!(grants.contains("find_capability(sex_pdx::shell_ready::SLOT_SHELL_INPUT_READY as u32).is_none()"));
-    assert!(grants.contains("pd.grant_capability(sex_pdx::shell_ready::SLOT_SHELL_INPUT_READY, crate::capability::CapabilityData::Domain(sexinput_id))"));
+    // The edge is a row of BOOT's route table, marked FRESH (the slot must be empty),
+    // and init walks that table inside phase 25, stopping on an occupied FRESH slot.
+    assert!(grants.contains("grant_routes(&sex_pdx::boot_routes::EARLY, &service_ids);"));
+    let routes = include_str!("../crates/sex-pdx/src/boot_routes.rs");
+    assert!(routes.contains("route(Shell, crate::shell_ready::SLOT_SHELL_INPUT_READY, \"SLOT_SHELL_INPUT_READY\", Input, FRESH),"));
+    let walk = source.split("fn grant_routes(").nth(1).unwrap();
+    assert!(walk.contains("assert!(route.flags & FRESH == 0 || pd.find_capability(route.slot as u32).is_none(), \"BOOT_ROUTE_SLOT_OCCUPIED\");"));
 }
