@@ -110,6 +110,24 @@ fn stuck_dma_names_its_step() {
     assert_eq!((e.name, e.failure), ("tx dma idle", Failure::Timeout));
 }
 
+/// One busy channel out of several must still block the ring reset (rtw89
+/// waits for `(busy & check) == 0`, not for "not all busy").
+#[test]
+fn one_busy_channel_blocks_ring_reset() {
+    for (reg, val, step) in [
+        (pcie::HAXI_DMA_BUSY1, 1u32 << 18, "tx dma idle"),
+        (pcie::HAXI_DMA_BUSY2, 1, "ch10/11 idle"),
+        (pcie::HAXI_DMA_BUSY2, 2, "ch10/11 idle"),
+        (pcie::HAXI_DMA_BUSY3, 2, "rx dma idle"),
+    ] {
+        let mut chip = SimChip::new();
+        chip.busy.insert(reg, val);
+        let e = run(&mut chip, pcie::PRE_RINGS, 1).unwrap_err();
+        assert_eq!((e.name, e.failure), (step, Failure::Timeout), "busy {reg:#x}={val:#x}");
+        assert!(!chip.writes.iter().any(|w| w.0 == pcie::TXBD_RWPTR_CLR1), "indexes cleared while DMA busy");
+    }
+}
+
 #[test]
 fn firmware_commands_reach_the_chip_in_order() {
     let (mut chip, mut mem, l) = bring_up(1);

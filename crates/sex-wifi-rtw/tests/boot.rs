@@ -26,13 +26,16 @@ fn image_bytes() -> Vec<u8> {
 struct Run { chip: SimChip, us: u64, calls: u32 }
 
 fn boot(img: &Image<'_>, setup: impl FnOnce(&mut SimChip)) -> (Result<(), Error>, Run, u8, u32) {
+    boot_with(img, Layout::standard(REGION).unwrap(), setup)
+}
+
+fn boot_with(img: &Image<'_>, l: Layout, setup: impl FnOnce(&mut SimChip)) -> (Result<(), Error>, Run, u8, u32) {
     let mut chip = SimChip::new();
     chip.rom_strict = true;
     chip.regs.insert(r::SYS_CFG1, 1 << 12); // B-cut
     setup(&mut chip);
     let mut mem = Memory::new(REGION as usize);
     chip.attach(mem.clone());
-    let l = Layout::standard(REGION).unwrap();
     pcie::post_rx_buffers(&mut mem, &l, BUS_BASE);
     let mut b = Boot::new(img, 2020, l, BUS_BASE, 1);
     let mut now = 0u64;
@@ -130,4 +133,16 @@ fn real_firmware_boots_on_the_sim() {
     res.unwrap();
     assert_eq!(run.chip.rom.got, sections(&img));
     println!("[gate.wifi.rtw.boot] rtw8852c_fw-2 cut=1 packets={sent} bytes={} calls={}", run.chip.rom.got.len(), run.calls);
+}
+
+/// CH12 stops taking packets mid-download: the boot gives up after its retries
+/// instead of waiting for ring space forever.
+#[test]
+fn stalled_command_ring_times_out() {
+    let raw = image_bytes();
+    let img = Image::parse(&raw, None).unwrap();
+    let l = Layout::plan(4, 256, 256, 11_498, REGION).unwrap();
+    let (res, _run, attempt, _) = boot_with(&img, l, |c| c.ch12_budget = Some(1 + 10));
+    assert_eq!(res.unwrap_err(), Error::RingStalled);
+    assert_eq!(attempt, ATTEMPTS);
 }

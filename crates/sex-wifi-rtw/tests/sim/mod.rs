@@ -50,6 +50,10 @@ pub struct SimChip {
     pub fwcmds: Vec<(u32, Vec<u8>)>,
     /// TX DMA engine stalls (models a stuck DMA: the busy bits never clear).
     pub dma_stuck: bool,
+    /// Busy registers that read back a fixed value (models one channel stuck).
+    pub busy: BTreeMap<u32, u32>,
+    /// CH12 takes only this many more packets, then stops consuming; None = no limit.
+    pub ch12_budget: Option<u32>,
     /// The chip's own address space behind the indirect window.
     pub cpu_mem: BTreeMap<u32, u32>,
     pub rom: Rom,
@@ -86,6 +90,7 @@ impl SimChip {
         regs.insert(r::AFE_CTRL1, 0x1f);
         Self { regs, xtal: [0; 256], writes: Vec::new(), rail_ok: true, onmac_reads: 2, onmac_left: None,
             xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false,
+            busy: BTreeMap::new(), ch12_budget: None,
             cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false }
     }
 
@@ -156,6 +161,7 @@ impl SimChip {
         let m = mem.0.borrow();
         let before = self.fwcmds.len();
         while hw != host {
+            if let Some(n) = self.ch12_budget.as_mut() { if *n == 0 { break; } *n -= 1; }
             let b = &m[(base + hw as u64 * 8) as usize..][..8];
             let n = u16::from_le_bytes([b[0], b[1]]) as usize;
             let opt = u16::from_le_bytes([b[2], b[3]]);
@@ -303,6 +309,7 @@ impl Mmio for SimChip {
                 v
             }
             pcie::HAXI_DMA_BUSY1 if self.dma_stuck => pcie::STOP_TX_ALL1,
+            o if self.busy.contains_key(&o) => self.busy[&o],
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
             r::WDE_INI_STATUS | r::PLE_INI_STATUS => {
                 let f = self.reg(r::DMAC_FUNC_EN);

@@ -45,6 +45,8 @@ pub enum Error {
     /// No "firmware init ready" in time; the last status seen.
     ReadyTimeout(u32),
     Ring(TxError),
+    /// The chip stopped taking firmware-command packets (CH12 ring stayed full).
+    RingStalled,
     Header(crate::fw::Error),
 }
 
@@ -131,8 +133,11 @@ impl<'a> Boot<'a> {
                     let mut buf = [0u8; pcie::FWCMD_BUF_BYTES as usize - pcie::FWCMD_DESC_BYTES];
                     let n = h2c::fwdl_header_packet(self.img, self.part_size, 0, &mut buf).map_err(Error::Header)?;
                     match self.ring.send(m, dma, &self.layout, self.base, &buf[..n], false) {
-                        Ok(()) => { self.packets_sent += 1; self.stage = Stage::WaitFwdlPath; }
-                        Err(TxError::Full) => return Ok(Progress::More { wait_us: 10 }),
+                        Ok(()) => { self.packets_sent += 1; self.stage = Stage::WaitFwdlPath; self.deadline = None; }
+                        Err(TxError::Full) => {
+                            if !self.wait(now_us, mac::FWDL_WAIT_US) { return self.retry(Error::RingStalled, cut); }
+                            return Ok(Progress::More { wait_us: 10 });
+                        }
                         Err(e) => return Err(Error::Ring(e)),
                     }
                 }
@@ -142,8 +147,12 @@ impl<'a> Boot<'a> {
                     let mut sent_now = 0;
                     loop {
                         if self.ring.in_flight() + 1 >= self.ring.len && self.ring.reclaim(m) == 0 {
+                            // The chip has stopped taking packets: bound the wait like
+                            // the other firmware-download waits, then retry.
+                            if !self.wait(now_us, mac::FWDL_WAIT_US) { return self.retry(Error::RingStalled, cut); }
                             return Ok(Progress::More { wait_us: 10 });
                         }
+                        self.deadline = None;
                         let mut probe = self.packets.clone();
                         let Some(n) = probe.next_into(&mut buf) else { break };
                         match self.ring.send(m, dma, &self.layout, self.base, &buf[..n], true) {

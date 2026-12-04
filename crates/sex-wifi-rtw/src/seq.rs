@@ -145,7 +145,10 @@ impl Sequence {
                     let want_set = matches!(step.op, Op::WaitSet(..));
                     self.polls += 1;
                     let v = m.read32(reg);
-                    if (v & bits == bits) != want_set {
+                    // Set waits for every bit set, clear for every bit clear
+                    // (rtw89 polls `(busy & check) == 0`).
+                    let done = if want_set { v & bits == bits } else { v & bits == 0 };
+                    if !done {
                         if !self.waiting(now_us, limit) { return Err(fail(Failure::Timeout)); }
                         return Ok(Progress::More { wait_us: 1000 });
                     }
