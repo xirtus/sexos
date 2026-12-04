@@ -2,7 +2,7 @@
 //! Read-only x17 DDC-port discovery and SCDC register observation.
 
 use sex_gpu_nv::{chip::Chip, hdmi_diagnostic::HdmiInventory, rm::Session,
-    scdc::{self, RmI2cAddress}, vbios::Vbios, Error};
+    scdc::{self, RmI2cAddress, RmI2cReadTelemetry}, vbios::Vbios, Error};
 use sex_pdx::serial_record as log;
 use super::{Bar0, Tsc};
 
@@ -46,8 +46,9 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
     for port in scdc::RM_I2C_FIRST_PORT..=scdc::RM_I2C_LAST_PORT {
         for address in [RmI2cAddress::SevenBit, RmI2cAddress::Wire] {
             let mut prefix = [0; 16];
-            match session.i2c_read_register(bar0, &mut Tsc, port,
-                address.encode(EDID_ADDRESS), 0, &mut prefix)
+            let mut telemetry = RmI2cReadTelemetry::default();
+            match session.i2c_read_register_observed(bar0, &mut Tsc, port,
+                address.encode(EDID_ADDRESS), 0, &mut prefix, &mut telemetry)
             {
                 Ok(()) if prefix == monitor.edid_prefix => {
                     let candidate = Bus { port, address };
@@ -58,7 +59,11 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
                 }
                 Ok(()) => {}
                 Err(Error::Rm { .. }) => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    log!("{} codec_error port={:#x} address={:?} change_mask={:#06x} telemetry={:?}",
+                        LABEL, port, address, telemetry.structural_change_mask(), telemetry);
+                    return Err(error);
+                }
             }
         }
     }

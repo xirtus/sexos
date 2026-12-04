@@ -583,11 +583,45 @@ impl<'m, 'a> Session<'m, 'a> {
                              port: u32, address: u32, register: u8, out: &mut [u8])
         -> Result<(), Error>
     {
+        let mut telemetry = crate::scdc::RmI2cReadTelemetry::default();
+        self.i2c_read_register_observed(m, c, port, address, register, out, &mut telemetry)
+    }
+
+    /// As `i2c_read_register`, preserving only the control envelope and the
+    /// non-payload parameter prefix. EDID/SCDC data bytes are always redacted.
+    pub fn i2c_read_register_observed(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                             port: u32, address: u32, register: u8, out: &mut [u8],
+                             telemetry: &mut crate::scdc::RmI2cReadTelemetry)
+        -> Result<(), Error>
+    {
         let size = u8::try_from(out.len()).ok().filter(|size| *size != 0)
             .ok_or(Error::Gsp("R535 I2C read must contain 1..255 bytes"))?;
         let request = crate::scdc::rm_i2c_read_params(port, address, register, size)?;
-        let reply = self.control(m, c, CLIENT, SUBDEVICE, crate::scdc::RM_I2C_READ_REG, &request)?;
-        out.copy_from_slice(crate::scdc::rm_i2c_read_reply(&request, reply)?);
+        let mut frame = [0; CONTROL_HDR + crate::scdc::RM_I2C_RW_REG_BYTES];
+        control_request(&mut frame, CLIENT, SUBDEVICE, crate::scdc::RM_I2C_READ_REG, &request);
+        *telemetry = crate::scdc::RmI2cReadTelemetry::default();
+        telemetry.request_control.copy_from_slice(&frame[..CONTROL_HDR]);
+        telemetry.request_prefix.copy_from_slice(&request[..18]);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
+        telemetry.reply_len = u16::try_from(reply.len()).unwrap_or(u16::MAX);
+        let control_bytes = reply.len().min(CONTROL_HDR);
+        telemetry.reply_control[..control_bytes].copy_from_slice(&reply[..control_bytes]);
+        telemetry.reply_control_bytes = control_bytes as u8;
+        let prefix = reply.get(CONTROL_HDR..).unwrap_or(&[]);
+        let prefix_bytes = prefix.len().min(18);
+        telemetry.reply_prefix[..prefix_bytes].copy_from_slice(&prefix[..prefix_bytes]);
+        telemetry.reply_prefix_bytes = prefix_bytes as u8;
+        if reply.get(..12) != Some(&frame[..12]) {
+            return Err(Error::Gsp("uncorrelated R535 I2C control envelope"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(crate::scdc::RM_I2C_RW_REG_BYTES as u32)
+                && reply.len() == frame.len() => {}
+            Some(status) if status != 0 => return Err(Error::Rm { what: crate::scdc::RM_I2C_READ_REG, status }),
+            _ => return Err(Error::Gsp("invalid R535 I2C control reply size")),
+        }
+        let params = &reply[CONTROL_HDR..];
+        out.copy_from_slice(crate::scdc::rm_i2c_read_reply(&request, params)?);
         Ok(())
     }
 

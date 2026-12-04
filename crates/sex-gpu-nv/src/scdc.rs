@@ -13,6 +13,27 @@ pub const RM_I2C_READ_REG: u32 = 0x2080_0603;
 pub const RM_I2C_FIRST_PORT: u32 = 1;
 pub const RM_I2C_LAST_PORT: u32 = 0x10;
 
+/// Bounded wire evidence for one READ_REG exchange. The register payload
+/// starts at parameter offset 18 and is deliberately never retained here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RmI2cReadTelemetry {
+    pub request_control: [u8; 24],
+    pub reply_control: [u8; 24],
+    pub request_prefix: [u8; 18],
+    pub reply_prefix: [u8; 18],
+    pub reply_len: u16,
+    pub reply_control_bytes: u8,
+    pub reply_prefix_bytes: u8,
+}
+
+impl RmI2cReadTelemetry {
+    pub fn structural_change_mask(&self) -> u16 {
+        (4..18).fold(0, |mask, offset| {
+            mask | (u16::from(self.request_prefix[offset] != self.reply_prefix[offset]) << (offset - 4))
+        })
+    }
+}
+
 /// Address conventions seen at the public RM boundary. Discovery must prove
 /// one convention by matching EDID bytes before using it for SCDC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +143,17 @@ mod tests {
         reply[4] ^= 1;
         assert!(rm_i2c_read_reply(&request, &reply).is_err());
         assert!(rm_i2c_read_params(0, 0x50, 0, 1).is_err());
+    }
+
+    #[test]
+    fn telemetry_redacts_data_and_reports_structural_offsets() {
+        let mut telemetry = RmI2cReadTelemetry::default();
+        telemetry.request_prefix[4] = 5;
+        telemetry.reply_prefix[4] = 6;
+        telemetry.request_prefix[17] = 16;
+        telemetry.reply_prefix[17] = 8;
+        assert_eq!(telemetry.structural_change_mask(), (1 << 0) | (1 << 13));
+        assert_eq!(core::mem::size_of::<RmI2cReadTelemetry>(), 88);
     }
 
     fn sink() -> Edid {
