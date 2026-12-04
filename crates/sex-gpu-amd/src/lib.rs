@@ -24,6 +24,7 @@ pub mod discovery;
 pub mod hpd;
 pub mod plane;
 pub mod readout;
+pub mod refresh;
 pub mod regs;
 pub mod scanout;
 pub mod takeover;

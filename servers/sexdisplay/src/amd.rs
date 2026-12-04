@@ -10,7 +10,10 @@
 //! boot reads to plan takeover (A3); the register logic is `sex-gpu-amd`,
 //! host-tested against a simulated DCN.
 
-use sex_gpu_amd::{aux, hpd, readout, vbios, Mmio};
+use sex_gpu_amd::{aux, hpd, readout, refresh, vbios, Mmio};
+
+/// The eDP panel's EDID vertical range (Hz), read by the receipt.
+static mut PANEL_RANGE: Option<(u8, u8)> = None;
 use sex_pdx::{display_frames as df, memory_region as m};
 
 struct Bar { va: u64, len: u64 }
@@ -41,6 +44,7 @@ pub fn report() -> bool {
         asic.device, asic.name, asic.dcn.0, asic.dcn.1, asic.dcn.2, asic.apu as u8, asic.otgs, asic.pipes, asic.auxes, asic.confirmed as u8);
     let fb = readout::read_aperture(&mut bar, &asic);
     let mut lit = 0;
+    let mut heads = [None; 6];
     readout::for_each_head(&mut bar, &asic, |h| {
         lit += 1;
         let o = h.otg;
@@ -53,7 +57,14 @@ pub fn report() -> bool {
                 fb.vram_offset(p.address).unwrap_or(u64::MAX)),
             None => sex_pdx::serial_record!("[display.amd.surface] otg={} pipe=none", o.otg),
         }
+        if (lit as usize) <= heads.len() { heads[lit as usize - 1] = Some((o.otg, o.h.total_minus_1 + 1, o.v.total_minus_1 + 1)); }
     });
+    for (otg, ht, vt) in heads.iter().flatten().copied() {
+        let d = refresh::read_dto(&mut bar, otg);
+        let khz = d.pixel_khz().unwrap_or(0);
+        sex_pdx::serial_record!("[display.amd.clock] otg={} dp_dto={} phase={} modulo={} pixel_khz={} refresh_mhz={}",
+            otg, d.enabled as u8, d.phase, d.modulo, khz, refresh::refresh_mhz(khz, ht, vt));
+    }
     sex_pdx::serial_record!("[display.amd.aperture] base={:#x} top={:#x} offset={:#x}", fb.base, fb.top, fb.offset);
     if asic.apu {
         match aux::caps(&mut bar, 0) {
@@ -65,6 +76,9 @@ pub fn report() -> bool {
         match aux::read_edid(&mut bar, 0, &mut edid) {
             Ok(len) => {
                 let (w, h) = sex_pdx::display_boot::edid_size_mm(&edid[..len]).unwrap_or((0, 0));
+                let range = refresh::edid_vertical_range(&edid[..len]);
+                unsafe { PANEL_RANGE = range; }
+                sex_pdx::serial_record!("[display.amd.edid.range] aux=0 vertical_hz={}..{}", range.map_or(0, |r| r.0), range.map_or(0, |r| r.1));
                 let id = u16::from_be_bytes([edid[8], edid[9]]);
                 let l = |s: u16| (b'A' - 1 + (s & 0x1f) as u8) as char;
                 sex_pdx::serial_record!("[display.amd.edid] aux=0 bytes={} vendor={}{}{} product={:#06x} size_mm={}x{} dtd={:02x?}",
@@ -182,7 +196,12 @@ pub struct Amd {
     width: usize,
     /// Rows the back buffer lacks: what the last flip changed on the front.
     behind: (usize, usize),
+    /// Refresh control: firmware's raster and pixel clock, the total running now.
+    rate: Option<Rate>,
 }
+
+#[derive(Clone, Copy)]
+struct Rate { pixel_khz: u32, htotal: u32, boot_vtotal: u32, vtotal: u32 }
 
 /// Write back cache lines: DCN reads the carve-out without snooping CPU caches.
 fn flush(start: u64, bytes: u64) {
@@ -229,7 +248,27 @@ pub fn take_over(width: u32, height: u32, boot_fb: u64, boot_pitch_px: u32) -> R
     let cursor = Cursor::new(&mut bar, &asic, &chain, 64, place.display_at(2));
     sex_pdx::serial_record!("[display.amd.takeover] takeover=1 otg={} pipes={} width={} height={} stride={} buffers={:#x},{:#x} firmware_surface={:#x} cursor_plane={} source=boot_copy modeset=0",
         chain.otg, chain.pipes.iter().flatten().count(), width, height, place.stride, buffers[0], buffers[1], chain.firmware, cursor.is_some() as u8);
-    Ok(Amd { bar, asic, chain, cursor, cursor_scale: 0, va: so.virtual_address, place, height: h, width: w, behind: (0, 0) })
+    let mut amd = Amd { bar, asic, chain, cursor, cursor_scale: 0, va: so.virtual_address, place, height: h, width: w, behind: (0, 0), rate: None };
+    let o = readout::read_otg(&mut amd.bar, &asic, amd.chain.otg);
+    let (htotal, vtotal) = (o.h.total_minus_1 + 1, o.v.total_minus_1 + 1);
+    amd.rate = refresh::read_dto(&mut amd.bar, amd.chain.otg).pixel_khz()
+        .map(|pixel_khz| Rate { pixel_khz, htotal, boot_vtotal: vtotal, vtotal });
+    if let Some(r) = amd.rate {
+        // Variable refresh needs the panel to ignore the stream's MSA timing.
+        let mut cap = [0u8; 1];
+        let msa = aux::dpcd_read(&mut amd.bar, 0, refresh::DPCD_DOWN_STREAM_PORT_COUNT, &mut cap).is_ok() && cap[0] & refresh::MSA_TIMING_PAR_IGNORED != 0;
+        if msa {
+            let mut ds = [0u8; 1];
+            if aux::dpcd_read(&mut amd.bar, 0, refresh::DPCD_DOWNSPREAD_CTRL, &mut ds).is_ok() {
+                let _ = aux::dpcd_write(&mut amd.bar, 0, refresh::DPCD_DOWNSPREAD_CTRL, &[ds[0] | refresh::MSA_TIMING_PAR_IGNORE_EN]);
+            }
+        } else { amd.rate = None; }
+        sex_pdx::serial_record!("[display.amd.refresh.boot] otg={} pixel_khz={} htotal={} vtotal={} refresh_mhz={} msa_ignore={} range={:?}",
+            amd.chain.otg, r.pixel_khz, htotal, vtotal, refresh::refresh_mhz(r.pixel_khz, htotal, vtotal), msa as u8, unsafe { PANEL_RANGE });
+    }
+    // The panel's fastest rate: firmware's own timing on every panel seen so far.
+    if amd.rate.is_some() { let _ = amd.set_refresh(0); }
+    Ok(amd)
 }
 
 impl Amd {
@@ -300,8 +339,41 @@ impl Amd {
         if let Some(cur) = self.cursor.as_mut() { cur.hide(&mut self.bar, &self.asic); }
     }
 
+    /// Frames counted over about 250 ms, as millihertz.
+    fn measure_mhz(&mut self) -> u32 {
+        let (f0, t0) = (sex_gpu_amd::plane::frame_count(&mut self.bar, &self.asic, self.chain.otg), sex_pdx::get_ticks());
+        let _ = sex_pdx::sys_wait_self_ticks(250);
+        let (f1, t1) = (sex_gpu_amd::plane::frame_count(&mut self.bar, &self.asic, self.chain.otg), sex_pdx::get_ticks());
+        let frames = f1.wrapping_sub(f0) & sex_gpu_amd::regs::FRAME_COUNT_MASK;
+        if t1 <= t0 { 0 } else { (frames as u64 * 1_000_000 / (t1 - t0)) as u32 }
+    }
+
+    /// Run the panel at `mhz` (0 = firmware's rate, its fastest) by stretching
+    /// the vertical total: same link, same pixel clock, no blank frame. The new
+    /// rate is measured; more than 3 % off and the boot total comes back.
+    /// Returns the refresh now running, millihertz.
+    pub fn set_refresh(&mut self, mhz: u32) -> Result<u32, &'static str> {
+        let Some(mut r) = self.rate else { return Err("no_refresh_control") };
+        let target = if mhz == 0 { refresh::refresh_mhz(r.pixel_khz, r.htotal, r.boot_vtotal) } else { mhz };
+        let vt = refresh::plan(r.pixel_khz, r.htotal, r.boot_vtotal, target, unsafe { PANEL_RANGE }).map_err(|e| e.name())?;
+        if vt == r.vtotal { return Ok(refresh::refresh_mhz(r.pixel_khz, r.htotal, vt)); }
+        refresh::apply(&mut self.bar, &self.asic, self.chain.otg, vt, 400_000).map_err(|e| e.name())?;
+        let want = refresh::refresh_mhz(r.pixel_khz, r.htotal, vt);
+        let got = self.measure_mhz();
+        if got.abs_diff(want) as u64 * 100 > want as u64 * 3 {
+            let _ = refresh::apply(&mut self.bar, &self.asic, self.chain.otg, r.vtotal, 400_000);
+            sex_pdx::serial_record!("[display.amd.refresh] refused=measured want_mhz={} measured_mhz={} vtotal={} back_to={}", want, got, vt, r.vtotal);
+            return Err("measured_off");
+        }
+        r.vtotal = vt;
+        self.rate = Some(r);
+        sex_pdx::serial_record!("[display.amd.refresh] mhz={} measured_mhz={} vtotal={} modeset=0", want, got, vt);
+        Ok(want)
+    }
+
     /// Give the panel back to firmware's surface.
     pub fn release(&mut self, reason: &str) {
+        if let Some(r) = self.rate { if r.vtotal != r.boot_vtotal { let _ = refresh::apply(&mut self.bar, &self.asic, self.chain.otg, r.boot_vtotal, 400_000); } }
         self.chain.release(&mut self.bar, &self.asic);
         sex_pdx::serial_record!("[display.amd.fallback] reason={} flips={} firmware_surface={:#x}", reason, self.chain.flips, self.chain.firmware);
     }
