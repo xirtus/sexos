@@ -38,6 +38,6 @@ the Edit Mode rasterizer change below.
 
 ## Tests run
 
-- `cargo test --locked --release -p polyamour` (as CI): 299 passed, 1 ignored (unchanged).
+- `cargo test --locked --release -p polyamour` (as CI): 302 passed, 1 ignored (including the three review-fix tests: BVH parallel rays, LOD UV seams, last-bounce MIS).
 - Target build as `sexos_build_spec.toml` does it (`x86_64-sex-std.json`, `build-std=std,panic_abort`,
   profile `lean-fast`): builds.
