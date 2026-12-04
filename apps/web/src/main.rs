@@ -33,6 +33,8 @@ mod viewport;
 mod websocket;
 mod code_store;
 mod selftest;
+mod agent;
+mod agent_selftest;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -343,6 +345,8 @@ struct Browser {
     /// Pages' MediaRecorders, and what this build can record (sex-js `Recorders::codecs`).
     recorders: recorder::Recorders,
     recorder_codecs: u8,
+    /// Agent control: Vegavis driving a tab the person watches (see `agent`).
+    agent: agent::Agent,
     /// Requests Shields blocked for the shown page (and its frames).
     blocked: u32,
     /// What the next request is for, when the code making it knows (see `send`).
@@ -823,6 +827,13 @@ impl Browser {
             self.show_bookmarks_bar,
             self.shields.up(&self.url),
         ));
+        if let Some(m) = self.context_menu.as_mut() {
+            let label = if self.agent.on() { alloc::format!("Stop {} Using This Window", agent::NAME) } else { alloc::format!("Let {} Use This Window", agent::NAME) };
+            m.items.push(sex_web::ContextMenuItem { action: sex_web::ContextAction::ToggleAgent, label, enabled: self.jarbox != profile::Jarbox::Private, separator_before: true });
+            let [_, _, mw, mh] = sex_web::context_menu_rect(m);
+            m.x = m.x.clamp(4, (self.surface.w - mw - 4).max(4));
+            m.y = m.y.clamp(4, (self.surface.h - mh - 4).max(4));
+        }
         self.draw();
     }
 
@@ -848,6 +859,7 @@ impl Browser {
                 self.draw();
             }
             sex_web::ContextAction::ToggleShields => self.toggle_current_shields(),
+            sex_web::ContextAction::ToggleAgent => self.agent_toggle(),
         }
     }
 
@@ -880,8 +892,10 @@ impl Browser {
         let bookmarked = self.profile.bookmarked(&self.url);
         // A private or container tab says so in the omnibox.
         let held = match self.jarbox.name() { Some(n) if self.editing.is_none() => alloc::format!("{n} · "), _ => String::new() };
+        // The agent's tab says who is using it.
+        let held = if self.editing.is_none() && self.agent_shown() { alloc::format!("{} is using this tab · {held}", agent::NAME) } else { held };
         let bar = alloc::format!("{held}{bar}");
-        let prompt = self.capture.prompt();
+        let prompt = self.capture.prompt().or_else(|| self.handoff_card());
         let capturing = if self.capture.owner() == self.doc.get().owner() { self.capture.using } else { (false, false) };
         let pixels = &mut self.window.pixels()[..self.surface.pixels];
         let chrome = sex_web::Chrome {
@@ -905,6 +919,7 @@ impl Browser {
         };
         sex_web::frame_with(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, self.focus, &chrome);
         self.paint_frames();
+        self.paint_agent_frame();
         self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
         self.full_redraw = false;
         sex_pdx::serial_record!("[web.shown] w={} h={} scroll={} focus={} items={} ticks={}", self.surface.w, self.surface.h, self.scroll, self.focus.map_or(-1, |f| f as i64), self.page.items.len(), sex_pdx::get_ticks() - start);
@@ -2406,6 +2421,16 @@ impl Browser {
 
         // 0. The camera/microphone question: only its buttons answer it; the page
         // under it still gets everything else.
+        if self.in_frame.is_none() && self.capture.prompt().is_none() {
+            // The handoff card: Give Back returns the tab to the agent.
+            if let Some(card) = self.handoff_card() {
+                let (w, bb) = (self.surface.w, self.show_bookmarks_bar);
+                if sex_web::permission_contains(&card, w, bb, wx, wy) {
+                    if let (Kind::Down { button: 0 }, Some(b)) = (p.kind, sex_web::permission_hit(&card, w, bb, wx, wy)) { self.agent_card_pressed(b); }
+                    return;
+                }
+            }
+        }
         if self.in_frame.is_none() {
             if let Some(card) = self.capture.prompt() {
                 let (w, bb) = (self.surface.w, self.show_bookmarks_bar);
@@ -2786,7 +2811,7 @@ pub extern "C" fn _start() -> ! {
     let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
-        shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
+        shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new(), agent: Default::default() };
     b.profile = profile::Profile::load(&mut b.window, wall());
     b.vertical = profile::vertical_tabs(&mut b.window);
     b.view = b.page_view();
@@ -2824,6 +2849,12 @@ pub extern "C" fn _start() -> ! {
             b.open(&first, false);
         }
     }
+    // `--agent`: Vegavis may drive a tab from the start (as the menu's toggle).
+    if flag("--agent") || flag("--agent-selftest") { b.agent_toggle(); }
+    if flag("--agent-selftest") {
+        let fixture = given.split_ascii_whitespace().find(|a| !a.starts_with("--")).unwrap_or("about:blank");
+        b.agent.test = Some(agent_selftest::SelfTest::new(fixture));
+    }
     let registered = sex_app::search::register("kaleidoscope", &[sex_app::search::KIND_HISTORY, sex_app::search::KIND_BOOKMARK]);
     sex_pdx::serial_record!("[web.ready] target={} task={}", b.window.target, b.window.task);
     sex_pdx::serial_record!("[web.voyeur.register] sent={}", registered as u8);
@@ -2836,16 +2867,22 @@ pub extern "C" fn _start() -> ! {
         let (width, height) = b.window.size();
         b.resize(width, height);
         b.voyeur();
+        b.agent_tick();
+        // With agent control on the window wakes often for its requests.
+        let look = if b.agent.on() { agent::POLL_MS } else { SEARCH_LOOK_MS };
         let event = if let Some(e) = queued.take() { e } else { match b.next_due() {
             Some(due) => {
                 let now = sex_pdx::get_ticks();
-                match if due > now { b.window.next_within(due - now) } else { b.window.poll() } {
+                // Agent control caps the wait so its requests are read; without it the
+                // window sleeps until the page's next timer, as before.
+                let capped = b.agent.on() && due > now && due - now > look;
+                match if capped { b.window.next_within(look) } else if due > now { b.window.next_within(due - now) } else { b.window.poll() } {
                     Some(e) => e,
-                    None => { b.tick_all(); continue; }
+                    None => { if !capped { b.tick_all(); } continue; }
                 }
             }
             // Idle: wake now and then for Voyeur's questions.
-            None => match b.window.next_within(SEARCH_LOOK_MS) { Some(e) => e, None => continue },
+            None => match b.window.next_within(look) { Some(e) => e, None => continue },
         } };
         match event {
             Event::Close => b.quit(),

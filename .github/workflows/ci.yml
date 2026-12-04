@@ -155,6 +155,8 @@ jobs:
       run: cargo test --locked -p sex-shields
     - name: Browser extensions (manifests, match patterns, CRX/ZIP, declarativeNetRequest)
       run: cargo test --locked -p sex-extensions
+    - name: Kaleidoscope agent control (MCP over HTTP, page snapshots, screenshots)
+      run: cargo test --locked -p sex-cobrowse
     - name: Settings schema, file format, protocol and the Settings program's pages
       run: bash scripts/settings_host_gate.sh
     - name: egui backend (input mapping, CPU rasterizer, whole frames of the egui demo)
@@ -645,6 +647,8 @@ jobs:
       run: python3 scripts/program_web_tab_groups_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-daily.img" --out "$RUNNER_TEMP/sexos-runtime/web-tgroups"
     - name: Kaleidoscope side panel (Ctrl+Shift+B bookmarks, extension side_panel)
       run: python3 scripts/program_web_side_panel_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-daily.img" --out "$RUNNER_TEMP/sexos-runtime/web-sidepanel"
+    - name: Kaleidoscope agent control (MCP on 127.0.0.1:9223, every tool, login handoff, loopback only)
+      run: python3 scripts/program_web_agent_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-daily.img" --out "$RUNNER_TEMP/sexos-runtime/web-agent"
     - name: Kaleidoscope session restore (tabs, groups, shown tab; private tabs not kept)
       run: python3 scripts/program_web_session_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-daily.img" --out "$RUNNER_TEMP/sexos-runtime/web-session"
     - name: Kaleidoscope camera and microphone (getUserMedia, permission card, live video)
