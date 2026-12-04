@@ -42,8 +42,15 @@ static void report_launcher_features(VkPhysicalDevice device)
     free(extensions);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    VkDriverId expected = VK_DRIVER_ID_MESA_NVK;
+    if (argc == 2 && !strcmp(argv[1], "--nvidia-reference")) {
+        expected = VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+    } else if (argc != 1) {
+        fprintf(stderr, "usage: %s [--nvidia-reference]\n", argv[0]);
+        return 2;
+    }
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .apiVersion = VK_API_VERSION_1_2,
@@ -89,7 +96,7 @@ int main(void)
         printf("%04x:%04x driverID=%d driver=%s device=%s\n",
                props.vendorID, props.deviceID, driver.driverID,
                driver.driverName, props.deviceName);
-        if (driver.driverID == VK_DRIVER_ID_MESA_NVK) {
+        if (driver.driverID == expected) {
             report_launcher_features(devices[i]);
             status = 0;
         }
@@ -97,8 +104,8 @@ int main(void)
 
 done:
     if (status)
-        fprintf(stderr, "GA104M NVK probe failed (enumerate=%d count=%u)\n",
-                result, count);
+        fprintf(stderr, "GA104M probe failed (expected driver ID=%d enumerate=%d count=%u)\n",
+                expected, result, count);
     free(devices);
     vkDestroyInstance(instance, NULL);
     return status;
