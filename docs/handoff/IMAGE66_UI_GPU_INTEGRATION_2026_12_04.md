@@ -37,9 +37,10 @@ that same build, because installed copies override the program store.
 * The pinned Mesa 25.0.3 native port pilot linked a SexOS x86-64 static PIE
   with upstream NAK `bitview`, then added a C/C++ link profile using the real
   SexOS startup, `sex-libc`, and compiler builtins. Meson configured all 195
-  targets, generated NIR bindings, and compiled native Mesa objects. The next
-  observed build stop is the missing `asprintf` declaration/entry point in
-  `src/util/anon_file.c:146`. See
+  targets, generated NIR bindings, and compiled native Mesa objects. Scoped
+  target shims now cover `asprintf` and Mesa's monotonic time/sleep/yield path;
+  clean replay compiled `anon_file.c` and `os_time.c`. The next observed stop
+  is platform memory/page-size reporting in `src/util/os_misc.c`. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 
 ## Kernel separation
