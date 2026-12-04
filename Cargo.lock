@@ -8362,6 +8362,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sexport"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-app",
+ "sex-archive",
+ "sex-fetch",
+ "sex-image",
+ "sex-pdx",
+ "sha2 0.10.9",
+ "weft",
+]
+
+[[package]]
 name = "sexshop"
 version = "0.1.0"
 dependencies = [

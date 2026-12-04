@@ -60,6 +60,7 @@ members = [
     "crates/sex-egui",
     "crates/weft",
     "apps/abacus",
+    "apps/sexport",
     "apps/velvet",
     "apps/leather-samples",
     "apps/chastity",

@@ -270,6 +270,11 @@ impl Ui {
         let t = self.node(id).taffy;
         self.tree.set_style(t, style).unwrap();
         self.node_mut(id).layout = layout;
+        // A split's panes keep the sizes its ratio gives them (group, panel and scroll
+        // set their layout right after they are added, which would undo that).
+        if let Some(p) = self.node(id).parent {
+            if let Kind::Split { ratio, .. } = self.node(p).kind { self.split_styles(p, ratio); }
+        }
         self.relayout();
     }
     pub fn set_enabled(&mut self, id: Id, on: bool) {

@@ -113,10 +113,17 @@ impl App {
 
     /// Paints, waits for input or a timer, and returns what the person did (possibly
     /// nothing, after a timer).
-    pub fn next(&mut self) -> Vec<Response> {
+    pub fn next(&mut self) -> Vec<Response> { self.next_capped(None) }
+
+    /// Like [`App::next`], but returns after at most `ms` even when nothing happened,
+    /// for a program with work of its own between events (a download, a game's clock).
+    pub fn next_within(&mut self, ms: u64) -> Vec<Response> { self.next_capped(Some(ms.max(1))) }
+
+    fn next_capped(&mut self, cap: Option<u64>) -> Vec<Response> {
         self.present();
         self.a11y_send();
         let mut wait = self.ui.tick(now());
+        if let Some(c) = cap { wait = Some(wait.map_or(c, |w| w.min(c))); }
         // Shell's answer to "is a reader on" arrives with no event of its own: look
         // again now and then while none is, so the tree goes out soon after one starts.
         if sex_app::a11y::asked() && !sex_app::a11y::on() { wait = Some(wait.map_or(A11Y_LOOK_MS, |w| w.min(A11Y_LOOK_MS))); }

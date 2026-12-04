@@ -1,0 +1,24 @@
+[package]
+name = "sexport"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Sexport: the SexOS game launcher. A Steam-like library for native ports of console games, downloaded from their developers' GitHub releases and checked by SHA-256."
+
+[[bin]]
+name = "sexport"
+path = "src/main.rs"
+
+[features]
+default = ["sexos"]
+sexos = ["dep:sex-pdx", "dep:sex-app", "weft/sexos"]
+
+[dependencies]
+weft = { path = "../../crates/weft" }
+sex-archive = { path = "../../crates/sex-archive" }
+sex-fetch = { path = "../../crates/sex-fetch" }
+sex-image = { path = "../../crates/sex-image" }
+sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
+libm = "0.2"
+sex-pdx = { path = "../../crates/sex-pdx", optional = true }
+sex-app = { path = "../../crates/sex-app", optional = true }

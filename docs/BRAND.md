@@ -77,3 +77,4 @@ A new app picks a colour that is clearly apart from the others (sex-theme's test
 | sexshop | App store (sex-shop) | Navy | `#1c2c5e` |
 | Mirror | Screenshots | Silver | `#9aa3ad` |
 | Vegavis | AI assistant | Black | `#1c1b1b` |
+| Sexport | Game launcher | Indigo | `#4f46d8` |
