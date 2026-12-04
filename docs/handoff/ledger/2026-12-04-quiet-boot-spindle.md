@@ -16,3 +16,5 @@ Change (stacked on Codex's "retire legacy windows" + "paint with saved appearanc
 - VMs keep the reference desktop that the gates drive.
 
 Next: delete the BOOT Linen, Quil and Kaleidoscope services, after the shell split (#954).
+
+ABI: `crates/sex-pdx/src/display_boot.rs` gains `quiet_desktop()` and the Display op `OP_REVEAL_BOOT_FRAME = 0x36b` (from the window manager only). `desktop_look` gains `SETTINGS_CURRENT = 1 << 33` on `OP_DESKTOP_LOOK` arg2. The pinned hash in `spec/abi_inputs.sha256` has been updated.
