@@ -61,7 +61,7 @@ pub struct ScanoutPlan {
     head: u8,
     mode: HdmiMode,
     pub owner_update: [Method; 4],
-    pub core_setup: [Method; 12],
+    pub core_setup: [Method; 14],
     pub window_setup: [Method; 17],
     pub window_update: [Method; 3],
     pub core_update: [Method; 3],
@@ -266,6 +266,9 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
             Method(0x0218, 0), Method(0x021c, 0), Method(0x0200, 1),
         ],
         core_setup: [
+            // Linux's first-owner C67D push stages the 1:1 viewport before
+            // raster timing, then sets dither and RGB procamp before output.
+            h(0x204c, size), h(0x2058, size),
             h(0x2064, pair(timing.htotal, timing.vtotal)),
             h(0x2068, pair(timing.hsync_end - timing.hsync_start - 1, timing.vsync_end - timing.vsync_start - 1)),
             h(0x206c, pair(blank_x, blank_y)),
@@ -273,7 +276,8 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
             h(0x2074, 1), h(0x2008, 0), // progressive, no second field
             h(0x200c, clock_hz), h(0x2028, clock_hz),
             h(0x2030, 0x1114), // head usage bounds as in headc57d_mode
-            h(0x204c, size), h(0x2058, size), // viewport input/output, 1:1
+            h(0x2018, 0x10), // dither disabled, 8-bit target
+            h(0x2000, 0), // RGB, VESA dynamic range
             h(0x2004, (0x3f << 26) | (4 << 4)), // no external packet window, RGB 8 bpc, +H/+V
         ],
         window_setup: [

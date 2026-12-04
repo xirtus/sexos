@@ -1606,9 +1606,10 @@ fn queries_display_common_over_the_rm_queues() {
         let words = |methods: &[Method]| methods.iter().flat_map(|m| m.packet()).collect::<Vec<_>>();
         assert_eq!(words(&plan.owner_update), [0x41100,1, 0x40218,0, 0x4021c,0, 0x40200,1]);
         assert_eq!(words(&plan.core_setup), [
+            0x4244c,0x04380780, 0x42458,0x04380780,
             0x42464,0x04650898, 0x42468,0x0004002b, 0x4246c,0x002800bf,
             0x42470,0x0460083f, 0x42474,1, 0x42408,0, 0x4240c,148500000, 0x42428,148500000,
-            0x42430,0x1114, 0x4244c,0x04380780, 0x42458,0x04380780, 0x42404,0xfc000040,
+            0x42430,0x1114, 0x42418,0x10, 0x42400,0, 0x42404,0xfc000040,
         ]);
         assert_eq!(words(&plan.window_setup), [
             0x40308,1, 0x40224,0x04380780, 0x40228,0, 0x4022c,0xe6, 0x40230,120, 0x40240,0xbeef,
@@ -1624,15 +1625,15 @@ fn queries_display_common_over_the_rm_queues() {
         assert_eq!(core_page, [0xa5; 256]);
         assert_eq!(window_page, [0xa5; 256]);
         let puts = plan.encode(&mut core_page, &mut window_page).unwrap();
-        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 40, 40));
+        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 40, 44));
         let bytes = |methods: &[Method]| words(methods).into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         assert_eq!(&core_page[..32], bytes(&plan.owner_update));
-        assert_eq!(&core_page[32..128], bytes(&plan.core_setup));
-        assert_eq!(&core_page[128..152], bytes(&plan.core_update));
+        assert_eq!(&core_page[32..144], bytes(&plan.core_setup));
+        assert_eq!(&core_page[144..168], bytes(&plan.core_update));
         assert_eq!(&window_page[..136], bytes(&plan.window_setup));
         assert_eq!(&window_page[136..160], bytes(&plan.window_update));
-        assert_eq!(&core_page[152..160], &[0; 8]);
-        assert_eq!(&core_page[160..], &[0xa5; 96]);
+        assert_eq!(&core_page[168..176], &[0; 8]);
+        assert_eq!(&core_page[176..], &[0xa5; 80]);
         for invalid in [LinearImage { context: 0, ..image }, LinearImage { offset: 1, ..image },
                 LinearImage { offset: 1 << 40, ..image }, LinearImage { offset: (1 << 40) - 256, ..image }, LinearImage { allocation_bytes: 256, ..image },
                 LinearImage { pitch_bytes: 7681, ..image }, LinearImage { pitch_bytes: 8192 * 64, ..image }] {
@@ -2726,7 +2727,7 @@ fn opens_display_root_and_channels_and_retains_partial_failure() {
                 sim.regs.insert(0x692004, 1);
                 assert_eq!(channels.stage_scanout(sim, &plan), Err(Error::Gsp("display DMA channel has nonzero PUT or GET")));
                 sim.regs.insert(0x692004, 0);
-                assert_eq!(channels.stage_scanout(sim, &plan).unwrap().core_update, 40);
+                assert_eq!(channels.stage_scanout(sim, &plan).unwrap().core_update, 44);
                 assert_eq!(channels.stage(), ChannelStage::Staged);
                 assert!(channels.stage_scanout(sim, &plan).is_err());
             }
@@ -3008,7 +3009,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                                    Err(Error::Gsp("HDMI route has a different scanout mode")));
                     }
                     let puts = plan.encode_hdmi(&mut core, &mut window, &route).unwrap();
-                    assert_eq!((puts.owner_update, puts.core_update), (8, 44));
+                    assert_eq!((puts.owner_update, puts.core_update), (8, 48));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x42420, 8));
                     assert_eq!((r32(&core, 40), r32(&core, 44)), (0x40320, 0x202));
                     let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
@@ -3017,23 +3018,26 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     assert!(channels.stage_notified_hdmi(sim, &plan, &route, 0).is_err());
                     let notified = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0x123).unwrap();
                     assert_eq!(notified.core_init, 52);
-                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (108, 44, 120));
+                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (112, 44, 124));
                     assert_eq!((r32(&core, 8), r32(&core, 12)), (0x41004, 0x0f));
                     assert_eq!((r32(&core, 24), r32(&core, 28)), (0x41010, 0x0011_7fff));
                     assert_eq!((r32(&core, 192), r32(&core, 196)), (0x41390, 0x0011_7fff));
                     assert_eq!(&core[200..208], &[0; 8]);
                     assert_eq!((r32(&core, 208), r32(&core, 212)), (0x42420, 8));
-                    assert_eq!((r32(&core, 320), r32(&core, 324)), (0x41000, 0));
-                    assert_eq!((r32(&core, 376), r32(&core, 380)), (0x41380, 3));
-                    assert_eq!(&core[424..432], &[0; 8]);
-                    assert_eq!(&core[472..480], &[0; 8]);
+                    assert_eq!((r32(&core, 336), r32(&core, 340)), (0x41000, 0));
+                    assert_eq!((r32(&core, 392), r32(&core, 396)), (0x41380, 3));
+                    assert_eq!((r32(&core, 312), r32(&core, 316)), (0x42418, 0x10));
+                    assert_eq!((r32(&core, 320), r32(&core, 324)), (0x42400, 0));
+                    assert_eq!(&core[440..448], &[0; 8]);
+                    assert_eq!(&core[488..496], &[0; 8]);
                     if fallback {
                         // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
                         let expected = [
+                            0x4244c, 0x02d00500, 0x42458, 0x02d00500,
                             0x42464, 0x02ee0672, 0x42468, 0x00040027,
                             0x4246c, 0x00180103, 0x42470, 0x02e80603,
                             0x42474, 1, 0x42408, 0, 0x4240c, 74250000, 0x42428, 74250000,
-                            0x42430, 0x1114, 0x4244c, 0x02d00500, 0x42458, 0x02d00500,
+                            0x42430, 0x1114, 0x42418, 0x10, 0x42400, 0,
                             0x42404, 0xfc000040,
                         ];
                         assert_eq!(expected, std::array::from_fn(|i| r32(&core, 224 + 4 * i)));
@@ -3041,8 +3045,8 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                         assert_eq!((r32(&window, 32), r32(&window, 36)), (0x40230, 80));
                     }
                     assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
-                    assert_eq!((r32(&core, 400), r32(&core, 404)), (0x4021c, 0));
-                    assert_eq!((r32(&core, 448), r32(&core, 452)), (0x4021c, 4));
+                    assert_eq!((r32(&core, 416), r32(&core, 420)), (0x4021c, 0));
+                    assert_eq!((r32(&core, 464), r32(&core, 468)), (0x4021c, 4));
                     assert_eq!((r32(&window, 136), r32(&window, 140)), (0x4021c, 0x123));
                     assert_eq!((r32(&window, 144), r32(&window, 148)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
@@ -3061,16 +3065,16 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     if fail == 0 {
                         let completed = result.unwrap();
                         assert_eq!(channels.stage(), ChannelStage::Completed);
-                        assert_eq!(commit.writes, [(0x680000, 52), (0x680000, 108), (0x692000, 44), (0x680000, 120)]);
+                        assert_eq!(commit.writes, [(0x680000, 52), (0x680000, 112), (0x692000, 44), (0x680000, 124)]);
                         unsafe { completed.send_avi(&mut session, &mut commit, time, false, false) }.unwrap();
                         assert_eq!(commit.sim.lifecycle.last(), Some(&0x730288));
                     } else {
                         assert_eq!(result, Err(Error::Gsp("display notifier timeout")));
                         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
-                        assert_eq!(commit.writes, [(0x680000, 52), (0x680000, 108)]);
+                        assert_eq!(commit.writes, [(0x680000, 52), (0x680000, 112)]);
                         if fail == 44 {
                             let trace = channels.owner_fe_trace().expect("owner FE trace retained");
-                            assert_eq!(trace.get, 108);
+                            assert_eq!(trace.get, 112);
                             assert!(trace.samples >= 257);
                             assert!(!trace.notifier_write_pending_seen);
                         } else {
@@ -3109,10 +3113,10 @@ impl Mmio for DisplayCommit<'_> {
         assert_eq!(self.sim.reg(core), 0, "reset core before each update");
         match self.writes.as_slice() {
             [(0x680000, 52)] => {}
-            [_, (0x680000, 108)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
-            [_, (0x680000, 108)] => {}
+            [_, (0x680000, 112)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
+            [_, (0x680000, 112)] => {}
             [_, _, (0x692000, 44)] => assert_eq!(self.sim.reg(window), 0),
-            [_, _, _, (0x680000, 120)] => {
+            [_, _, _, (0x680000, 124)] => {
                 if !self.withhold_window { self.sim.regs.insert(window, 0x40000000); }
                 self.sim.regs.insert(core, 0x80000000);
             }
@@ -3392,7 +3396,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     assert_eq!(prepared.channels.stage(), ChannelStage::Open);
                 } else {
                     let puts = staged.unwrap();
-                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (108, 44, 120));
+                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (112, 44, 124));
                     assert_eq!(prepared.channels.stage(), ChannelStage::Staged);
                     let sync_addr = owner.sync_page().unwrap().extent().addr as u32;
                     let mut commit = DisplayCommit {
@@ -3418,7 +3422,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     } else {
                         ChannelStage::Completed
                     });
-                    let puts = [(0x680000, 52), (0x680000, 108), (0x692000, 44), (0x680000, 120)];
+                    let puts = [(0x680000, 52), (0x680000, 112), (0x692000, 44), (0x680000, 124)];
                     assert_eq!(commit.writes, puts[..if fail == 44 { 2 } else { 4 }]);
                     assert_eq!(commit.sim.lifecycle.contains(&0x730288), matches!(fail, 0 | 47));
 
