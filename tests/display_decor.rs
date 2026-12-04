@@ -45,6 +45,8 @@ mod scene {
     }
     pub struct SceneSnapshot { pub surfaces: [Surface; MAX_SURFACES], pub groups: Groups, pub metrics: Metrics, pub focus: u64 }
 }
+#[path = "../servers/sexdisplay/src/decor_lut.rs"]
+mod decor_lut;
 #[path = "../servers/sexdisplay/src/decor.rs"]
 mod decor;
 

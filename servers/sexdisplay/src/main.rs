@@ -161,6 +161,7 @@ mod bitmap_stores;
 mod fill_damage;
 mod wallpaper_mark;
 mod desktop_widgets;
+mod decor_lut;
 mod decor;
 mod desk_theme;
 mod chrome_candy;
