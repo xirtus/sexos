@@ -60,6 +60,8 @@ pub struct ScanoutPlan {
     pub(crate) window: u8,
     head: u8,
     mode: HdmiMode,
+    #[cfg(feature = "diag-r535-identity-luts")]
+    pub(crate) lut_offsets: Option<[u32; 2]>,
     pub owner_update: [Method; 4],
     pub core_setup: [Method; 14],
     pub window_setup: [Method; 17],
@@ -274,6 +276,10 @@ impl ScanoutPlan {
             }
             let global_handle = sync.and_then(|handle| handle.checked_add(1))
                 .ok_or(Error::Gsp("missing R535 global display context"))?;
+            #[cfg(feature = "diag-r535-identity-luts")]
+            let [ilut, olut] = self.lut_offsets.ok_or(Error::Gsp("missing staged display LUTs"))?;
+            #[cfg(not(feature = "diag-r535-identity-luts"))]
+            let [ilut, olut] = [0x0002_08e0, 0x0002_09a0];
             let mut setup = self.window_setup;
             // The first-owner ONN run uses XRGB8888 and this blend function.
             setup[3].1 = 0xcf;
@@ -283,7 +289,7 @@ impl ScanoutPlan {
             second_window[12..15].copy_from_slice(&[
                 Method(0x0440, 0x0004_0508),
                 Method(0x0444, global_handle),
-                Method(0x0448, 0x0002_08e0),
+                Method(0x0448, ilut),
             ]);
             second_window[15..22].copy_from_slice(&setup[10..]);
             second_window[22..].copy_from_slice(&self.window_update);
@@ -291,7 +297,7 @@ impl ScanoutPlan {
                 Method(0x0280, 0x0004_0509),
                 Method(0x0284, u32::MAX),
                 Method(0x0288, global_handle),
-                Method(0x028c, 0x0002_09a0),
+                Method(0x028c, olut),
             ]);
             second_core[4..].copy_from_slice(update_core);
         }
@@ -405,6 +411,8 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
         window,
         head,
         mode,
+        #[cfg(feature = "diag-r535-identity-luts")]
+        lut_offsets: None,
         owner_update: [
             // Nouveau completes the ownership update with no window interlock.
             Method(0x1000 + window_offset, u32::from(head)),
@@ -465,6 +473,8 @@ mod tests {
         let plan = plan_mode(mode, 0, 0, 0xf, 0xff, LinearImage {
             context: 0xfb00_0000, offset: 0, allocation_bytes: 1920 * 1080 * 4, pitch_bytes: 1920 * 4,
         }).unwrap();
+        #[cfg(feature = "diag-r535-identity-luts")]
+        let plan = ScanoutPlan { lut_offsets: Some([0x208e0, 0x209a0]), ..plan };
         let mut core = [0xff; 512];
         let mut window = [0xff; 256];
         let second_stage = cfg!(feature = "diag-r535-second-stage-parity");
@@ -521,12 +531,23 @@ mod tests {
         }).unwrap();
         let mut core = [0; 512];
         let mut window = [0; 256];
+        #[cfg(feature = "diag-r535-identity-luts")]
+        let plan = {
+            assert_eq!(plan.encode_notified_hdmi(&mut core, &mut window, &route, sync_handle),
+                Err(Error::Gsp("missing staged display LUTs")));
+            ScanoutPlan { lut_offsets: Some([0x31510, 0x31540]), ..plan }
+        };
         let puts = plan.encode_notified_hdmi(&mut core, &mut window, &route, sync_handle).unwrap();
         let rd = |bytes: &[u8], dword: usize| u32::from_le_bytes(bytes[dword * 4..dword * 4 + 4].try_into().unwrap());
         assert_eq!(puts.window_update, 37);
         assert_eq!(rd(&window, 1), sync_handle);
         assert_eq!(rd(&window, 11), image_handle);
         assert_eq!(rd(&window, 13), (image_offset >> 8) as u32);
+        #[cfg(feature = "diag-r535-identity-luts")]
+        {
+            assert_eq!(rd(&window, 23), 0x31510);
+            assert_eq!(rd(&core, puts.owner_update as usize + 4), 0x31540);
+        }
         assert_eq!(rd(&window, 22), sync_handle + 1);
         assert_eq!(rd(&core, puts.owner_update as usize + 3), sync_handle + 1);
     }

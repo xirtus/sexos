@@ -203,6 +203,9 @@ fn run_once(
     #[cfg(not(feature = "diagnostic-hdmi-desktop-snapshot"))]
     let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
+    #[cfg(feature = "diagnostic-hdmi-identity-luts")]
+    log!("{} identity_luts readback=verified ilut={:#x} olut={:#x}", LABEL,
+        prepared.identity_lut_addresses[0], prepared.identity_lut_addresses[1]);
     if let Some(status) = prepared.native_bar_flush_status {
         log!("{} comparator=native_bar0_flush result=complete status={:#010x}", LABEL, status);
     }
