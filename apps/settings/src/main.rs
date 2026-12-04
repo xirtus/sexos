@@ -15,6 +15,7 @@ mod about;
 mod candy_gui;
 mod facts;
 mod grants;
+pub mod hotswap_dashboard;
 mod model;
 mod os_migrator;
 mod profile_sync;
