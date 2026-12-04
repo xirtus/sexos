@@ -2913,26 +2913,20 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
     if !plan.is_full(){restore_cursor_under(fb,w,h,total,scene.metrics);}
     // A program full screen (`fullscreen.rs`): its page is the frame, and only the
     // modal overlays below are drawn over it.
-    if let Some(k)=fullscreen::active(scene){
-        if !plan.cursor_only(){
-            if !fullscreen::blit(fb,w,h,k){return false;}
-            draw_window_switcher(fb,w,h,total,scene);
-            spotlight::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
-            spotlight::draw_center(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
-            meta_hub::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
-        }
-        lock_screen::draw(fb,w,h,total);
-        draw_cursor_z_top(fb,w,h,total,true,scene);
-        if scene.recording.is_some() {
-            if !unsafe{recording_indicator::paint(fb,w,h,&scene.bar,scene.metrics.scale(),DEFAULT_THEME.urgent,DEFAULT_THEME.chip_fill)}{return false;}
-        }
-        return true;
-    }
+    let full_screen=fullscreen::active(scene);
     let body=match plan.content{
+        _ if full_screen.is_some()=>plan.cursor_only()||fullscreen::blit(fb,w,h,full_screen.unwrap_or(0)),
         Content::Full=>raster_full(target,scene),Content::Area=>raster_area(target,scene),
         Content::Damage(rect)=>raster_damage(target,rect,scene),Content::None|Content::Settle|Content::Cursor=>true};
     if !body||plan.strip&&!raster_strip(target,scene){return false;}
-    if !plan.cursor_only(){
+    if !plan.cursor_only()&&full_screen.is_some(){
+        // The strip pass drew the SilkBar: the program covers it again.
+        if plan.strip&&!fullscreen::blit(fb,w,h,full_screen.unwrap_or(0)){return false;}
+        draw_window_switcher(fb,w,h,total,scene);
+        spotlight::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        spotlight::draw_center(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        meta_hub::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+    }else if !plan.cursor_only(){
         glass_body(fb,w,h,scene,plan);
         if plan.is_full()||matches!(plan.content,Content::Area)||plan.strip{
             draw_atlas_cards_pass(fb,w,h,total,scene);
