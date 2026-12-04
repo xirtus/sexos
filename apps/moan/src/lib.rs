@@ -32,6 +32,7 @@ pub mod step;
 pub mod studio_pipeline;
 pub mod studio_rack_ui;
 pub mod synth_engine;
+pub mod synth_session_ui;
 pub mod time_stretch;
 pub mod track_colors;
 pub mod waveform;
