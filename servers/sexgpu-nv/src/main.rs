@@ -69,6 +69,8 @@ compile_error!("fresh golden C56F-only and promotion diagnostics are mutually ex
 compile_error!("fresh C797 and C7C0 allocation diagnostics are mutually exclusive");
 #[cfg(all(feature = "diagnostic-compute-gr-mesa-add-one", feature = "diagnostic-compute-gr-fresh-control"))]
 compile_error!("Mesa add-one and shader-free C7C0 controls require separate fresh GPU epochs");
+#[cfg(all(feature = "diagnostic-nvk-execution-preflight", any(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
+compile_error!("NVK execution preflight requires a standalone diagnostic without NVK services");
 
 extern crate alloc;
 mod hdmi_probe;
@@ -109,7 +111,7 @@ mod compute_child;
 mod boot_vtd;
 #[cfg(feature = "diagnostic-vram-alloc")]
 mod vram_alloc;
-#[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
+#[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip", feature = "diagnostic-nvk-execution-preflight"))]
 mod vram_memlist;
 #[cfg(any(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
 mod nvk_inbox;
@@ -117,6 +119,8 @@ mod nvk_inbox;
 mod nvk_backing;
 #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
 mod nvk_dispatch;
+#[cfg(feature = "diagnostic-nvk-execution-preflight")]
+mod nvk_execution_preflight;
 #[cfg(feature = "nvk-resource-service")]
 mod nvk_resource;
 #[cfg(feature = "nvk-submit-service")]
