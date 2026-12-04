@@ -15,6 +15,17 @@ fn valid_id(id: &str) -> bool {
 const ID: &str = "jNQXAC9IVRw";
 
 #[test]
+fn public_player_request_uses_one_consistent_client_identity() {
+    let body: serde_json::Value = serde_json::from_str(&native::player_body(ID)).unwrap();
+    let client = &body["context"]["client"];
+    assert_eq!(body["videoId"], ID);
+    assert_eq!(client["clientName"], "IOS_PRODUCER");
+    assert_eq!(client["clientVersion"], native::CLIENT_VERSION);
+    assert_eq!(native::CLIENT_NAME, "92");
+    assert!(native::CLIENT_USER_AGENT.contains(native::CLIENT_VERSION));
+}
+
+#[test]
 fn select_compatible_video_for_requested_id_and_quality() {
     let muxed = |height, host| json!({"height":height,"mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","url":format!("https://{host}/videoplayback?height={height}")});
     let video = |height, host| json!({"height":height,"mimeType":"video/mp4; codecs=\"avc1.64001F\"","url":format!("https://{host}/videoplayback?height={height}")});

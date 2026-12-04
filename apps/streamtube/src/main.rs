@@ -739,7 +739,8 @@ impl App {
         let body = video.as_ref().map(|v| native::player_body(&v.id));
         let player_headers = [
             ("Content-Type", "application/json"),
-            ("X-Youtube-Client-Name", "3"),
+            ("User-Agent", native::CLIENT_USER_AGENT),
+            ("X-Youtube-Client-Name", native::CLIENT_NAME),
             ("X-Youtube-Client-Version", native::CLIENT_VERSION),
         ];
         let request = sex_fetch::Request {

@@ -49,9 +49,9 @@ Full upstream parity remains open. Google sign-in and account sync, posting to l
 
 Use `run streamtube --native jNQXAC9IVRw` to try a watch URL or video ID while ignoring a saved bridge. Use `run streamtube --native animation` for native YouTube search. Fresh installations use this path by default. Explicitly configured bridges still provide the companion features.
 
-The native path fetches public search results and calls YouTube's player API on SexOS. It selects signed H.264 and AAC MP4 sources within the selected quality limit, reads both tracks directly from Googlevideo with HTTPS range requests, and plays them on one clock. It falls back to a compatible muxed H.264/AAC source when one is available. SABR-only responses, signature-cipher transforms, live video, and native downloads remain open.
+The native path fetches public search results and calls YouTube's player API on SexOS. It uses the public `IOS_PRODUCER` player client for signed H.264 and AAC MP4 sources within the selected quality limit, reads both tracks directly from Googlevideo with HTTPS range requests, and plays them on one clock. It falls back to a compatible muxed H.264/AAC source when one is available. This client is an observed working source, not a guaranteed long-term YouTube API. SABR-only responses, signature-cipher transforms, live video, and native downloads remain open.
 
-Run the parser fixtures with `cargo +stable test --manifest-path apps/streamtube/tests/native/Cargo.toml`. For device qualification, stop the Mac bridge, capture a fresh `run streamtube --native jNQXAC9IVRw` x17 launch for at least several presented frames, then run `python3 apps/streamtube/tests/native/check_x17.py SERIAL_LOG jNQXAC9IVRw`. The gate requires native source selection, a paired AAC decoder, a decoded picture, and nonzero PCM playback.
+Run the parser fixtures with `cargo +stable test --manifest-path apps/streamtube/tests/native/Cargo.toml`. For device qualification, stop the Mac bridge and capture a fresh `run +net streamtube --native KnpBK6mWcvM` x17 launch. Run `python3 apps/streamtube/tests/native/check_x17_long.py SERIAL_LOG KnpBK6mWcvM`. The long gate requires successful 256 KiB audio and video ranges starting at byte 1 MiB and continuing picture and PCM beyond 60 seconds. A short preview or a URL refresh does not qualify.
 
 ### x17 native playback result (2026-12-04)
 

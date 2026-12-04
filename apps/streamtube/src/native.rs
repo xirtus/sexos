@@ -57,10 +57,16 @@ fn page_data<'a>(html: &'a str, variable: &'a str) -> impl Iterator<Item = Value
 }
 
 pub const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
-pub const CLIENT_VERSION: &str = "20.10.38";
+// The Android public player URLs currently stop serving large GVS ranges
+// without a Proof of Origin token. IOS_PRODUCER returns ordinary signed MP4
+// ranges for public videos; keep its request identity together so a future
+// upstream change is visible at the first player response.
+pub const CLIENT_NAME: &str = "92";
+pub const CLIENT_VERSION: &str = "0.147.945";
+pub const CLIENT_USER_AGENT: &str = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 pub fn player_body(id: &str) -> String {
-    serde_json::json!({"context":{"client":{"clientName":"ANDROID","clientVersion":CLIENT_VERSION,"androidSdkVersion":35}},"videoId":id}).to_string()
+    serde_json::json!({"context":{"client":{"clientName":"IOS_PRODUCER","clientVersion":CLIENT_VERSION,"deviceMake":"Apple","deviceModel":"iPhone16,2","osName":"iPhone","osVersion":"18.3.2.22D82"}},"videoId":id}).to_string()
 }
 
 pub struct Media {

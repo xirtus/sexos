@@ -298,6 +298,15 @@ impl Remote {
         if start != request.at || end - start + 1 != response.body.len() as u64 {
             return Err("The media server returned the wrong bytes.".into());
         }
+        if start == 1_048_576 {
+            sex_pdx::serial_record!(
+                "[streamtube.media.range] track={} status=206 offset={} bytes={} total={}",
+                self.kind,
+                start,
+                response.body.len(),
+                total.unwrap_or(0)
+            );
+        }
         if let Some(total) = total {
             if cache.total.is_some_and(|old| old != total) {
                 return Err("The media changed during playback.".into());
