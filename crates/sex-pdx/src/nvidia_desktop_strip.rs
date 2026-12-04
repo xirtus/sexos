@@ -19,7 +19,9 @@ pub const ACK_BYTES: u64 = 4096;
 const DATA_OFFSET: usize = 4096;
 pub const MAX_WIDTH: usize = 1920;
 pub const MAX_HEIGHT: usize = 1080;
-pub const MAX_ROWS: usize = 32;
+// One CE2 staging submission carries 64 rows. This halves the number of
+// fenced uploads per 1080p frame while leaving the shared frame ABI intact.
+pub const MAX_ROWS: usize = 64;
 pub const FRAME_PIXELS: usize = MAX_WIDTH * MAX_HEIGHT;
 pub const DATA_BYTES: u64 = (DATA_OFFSET + FRAME_PIXELS * size_of::<u32>()) as u64;
 const _: () = assert!(DATA_BYTES % 4096 == 0);

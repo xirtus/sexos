@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! One retained CE channel. Each 32-row upload owns its staging and command
+//! One retained CE channel. Each 64-row upload owns its staging and command
 //! pages until GP_GET, the C7B5 copy semaphore and terminal semaphore agree.
 use super::*;
 use crate::{gr_vm::{self, MappedExtent}, layout::Range, pte::{Access, Aperture}};
 
-pub const STRIP_BYTES: usize = 1920 * 32 * 4;
+pub const STRIP_BYTES: usize = 1920 * 64 * 4;
 const VISIBLE_BYTES: u64 = 1920 * 1080 * 4;
 const SOURCE: u64 = 0x00800000;
 const DESTINATIONS: [u64; 2] = [0x01000000, 0x02000000];
@@ -149,8 +149,8 @@ mod tests {
         let pair = [0x2200000, 0x4200000].map(|addr| Range { addr, size: 0x7f0000 });
         for (i, image) in pair.iter().enumerate() {
             let mut offset = 0;
-            for row in (0..1080).step_by(32) {
-                let bytes = (1080 - row).min(32) * 7680;
+            for row in (0..1080).step_by(64) {
+                let bytes = (1080 - row).min(64) * 7680;
                 assert_eq!(strip_destination(&pair, image.addr, offset, bytes), Ok(DESTINATIONS[i] + offset));
                 offset += bytes as u64;
             }

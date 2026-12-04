@@ -720,7 +720,10 @@ impl DisplayVram {
         use crate::copy_vm::PAGE_BYTES;
         const WIDTH: u16 = 1920;
         const HEIGHT: u16 = 1080;
-        const CHUNK: u16 = 32;
+        // PRAMIN setup retained the validated 32-row writer while the CE2
+        // desktop path can stage 64 rows per fenced upload.
+        const PRAMIN_CHUNK: u16 = 32;
+        const CE2_CHUNK: u16 = 64;
         let expected_row = match surface.content {
             ScanoutContent::Unstaged => 0,
             ScanoutContent::DesktopRows { generation: staged, next_row } if staged == generation => next_row,
@@ -729,8 +732,9 @@ impl DisplayVram {
         let end_row = first_row.checked_add(rows).ok_or(Error::Gsp("desktop strip row overflow"))?;
         if generation == 0 || surface.width != WIDTH || surface.height != HEIGHT
             || surface.pitch_bytes != u32::from(WIDTH) * 4
-            || first_row != expected_row || rows == 0 || rows > CHUNK
-            || end_row > HEIGHT || (end_row != HEIGHT && rows != CHUNK)
+            || first_row != expected_row || rows == 0 || rows > CE2_CHUNK
+            || end_row > HEIGHT
+            || (end_row != HEIGHT && rows != PRAMIN_CHUNK && rows != CE2_CHUNK)
             || pixels.len() != usize::from(WIDTH) * usize::from(rows)
             || surface.extent.addr % PAGE_BYTES as u64 != 0
         {
@@ -1070,6 +1074,23 @@ mod gr_context_tests {
     use super::*;
     extern crate std;
     use std::vec;
+
+    #[test]
+    fn desktop_ce2_accepts_64_row_strips_and_clipped_tail() {
+        let mut image = LinearScanout {
+            extent: Range { addr: 0x2200000, size: 0x7f0000 },
+            pitch_bytes: 7680, width: 1920, height: 1080,
+            content: ScanoutContent::Unstaged,
+        };
+        let full = vec![0xff12_3456; 1920 * 64];
+        assert_eq!(DisplayVram::desktop_row_range(&image, 7, 0, 64, &full)
+            .unwrap().0, 0);
+        image.content = ScanoutContent::DesktopRows { generation: 7, next_row: 1024 };
+        let tail = vec![0xff12_3456; 1920 * 56];
+        assert_eq!(DisplayVram::desktop_row_range(&image, 7, 1024, 56, &tail)
+            .unwrap().0, 1024 * 7680);
+        assert!(DisplayVram::desktop_row_range(&image, 7, 1024, 63, &full[..1920 * 63]).is_err());
+    }
 
     #[test]
     fn second_image_stages_reversed_opaque_bars() {
