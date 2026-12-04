@@ -79,6 +79,7 @@ pub enum Action {
     Video(usize),
     Related(usize),
     Play,
+    Preview,
     PauseResume,
     SeekTo(u64),
     ToggleMute,
@@ -801,6 +802,23 @@ impl Ui {
         };
         let back = Rect::new(bounds.x, bounds.y + 8, 50, 25);
         self.button(canvas, back, "Back", Action::Back, false);
+        let mut toolbar_end = bounds.right();
+        if bounds.w >= 130 && !app.audio_only {
+            let quality = Rect::new(toolbar_end - 61, back.y, 61, back.h);
+            self.button(
+                canvas,
+                quality,
+                &format!("≤{}p", app.quality),
+                Action::CycleQuality,
+                false,
+            );
+            toolbar_end = quality.x - 8;
+            if bounds.w >= 230 && !video.live {
+                let preview = Rect::new(toolbar_end - 88, back.y, 88, back.h);
+                self.button(canvas, preview, "Preview 30s", Action::Preview, false);
+                toolbar_end = preview.x - 8;
+            }
+        }
         let top = back.bottom() + 10;
         let space = Rect::new(bounds.x, top, bounds.w, bounds.bottom() - top);
         let below_player = space.w >= 790 && space.h >= 500;
@@ -817,7 +835,12 @@ impl Ui {
             self.watch_tabs(
                 canvas,
                 app,
-                Rect::new(back.right() + 8, back.y, bounds.w - back.w - 8, back.h),
+                Rect::new(
+                    back.right() + 8,
+                    back.y,
+                    toolbar_end - back.right() - 8,
+                    back.h,
+                ),
                 video.live && (!show_rail || app.detail_tab == DetailTab::Chat),
             );
             if app.detail_tab != DetailTab::Video {

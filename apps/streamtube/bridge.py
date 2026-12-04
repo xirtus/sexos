@@ -7,9 +7,11 @@ from functools import lru_cache
 from html import unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from threading import Lock, Semaphore
@@ -23,6 +25,7 @@ MEDIA_RANGE = re.compile(r"bytes=(\d{0,12})-(\d{0,12})", re.ASCII)
 PLAYLIST_ID = re.compile(r"[a-zA-Z0-9_-]{12,80}")
 CAPTION_LANG = re.compile(r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,10}){0,3}")
 MAX_SOURCE_MIB = 96
+PREVIEW_SECONDS = 30
 MAX_VIDEO = 128 * 1024 * 1024
 MAX_CACHE = 768 * 1024 * 1024
 MAX_SUBTITLES = 2 * 1024 * 1024
@@ -43,12 +46,14 @@ class Media:
     quality: int = 360
     audio: bool = False
     skip: bool = False
+    preview: bool = False
 
     @property
     def filename(self):
         quality = f"-{self.quality}p" if not self.audio and self.quality != 360 else ""
         sponsor = "-sponsorblock" if self.skip else ""
-        return f"{self.video_id}{quality}{sponsor}.{'m4a' if self.audio else 'mp4'}"
+        preview = "-preview" if self.preview else ""
+        return f"{self.video_id}{quality}{sponsor}{preview}.{'m4a' if self.audio else 'mp4'}"
 
     @property
     def watch_url(self):
@@ -59,6 +64,8 @@ class Media:
         # Skip known oversized formats before selecting the best resolution.
         # Keep formats without a size estimate eligible for the download guard.
         size = f"[filesize<=?{MAX_SOURCE_MIB}MiB][filesize_approx<=?{MAX_SOURCE_MIB}MiB]"
+        if self.preview:
+            size = ""
         aac = f"ba[ext=m4a][acodec^=mp4a][protocol=https]{size}"
         if self.audio:
             return f"{aac}/ba[protocol=https]{size}/ba[protocol^=m3u8]{size}"
@@ -110,15 +117,30 @@ def media_for(resource, item, params):
     audio = extension == "m4a" or params.get("audio") == ["1"]
     if resource in ("video", "download") and extension != ("m4a" if audio else "mp4"):
         return None
-    return Media(video_id, 360 if audio else int(quality), audio, params.get("skip") == ["1"])
+    preview = params.get("preview") == ["1"]
+    if preview and (resource not in ("prepare", "video") or audio or params.get("live") == ["1"]):
+        return None
+    return Media(video_id, 360 if audio else int(quality), audio,
+                 not preview and params.get("skip") == ["1"], preview)
 
 
 def run_ytdlp(*args, timeout=20):
-    return subprocess.run(
-        ["yt-dlp", "--ignore-config", "--no-warnings", "--socket-timeout", "10",
-         "--retries", "1", *args],
-        capture_output=True, check=True, timeout=timeout,
-    ).stdout
+    command = ["yt-dlp", "--ignore-config", "--no-warnings", "--socket-timeout", "10",
+               "--retries", "1", *args]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as process:
+        try:
+            output, errors = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command, output, errors)
+        return output
 
 
 def field(value):
@@ -352,8 +374,11 @@ class Bridge(ThreadingHTTPServer):
             if not media.audio:
                 kind.extend(("--merge-output-format", "mp4"))
             sponsor = ["--sponsorblock-remove", SPONSOR_CATEGORIES] if media.skip else []
-            result = run_ytdlp("--no-playlist", "--no-progress", "--max-filesize",
-                               f"{MAX_SOURCE_MIB}M",
+            limits = ["--max-filesize", f"{MAX_SOURCE_MIB}M"]
+            if media.preview:
+                limits = ["--download-sections", f"*0-{PREVIEW_SECONDS}",
+                          "--downloader-args", f"ffmpeg_o:-fs {MAX_SOURCE_MIB * 1024 * 1024}"]
+            result = run_ytdlp("--no-playlist", "--no-progress", *limits,
                                "-f", media.formats, *kind, *sponsor,
                                "--print", "after_move:filepath", "--no-simulate",
                                "-o", output_pattern, "--", media.watch_url, timeout=95)

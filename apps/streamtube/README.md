@@ -14,7 +14,7 @@ Accept the network prompt on first launch, or use `pkg allow streamtube network`
 
 The first launch can take the bridge address as its first argument, for example `run streamtube http://MAC-IP:8797`. Stream Tube saves that address to its own data folder.
 
-Use Enter or click a card to watch. While playing, Space pauses, Left and Right seek, Up and Down change volume, M mutes, C toggles English captions, brackets change speed, and F fills the app window. Ctrl+S saves to Watch later, Ctrl+B toggles Favorites, Ctrl+U follows the creator locally, Ctrl+D downloads to the app's SexOS data folder, and Ctrl+T saves an English transcript from the watch view. Ctrl+F focuses search.
+Use Enter or click a card to watch. Click the resolution in the watch toolbar to set the maximum source quality for the next online playback. **Preview 30s** prepares only the opening segment of an on-demand video, so it can open long videos that exceed the full-player cache limit. The player scales decoded frames to fit within 960×540. While playing, Space pauses, Left and Right seek, Up and Down change volume, M mutes, C toggles English captions, brackets change speed, and F fills the app window. Ctrl+S saves to Watch later, Ctrl+B toggles Favorites, Ctrl+U follows the creator locally, Ctrl+D downloads to the app's SexOS data folder, and Ctrl+T saves an English transcript from the watch view. Ctrl+F focuses search.
 
 ## Build and run the bridge
 

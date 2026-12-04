@@ -121,6 +121,8 @@ struct PendingMedia {
     next_check: u64,
     deadline: u64,
     download: bool,
+    preview: bool,
+    quality: u16,
 }
 
 struct Transfer {
@@ -450,6 +452,10 @@ impl App {
     }
 
     fn start(&mut self, video: Video, download: bool) {
+        self.start_media(video, download, false);
+    }
+
+    fn start_media(&mut self, video: Video, download: bool, preview: bool) {
         if download && (video.live || self.transfer.is_some()) {
             self.status = if video.live {
                 "Live broadcasts cannot be downloaded."
@@ -460,12 +466,18 @@ impl App {
             return;
         }
         let now = sex_pdx::get_ticks();
-        self.status = format!("Preparing {}...", video.title);
+        self.status = if preview {
+            format!("Preparing 30-second preview of {}...", video.title)
+        } else {
+            format!("Preparing {}...", video.title)
+        };
         self.pending = Some(PendingMedia {
             video,
             next_check: now,
             deadline: now + 120_000,
             download,
+            preview,
+            quality: self.quality,
         });
     }
 
@@ -482,7 +494,7 @@ impl App {
             self.status = "Video preparation timed out.".into();
             return true;
         }
-        if !pending.download {
+        if !pending.download && !pending.preview {
             let audio = media_path(&pending.video.id, true);
             let video = media_path(&pending.video.id, false);
             if let Some(local) = [
@@ -498,11 +510,12 @@ impl App {
             }
         }
         let options = format!(
-            "quality={}&skip={}&audio={}&live={}",
-            self.quality,
-            u8::from(self.sponsorblock && !pending.video.live),
-            u8::from(self.audio_only),
-            u8::from(pending.video.live)
+            "quality={}&skip={}&audio={}&live={}&preview={}",
+            pending.quality,
+            u8::from(self.sponsorblock && !pending.video.live && !pending.preview),
+            u8::from(self.audio_only && !pending.preview),
+            u8::from(pending.video.live),
+            u8::from(pending.preview)
         );
         let route = format!("/prepare/{}?{options}", pending.video.id);
         match self.request(window, &route) {
@@ -528,7 +541,7 @@ impl App {
                     format!(
                         "{}/video/{}?{options}",
                         self.bridge,
-                        media_path(&pending.video.id, self.audio_only)
+                        media_path(&pending.video.id, self.audio_only && !pending.preview)
                     )
                 };
                 self.open_player(window, pending.video, &media, true);
@@ -1449,6 +1462,13 @@ impl App {
                     self.start_selected(false);
                 }
             }
+            Action::Preview => {
+                if let Some(video) = self.videos.get(self.selected).filter(|video| !video.live) {
+                    let video = video.copy_metadata();
+                    self.stop_engine(window);
+                    self.start_media(video, false, true);
+                }
+            }
             Action::Save => self.save_selected(window, b"watch-later", "Watch later updated."),
             Action::Favorite => self.save_selected(window, b"favorites", "Favorites updated."),
             Action::CopyLink => self.copy_link(window),
@@ -1480,6 +1500,9 @@ impl App {
                     _ => 240,
                 };
                 self.save_settings(window);
+                if self.page == Page::Detail {
+                    self.status = format!("Next online playback: up to {}p", self.quality);
+                }
             }
             Action::ToggleSponsorBlock => self.setting(window, true),
             Action::ToggleDeArrow => self.setting(window, false),
