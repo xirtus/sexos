@@ -15,7 +15,7 @@ class HostSourceWiring(unittest.TestCase):
         code = script.split(marker, 1)[1].split(end, 1)[0].lstrip('\n')
         with tempfile.TemporaryDirectory() as name:
             root = pathlib.Path(name)
-            for relative in ('sexos_contract.toml', 'crates/sex-pdx/src/display_ready.rs',
+            for relative in ('sexos_contract.toml', 'crates/sex-pdx/src/display_ready.rs', 'crates/sex-pdx/src/boot_routes.rs',
                              'servers/sexdisplay/src/main.rs', 'servers/silk-shell/src/main.rs',
                              'servers/silk-shell/src/linen_async.rs', 'servers/silkbar/src/main.rs',
                              'kernel/src/init.rs'):
