@@ -15,13 +15,86 @@ fixture_write_blob(const char *path, const void *bytes, size_t size)
    return fclose(file) == 0 && written;
 }
 
+static bool
+fixture_write_dispatch_oracle(struct nvk_device *dev, const struct nvk_shader *shader,
+                              const struct nvk_descriptor_set_layout *set_layout,
+                              const char *qmd_path, const char *root_path,
+                              const char *set_path)
+{
+   /* Synthetic, disjoint test VAs. No allocation or GPU access occurs here. */
+   const uint64_t program_va = 0x600000;
+   const uint64_t root_va = 0x601000;
+   const uint64_t set_va = 0x601800;
+   const uint64_t storage_va = 0x604000;
+   const uint32_t storage_size = 4096;
+   const struct nv_device_info *info = &nvk_device_physical(dev)->info;
+   const uint32_t alignment = nvk_min_cbuf_alignment(info);
+
+   /* Match nvk_CmdDispatchBase and nvk_cmd_buffer_get_cbuf_addr. */
+   struct nvk_root_descriptor_table root;
+   memset(&root, 0, sizeof(root));
+   root.cs.group_count[0] = 1;
+   root.cs.group_count[1] = 1;
+   root.cs.group_count[2] = 1;
+   root.sets[0] = (struct nvk_buffer_address) {
+      .base_addr = set_va,
+      .size = set_layout->non_variable_descriptor_buffer_size,
+   };
+
+   /* vkGetDescriptorEXT and an ordinary SSBO write use the same ssbo_desc
+    * helper. Keep the descriptor set's CBUF-alignment padding zero.
+    */
+   const VkDescriptorAddressInfoEXT storage_address = {
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT,
+      .address = storage_va,
+      .range = storage_size,
+   };
+   const VkDescriptorGetInfoEXT descriptor = {
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT,
+      .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .data.pStorageBuffer = &storage_address,
+   };
+   uint8_t set[64] = {0};
+   if (alignment != sizeof(set) || set_layout->binding[0].offset != 0 ||
+       root.sets[0].size != sizeof(union nvk_buffer_descriptor) ||
+       shader->cbuf_map.cbuf_count != 2 ||
+       shader->cbuf_map.cbufs[0].type != NVK_CBUF_TYPE_ROOT_DESC ||
+       shader->cbuf_map.cbufs[1].type != NVK_CBUF_TYPE_DESC_SET ||
+       shader->cbuf_map.cbufs[1].desc_set != 0)
+      return false;
+   nvk_GetDescriptorEXT(nvk_device_to_handle(dev), &descriptor,
+                        root.sets[0].size, set);
+
+   /* Use the same QMD inputs and alignment rules as nvk_cmd_upload_qmd. */
+   const struct nak_qmd_info qmd_info = {
+      .addr = program_va,
+      .smem_size = shader->info.cs.smem_size,
+      .smem_max = NVK_MAX_SHARED_SIZE,
+      .global_size = { 1, 1, 1 },
+      .num_cbufs = 2,
+      .cbufs = {
+         { .index = 0, .addr = root_va, .size = align(sizeof(root), alignment) },
+         { .index = 1, .addr = set_va, .size = align(root.sets[0].size, alignment) },
+      },
+   };
+   uint32_t qmd[64];
+   nak_fill_qmd(info, &shader->info, &qmd_info, qmd, sizeof(qmd));
+   return fixture_write_blob(qmd_path, qmd, sizeof(qmd)) &&
+          fixture_write_blob(root_path, &root, sizeof(root)) &&
+          fixture_write_blob(set_path, set, sizeof(set));
+}
+
 __attribute__((visibility("default"))) int
 sexos_export_ga104_add_one(const char *input, const char *code_path,
-                           const char *header_path, const char *asm_path);
+                           const char *header_path, const char *asm_path,
+                           const char *qmd_path, const char *root_path,
+                           const char *set_path);
 
 int
 sexos_export_ga104_add_one(const char *input, const char *code_path,
-                           const char *header_path, const char *asm_path)
+                           const char *header_path, const char *asm_path,
+                           const char *qmd_path, const char *root_path,
+                           const char *set_path)
 {
    uint32_t code[720 / sizeof(uint32_t)];
    FILE *source = fopen(input, "rb");
@@ -126,7 +199,9 @@ sexos_export_ga104_add_one(const char *input, const char *code_path,
    if (!fixture_write_blob(code_path, shader.code_ptr, shader.code_size) ||
        !fixture_write_blob(header_path, info->hdr, sizeof(info->hdr)) ||
        !fixture_write_blob(asm_path, captured.nak->asm_str,
-                           strlen(captured.nak->asm_str)))
+                           strlen(captured.nak->asm_str)) ||
+       !fixture_write_dispatch_oracle(&dev, &shader, nvk_layout,
+                                      qmd_path, root_path, set_path))
       return 1;
 
    printf("{\n"

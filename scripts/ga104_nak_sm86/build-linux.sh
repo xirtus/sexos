@@ -37,4 +37,5 @@ env -i PATH=/usr/bin:/bin LC_ALL=C ./export compute_add_one.spv \
   sha256sum export
 } > output/compiler.txt
 (cd output && sha256sum compute_add_one.sm86.bin compute_add_one.nak-header.bin \
-  compute_add_one.nak-assembly.txt metadata.json > SHA256SUMS)
+  compute_add_one.nak-assembly.txt metadata.json compute_add_one.nak-qmd.bin \
+  compute_add_one.nvk-root.bin compute_add_one.nvk-set0.bin > SHA256SUMS)

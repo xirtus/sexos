@@ -25,8 +25,23 @@ capture produces the same code bytes as the ordinary compile.
   instrumented NVK library and export executable. The base image digest
   is in `build.sh`. The archive and SPIR-V hashes are in `build-linux.sh`.
 
-The adapter returns before upload, QMD creation and dispatch. It requires
-no DRM or GPU access.
+## Synthetic QMD and descriptor bytes
+
+The same run generates a 256-byte Mesa `nak_fill_qmd` oracle for the compiled
+shader and the following synthetic test VAs. It uses the two cbufs and size
+alignment from `nvk_cmd_upload_qmd`, the initial root fields for dispatching
+one workgroup, and the Mesa `ssbo_desc` helper via `nvk_GetDescriptorEXT` for
+the ordinary storage descriptor.
+
+| GPU VA | Contents |
+| --- | --- |
+| `0x600000` | SM86 instruction stream |
+| `0x601000` | 2048-byte `compute_add_one.nvk-root.bin`, bound as CBUF 0 |
+| `0x601800` | 64-byte `compute_add_one.nvk-set0.bin`, bound as CBUF 1 |
+| `0x604000` | 4096-byte writable storage range referenced by set 0 |
+
+`compute_add_one.nak-qmd.bin` holds the direct-dispatch QMD at those addresses.
+The fixture is generated entirely in host memory.
 
 ## Rebuild and verify
 
@@ -34,8 +49,8 @@ With Docker pointed at a Linux ARM64-capable engine (Colima on this Mac),
 run the following from this directory. The output directory must be new.
 The base image and upstream Mesa and Rust crate source hashes are pinned.
 Debian trixie package versions can move with the configured repository.
-The verification compares the rebuilt shader and metadata with the committed
-hashes.
+The verification compares the rebuilt shader, metadata, QMD and descriptor
+blobs with the committed hashes.
 
 ```sh
 ./verify.sh
