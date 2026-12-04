@@ -4,7 +4,7 @@
 > Audits live server decomposition, kernel line budget & zero-copy adoption, and duplicated static font/asset bloat across `apps/`.
 
 - **Overall Status:** **GREEN**
-- **Git / Generated:** `next-wave/integrated` @ `987a11dca` (`2026-12-04T00:42:45Z`)
+- **Git / Generated:** `next-wave/integrated` @ `88ece9672` (`2026-12-04T01:02:45Z`)
 
 ## Executive Summary
 
@@ -12,7 +12,7 @@
 | :--- | :---: | :--- |
 | 1. Server Monolith Decomposition | **GREEN** | All 8 core servers decomposed (0 files > 5,000 lines across 312 modules) |
 | 2. Kernel Budget & Zero-Copy Adoption | **GREEN** | Within budget: 23,455 / 24,700 lines (1,245 remaining, 94.96%); core servers adopt 90 #![no_std], 36 zero-heap/zero-copy, 7 SIMD/SWAR, and 8 cache/pool modules |
-| 3. Duplicated Static Font & Asset Audit | **GREEN** | 0 direct app font embeds, 0 bundled-font Cargo flags across 97 apps; 28 app(s) migrated to SharedFontPool (default-features = false, ~244.9 MiB saved) |
+| 3. Duplicated Static Font & Asset Audit | **GREEN** | 0 direct app font embeds, 0 bundled-font Cargo flags across 97 apps; 30 app(s) migrated to SharedFontPool (default-features = false, ~262.4 MiB saved) |
 
 ## 1. Server Monolith Decomposition Tracker
 
@@ -53,10 +53,10 @@ Thresholds: monolith alert `> 10,000` lines, decomposition watchlist `> 5,000` l
 - **Direct App `.ttf`/`.otf` `include_bytes!` Embeds:** `0` (0 B)
 - **Bundled-Font Cargo Feature Flags (`default_fonts` / `bundled-fonts`):** `0` app(s)
 - **Apps Linking Static `sex-font` Crate:** `0` app(s) (each statically embedding `25` font/emoji blobs = 8.75 MiB (9,172,552 B))
-- **Apps Migrated to `SharedFontPool` (`default-features = false`):** `28` app(s) (~244.9 MiB saved)
+- **Apps Migrated to `SharedFontPool` (`default-features = false`):** `30` app(s) (~262.4 MiB saved)
 - **Estimated `SharedFontPool` Deduplication Opportunity:** **0 B**
 - **Other App `include_bytes!` Assets (non-font):** `20` (206.1 KiB (211,076 B))
 
 ### `SharedFontPool` Clients (`sex-font` with `default-features = false`)
 
-28 app(s) use `sex-font` without `bundled-fonts` (saving ~244.9 MiB of static font embeds): `aftercare`, `batik`, `bodice`, `brootlite`, `burlesque`, `calendar`, `climax`, `corset`, `crossdress`, `crush`, `drag`, `files`, `filigree`, `gossip`, `hookup`, `jot`, `needle`, `pdf`, `peek`, `play`, `quil`, `settings`, `shuttle`, `store`, `tailor`, `talk`, `tether`, `view`.
+30 app(s) use `sex-font` without `bundled-fonts` (saving ~262.4 MiB of static font embeds): `aftercare`, `batik`, `bodice`, `brootlite`, `burlesque`, `calendar`, `climax`, `corset`, `crossdress`, `crush`, `drag`, `files`, `filigree`, `gossip`, `hookup`, `jot`, `needle`, `pdf`, `peek`, `play`, `quil`, `settings`, `shuttle`, `splicy`, `store`, `tailor`, `talk`, `term`, `tether`, `view`.

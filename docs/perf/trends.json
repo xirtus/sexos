@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-04T00:42:46Z",
+  "updated_at": "2026-12-04T01:02:46Z",
   "waves": [
     {
       "wave_id": "baseline",
@@ -1511,6 +1511,47 @@
       "tests": {
         "test_file_count": 183,
         "test_method_count": 1682
+      },
+      "kvm": {
+        "headline_measured": 0,
+        "headline_total": 15,
+        "tcg_baselines": 8,
+        "metrics": {}
+      }
+    },
+    {
+      "wave_id": "wave-37",
+      "label": "wave-37",
+      "git_rev": "88ece9672",
+      "git_branch": "next-wave/integrated",
+      "timestamp": "2026-12-04T01:02:46Z",
+      "commit_subject": "Merge branch 'next-wave/w37-l10-fuzz-w36-plumbing' into next-wave/integrated",
+      "kernel": {
+        "non_blank_lines": 23455,
+        "budget": 24700,
+        "headroom_lines": 1245,
+        "utilization_pct": 94.96,
+        "rust_file_count": 135
+      },
+      "desktop_ui": {
+        "sexdisplay_alpha_over_1080p_ms": 0.51,
+        "sexdisplay_glass_blur_1080p_ms": 4.29,
+        "sex_vt_full_frame_160x48_ms": 1.52,
+        "vellum_pdf_1080p_render_ms": 20.0,
+        "swar_elf_scan_mb_s": 6253.2
+      },
+      "fuzz": {
+        "target_count": 107,
+        "seeded_target_count": 107,
+        "total_seed_files": 368
+      },
+      "handoff": {
+        "total_ledger_files": 719,
+        "recent_wave_ledgers": 290
+      },
+      "tests": {
+        "test_file_count": 186,
+        "test_method_count": 1719
       },
       "kvm": {
         "headline_measured": 0,

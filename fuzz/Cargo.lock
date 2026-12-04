@@ -4311,7 +4311,7 @@ dependencies = [
 name = "splicy"
 version = "0.1.0"
 dependencies = [
- "sex-office",
+ "sex-font",
  "sex-splice",
 ]
 
