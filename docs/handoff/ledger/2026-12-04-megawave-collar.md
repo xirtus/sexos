@@ -18,6 +18,11 @@ What came over (wave 1, `61a3c115f`):
 Changed on the way: the label "power or Reboot machine" now reads "power or
 reboot the machine".
 
+Review fix (Codex): the fuzz target asserted a denial at every grant's
+expiry, which is wrong when another matching permit is still active (a false
+crash). It now asserts only when no unexpired matching permit remains; the
+seed `overlapping_permits.rules` covers that case.
+
 Left out:
 - sex-crossdress `epoll_uring_shim` and `futex_signals`: Linux epoll, io_uring,
   futex and signal shims in the Windows-compatibility crate, with an

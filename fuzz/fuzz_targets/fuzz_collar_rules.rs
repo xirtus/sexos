@@ -27,15 +27,24 @@ fuzz_target!(|data: &[u8]| {
                 assert_ne!(rule.grant.run, 0);
                 assert_ne!(rule.grant.expires_at, 0);
 
-                // Check at-expiry boundary: now >= expires_at must never permit.
+                // At this grant's expiry it no longer counts: the answer must be a
+                // denial unless another matching permit is still unexpired.
+                let at = rule.grant.expires_at;
                 let at_expiry = permitted(
                     &rules,
                     rule.grant.right,
                     &rule.grant.target,
                     rule.grant.run,
-                    rule.grant.expires_at,
+                    at,
                 );
-                assert!(!at_expiry, "expired Collar rule must never permit");
+                let other_permit_active = rules.iter().any(|r| {
+                    r.effect == Effect::Permit
+                        && r.grant.matches(rule.grant.right, &rule.grant.target, rule.grant.run, at)
+                });
+                if !other_permit_active {
+                    assert!(!at_expiry, "expired Collar rule must never permit");
+                }
+                assert!(!rule.grant.matches(rule.grant.right, &rule.grant.target, rule.grant.run, at));
 
                 // Check before-expiry: if any matching active rule is Deny, result must be false.
                 let now = rule.grant.expires_at.saturating_sub(1);
