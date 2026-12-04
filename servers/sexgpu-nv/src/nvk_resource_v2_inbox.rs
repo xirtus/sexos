@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! One authenticated PD53 resource-v2 route. The outer dispatcher still owns
-//! the inbox. An owed reply must be retried before the next v2 call is consumed.
+//! the inbox and schedules retries for reply debt and staging revocation.
+//!
+//! There is no PDX staging implementation yet. BOOT region views only
+//! resolve existing aliases. The legacy CPU lend/map syscalls (50/51)
+//! are disabled and have no matching revoke operation.
 
 use super::{
     nvk_resource_v2::{
@@ -98,8 +102,9 @@ pub(super) unsafe trait Backend {
 }
 
 /// # Safety
-/// Read only the authenticated staging grant, taking one owned snapshot
-/// while the caller's submit record is stable. Publish only the selected
+/// Read only the authenticated CPU staging grant, taking one owned
+/// snapshot while the caller's submit record is stable. The Region passed
+/// to snapshot_submit identifies GPU backing. It is not a CPU pointer. Publish only the selected
 /// LOCAL binding in this same VAS. A failed publication with uncertain
 /// side effects must return Lost.
 pub(super) unsafe trait BoundBackend: Backend {
@@ -218,6 +223,27 @@ impl<'a, B: Backend> Adapter<'a, B> {
         Ok(())
     }
 
+    /// Tell the single inbox owner to schedule another timed service tick.
+    /// Losing a context stops protocol admission, but does not discharge a
+    /// failed revocation. All backing stays pinned while cleanup is pending.
+    pub(super) fn cleanup_pending(&self) -> bool {
+        self.owed.is_some() || self.revoke_pending()
+    }
+
+    fn revoke_pending(&self) -> bool {
+        self.state == State::Lost && self.staging_live
+    }
+
+    /// Retry one CPU grant revocation without receiving PDX or touching VRAM,
+    /// GPU mappings or RM. An error leaves the obligation pending. The inbox
+    /// owner must yield and service unrelated traffic between attempts.
+    pub(super) fn retry_staging_revoke(&mut self) -> Result<(), Error> {
+        if self.revoke_pending() {
+            self.revoke_owner_grant()?;
+        }
+        Ok(())
+    }
+
     /// # Safety
     /// This is a trusted lifecycle notification, not a PDX request. The
     /// caller must deliver it before the original task identity can be reused.
@@ -227,7 +253,7 @@ impl<'a, B: Backend> Adapter<'a, B> {
         }
         self.owed = None;
         self.lose();
-        self.revoke_owner_grant()
+        self.retry_staging_revoke()
     }
 
     /// True when no v2 reply obligation remains. On false, the inbox owner
@@ -241,7 +267,6 @@ impl<'a, B: Backend> Adapter<'a, B> {
             } else {
                 self.owed = None;
                 self.lose();
-                let _ = self.revoke_owner_grant();
             }
         }
         self.owed.is_none()
@@ -643,6 +668,7 @@ mod tests {
         scope: Scope,
         opens: usize,
         revokes: usize,
+        revoke_failures: usize,
         applies: usize,
         launches: usize,
         retirement: Retirement,
@@ -666,6 +692,10 @@ mod tests {
         fn revoke_staging(&mut self, _: Scope, owner: (u32, u32)) -> Result<(), Error> {
             assert_eq!(owner, OWNER);
             self.revokes += 1;
+            if self.revoke_failures != 0 {
+                self.revoke_failures -= 1;
+                return Err(Error::Busy);
+            }
             Ok(())
         }
 
@@ -708,6 +738,7 @@ mod tests {
                 scope,
                 opens: 0,
                 revokes: 0,
+                revoke_failures: 0,
                 applies: 0,
                 launches: 0,
                 retirement: Retirement::Pending,
@@ -831,7 +862,20 @@ mod tests {
                 assert!(!a.retry_reply(|_, _| false));
             }
             assert!(a.retry_reply(|_, _| false));
-            assert_eq!(a.backend.revokes, 1);
+            assert!(a.cleanup_pending());
+            assert_eq!(a.backend.revokes, 0);
+            a.backend.revoke_failures = 1;
+            assert_eq!(a.retry_staging_revoke(), Err(Error::Busy));
+            assert!(a.cleanup_pending());
+            assert!(
+                matches!(a.route(other, |_, _| panic!("other route")), Route::Other(m) if m == other)
+            );
+            assert_eq!(call(&mut a, open_message), Error::Lost as u64);
+            assert!(a.cleanup_pending());
+            assert_eq!(a.retry_staging_revoke(), Ok(()));
+            assert!(!a.cleanup_pending());
+            assert_eq!(a.retry_staging_revoke(), Ok(()));
+            assert_eq!(a.backend.revokes, 2);
             assert_eq!(call(&mut a, open_message), Error::Lost as u64);
         });
     }
@@ -841,9 +885,13 @@ mod tests {
         fixture(|engine| {
             let mut a = adapter(engine);
             let token = open(&mut a);
+            a.backend.revoke_failures = 1;
             // SAFETY: this model supplies the original owner's lifecycle event.
-            unsafe { a.owner_exited(OWNER) }.unwrap();
-            assert_eq!(a.backend.revokes, 1);
+            assert_eq!(unsafe { a.owner_exited(OWNER) }, Err(Error::Busy));
+            assert!(a.cleanup_pending());
+            assert_eq!(a.retry_staging_revoke(), Ok(()));
+            assert_eq!(a.backend.revokes, 2);
+            assert!(!a.cleanup_pending());
             assert_eq!(
                 call(&mut a, message(Method::AllocLocal, token, r::PAGE)),
                 Error::Lost as u64

@@ -63,6 +63,20 @@ that same build, because installed copies override the program store.
   The resource+submit combined feature remains compile-guarded: one shared
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
+* The v2 staging grant is still unavailable. The kernel rejects legacy
+  CPU grant/map syscalls 50/51. Syscalls 54/55 query existing BOOT aliases.
+  PD53 receives its private NVIDIA DMA pool and firmware, and the optional
+  desktop shared pair names Display and PD53. There is no application staging
+  alias in this graph. Live v2 needs authority to share one 4 KiB CPU page
+  with the authenticated caller incarnation, a stable snapshot of its
+  submit record, and an idempotent CPU revoke with stale-translation
+  invalidation. The GPU DMA backing remains pinned separately. PD53 also
+  needs trusted owner-exit delivery ordered before task ID reuse. A failed
+  revoke now remains pending for a later timed inbox service tick, including
+  after reply debt expires or the owner exits.
+  [Syscall dispatch](../../kernel/src/syscalls/mod.rs)
+  [BOOT grants](../../kernel/src/boot_memory.rs)
+  [PD53 cleanup](../../servers/sexgpu-nv/src/nvk_resource_v2_inbox.rs)
 * The pinned Mesa 25.0.3 native port pilot linked a SexOS x86-64 static PIE
   with upstream NAK `bitview`, then added a C/C++ link profile using the real
   SexOS startup, `sex-libc`, and compiler builtins. Meson configured all 195
