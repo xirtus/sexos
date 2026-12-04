@@ -127,6 +127,8 @@ mod workspace_tasks;
 mod gdb_rsp_client;
 #[allow(dead_code)]
 mod dwarf_unwind;
+#[allow(dead_code)]
+pub mod crash_dump_analyzer;
 static mut HISTORY_STATUS:sex_pdx::spindle_status::Publisher=sex_pdx::spindle_status::Publisher::new(0,0);
 static mut HISTORY_IO:history_persistence::Client=history_persistence::Client::new();
 
