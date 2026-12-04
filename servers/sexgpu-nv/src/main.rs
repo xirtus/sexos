@@ -115,6 +115,8 @@ mod vram_memlist;
 mod nvk_inbox;
 #[cfg(feature = "nvk-resource-service")]
 mod nvk_backing;
+#[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+mod nvk_dispatch;
 #[cfg(feature = "nvk-resource-service")]
 mod nvk_resource;
 #[cfg(feature = "nvk-submit-service")]

@@ -83,6 +83,21 @@ fn run_once(
     let reservation = unsafe {
         reserve(session, bar0, &mut clock, report, chip, info, framebuffer_disjoint, owner)
     }?;
+    register(session, bar0, &mut clock, &reservation)?;
+    wait_registration_quiet(session, bar0, &mut clock, GuardClock::pause)?;
+    #[cfg(feature = "nvk-resource-service")]
+    {
+        client.serve(session, bar0, &mut clock, Some(&reservation), runtime_dma)?;
+        check_events(session, bar0, &mut clock)?;
+    }
+    retire_registration(session, bar0, &mut clock, false).map(Some)
+}
+
+#[cfg(feature = "diagnostic-vram-memlist")]
+pub(super) fn register(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
+    reservation: &CopyVramReservation,
+) -> Result<(), Error> {
     let extent = reservation.extent();
     if extent.size != COPY_BATCH_BYTES {
         return Err(Error::Gsp("unexpected memory-list reservation size"));
@@ -93,48 +108,57 @@ fn run_once(
     };
     let mut request = [0; memory_list::MAX_BYTES];
     let len = registration.encode(&mut request)?;
-    check_events(session, bar0, &mut clock)?;
+    check_events(session, bar0, clock)?;
     log!("{} attempt function={} class={:#x} client={:#x} device={:#x} handle={:#x} addr={:#x} bytes={} pages={} request_bytes={}",
         LABEL, memory_list::FUNCTION, memory_list::CLASS, registration.client, registration.device,
         HANDLE, extent.addr, extent.size, extent.size / memory_list::PAGE_BYTES, len);
-    let reply = session.call(bar0, &mut clock, memory_list::FUNCTION, &request[..len])?;
+    let reply = session.call(bar0, clock, memory_list::FUNCTION, &request[..len])?;
     let shape = registration.decode_reply(reply).map_err(|error| {
         log!("{} reply_rejected handle={:#x} reply_bytes={} reason={:?}", LABEL, HANDLE, reply.len(), error);
         Error::Gsp("uncorrelated VRAM memory-list reply")
     })?;
     log!("{} registered handle={:#x} reply_bytes={} reply={:?} physical_custody=host_epoch",
         LABEL, HANDLE, reply.len(), shape);
-    check_events(session, bar0, &mut clock)?;
+    check_events(session, bar0, clock)
+}
 
+#[cfg(feature = "diagnostic-vram-memlist")]
+pub(super) fn wait_registration_quiet(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
+    pause: impl Fn(&GuardClock) -> Result<(), Error>,
+) -> Result<(), Error> {
     // Observe a quiet postflight before exposing or freeing the registration.
     let start = sex_pdx::get_ticks();
     while sex_pdx::get_ticks().wrapping_sub(start) < QUIET_MS {
-        check_events(session, bar0, &mut clock)?;
-        clock.pause()?;
+        check_events(session, bar0, clock)?;
+        pause(clock)?;
     }
-    #[cfg(feature = "nvk-resource-service")]
-    {
-        client.serve(session, bar0, &mut clock, Some(&reservation), runtime_dma)?;
-        check_events(session, bar0, &mut clock)?;
-    }
+    Ok(())
+}
+
+#[cfg(feature = "diagnostic-vram-memlist")]
+pub(super) fn retire_registration(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
+    require_object_receipt: bool,
+) -> Result<FreeReply, Error> {
     log!("{} free_attempt client={:#x} handle={:#x}", LABEL, rm::CLIENT, HANDLE);
-    let free = session.free_receipt(bar0, &mut clock, rm::CLIENT, HANDLE)?;
+    let free = session.free_receipt(bar0, clock, rm::CLIENT, HANDLE)?;
     match free {
         FreeReply::Object { client, object } if (client, object) == (rm::CLIENT, HANDLE) => {
-            check_events(session, bar0, &mut clock)?;
+            check_events(session, bar0, clock)?;
             log!("{} freed client={:#x} handle={:#x} receipt=object never_submitted=1",
                 LABEL, client, object);
-            Ok(Some(free))
+            Ok(free)
         }
-        FreeReply::HeaderOnly => {
+        FreeReply::HeaderOnly if !require_object_receipt => {
             // Nouveau R535 also accepts a function-10 acknowledgment with no
             // payload. This is the only FREE in this fresh, one-shot branch;
             // the session matched the function and zero result. The host
             // reservation still remains occupied until reset.
-            check_events(session, bar0, &mut clock)?;
+            check_events(session, bar0, clock)?;
             log!("{} freed handle={:#x} receipt=header_only never_submitted=1",
                 LABEL, HANDLE);
-            Ok(Some(free))
+            Ok(free)
         }
         _ => Err(Error::Gsp("memory-list FREE identified a different object")),
     }

@@ -6,6 +6,8 @@ use sex_pdx::{nvidia_gpu::submit as s, PdxMessage};
 pub(super) struct Queue {
     context: s::Context,
     caller_pd: u32,
+    #[cfg(feature = "nvk-resource-service")]
+    caller_task: u32,
 }
 
 pub(super) enum Response {
@@ -29,6 +31,8 @@ impl Queue {
         Ok(Self {
             context: s::Context::create(epoch, sender(&m), m.arg1, m.arg2)?,
             caller_pd: m.caller_pd,
+            #[cfg(feature = "nvk-resource-service")]
+            caller_task: m.caller_task,
         })
     }
 
@@ -101,16 +105,34 @@ impl Queue {
         Response::Reply(value)
     }
 
-    fn respond_after_dispatch(&mut self, m: PdxMessage) {
-        let value = match self.request(m) {
-            Response::Reply(value) => value,
-            Response::Dispatch => {
-                // This path cannot launch work. Fail closed if called before
-                // the one submission opportunity has been consumed.
-                self.finish(false);
-                s::LOST
-            }
-        };
-        reply(m, value);
+    #[cfg(feature = "nvk-resource-service")]
+    pub(super) fn defer_dispatch(&self, m: PdxMessage) -> u64 {
+        if sender(&m) == (self.caller_pd, self.caller_task)
+            && (m.arg1, m.arg2) == (self.handle(), s::MESA_ADD_ONE)
+        {
+            s::BUSY
+        } else {
+            s::INVALID
+        }
+    }
+
+    /// Observe a submission without consuming a dispatch opportunity.
+    pub(super) fn observe(&self, m: PdxMessage) -> u64 {
+        match m.arg0 {
+            s::CREATE if (m.arg1, m.arg2) == (s::VERSION, 0) => s::BUSY,
+            s::POLL => self
+                .context
+                .poll(sender(&m), m.arg1, m.arg2)
+                .unwrap_or_else(|e| e),
+            s::DISPATCH if m.arg2 == s::MESA_ADD_ONE => self
+                .context
+                .poll(sender(&m), m.arg1, s::POINT)
+                .map_or_else(|error| error, |_| s::BUSY),
+            _ => s::INVALID,
+        }
+    }
+
+    fn respond_after_dispatch(&self, m: PdxMessage) {
+        reply(m, self.observe(m));
     }
 }
