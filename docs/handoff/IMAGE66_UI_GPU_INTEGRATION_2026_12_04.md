@@ -21,8 +21,9 @@ that same build, because installed copies override the program store.
 ## Source and host gates
 
 * `cargo test --locked --offline -p sex-gpu-nv -p sex-satin` passed after the
-  first UI/GPU merge. The later writable external-VRAM add-one fixture passed
-  all 175 GPU library tests, integration tests, and lifetime doctests. It
+  first UI/GPU merge. The later writable external-VRAM add-one fixture and
+  typed GR-owned page path passed all 178 GPU library tests; the three
+  compile-fail lifetime doctests passed in the source lane. They
   remains host-only until a server diagnostic and hardware receipt exist.
 * `make -C ports/mesa-nvk check` passed, including the owner dispatcher,
   bound memory, slice, fixture, discovery, and presentation contract tests.
@@ -43,8 +44,22 @@ that same build, because installed copies override the program store.
   The authenticated bound-submit adapter snapshots one staging grant,
   validates the selected LOCAL binding, and advances completion only on
   verified ticket retirement. Its 25 host tests and separate plan/submit
-  target builds pass. A typed GR-owned launch path, real staging grant, and
-  same-VAS hardware submit remain open.
+  target builds pass. The add-one helper now accepts an exact aligned
+  `GrVramReservation` page subrange and retains its validated resource for
+  both mapping and PRAMIN readback; the existing copy-owned path remains.
+  The server now stages the typed primary before root publication and
+  carries its shader plan into the bound launch. A matching typed channel
+  and retirement receipt are required before Poll can complete. Claude's
+  PR #1024 pre-enable review drove bounded owner reply debt, best-effort
+  foreign denials, unrelated inbox traffic passthrough, frozen Close and
+  trusted owner-exit staging revocation, failure-to-Lost handling, and
+  queue-before-grant activation. The wire reserves staging bytes [0,168)
+  for Submit; the client transfers only after that prefix, and the server
+  rejects overlap. The one-shot point and per-epoch context ID rule are
+  documented. The server slice passed 28 host tests and plan target PIE;
+  the client passed 15 host tests. A real staging grant, trusted owner-exit
+  delivery, and same-VAS hardware execution remain unwired, so combined
+  resource+submit stays compile-guarded.
   The resource+submit combined feature remains compile-guarded: one shared
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
@@ -66,7 +81,13 @@ that same build, because installed copies override the program store.
   modifier values intact. The next observed full build stop is the Nouveau
   winsys (`nouveau_bo.c` and `nouveau_context.c`) reaching DRM's
   `sys/ioccom.h`; its GEM/VM_BIND and NVIF/channel calls need a native
-  SexOS backend. See
+  SexOS backend. Mesa's `vk_instance` already has a custom physical-device
+  enumeration hook. A SexOS-specific NVK callback can return success with
+  zero devices while the current GPU service reports zero usable caps,
+  avoiding a fake DRM render node. Publishing a device still needs typed
+  chipset/class/GPC/TPC and memory data, same-VAS execution, timeline sync,
+  and honest queue flags; `nvk_CreateInstance` also needs a >=20-byte ELF
+  build ID. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
   resources and a versioned resource-bound launch/poll wire. Its fake service
