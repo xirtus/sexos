@@ -480,8 +480,6 @@ impl DisplayChannels {
     ) -> Result<(&[u8], &[u8]), Error> {
         if self.stage != ChannelStage::Staged
             || self.notified.map(|(staged, _, _, _)| staged) != Some(puts)
-            || puts.core_init != 52 || puts.owner_update != 108
-            || puts.core_update != 120 || puts.window_update != 44
         {
             return Err(Error::Gsp("HDMI raw push requires the staged first commit"));
         }

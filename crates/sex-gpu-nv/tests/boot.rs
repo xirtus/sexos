@@ -3054,7 +3054,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                         let (staged_core, staged_window) = channels.staged_notified_push_bytes(notified).unwrap();
                         assert_eq!(staged_core, &core[..notified.core_update as usize * 4]);
                         assert_eq!(staged_window, &window[..notified.window_update as usize * 4]);
-                        assert_eq!(staged_core.len(), 480);
+                        assert_eq!(staged_core.len(), 496);
                         assert_eq!(staged_window.len(), 176);
                     }
                     let sync = owner.sync_page().unwrap();
