@@ -11,6 +11,12 @@
   range, VCN/JPEG power, driver table address.
 - `ucode.rs`: common firmware header, TOC files, v2 PSP/TA descriptor lists, all
   bounds-checked.
+- R2 `firmware.rs` + `gfx.rs`: Strix Halo GFX/SDMA firmware load list in PSP
+  order (SDMA TH0/TH1, F32 PFP/ME/MEC + JT, MES scheduler + KIQ code/data,
+  IMU I/D or the platform's copy, RLC lists/IRAM/DRAM/P, RLC_G last), loaded
+  through one staging buffer, then PMFW EnableGfxImu, then the RLC bootload
+  wait (CP_STAT, RLC_RLCS_BOOTLOAD_STATUS). Fixtures carry the header values of
+  the real linux-firmware files.
 - Host gate `scripts/amd_accel_host_gate.sh` (in CI): simulated sOS and PMFW.
 - Plan: `docs/RADEON_ACCEL_PLAN_2026_12_04.md` (R1-R6, H1 on the A14).
 - Not run on hardware yet (the A14 has not arrived).

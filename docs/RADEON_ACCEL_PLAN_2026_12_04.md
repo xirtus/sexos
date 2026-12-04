@@ -14,13 +14,15 @@ never edit the same files. Host gate: `scripts/amd_accel_host_gate.sh`.
 
 | Stage | What | Proof without hardware | Status |
 |---|---|---|---|
-| R1 | PSP 14.0.1 kernel-mode ring, TOC/TMR, LOAD_IP_FW; SMU 14.0.x mailbox and messages; firmware headers (TOC, v2 bin lists) | simulated sOS executes frames, fences, TMR placement, ring wrap; simulated PMFW with busy/refusal/timeouts | this PR |
-| R2 | GFX 11 firmware headers (RS64 PFP/ME/MEC + stacks, RLC, IMU, MES, SDMA v3), the Strix Halo load list and order, IMU power-up via SMU | real linux-firmware files parsed in CI (header fields only) | next |
+| R1 | PSP 14.0.1 kernel-mode ring, TOC/TMR, LOAD_IP_FW; SMU 14.0.x mailbox and messages; firmware headers (TOC, v2 bin lists) | simulated sOS executes frames, fences, TMR placement, ring wrap; simulated PMFW with busy/refusal/timeouts | PR #1059 |
+| R2 | GFX 11 firmware headers (F32 PFP/ME/MEC + jump table, RLC v2.3, IMU, MES, SDMA v2 two-thread), the Strix Halo load list and order, IMU power-up via SMU, RLC bootload wait | header values of the real linux-firmware files (2026-12-04) rebuilt as fixtures; full power-up through simulated PSP, PMFW and RLC | PR #1059 |
 | R3 | GFX ring: CP RS64 program-counter setup, ring buffer, rptr/wptr writeback, PM4 NOP/WRITE_DATA/RELEASE_MEM fence | simulated CP consumes PM4 | |
 | R4 | SDMA 6.1.1 ring: queue setup, COPY_LINEAR, FENCE, TRAP | simulated SDMA engine copies memory | |
 | R5 | Compute: MEC queue (HQD or MES), DISPATCH_DIRECT, user queue | simulated dispatch records registers | |
 | R6 | Satin Radeon back end + Bobbin RDNA 3.5 (gfx1151) code generation | LLVM `--mcpu=gfx1151` disassembler as oracle, like nvdisasm for Ampere | |
 | H1 | First run on the A14: PSP census, SMU version, GFX ring fence | A14 | waits for the laptop |
+
+Strix Halo's GC 11.5.1 command processors are F32 (v1 firmware headers), not the RS64 cores of the GC 11.0 dGPUs; the IMU image may come from the platform firmware (PSP is then sent address 0).
 
 What has to be learned on the hardware (H1): the IP discovery segment bases
 for MP0/MP1/GC, whether Strix Halo's sOS leaves the response status clean

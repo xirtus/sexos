@@ -21,6 +21,8 @@
 //!   buffers, fences), addressed by its GPU (MC) address.
 #![no_std]
 
+pub mod firmware;
+pub mod gfx;
 pub mod psp;
 pub mod smu;
 pub mod ucode;

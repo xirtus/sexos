@@ -82,9 +82,14 @@ pub mod fw {
     pub const CP_ME: u32 = 1;
     pub const CP_PFP: u32 = 2;
     pub const CP_MEC: u32 = 4;
+    pub const CP_MEC_ME1: u32 = 5;
+    pub const RLC_V: u32 = 7;
     pub const RLC_G: u32 = 8;
     pub const SDMA0: u32 = 9;
     pub const SMU: u32 = 18;
+    pub const RLC_RESTORE_LIST_GPM_MEM: u32 = 20;
+    pub const RLC_RESTORE_LIST_SRM_MEM: u32 = 21;
+    pub const RLC_RESTORE_LIST_SRM_CNTL: u32 = 22;
     pub const TOC: u32 = 24;
     pub const RLC_P: u32 = 25;
     pub const RLC_IRAM: u32 = 26;
@@ -389,6 +394,15 @@ impl Psp {
 
     /// LOAD_IP_FW: returns where in the TMR sOS put the image.
     pub fn load_ip_fw(&mut self, m: &mut impl Mmio, mem: &mut impl GpuMem, d: &mut impl Delay, addr: u64, size: u32, fw_type: u32) -> Result<u64, Error> {
+        if addr == 0 {
+            return Err(Error::BadArgument);
+        }
+        self.load_ip_fw_any(m, mem, d, addr, size, fw_type)
+    }
+
+    /// LOAD_IP_FW where address 0 is allowed: it tells PSP to take the image
+    /// from the platform firmware (IFWI) instead.
+    pub fn load_ip_fw_any(&mut self, m: &mut impl Mmio, mem: &mut impl GpuMem, d: &mut impl Delay, addr: u64, size: u32, fw_type: u32) -> Result<u64, Error> {
         if addr % PAGE != 0 || size == 0 {
             return Err(Error::Align);
         }
