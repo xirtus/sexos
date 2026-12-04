@@ -1171,6 +1171,19 @@ mod gr_context_tests {
         assert_eq!(aperture.pages, written);
         assert_eq!(owner.staged_desktop_layout(), Some((extent, 7680, 1920, 7)));
 
+        assert!(unsafe { owner.retire_desktop_front(extent.addr) }.is_err());
+        assert_eq!(owner.require_complete_second_scanout(), Ok(second));
+        unsafe { owner.retire_desktop_front(second.addr) }.unwrap();
+        assert_eq!(owner.staged_desktop_layout(), Some((second, 7680, 1920, 7)));
+        assert!(unsafe { owner.retire_desktop_front(second.addr) }.is_err());
+        aperture.fault = Some(extent.addr);
+        assert!(unsafe { owner.stage_unpublished_second_desktop_strip(&mut aperture,
+            &mut scratch, 8, 0, 32, &pixels) }.is_err());
+        assert_eq!(owner.scanout.as_ref().unwrap().extent, second);
+        assert_eq!(owner.second_scanout.as_ref().unwrap().extent, extent);
+        assert!(owner.require_complete_second_scanout().is_err());
+        assert!(unsafe { owner.retire_desktop_front(extent.addr) }.is_err());
+
         let mut failed = DisplayVram::default();
         failed.scanout = Some(LinearScanout { extent, pitch_bytes: 7680,
             width: 1920, height: 1080, content: ScanoutContent::Unstaged });
