@@ -14,6 +14,7 @@ diag-r535-owner-exact-cursor = ["diag-r535-owner-packing"]
 diag-r535-second-stage-parity = ["diag-r535-owner-packing"]
 diag-r535-zero-base-image = ["diag-r535-second-stage-parity"]
 diag-r535-full-fb-image = ["diag-r535-zero-base-image"]
+diag-r535-lg-sync-polarity = ["diag-r535-owner-packing"]
 diag-r535-live-crc = ["diag-r535-second-stage-parity"]
 
 [dependencies]

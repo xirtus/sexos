@@ -282,6 +282,11 @@ fn run_once(
         }
         // The first mode uses plain, unscrambled TMDS. The sink may advertise
         // SCDC/FRL, but those optional link paths are outside this trial.
+        #[cfg(feature = "diagnostic-hdmi-lg-sync-polarity")]
+        {
+            prepared.plan.use_lg_v4_sync_polarity(monitor.edid_bytes, monitor.edid_fingerprint)?;
+            log!("{} comparator=lg_v4_sync timing=1080p60 hsync=negative vsync=negative", LABEL);
+        }
         let plain_tmds = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
         log!("{} phase=acquire attempt=1 excluded=0x0 panel_reserved=rm_inventory",
             LABEL);

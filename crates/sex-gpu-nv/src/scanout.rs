@@ -154,6 +154,21 @@ impl CorePacking {
 impl ScanoutPlan {
     pub fn mode(&self) -> HdmiMode { self.mode }
 
+    /// The LG v4 probe listed both DMT 0x52 and CTA VIC 16 and selected the
+    /// former. Both have identical progressive raster timing. The captured
+    /// C67D method at first-modeset/hdmi.bin byte 964 has bits 3:2 set.
+    #[cfg(feature = "diag-r535-lg-sync-polarity")]
+    pub fn use_lg_v4_sync_polarity(&mut self, edid_bytes: usize, fingerprint: u64) -> Result<(), Error> {
+        if edid_bytes != 256 || fingerprint != 0x57a3_a31d_0dcb_c8cf
+            || self.mode != HdmiMode::P1080p60 || self.head != 0 || self.window != 0 {
+            return Err(Error::Gsp("LG sync comparator requires captured sink and 1080p head0 window0"));
+        }
+        let output = self.core_setup.iter_mut().find(|m| m.0 == 0x2004)
+            .ok_or(Error::Gsp("LG sync comparator missing head output resource"))?;
+        output.1 |= (1 << 2) | (1 << 3); // NVC67D HSYNC_POLARITY and VSYNC_POLARITY
+        Ok(())
+    }
+
     /// Append the captured ONN R535 same-mode C67E publication after the
     /// initial 37-dword window packet. The alternate notifier at 0x70 keeps
     /// the first publication's record intact for a separate observation.
@@ -447,6 +462,50 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
 #[cfg(all(test, feature = "diag-r535-owner-packing"))]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "diag-r535-lg-sync-polarity")]
+    #[test]
+    fn lg_v4_sync_changes_only_the_output_polarities() {
+        let image = LinearImage {
+            context: 0xfb00_0000, offset: 0x220_0000, allocation_bytes: 0x7f_0000, pitch_bytes: 7680,
+        };
+        let mut plan = plan_mode(HdmiMode::P1080p60, 0, 0, 0xf, 0xff, image).unwrap();
+        let route = crate::display::ConfiguredHdmi {
+            head: 0, display: 0x1000, mode: HdmiMode::P1080p60,
+            core: [Method(0x2020, 0x1000), Method(0x0300, 0x101)],
+        };
+        let encode = |plan: &ScanoutPlan| {
+            let mut core = [0; 512];
+            let mut window = [0; 256];
+            let puts = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0xf000_0000).unwrap();
+            (core, window, puts)
+        };
+        let (mut expected, window, puts) = encode(&plan);
+        let fingerprint = 0x57a3_a31d_0dcb_c8cf;
+        assert!(plan.use_lg_v4_sync_polarity(128, fingerprint).is_err());
+        assert!(plan.use_lg_v4_sync_polarity(256, fingerprint ^ 1).is_err());
+        assert_eq!(encode(&plan), (expected, window, puts));
+
+        // Compare all emitted bytes and PUTs. LG v4 first-modeset C67D
+        // bytes [960,968) decode as HEAD_SET_CONTROL_OUTPUT_RESOURCE.
+        let header = 0x0004_2004_u32.to_le_bytes();
+        let at = expected.chunks_exact(4).position(|w| w == header).unwrap() * 4 + 4;
+        assert_eq!(&expected[at..at + 4], &0xfc00_0040_u32.to_le_bytes());
+        expected[at..at + 4].copy_from_slice(&0xfc00_004c_u32.to_le_bytes());
+        plan.use_lg_v4_sync_polarity(256, fingerprint).unwrap();
+        assert_eq!(encode(&plan), (expected, window, puts));
+
+        // All common viewport, raster and clock data match the LG 1080p push.
+        let raster = [0x0438_0780, 0x0438_0780, 0x0465_0898, 0x0004_002b, 0x0028_00bf,
+            0x0460_083f, 1, 0, 0x08d9_ee20, 0x08d9_ee20, 0x1114];
+        for (method, expected) in plan.core_setup.iter().zip(raster) {
+            assert_eq!(method.1, expected);
+        }
+        for (mode, head, window) in [(HdmiMode::P720p60, 0, 0), (HdmiMode::P1080p60, 1, 2)] {
+            let mut other = plan_mode(mode, head, window, 0xf, 0xff, image).unwrap();
+            assert!(other.use_lg_v4_sync_polarity(256, fingerprint).is_err());
+        }
+    }
 
     #[test]
     fn r535_onn_first_owner_matches_captured_payloads() {
