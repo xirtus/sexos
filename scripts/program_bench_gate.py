@@ -74,6 +74,8 @@ def main():
   if not a.no_pku and not host_has('pku'):print('[bench.kvm] host CPU has no pku; PKU column is not measured');os.environ['SEXOS_GATE_CPU']='host'
  else:os.environ.pop('SEXOS_GATE_ACCEL',None)
  label={'accel':accel,'cpu':os.environ.get('SEXOS_GATE_CPU','max,+pku,+rdseed')}
+ # Loopback TCP needs sexnet's open-internet engine, which comes up only with a NIC.
+ if a.scoreboard_extras:os.environ['SEXOS_GATE_NIC']='-netdev user,id=n0 -device e1000e,netdev=n0'
  a.out.mkdir(parents=True,exist_ok=True);disk=a.out/'nvme.img';shutil.copyfile(a.source_disk,disk)
  install(disk,[('bench',(ROOT/'iso_root/programs/bench').read_bytes())])
  g=boot(a.iso,disk,a.out,'bench',a.resolution);t=g['text'];q=g['q']
@@ -96,6 +98,7 @@ def main():
   if a.scoreboard_extras:
    close_bench_window(g,t,s)
    # Loopback TCP throughput (127.0.0.1, 2 MiB)
+   g['wait'](r'\[sexnet\.route\.ready\]',0,180)
    g['focus'](153);time.sleep(.4);s_tcp=len(t())
    type_cmd(q,'run +net bench tcp')
    m_tcp=g['wait'](r'\[bench\.tcp\.(done|fail)\][^\n]*\n',s_tcp,180);assert m_tcp[1]=='done',m_tcp[0]
