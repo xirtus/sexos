@@ -311,6 +311,15 @@ fn empty_view(pd: &ProtectionDomain, length: u64) -> u64 {
     va
 }
 
+#[cfg(feature = "diagnostic-gpu-bar3-page")]
+pub(crate) fn reserve_gpu_bar3_leaf() -> Option<(u64, u64)> {
+    require_boot();
+    let span = crate::program_tenancy::SPAN;
+    let va = crate::memory::va_allocator::allocate_va((2 * span) as usize)?.next_multiple_of(span);
+    let leaf = arena_leaf(va, sex_pdx::organs::SHARED_PROGRAM_KEY)?;
+    Some((va, leaf))
+}
+
 fn alias(pd: &ProtectionDomain, physical: u64, length: u64, writable: bool, mmio: bool) -> u64 {
     require_boot();
     let va = region_va(pd, length);
@@ -917,6 +926,14 @@ pub fn class_dma(pd_id:u32,kind:crate::device_lease::Kind){
     }
 }
 
+/// A second, non-aliasing HDA pool for the x17 GA104 function 01:00.1.
+pub fn display_hda_dma(pd_id: u32) {
+    require_boot();
+    dma_at(pd_id, sex_pdx::pci_command::SLOT_DISPLAY_HDA_DMA,
+        sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID,
+        sex_pdx::pci_command::DISPLAY_HDA_DMA_BYTES);
+}
+
 /// The firmware pack (a boot module) as a read-only region of a driver: the Wi-Fi
 /// service that holds the chip, and Cufflinks for the Bluetooth half. The kernel never
 /// looks inside; the driver checks each file.
@@ -999,6 +1016,21 @@ pub fn init_screen_share(display: u32) {
         if let Some(pd) = DOMAIN_REGISTRY.get(row.target) { bank(pd, s::CLIENT_SLOT, false, Some(display)); }
     }
     crate::serial_println!("[boot.screen.share] display={} slot={} client_slot={} bytes={} runtime_mint=0", display, s::WRITER_SLOT, s::CLIENT_SLOT, s::BYTES);
+}
+
+/// One immutable desktop snapshot per request. Neither BOOT grant carries DMA rights.
+#[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
+pub fn init_nvidia_desktop_strip(display: u32, gpu: u32) {
+    use sex_pdx::nvidia_desktop_strip as s;
+    require_boot();
+    if display == 0 || gpu == 0 { return; }
+    assert_eq!((display, gpu), (s::DISPLAY_PD, s::GPU_PD), "BOOT_NV_DESKTOP_DOMAINS");
+    paired_at(display, gpu, s::DISPLAY_DATA_SLOT, s::GPU_DATA_SLOT,
+        s::DATA_REGION_ID, s::DATA_BYTES, false);
+    paired_at(gpu, display, s::GPU_ACK_SLOT, s::DISPLAY_ACK_SLOT,
+        s::ACK_REGION_ID, s::ACK_BYTES, false);
+    crate::serial_println!("[boot.nvidia.desktop.frame] display={} gpu={} data_bytes={} ack_bytes={} dma=0",
+        display, gpu, s::DATA_BYTES, s::ACK_BYTES);
 }
 
 fn pci_view(pd:&ProtectionDomain,slot:u64,physical:u64,actual_length:u64,length:u64)->RegionGrant{

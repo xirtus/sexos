@@ -24,7 +24,61 @@ pub const SLOT_FIRMWARE: u64 = 24;
 /// BOOT grants Spindle the control route when the NVIDIA service is present.
 pub const SWEEP_SLOT: u64 = 265;
 pub const SWEEP_OP: u64 = 0x4e56_5301;
+/// Version-one observed PCI/BOOT0 identity query. Arguments are (1, 0, 0).
+pub const NVK_IDENTITY_OP: u64 = 0x4e56_4901;
+/// Native NVK service inventory v1. arg0 = 1, arg1 = selector, arg2 = 0.
+/// Each selector returns one tagged word; callers must serialize requests on
+/// the PD53 inbox, which has no request ID. Zero means not yet supported.
+pub const NVK_CAPABILITY_OP: u64 = 0x4e56_4301;
+pub const NVK_CAPABILITY_VERSION: u64 = 1;
+pub const NVK_CAP_SERVICE_EPOCH: u64 = 0;
+pub const NVK_CAP_ENGINES: u64 = 1;
+pub const NVK_CAP_VRAM_BYTES: u64 = 2;
+pub const NVK_CAP_GART_BYTES: u64 = 3;
+pub const NVK_CAP_VA_BYTES: u64 = 4;
+pub const NVK_CAP_SYNC: u64 = 5;
+const NVK_CAP_TAG: u64 = 0x4b10_0000_0000_0000;
+const NVK_CAP_VALUE_MASK: u64 = 0x0000_ffff_ffff_ffff;
+
+/// Only the service epoch is currently exposed. Diagnostic allocations,
+/// channels and fences are not client-owned nvkmd resources.
+pub fn nvk_capability_reply(arg0: u64, arg1: u64, arg2: u64, service_epoch: Option<u64>) -> u64 {
+    if arg0 != NVK_CAPABILITY_VERSION || arg2 != 0 || arg1 > NVK_CAP_SYNC {
+        return u64::MAX;
+    }
+    let Some(epoch) = service_epoch.filter(|epoch| *epoch != 0 && *epoch <= NVK_CAP_VALUE_MASK) else {
+        return 0;
+    };
+    let value = if arg1 == NVK_CAP_SERVICE_EPOCH { epoch } else { 0 };
+    NVK_CAP_TAG | (arg1 << 48) | value
+}
+
+/// Tag distinguishes identity from legacy refusal and unobserved (zero).
+pub fn nvk_identity_word(vendor: u16, product: u16, bus: u8, devfn: u8, chipset: u16) -> u64 {
+    if chipset > 0x1ff { return 0; }
+    (0x4eu64 << 57) | (u64::from(chipset) << 48) | (u64::from(bus) << 40)
+        | (u64::from(devfn) << 32) | (u64::from(vendor) << 16) | u64::from(product)
+}
+
 pub const SWEEP_STATUS_OP: u64 = 0x4e56_5302;
+/// PD53 -> Bell: RM has published ELD for this display/head; Bell must verify
+/// the routed HDA pin before display audio may be enabled.
+pub const HDA_ELD_VERIFY_OP: u64 = 0x4e56_4844;
+pub const HDA_ELD_VERIFY_VERSION: u64 = 1;
+pub const HDA_ELD_VERIFIED: u64 = 0x4844_4100_0000_0000;
+pub const HDA_ELD_REPLY_MASK: u64 = 0xffff_ff00_0000_0000;
+/// PD53 -> Bell after R535 audio enable: run a bounded standard-HDA stream test.
+pub const HDA_PCM_QUALIFY_OP: u64 = 0x4e56_5043;
+pub const HDA_PCM_SILENT: u64 = 0;
+pub const HDA_PCM_TONE: u64 = 1;
+pub const HDA_PCM_QUALIFIED: u64 = 0x5043_4d00_0000_0000;
+/// Bell holds this read-only domain route solely to observe PD53's lifecycle.
+pub const BELL_GPU_STATE_SLOT: u64 = 280;
+/// PD53 -> Bell after RM audio enable: activate the persistent display sink.
+pub const HDA_ROUTE_OPEN_OP: u64 = 0x4e56_4852;
+pub const HDA_ROUTE_CLOSE_OP: u64 = 0x4e56_4843;
+pub const HDA_ROUTE_READY: u64 = 0x4844_5200_0000_0000;
+pub const HDA_ROUTE_CLOSED: u64 = 0x4844_4300_0000_0000;
 /// A sequence occupies 47 bits of a status receipt, below the reply tag.
 pub const SWEEP_MAX_SEQUENCE: u64 = (1 << 47) - 1;
 const SWEEP_STATUS_TAG: u64 = 1 << 63;
@@ -283,6 +337,13 @@ pub const QUERY_FRESH_EPOCH: u64 = 12;
 /// Read the current admitted firmware generation for distinct copy fences.
 /// A reset in progress has no active generation and returns an error.
 pub const QUERY_CURRENT_EPOCH: u64 = 13;
+/// Opt-in BAR3 diagnostic ABI. MAP takes the firmware epoch and one verified
+/// BAR2 VMA offset, then returns [VA, bytes, epoch, offset]. RELEASE takes
+/// the same epoch and zero for the offset. Both require the GPU's PCI slot.
+pub const QUERY_BAR3_PAGE_MAP: u64 = 14;
+pub const QUERY_BAR3_PAGE_RELEASE: u64 = 15;
+/// Report the BOOT-measured BAR3 extent after a live decode check.
+pub const QUERY_BAR3_RESOURCE_BYTES: u64 = 16;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -424,6 +485,26 @@ fn query(slot: u64, kind: u64) -> Result<[u64; 4], u64> {
 }
 
 #[cfg(test)]
+mod nvk_capability_tests {
+    use super::*;
+
+    #[test]
+    fn versioned_inventory_is_conservative() {
+        let epoch = 7;
+        assert_eq!(nvk_capability_reply(1, NVK_CAP_SERVICE_EPOCH, 0, Some(epoch)), 0x4b10_0000_0000_0007);
+        for selector in NVK_CAP_ENGINES..=NVK_CAP_SYNC {
+            assert_eq!(nvk_capability_reply(1, selector, 0, Some(epoch)), 0x4b10_0000_0000_0000 | selector << 48);
+        }
+        assert_eq!(nvk_capability_reply(2, 0, 0, Some(epoch)), u64::MAX);
+        assert_eq!(nvk_capability_reply(1, 6, 0, Some(epoch)), u64::MAX);
+        assert_eq!(nvk_capability_reply(1, 0, 1, Some(epoch)), u64::MAX);
+        assert_eq!(nvk_capability_reply(1, 0, 0, None), 0);
+        assert_eq!(nvk_capability_reply(1, 0, 0, Some(0)), 0);
+        assert_eq!(nvk_capability_reply(1, 0, 0, Some(1 << 48)), 0);
+    }
+}
+
+#[cfg(test)]
 mod console_tests {
     use super::*;
     #[test]
@@ -435,3 +516,6 @@ mod console_tests {
         assert!(decode_console(bars, [3,0,0,0]).unwrap().1.is_none());
     }
 }
+
+#[path = "nvk_resource.rs"]
+pub mod resource;

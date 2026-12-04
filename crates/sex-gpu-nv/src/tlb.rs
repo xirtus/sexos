@@ -9,6 +9,8 @@ const PDB_HIGH: u32 = 0xb8_30a4;
 const INVALIDATE: u32 = 0xb8_30b0;
 const TRIGGER: u32 = 1 << 31;
 const ALL_PAGES: u32 = 1;
+const HUB_ONLY: u32 = 1 << 1;
+const ALL_PDB: u32 = 1 << 2;
 
 #[derive(Clone, Copy)]
 pub enum Aperture {
@@ -36,13 +38,38 @@ pub unsafe fn invalidate_new(
         return Err(Error::Gsp("invalid private GPU page directory address"));
     }
 
+    let page_number = root >> 12;
+    invalidate(mmio, clock, (page_number as u32) << 4 | system,
+               (page_number >> 28) as u32, ALL_PAGES)
+}
+
+/// Invalidate the installed BAR2 mapping using the GSP BAR2 PDB and the
+/// TU102 BAR transition flags used by Nouveau v6.13.8.
+///
+/// # Safety
+/// The BAR2 handoff must be live in this GSP epoch and the caller must
+/// serialize access to the invalidate registers. Table writes must be
+/// device-visible, and no BAR3 reader may run until invalidation completes.
+/// Pin backing after a hardware error until verified teardown or reset.
+pub unsafe fn invalidate_bar2(
+    mmio: &mut impl Mmio, clock: &mut impl Clock, rm_bar2_pdb: u64,
+) -> Result<(), Error> {
+    if rm_bar2_pdb == 0 || rm_bar2_pdb % 4096 != 0 || rm_bar2_pdb >= 1 << 37 {
+        return Err(Error::Gsp("invalid GSP BAR2 page directory address"));
+    }
+
+    invalidate(mmio, clock, (rm_bar2_pdb >> 8) as u32, 0, ALL_PAGES | HUB_ONLY | ALL_PDB)
+}
+
+fn invalidate(
+    mmio: &mut impl Mmio, clock: &mut impl Clock, low: u32, high: u32, flags: u32,
+) -> Result<(), Error> {
     const POLLS: u32 = 200_001;
     const STEP_US: u32 = 10;
     wait_for(mmio, clock, INVALIDATE, TRIGGER, 0, POLLS, STEP_US)?;
-    let page_number = root >> 12;
-    mmio.write(PDB_LOW, (page_number as u32) << 4 | system);
-    mmio.write(PDB_HIGH, (page_number >> 28) as u32);
-    mmio.write(INVALIDATE, TRIGGER | ALL_PAGES);
+    mmio.write(PDB_LOW, low);
+    mmio.write(PDB_HIGH, high);
+    mmio.write(INVALIDATE, TRIGGER | flags);
     wait_for(mmio, clock, INVALIDATE, TRIGGER, 0, POLLS, STEP_US)?;
     Ok(())
 }
@@ -85,6 +112,21 @@ mod tests {
         unsafe { invalidate_new(&mut dev, &mut Time::default(), root, Aperture::CoherentSystem) }.unwrap();
         assert_eq!(dev.writes, [
             (PDB_LOW, 0x3456_7892), (PDB_HIGH, 0x12), (INVALIDATE, 0x8000_0001),
+        ]);
+    }
+
+    #[test]
+    fn bar2_uses_firmware_pdb_and_hub_all_pdb_flags() {
+        let mut dev = Device::default();
+        let mut time = Time::default();
+        for invalid in [0, 0x1001, 1 << 37] {
+            assert!(matches!(unsafe { invalidate_bar2(&mut dev, &mut time, invalid) },
+                             Err(Error::Gsp(_))));
+        }
+        assert!(dev.writes.is_empty());
+        unsafe { invalidate_bar2(&mut dev, &mut time, 0x1_f599_3000) }.unwrap();
+        assert_eq!(dev.writes, [
+            (PDB_LOW, 0x01f5_9930), (PDB_HIGH, 0), (INVALIDATE, 0x8000_0007),
         ]);
     }
 

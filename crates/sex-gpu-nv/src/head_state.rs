@@ -173,7 +173,9 @@ impl HeadModes {
         })
     }
 
-    fn sor_inventory(&self, m: &mut impl Mmio) -> Result<u8, Error> {
+    /// Hardware SOR presence only. On the R535 GSP path, the GV100 armed
+    /// bank is not an ownership source; use RM active routes and saved map.
+    pub fn sor_inventory(&self, m: &mut impl Mmio) -> Result<u8, Error> {
         if self.ip_version >> 16 != 0x0401 {
             return Err(Error::Gsp("unsupported SOR register layout"));
         }

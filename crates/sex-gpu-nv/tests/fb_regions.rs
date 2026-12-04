@@ -181,6 +181,10 @@ fn reserves_and_binds_scanout_without_overlapping_copy_or_inherited_buffers() {
             let image = surface.image(0xbeef);
             assert_eq!((image.context, image.offset, image.pitch_bytes), (0xbeef, 0, 7680));
             assert_eq!(image.allocation_bytes, 0x7f0000);
+            let r535 = surface.r535_absolute_image(0xbeef);
+            assert_eq!((r535.context, r535.offset, r535.pitch_bytes),
+                       (0xbeef, extent.addr, 7680));
+            assert_eq!(r535.allocation_bytes, extent.size);
             let binding = linear_window_binding(&[[0; 2]; SLOTS], 2, 0xbeef, 1, 0x2000, extent, info.fb_length).unwrap();
             assert_eq!(binding.descriptor[1], (extent.addr >> 8) as u32);
             assert_eq!(binding.descriptor[3], ((extent.end() - 1) >> 8) as u32);
@@ -244,9 +248,10 @@ fn stages_scanout_bars_and_padding_across_pramin_windows() {
     let width = 17;
     let height = 543;
     let active_row = [
-        0xffffff, 0xffffff, 0xffffff, 0xffff00, 0xffff00, 0x00ffff, 0x00ffff,
-        0x00ff00, 0x00ff00, 0xff00ff, 0xff00ff, 0xff0000, 0xff0000, 0x0000ff,
-        0x0000ff, 0, 0,
+        0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ff00, 0xffff_ff00,
+        0xff00_ffff, 0xff00_ffff, 0xff00_ff00, 0xff00_ff00, 0xffff_00ff,
+        0xffff_00ff, 0xffff_0000, 0xffff_0000, 0xff00_00ff, 0xff00_00ff,
+        0xff00_0000, 0xff00_0000,
     ];
     let mut scratch = [0xff; 4096];
     for fault in [None, Some(0x100000)] {
@@ -289,7 +294,7 @@ fn stages_scanout_bars_and_padding_across_pramin_windows() {
         assert_eq!(unsafe { owner.stage_scanout_test_pattern(&mut device, &mut scratch) },
                    Err(Error::Gsp("scanout test pattern already attempted")));
         if fault.is_some() {
-            let error = Error::Gsp("incomplete scanout test pattern");
+            let error = Error::Gsp("incomplete scanout surface");
             assert_eq!(unsafe { owner.bind_linear_scanout(&mut device, &mut scratch, 0, 1) }.unwrap_err(), error);
             assert_eq!(unsafe { owner.bind_scanout_and_sync(&mut device, &mut scratch, 0, 1, 2) }.unwrap_err(), error);
             assert_eq!(device.words.len(), ((written_end - start) / 4) as usize);

@@ -323,6 +323,15 @@ impl Intel {
         true
     }
 
+    /// Snapshot the last position actually accepted by the cursor plane. A
+    /// hidden plane leaves the already-composited software cursor untouched.
+    #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
+    pub fn snapshot_cursor(&self) -> Option<crate::nvidia_snapshot::PlaneCursor> {
+        let cursor = self.cursor.filter(|cursor| cursor.shown)?;
+        Some(crate::nvidia_snapshot::PlaneCursor { x: cursor.x as usize, y: cursor.y as usize,
+            scale: self.cursor_scale, bitmap: &crate::CURSOR_ARROW_BITMAP, color: crate::CURSOR_ARROW_COLOR })
+    }
+
     pub fn hide_cursor(&mut self) {
         if let Some(cur) = self.cursor.as_mut() { cur.hide(&mut self.bar); }
     }

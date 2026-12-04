@@ -892,6 +892,8 @@ pub fn init() {
     crate::boot_memory::init_pixel_regions(sexdisp_id);
     crate::boot_memory::init_screen_capture(sexdisp_id);
     crate::boot_memory::init_screen_share(sexdisp_id);
+    #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
+    crate::boot_memory::init_nvidia_desktop_strip(sexdisp_id, sexgpu_id);
     // Recorder authority exists only in the explicit profile with a retained,
     // exact image source and a uniquely private reusable key.
     let recorder_source=if sex_pdx::desktop_recording::ENABLED{
@@ -1011,6 +1013,18 @@ pub fn init() {
             crate::app_resource_state::LifecycleGrant{target_pd:id,task_id:unsafe{(*task).id},holder_pd:id,rights:crate::app_resource_state::QUERY,ack_bit:0}));
     }
     if sexgpu_id != 0 {
+        if sexbell_id != 0 {
+            let pd = crate::ipc::DOMAIN_REGISTRY.get(sexgpu_id).expect("BOOT_NVIDIA_PD");
+            assert!(pd.find_capability(sex_pdx::SLOT_BELL as u32).is_none(), "BOOT_NVIDIA_BELL_COLLISION");
+            pd.grant_capability(sex_pdx::SLOT_BELL, crate::capability::CapabilityData::Domain(sexbell_id));
+            serial_println!("[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=1 purpose=hda_eld_verify]", sexgpu_id, sexbell_id);
+            let bell = crate::ipc::DOMAIN_REGISTRY.get(sexbell_id).expect("BOOT_BELL_PD");
+            let watch = sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT;
+            assert!(bell.find_capability(watch as u32).is_none(), "BOOT_BELL_GPU_STATE_COLLISION");
+            bell.grant_capability(watch, crate::capability::CapabilityData::Domain(sexgpu_id));
+            serial_println!("[bootgraph.cap.grant from=kernel to={} slot={} target={} ok=1 purpose=ga104_hda_epoch]",
+                sexbell_id, watch, sexgpu_id);
+        }
         let slot = sex_pdx::nvidia_gpu::SWEEP_SLOT;
         for id in sex_pdx::app_catalog::SPINDLE_TARGETS {
             let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(id) else { continue };

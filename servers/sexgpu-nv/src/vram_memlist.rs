@@ -27,9 +27,17 @@ const HANDLE: u32 = memory_list::COPY_HANDLE;
 pub(super) fn probe(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
+    #[cfg(feature = "nvk-resource-service")] runtime_dma: sex_gpu_nv::Dma,
 ) -> ! {
     let mut owner = DisplayVram::default();
-    match run_once(session, bar0, report, chip, info, id, bars, framebuffer_disjoint, &mut owner) {
+    #[cfg(feature = "nvk-resource-service")]
+    let mut client = super::nvk_resource::Client::await_allocation();
+    let result = run_once(session, bar0, report, chip, info, id, bars, framebuffer_disjoint, &mut owner,
+        #[cfg(feature = "nvk-resource-service")] &mut client,
+        #[cfg(feature = "nvk-resource-service")] runtime_dma);
+    #[cfg(feature = "nvk-resource-service")]
+    client.finish(result.is_ok());
+    match result {
         Ok(free) => log!("{} complete registration=correlated free={:?} range=retained_by_owner", LABEL, free),
         Err(e) => log!("{} stopped reason={:?} range=retained_by_owner", LABEL, e),
     }
@@ -43,6 +51,8 @@ fn run_once(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
     owner: &mut DisplayVram,
+    #[cfg(feature = "nvk-resource-service")] client: &mut super::nvk_resource::Client,
+    #[cfg(feature = "nvk-resource-service")] runtime_dma: sex_gpu_nv::Dma,
 ) -> Result<FreeReply, Error> {
     let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
     if id.vendor != 0x10de || !GA104_LAPTOP_IDS.contains(&id.product)
@@ -92,12 +102,17 @@ fn run_once(
         check_events(session, bar0, &mut clock)?;
         clock.pause()?;
     }
+    #[cfg(feature = "nvk-resource-service")]
+    {
+        client.serve(session, bar0, &mut clock, extent, runtime_dma)?;
+        check_events(session, bar0, &mut clock)?;
+    }
     log!("{} free_attempt client={:#x} handle={:#x}", LABEL, rm::CLIENT, HANDLE);
     let free = session.free_receipt(bar0, &mut clock, rm::CLIENT, HANDLE)?;
     match free {
         FreeReply::Object { client, object } if (client, object) == (rm::CLIENT, HANDLE) => {
             check_events(session, bar0, &mut clock)?;
-            log!("{} freed client={:#x} handle={:#x} receipt=object never_mapped=1 never_submitted=1",
+            log!("{} freed client={:#x} handle={:#x} receipt=object never_submitted=1",
                 LABEL, client, object);
             Ok(free)
         }
@@ -107,7 +122,7 @@ fn run_once(
             // the session matched the function and zero result. The host
             // reservation still remains occupied until reset.
             check_events(session, bar0, &mut clock)?;
-            log!("{} freed handle={:#x} receipt=header_only never_mapped=1 never_submitted=1",
+            log!("{} freed handle={:#x} receipt=header_only never_submitted=1",
                 LABEL, HANDLE);
             Ok(free)
         }

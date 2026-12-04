@@ -65,6 +65,10 @@ pub struct Wifi {
     auto_best_idx: Option<u64>,
     auto_best_known: usize,
     auto_best_rssi: i8,
+    auto_best_five: bool,
+    auto_best_security: u8,
+    auto_hidden_five_security: u8,
+    auto_five_rescan_used: bool,
     auto_ssid: [u8; 32],
     auto_ssid_len: usize,
     auto_pass: [u8; ws::PASSWORD_MAX],
@@ -100,6 +104,10 @@ pub static mut WIFI: Wifi = Wifi {
     auto_best_idx: None,
     auto_best_known: usize::MAX,
     auto_best_rssi: i8::MIN,
+    auto_best_five: false,
+    auto_best_security: ws::UNSUPPORTED,
+    auto_hidden_five_security: 0,
+    auto_five_rescan_used: false,
     auto_ssid: [0; 32],
     auto_ssid_len: 0,
     auto_pass: [0; ws::PASSWORD_MAX],
@@ -262,6 +270,10 @@ impl Wifi {
         self.auto_best_idx = None;
         self.auto_best_known = usize::MAX;
         self.auto_best_rssi = i8::MIN;
+        self.auto_best_five = false;
+        self.auto_best_security = ws::UNSUPPORTED;
+        self.auto_hidden_five_security = 0;
+        self.auto_five_rescan_used = false;
         self.auto_ssid = [0; 32];
         self.auto_ssid_len = 0;
         self.auto_pass = [0; ws::PASSWORD_MAX];
@@ -318,6 +330,21 @@ impl Wifi {
         put(&mut msg, &mut at, b"\"...");
         sb.push(&msg[..at]);
         self.begin_auto_join_idx(scan_idx);
+        true
+    }
+
+    /// A hidden 5 GHz beacon of the same security may reveal its SSID on the
+    /// next scan. Try once before settling on a known 2.4 GHz network. The
+    /// hidden BSSID is never joined by inference; only a named match is used.
+    fn rescan_for_named_five(&mut self) -> bool {
+        if !crate::wifi_selection::retry_hidden_five(
+            self.auto_best_idx.is_some(), self.auto_best_five, self.auto_best_security,
+            self.auto_hidden_five_security, self.auto_five_rescan_used,
+        ) { return false; }
+        if !send(ws::SCAN, 0, 0) { return false; }
+        self.auto_five_rescan_used = true;
+        self.auto_next_at = sex_pdx::get_ticks() + AUTO_POLL_MS;
+        sex_pdx::serial_record!("[spindle.wifi.auto] rescan_hidden_five=1 security={} best_channel=2ghz", self.auto_best_security);
         true
     }
 
@@ -579,6 +606,9 @@ impl Wifi {
                             self.auto_best_idx = None;
                             self.auto_best_known = usize::MAX;
                             self.auto_best_rssi = i8::MIN;
+                            self.auto_best_five = false;
+                            self.auto_best_security = ws::UNSUPPORTED;
+                            self.auto_hidden_five_security = 0;
                             if self.ask(ws::NETWORK, 0, ws::PART_INFO) {
                                 self.waiting = Waiting::AutoNetwork { index: 0, part: ws::PART_INFO };
                             } else {
@@ -598,6 +628,7 @@ impl Wifi {
             }
             Waiting::AutoNetwork { index, part } => {
                 if value == ws::MISSING {
+                    if self.auto_multi && self.rescan_for_named_five() { return true; }
                     if self.auto_multi && self.join_best_known(sb) {
                         return true;
                     }
@@ -627,15 +658,23 @@ impl Wifi {
                 if self.auto_multi {
                     let scanned_ssid = &self.ssid[..ssid_len as usize];
                     let known = unsafe { (*core::ptr::addr_of!(crate::autoconf::AUTOCONF)).known() };
+                    let five = self.info.channel > 14;
+                    if five && (scanned_ssid.is_empty() || scanned_ssid.iter().all(|&b| b == 0))
+                        && self.info.security < 8 {
+                        self.auto_hidden_five_security |= 1 << self.info.security;
+                    }
                     if let Some(known_idx) = known.find_index(scanned_ssid) {
                         let rssi = self.info.rssi;
-                        let better = self.auto_best_idx.is_none()
-                            || rssi > self.auto_best_rssi
-                            || (rssi == self.auto_best_rssi && known_idx < self.auto_best_known);
+                        let previous = self.auto_best_idx.map(|_| (
+                            self.auto_best_five, self.auto_best_rssi, self.auto_best_known,
+                        ));
+                        let better = crate::wifi_selection::better_known(previous, (five, rssi, known_idx));
                         if better {
                             self.auto_best_idx = Some(index);
                             self.auto_best_known = known_idx;
                             self.auto_best_rssi = rssi;
+                            self.auto_best_five = five;
+                            self.auto_best_security = self.info.security;
                         }
                     }
                 } else if ssid_len as usize == self.auto_ssid_len
@@ -646,6 +685,8 @@ impl Wifi {
                 }
                 if index + 1 < MAX_LISTED && self.ask(ws::NETWORK, index + 1, ws::PART_INFO) {
                     self.waiting = Waiting::AutoNetwork { index: index + 1, part: ws::PART_INFO };
+                } else if self.auto_multi && self.rescan_for_named_five() {
+                    return true;
                 } else if self.auto_multi && self.join_best_known(sb) {
                     return true;
                 } else {

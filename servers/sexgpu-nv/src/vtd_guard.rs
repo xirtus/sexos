@@ -52,8 +52,12 @@ impl GuardClock {
     }
 
     pub(super) fn pause(&self) -> Result<(), Error> {
+        self.pause_for(TIMER_SLICE_MS)
+    }
+
+    pub(super) fn pause_for(&self, ticks: u64) -> Result<(), Error> {
         reject_unimplemented_requests();
-        sex_pdx::sys_wait_self_ticks(TIMER_SLICE_MS).map_err(|_| Error::Gsp("GPU diagnostic timer failed"))?;
+        sex_pdx::sys_wait_self_ticks(ticks).map_err(|_| Error::Gsp("GPU diagnostic timer failed"))?;
         self.check()
     }
 }

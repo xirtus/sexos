@@ -57,7 +57,7 @@ fn qmd_fields_match_nvidia() {
         ("RELEASE0_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD", qmd::STRUCTURE_SIZE_ONE_WORD),
         ("RELEASE0_MEMBAR_TYPE_FE_SYSMEMBAR", qmd::MEMBAR_FE_SYSMEMBAR),
         ("API_VISIBLE_CALL_LIMIT_NO_CHECK", qmd::API_VISIBLE_CALL_LIMIT_NO_CHECK),
-        ("SAMPLER_INDEX_VIA_HEADER_INDEX", qmd::SAMPLER_INDEX_VIA_HEADER_INDEX),
+        ("SAMPLER_INDEX_INDEPENDENTLY", qmd::SAMPLER_INDEX_INDEPENDENTLY),
     ] {
         assert_eq!(num(define(QMD_H, &format!("NVC7C0_QMDV03_00_{name}")).unwrap()), v as u64, "{name}");
     }
@@ -82,6 +82,7 @@ fn compute_methods_match_nvidia() {
         ("SET_SHADER_SHARED_MEMORY_WINDOW_B", SET_SHADER_SHARED_MEMORY_WINDOW_B),
         ("SEND_PCAS_A", SEND_PCAS_A),
         ("SEND_SIGNALING_PCAS2_B", SEND_SIGNALING_PCAS2_B),
+        ("INVALIDATE_SKED_CACHES", INVALIDATE_SKED_CACHES),
         ("SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A", SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A),
         ("SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_B", SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_B),
         ("SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_C", SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_C),
@@ -144,6 +145,7 @@ fn copy_packet_matches_nvidia() {
         ("DATA_TRANSFER_TYPE", "NON_PIPELINED"), ("FLUSH_ENABLE", "TRUE"),
         ("SEMAPHORE_TYPE", "RELEASE_ONE_WORD_SEMAPHORE"), ("SRC_MEMORY_LAYOUT", "PITCH"),
         ("DST_MEMORY_LAYOUT", "PITCH"), ("SRC_TYPE", "VIRTUAL"), ("DST_TYPE", "VIRTUAL"),
+        ("DISABLE_PLC", "TRUE"),
     ] {
         let name = format!("NVC7B5_LAUNCH_DMA_{field}");
         let shift: u32 = define(h, &name).unwrap().trim().split_once(':').unwrap().1.parse().unwrap();

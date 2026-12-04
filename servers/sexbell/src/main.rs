@@ -608,6 +608,7 @@ pub extern "C" fn _start() -> ! {
     #[cfg(paging_exit_cleanup_proof)]
     let mut exit_probe_pending = false;
     loop {
+        sound::display_route_poll();
         #[cfg(paging_exit_cleanup_proof)]
         if exit_probe_pending {
             exit_probe_pending = false;
@@ -624,7 +625,16 @@ pub extern "C" fn _start() -> ! {
                 sex_pdx::restricted_helper_provider::Effect::Install(_)|sex_pdx::restricted_helper_provider::Effect::Expire(_)=>true,
             });
             restricted::publish(&restriction);
-            if !sound::busy()&&!restriction.pending() { sound::quiet(); break paging_probe::next_message(); }
+            if !sound::busy()&&!restriction.pending() {
+                sound::quiet();
+                if sound::display_route_active() {
+                    sound::display_route_poll();
+                    if let Some(m) = paging_probe::try_next_message() { break m; }
+                    sex_pdx::sys_wait_self_ticks(50);
+                    continue;
+                }
+                break paging_probe::next_message();
+            }
             // Feed the card first, so a steady inbox can't starve playback.
             sound::pump();
             if let Some(m) = paging_probe::try_next_message() { break m; }
@@ -655,6 +665,56 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         if app_custody.is_retired(msg.caller_pd) {continue}
+
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1.is_power_of_two() && msg.arg2 < 4;
+            let probe = valid.then(sound::verify_ga104_display_audio).flatten();
+            let reply = probe.map_or(0, |p| sex_pdx::nvidia_gpu::HDA_ELD_VERIFIED
+                | u64::from(p.pins) << 16 | u64::from(p.routed) << 8 | u64::from(p.nid));
+            sex_pdx::serial_record!("[bell.hdmi.ga104.verify] caller={} display={:#x} head={} valid={} reply={:#018x} persistent_route=0",
+                msg.caller_pd, msg.arg1, msg.arg2, valid as u8, reply);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_ROUTE_OPEN_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1.is_power_of_two() && msg.arg2 < 4;
+            let result = if valid { sound::open_ga104_route() } else { Err("invalid_request") };
+            let reply = result.map_or(0, |epoch| sex_pdx::nvidia_gpu::HDA_ROUTE_READY | epoch);
+            sex_pdx::serial_record!("[bell.hdmi.route.open] caller={} display={:#x} head={} valid={} result={:?} reply={:#018x}",
+                msg.caller_pd, msg.arg1, msg.arg2, valid as u8, result, reply);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_ROUTE_CLOSE_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1 == 0 && msg.arg2 == 0;
+            let closed = valid && sound::close_ga104_route("gpu_close");
+            let reply = if closed { sex_pdx::nvidia_gpu::HDA_ROUTE_CLOSED } else { 0 };
+            sex_pdx::serial_record!("[bell.hdmi.route.close] caller={} valid={} closed={} reply={:#018x}",
+                msg.caller_pd, valid as u8, closed as u8, reply);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_PCM_QUALIFY_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1 <= sex_pdx::nvidia_gpu::HDA_PCM_TONE && msg.arg2 == 0;
+            let result = if valid { sound::qualify_ga104_pcm(msg.arg1 == sex_pdx::nvidia_gpu::HDA_PCM_TONE) }
+                else { Err("invalid_request") };
+            let reply = result.map_or(0, |p| sex_pdx::nvidia_gpu::HDA_PCM_QUALIFIED | u64::from(p.audible) << 31
+                | (p.irq_completions.min(0x7fff) << 16) | u64::from(p.final_lpib.wrapping_sub(p.silent_first) & 0xffff));
+            // A failed PCI operation may leave command state uncertain. Only
+            // a successful qualifier proves both teardown and BM readback.
+            sex_pdx::serial_record!("[bell.hdmi.ga104.pcm] mode={} valid={} result={:?} reply={:#018x} teardown_ok={} bm_off_verified={}",
+                msg.arg1, valid as u8, result, reply, result.is_ok() as u8, result.is_ok() as u8);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
 
         if msg.type_id == OP_BELL_SUBSCRIBE && msg.caller_pd == 15 {
             static mut PAGING_CHECKS: u8 = 0;

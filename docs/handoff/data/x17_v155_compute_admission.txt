@@ -1,0 +1,9 @@
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.iommu] phase=init_done did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.gsp.ready] chipset=0x174 vram_mib=8192 wpr2_lo=0x1ffe000 wpr2_hi=0x1ffee00 events=5 ms=2017
+[nvidia.iommu] phase=rm_static did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.rm.classes] count=58 c56f=1 c561=1 c6b5=0 c7b5=1 c7c0=1
+[nvidia.rm.fifo] method_buffer_bytes=20480
+[nvidia.compute.admission] context=required total_bytes=11780608 gr=0 buffers=9
+[nvidia.compute.admission] stage=vas_attached gr=0 runlist=0 chid=32 root=0x52573000 maps=8 context_bytes=1600 method_bytes=20480 pool=retained
+[nvidia.compute.admission] complete channel_alloc=0 published=0 pool=retained

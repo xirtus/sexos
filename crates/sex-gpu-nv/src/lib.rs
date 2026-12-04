@@ -34,7 +34,9 @@
 //! `sexgpu-nv` service and against a simulated GPU in the host tests. No heap.
 #![no_std]
 
+pub mod bar2;
 pub mod boot;
+pub mod wpr2_readback;
 pub mod flush_page;
 pub mod boot_console;
 pub mod channel;
@@ -44,9 +46,15 @@ pub mod chip;
 pub mod copy_dma;
 pub mod copy_probe;
 pub mod copy_userd;
+pub mod compute_probe;
+pub mod compute_owned;
+pub mod native_compute;
+pub mod compute_channel;
 pub mod copy_vm;
 pub mod dcb;
 pub mod display;
+pub mod display_crc;
+pub mod display_lut;
 pub mod display_dma;
 pub mod display_notifier;
 pub mod display_ramht;
@@ -56,6 +64,15 @@ pub mod external_vas;
 pub mod falcon;
 pub mod fifo;
 pub mod fw;
+pub mod gr_context;
+pub mod gr_channel_context;
+pub mod gr_child_dma;
+pub mod gr_compute_control;
+pub mod gr_golden;
+pub mod gr_vm;
+pub mod graphics_probe;
+pub mod graphics_clear_state;
+pub mod graphics_offscreen;
 pub mod head_state;
 pub mod hdmi;
 pub mod hdmi_diagnostic;
@@ -72,9 +89,13 @@ pub mod radix3;
 pub mod regs;
 pub mod retirement_gate;
 pub mod rm;
+pub mod rm_tree;
+pub mod reserved_pdes;
+pub mod r535_vas;
 pub mod rm_vram;
 pub mod rpc;
 pub mod scanout;
+pub mod scdc;
 pub mod sor;
 pub mod sequencer;
 pub mod tlb;
@@ -142,13 +163,14 @@ pub enum Error {
     Rm { what: u32, status: u32 },
 }
 
-/// Poll until `reg & mask == want`. `budget` counts reads, `step_us` is the
-/// pause between them, so a dead device can never hang the caller.
+/// Poll until a readable BAR0 sample satisfies `reg & mask == want`.
+/// An all-ones read can come from a missing function. Keep polling within
+/// the same read budget instead of treating set status bits as completion.
 pub fn wait_for(m: &mut impl Mmio, c: &mut impl Clock, reg: u32, mask: u32, want: u32, budget: u32, step_us: u32) -> Result<u32, Error> {
     let mut last = 0;
     for i in 0..budget.max(1) {
         last = m.read(reg);
-        if last & mask == want { return Ok(last); }
+        if last != u32::MAX && last & mask == want { return Ok(last); }
         if i + 1 < budget { c.delay_us(step_us); }
     }
     Err(Error::Timeout { reg, last })

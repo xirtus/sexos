@@ -19,3 +19,4 @@ sex-gpu-amd = { path = "../../crates/sex-gpu-amd", default-features = false }
 [features]
 default = ["no_std"]
 no_std = []
+diagnostic-nvidia-desktop-snapshot = []

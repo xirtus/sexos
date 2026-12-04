@@ -78,6 +78,9 @@ pub(crate) mod pci_bar_bounds;
 mod pci_flr_receipt;
 #[cfg(target_arch = "x86_64")]
 mod gpu_dma_custody;
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+mod gpu_survivor_readback;
 #[allow(dead_code)]
 mod gpu_bar0_postflight;
 #[allow(dead_code)]
@@ -90,6 +93,8 @@ mod gpu_bar0_window;
 mod gpu_bar0_boot_adapter;
 mod gpu_sibling_receipt;
 pub(crate) mod nic_boot;
+#[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar3-page"))]
+mod gpu_bar3_page;
 pub(crate) mod device_lease;
 pub mod device_irq;
 #[cfg(target_arch = "x86_64")]

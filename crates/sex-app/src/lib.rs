@@ -88,6 +88,7 @@ pub struct Window {
     sequence: u32,
     /// The pixel area Shell last reported.
     size: (usize, usize),
+    fullscreen: bool,
     /// Events that arrived while a file request waited for its answer.
     held: [Option<Event>; 16],
 }
@@ -250,6 +251,7 @@ impl Window {
             region,
             sequence: if combined { 1 } else { 0 },
             size: (w as usize, h as usize),
+            fullscreen: false,
             held: [const { None }; 16],
         };
         if !combined {
@@ -372,6 +374,11 @@ impl Window {
                 self.size = (w as usize, h as usize);
                 return Some(Event::Resize { width: w as usize, height: h as usize });
             }
+            if let Some(enabled) = sex_pdx::fullscreen::decode_state(m.arg0, m.arg1, m.arg2) {
+                self.fullscreen = enabled;
+                sex_pdx::serial_record!("[app.fullscreen] target={} active={}", self.target, enabled as u8);
+                return Some(Event::Resize { width: self.size.0, height: self.size.1 });
+            }
         }
         if m.type_id == 0x202 {
             if let Some(p) = sex_pdx::app_pointer::Pointer::decode(m.arg0, m.arg1, m.arg2) { return Some(Event::Pointer(p)); }
@@ -402,6 +409,15 @@ impl Window {
             let _ = sex_pdx::sys_wait_self_ticks(MAILBOX_LOOK_TICKS);
         }
     }
+    /// Whether Shell has confirmed exclusive display of this window.
+    pub fn fullscreen(&self) -> bool { self.fullscreen }
+
+    /// Ask Shell to enter or exit fullscreen. The return value reports request
+    /// delivery. Shell publishes actual state with a viewport redraw event.
+    pub fn request_fullscreen(&self, enabled: bool) -> bool {
+        pdx_call_checked(SLOT_SHELL, sex_pdx::fullscreen::OP_REQUEST, enabled as u64, 0, 0).is_ok()
+    }
+
     /// The next key or close if one is already waiting, otherwise `None` at once.
     /// Button-free pointer moves already queued behind one are folded into the newest, so a
     /// program that draws on each event draws once per burst, not once per move.

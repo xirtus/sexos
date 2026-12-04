@@ -1567,6 +1567,27 @@ fn scan_keeps_the_strongest_networks_when_full() {
     assert!(s.networks().all(|n| n.rssi >= -90 + 4), "the four weakest gave way");
 }
 
+#[test]
+fn rescan_keeps_a_revealed_five_ghz_ssid() {
+    let options = scan::Options { mac: STA, ext_channel: true, ds_param: false, has_5ghz: true, max_channels: 67 };
+    let bssid = [0x54, 0x07, 0x7d, 0x62, 0x0a, 0x19];
+    let mut s = scan::Scan::new(devices::Family::Ax210, &[], &options, 0);
+    // The x17 saw this BSSID hidden in one boot and named Midnight1 in another.
+    s.heard(&beacon_from(bssid, b"", 36, None), -60, 36);
+    s.heard(&beacon_from(bssid, b"Midnight1", 36, None), -72, 36);
+    let seen = s.networks().next().unwrap();
+    assert_eq!(seen.bss.ssid(), b"Midnight1");
+    assert_eq!(seen.rssi, -60);
+    s.heard(&beacon_from(bssid, b"", 36, None), -50, 36);
+    let seen = s.networks().next().unwrap();
+    assert_eq!(seen.bss.ssid(), b"Midnight1");
+    assert_eq!(seen.rssi, -50);
+    let mut next = scan::Scan::new(devices::Family::Ax210, &[], &options, 1);
+    next.keep_networks(&s);
+    next.heard(&beacon_from(bssid, b"", 36, None), -45, 36);
+    assert_eq!(next.networks().next().unwrap().bss.ssid(), b"Midnight1");
+}
+
 /// The x17 up to `[wifi.ready]` with the scan's Home network heard, ready to join.
 fn x17_ready() -> (init::Init, bringup::Bringup, Memory, Chip, Firmware, w::Bss, join::Versions) {
     let pnvm = pnvm_file(&[(X17_SKU, 0x10d, 0x30)]);

@@ -1,0 +1,17 @@
+{
+  "meson.build": "5e863c73f4bee73e0f58fc220b82071ef647eb66418b42ce78a8860b9fcce6c2",
+  "nvk_cmd_dispatch.c": "cad3cd58952c240d8588bbd1af327e7a11525703291814828aca0f0083543bab",
+  "nvk_cmd_copy.c": "aece2d796d4562159ade93517afe3d388fecbe16f3697edc5f9f2fcc5ddf7891",
+  "nvk_cmd_draw.c": "a1c57649b21d4ef89b1c5cfb7efcd15f710c3ef74371d4fedd629be8cad0e94f",
+  "nvk_buffer.c": "a71b2b2176b678a5ef794eda99e6b5c0df8b2784a660af1e6afcc828b516e83f",
+  "nvk_descriptor_set.c": "ecb7cd2a467390d4c68520842b2967357844483d862544b3fadc282ada828963",
+  "nvk_device_memory.c": "7e31a9a6fe67898664f95d3b353401afff593af60f0954f0d4bbd8c943a113a9",
+  "nvk_image.c": "b02ab36f565d8c93f8f1006350d21eb017db30e73fbb754c1548cf0a0727533f",
+  "nvk_queue.c": "fbdae720d68d27ea2b4b25120eea53488700100913963daab92b958e67d0be73",
+  "nvk_shader.c": "585d9e569c088a691bdd0ded9236c8e794e743def6e29249bdaee9ac9d8f3db8",
+  "nvk_upload_queue.c": "7c2d8998d803a3d97a4250c24655f7293d25fc533a90fe6f49e7d001778733ab",
+  "nvkmd/nouveau/nvkmd_nouveau.h": "18a929d4be3b1583e9ff431cc325b2936d98e933dca44b6a7a6e9ea1725ecb81",
+  "nvkmd/nouveau/nvkmd_nouveau_ctx.c": "f5c0662d0ada749e3733c4afc74a8f6ba6fbf12f906f7302efb4cc71a87c00bf",
+  "nvkmd/nouveau/nvkmd_nouveau_va.c": "88ff93b6236795ec19915ad39afaa19e46ef6ba13a736e7a20ad924c33fc1fe4",
+  "nvkmd/nvkmd.h": "fc01705bf87e5280355778666629a24fa5a7781503eb09dac803382d026aea6c"
+}

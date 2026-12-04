@@ -157,7 +157,7 @@ impl<C: CopyChannel<M>, M: CopyMappings, const N: usize> Tracker<C, M, N> {
                 Submit::Pending(ticket)
             }
             Err(RingError::NotificationUncertain) => Submit::Uncertain(ticket),
-            Err(RingError::Full | RingError::BadSize | RingError::InvalidSegment) => {
+            Err(RingError::Full | RingError::BadSize | RingError::InvalidSegment | RingError::ReadFailed) => {
                 self.uncertain = false;
                 Submit::Rejected(ManuallyDrop::into_inner(slot.take().unwrap().mappings))
             }

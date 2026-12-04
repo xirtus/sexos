@@ -43,7 +43,7 @@ unsafe impl RoundtripMappings for Pins {
         assert_eq!((words[2], words[4]), (0x1000, 0x5000));
         assert_eq!((words[15], words[17]), (0x5000, 0x2000));
         assert_eq!((words[6], words[19]), (64, 64));
-        assert_eq!((words[8], words[21]), (0x186, 0x18e));
+        assert_eq!((words[8], words[21]), (0x0400_0186, 0x0400_018e));
         self.payload.set(words[12]);
     }
 }
@@ -61,8 +61,8 @@ impl Drop for Mock {
 impl Channel for Mock {
     fn write_entry(&mut self, _: u32, entry: u64) { self.entry = Some(entry); }
     fn write_userd(&mut self, _: usize, _: u32) {}
-    fn read_userd(&self, _: usize) -> u32 {
-        0
+    fn read_userd(&mut self, _: usize) -> Result<u32, sex_satin::ring::Error> {
+        Ok(0)
     }
     fn doorbell(&mut self, _: u32) {}
     fn notify(&mut self, _: u32) -> bool {

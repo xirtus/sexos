@@ -16,7 +16,8 @@ pub const USERD_GP_PUT: usize = 0x8c;
 pub trait Channel {
     fn write_entry(&mut self, slot: u32, entry: u64);
     fn write_userd(&mut self, offset: usize, v: u32);
-    fn read_userd(&self, offset: usize) -> u32;
+    /// A failed GP_GET read must prevent slot reuse.
+    fn read_userd(&mut self, offset: usize) -> Result<u32, Error>;
     /// `VOLTA_USERMODE_A.NOTIFY_CHANNEL_PENDING = token`.
     fn doorbell(&mut self, token: u32);
     /// A failed notification may already be visible after USERD publication.
@@ -31,6 +32,7 @@ pub enum Error {
     Full,
     BadSize,
     InvalidSegment,
+    ReadFailed,
     NotificationUncertain,
 }
 
@@ -64,8 +66,13 @@ impl Ring {
     }
 
     /// Reads GPGet back from USERD.
-    pub fn refresh<C: Channel>(&mut self, c: &C) {
-        self.get = c.read_userd(USERD_GP_GET) % self.entries;
+    pub fn refresh<C: Channel>(&mut self, c: &mut C) -> Result<(), Error> {
+        let get = c.read_userd(USERD_GP_GET)?;
+        if get >= self.entries {
+            return Err(Error::ReadFailed);
+        }
+        self.get = get;
+        Ok(())
     }
 
     /// Submit one mapped push-buffer segment. Invalid inputs leave the ring and USERD
@@ -79,7 +86,7 @@ impl Ring {
     /// kicks the GPU once for all of them.
     pub fn submit<C: Channel>(&mut self, c: &mut C, segments: &[u64]) -> Result<u32, Error> {
         if segments.len() as u32 > self.space() {
-            self.refresh(c);
+            self.refresh(c)?;
             if segments.len() as u32 > self.space() {
                 return Err(Error::Full);
             }

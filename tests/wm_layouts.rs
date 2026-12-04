@@ -205,3 +205,31 @@ fn overlapping_chords_and_ps2_repeats_stay_with_the_desktop() {
     assert_eq!(c.event(code::Q, 0), Chord::Consume);
     assert_eq!(c.event(code::SUPER_LEFT, 0), Chord::Consume);
 }
+
+#[test]
+fn captured_motion_uses_the_distance_the_seat_actually_travelled() {
+    let at_edge = PointerMotion::to(Some((1917, 200)), 1935, 206, 1920, 1080);
+    assert_eq!(at_edge, PointerMotion { x: 1919, y: 206, dx: 2, dy: 6 });
+    let blocked = PointerMotion::to(Some((at_edge.x, at_edge.y)), 1937, 206, 1920, 1080);
+    assert_eq!((blocked.dx, blocked.dy), (0, 0));
+    let back = PointerMotion::to(Some((blocked.x, blocked.y)), 1916, 206, 1920, 1080);
+    assert_eq!((back.dx, back.dy), (-3, 0));
+}
+
+#[test]
+fn absolute_and_relative_samples_use_one_position_for_capture() {
+    let tablet = PointerMotion::to(None, 111, 222, 1920, 1080);
+    assert_eq!((tablet.dx, tablet.dy), (0, 0));
+    let mouse = PointerMotion::to(Some((tablet.x, tablet.y)), 123, 216, 1920, 1080);
+    assert_eq!((mouse.dx, mouse.dy), (12, -6));
+    let tablet_again = PointerMotion::to(Some((mouse.x, mouse.y)), 111, 222, 1920, 1080);
+    assert_eq!((tablet_again.dx, tablet_again.dy), (-12, 6));
+}
+
+#[test]
+fn adjacent_1080p_viewports_have_no_logical_motion_break_at_the_seam() {
+    let crossed = PointerMotion::to(Some((1917, 400)), 1924, 399, 3840, 1080);
+    assert_eq!(crossed, PointerMotion { x: 1924, y: 399, dx: 7, dy: -1 });
+    let returned = PointerMotion::to(Some((crossed.x, crossed.y)), 1919, 399, 3840, 1080);
+    assert_eq!((returned.dx, returned.dy), (-5, 0));
+}

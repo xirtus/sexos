@@ -1,0 +1,15 @@
+[files.update.start] slot=A trial=None version=162 default_entry=1 ok=1
+[files.update.healthy] slot=A trial=None version=162 unchanged=1
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp.ready] chipset=0x174 vram_mib=8192 wpr2_lo=0x1ffe000 wpr2_hi=0x1ffee00 events=5 ms=1984
+[nvidia.gr.preflight] phase=class_list c56f=1 c797=1 count=58
+[nvidia.gr.preflight] phase=vtd domain=7 drained=0 zero=0 overflow=Some(0)
+[nvidia.gr.preflight] phase=context_info engine=0 entries=9 total_bytes=11780608
+[nvidia.gr.golden] phase=reserve kgr_bytes=13598720 host_base=0x2080000 host_bytes=0x1f0860000
+[nvidia.gr.golden] phase=pramin_zero verified=1
+[nvidia.gr.golden] phase=vas attached=1 root=0x525ea000
+[nvidia.gr.golden] phase=channel_reply bytes=392 expected=392 status=Some(0) params=Some(360) changes=2 captured=2
+[nvidia.gr.golden] phase=channel allocated=1 handle=0xf1f00000 submission=none
+[nvidia.gr.golden] phase=promotion_target client=0xc1d00001 subdevice=0x5d1d0000 channel=0xf1f00000
+[nvidia.gr.golden] phase=promotion_request bytes=560 rows=35 control=0x2080012b
+[nvidia.gr.golden] stopped reason=Rm { what: 545259819, status: 31 } backing=retained submission=none

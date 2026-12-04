@@ -4,7 +4,7 @@
 //! after its channels and mappings have returned identified retirement replies.
 use super::{park, reject_unimplemented_requests, vtd_guard::{self, check_events, GuardClock},
     Bar0, Chip, Session, Vbios};
-use sex_gpu_nv::{boot::{self, Step}, rpc, Error};
+use sex_gpu_nv::{boot::{self, Step}, rpc, wpr2_readback, Error};
 use sex_pdx::{dma_lend::VtdFaultCounts, serial_record as log};
 
 const LABEL: &str = "[nvidia.reload]";
@@ -116,7 +116,16 @@ pub(super) fn unload(
 
     check_events(&mut session, bar, &mut clock)?;
     session.close_device_and_unload(bar, &mut clock, bios, image)?;
+    // The unload helper already requires WPR2_HI=0. Take a second, stable
+    // LO/HI pair while the old BOOT DMA pool is still mapped, so a later
+    // replacement or crash-survivor trace can compare this exact boundary
+    // with its pre-GSP and post-reset observations. A drifting PCIe decode
+    // must stop here rather than issuing an apparent unload receipt.
+    let post = wpr2_readback::observe_stable(bar, chip.boot0)?;
+    if post.hi != 0 { return Err(Error::Wpr2Busy(post.hi)); }
     clock.check()?;
+    log!("{} phase=post_unload_wpr2 boot0={:#010x} wpr2_lo={:#010x} wpr2_hi={:#010x} pool=retained reset_verified=0",
+        LABEL, chip.boot0, post.lo, post.hi);
     Ok(clock)
 }
 

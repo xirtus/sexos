@@ -1,0 +1,21 @@
+// Offline compile to sm_86 with ptxas. One block of 128 threads.
+.version 7.1
+.target sm_86
+.address_size 64
+
+.visible .entry add_one(
+    .param .u64 words
+)
+{
+    .reg .b32 %i, %word;
+    .reg .b64 %base, %offset, %address;
+
+    ld.param.u64 %base, [words];
+    mov.u32 %i, %tid.x;
+    mul.wide.u32 %offset, %i, 4;
+    add.u64 %address, %base, %offset;
+    ld.global.u32 %word, [%address];
+    add.u32 %word, %word, 1;
+    st.global.u32 [%address], %word;
+    ret;
+}

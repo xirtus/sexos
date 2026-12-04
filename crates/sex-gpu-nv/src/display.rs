@@ -26,7 +26,7 @@ pub(crate) struct TmdsEdidSnapshot {
     pub edid: sex_kms::edid::Edid,
     pub bytes: usize,
     pub fingerprint: u64,
-    raw: Vec<u8>,
+    pub(crate) raw: Vec<u8>,
 }
 
 fn edid_fingerprint(bytes: &[u8]) -> u64 {
@@ -89,13 +89,28 @@ impl CompletedHdmi {
     /// session, with its link and active output. Supply capabilities observed
     /// from that sink and retain the route after any failure.
     pub unsafe fn send_avi(
-        self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
+        &self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
         rgb_quant_selectable: bool, hdmi2_sink: bool,
     ) -> Result<(), Error> {
         if s.active_display(m, c, u32::from(self.head))? != Some(self.display) {
             return Err(Error::Gsp("committed HDMI display is not active on its head"));
         }
         let params = crate::hdmi::avi_control(self.mode, self.display, rgb_quant_selectable, hdmi2_sink)?;
+        s.write_display_control(m, c, crate::hdmi::SET_OD_PACKET, &params)
+    }
+
+    /// Issue the R535 GCP AVMUTE-disable packet after AVI. This opt-in
+    /// diagnostic asks the R535 packet library to enable HDMI data islands.
+    /// # Safety
+    /// Retain the qualified HDMI route and verify the same sink and GPU epoch.
+    #[cfg(feature = "diag-hdmi-gcp-unmute")]
+    pub unsafe fn send_gcp_unmute(
+        &self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
+    ) -> Result<(), Error> {
+        if s.active_display(m, c, u32::from(self.head))? != Some(self.display) {
+            return Err(Error::Gsp("GCP HDMI display is not active on its head"));
+        }
+        let params = crate::hdmi::gcp_unmute_control(self.display)?;
         s.write_display_control(m, c, crate::hdmi::SET_OD_PACKET, &params)
     }
 }
@@ -289,7 +304,7 @@ fn display_params<const N: usize>(display_id: u32, offset: usize) -> Result<[u8;
 impl Session<'_, '_> {
     fn write_display_control(&mut self, m: &mut impl Mmio, c: &mut impl Clock, cmd: u32,
                              params: &[u8]) -> Result<(), Error> {
-        let mut scratch = [0; CONTROL_HDR + 60];
+        let mut scratch = [0; CONTROL_HDR + 120];
         let req = scratch.get_mut(..CONTROL_HDR + params.len())
             .ok_or(Error::Gsp("display control payload too large"))?;
         crate::rm::control_request(req, CLIENT, DISPLAY_COMMON, cmd, params);
@@ -307,6 +322,22 @@ impl Session<'_, '_> {
         Ok(())
     }
 
+    /// Publish sink ELD and presence through the exact R535 display-common ABI.
+    pub fn set_eld_audio_caps(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                              display: u32, head: u8, edid: &sex_kms::edid::Edid)
+        -> Result<(), Error>
+    {
+        let params = crate::hdmi::eld_audio_caps_control(display, head, edid)?;
+        self.write_display_control(m, c, crate::hdmi::SET_ELD_AUDIO_CAPS, &params)
+    }
+
+    /// Permit audio sample/timestamp packets only after Bell verified routed ELD.
+    pub fn set_audio_enable(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                            display: u32, enable: bool) -> Result<(), Error> {
+        let params = crate::hdmi::audio_enable_control(display, enable)?;
+        self.write_display_control(m, c, crate::hdmi::SET_AUDIO_ENABLE, &params)
+    }
+
     /// Allocate the display-common object under the driver's already-open device.
     pub fn open_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         const ALLOC_HDR: usize = crate::rm::ALLOC_HDR;
@@ -321,7 +352,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    pub(crate) fn close_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
+    pub fn close_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         self.free(m, c, CLIENT, DISPLAY_COMMON)
     }
 
@@ -578,7 +609,28 @@ impl Session<'_, '_> {
         {
             return Err(Error::Gsp("HDMI EDID changed between reads"));
         }
+        // GET_EDID_V2 may return a cached reply after a hot-unplug. The
+        // R535 connection control is read-only; sample it again before
+        // admitting the byte-stable sink to mode preparation.
+        if !self.display_connected(m, c, id)? {
+            return Ok(None);
+        }
         Ok(Some(first))
+    }
+
+    /// Recheck a prepared HDMI sink immediately before publishing its first
+    /// display update. The stable read includes a post-EDID connection query.
+    /// A fingerprint is an epoch comparison only, not sink authentication.
+    pub fn verify_tmds_snapshot(
+        &mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32,
+        expected_bytes: usize, expected_fingerprint: u64,
+    ) -> Result<(), Error> {
+        let current = self.stable_tmds_edid(m, c, id)?
+            .ok_or(Error::Gsp("HDMI EDID lost before display update"))?;
+        if current.bytes != expected_bytes || current.fingerprint != expected_fingerprint {
+            return Err(Error::Gsp("HDMI EDID changed before display update"));
+        }
+        Ok(())
     }
 
     pub(crate) fn read_tmds_edid_snapshot(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)

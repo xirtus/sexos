@@ -369,8 +369,12 @@ assert_eq!(e.open_global6(),Some(OUR6));assert_eq!(e.open_router6(),Some(PEER_LL
  e.submit_frame(&seg(500,seq+1,0x12,&[])).unwrap();run6(&mut e,&mut now,4);
  assert_eq!(e.open_state(flow),OpenState::Open);
  assert_eq!(e.open_send(flow,b"over six"),Ok(8));
+ assert_eq!(e.open_send_queue(flow),Ok(8));
  let data=run6(&mut e,&mut now,8).into_iter().find(|s|s.next==6&&s.body.len()>20).expect("data");assert_eq!(&data.body[20..],b"over six");
+ // A packet on the wire is still queued until the peer acknowledges it.
+ assert_eq!(e.open_send_queue(flow),Ok(8));
  e.submit_frame(&seg(501,seq+9,0x18,b"back")).unwrap();run6(&mut e,&mut now,4);
+ assert_eq!(e.open_send_queue(flow),Ok(0));
  let mut out=[0u8;16];assert_eq!(e.open_receive(flow,&mut out),Ok(4));assert_eq!(&out[..4],b"back");
  assert_eq!(e.open_peer(flow),Some((Address::V6(PEER6),7)));
  // A burst on a program socket shares one cumulative ACK across two segments.

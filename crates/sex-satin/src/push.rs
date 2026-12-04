@@ -28,6 +28,7 @@ pub mod method {
     pub const OFFSET_OUT: u32 = 0x018c;
     pub const LAUNCH_DMA: u32 = 0x01b0;
     pub const LOAD_INLINE_DATA: u32 = 0x01b4;
+    pub const INVALIDATE_SKED_CACHES: u32 = 0x0298;
     pub const SET_SHADER_SHARED_MEMORY_WINDOW_A: u32 = 0x02a0;
     pub const SET_SHADER_SHARED_MEMORY_WINDOW_B: u32 = 0x02a4;
     pub const SEND_PCAS_A: u32 = 0x02b4;
@@ -69,6 +70,7 @@ pub fn header(sec_op: u32, subc: u32, method: u32, count: u32) -> u32 {
 pub enum Error {
     Full,
     TooManyArgs,
+    FieldOutOfRange(&'static str),
 }
 
 /// A push buffer being written into caller memory (no allocation).
@@ -147,8 +149,8 @@ pub fn try_gp_entry(addr: u64, words: u32) -> Option<u64> {
 pub struct ComputeSetup {
     pub local_memory: u64,
     pub local_memory_bytes: u64,
-    /// Bytes of scratch per thread per SM (`SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_*`).
-    pub local_per_sm: u64,
+    /// Shader local-memory stride in bytes per TPC (NVK queue state).
+    pub local_per_tpc: u64,
     pub max_sm_count: u32,
 }
 
@@ -158,6 +160,17 @@ pub const SHARED_WINDOW: u64 = 0xfe00_0000;
 pub const LOCAL_WINDOW: u64 = 0xff00_0000;
 
 pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
+    // clc7c0.h: ADDRESS_UPPER is 17 bits, SIZE_UPPER is 8 bits,
+    // and MAX_SM_COUNT is 9 bits.
+    if s.local_memory >= 1 << 49 {
+        return Err(Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_ADDRESS"));
+    }
+    if s.local_per_tpc >= 1 << 40 {
+        return Err(Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_NON_THROTTLED_SIZE"));
+    }
+    if s.max_sm_count >= 1 << 9 {
+        return Err(Error::FieldOutOfRange("MAX_SM_COUNT"));
+    }
     p.inc(SUBC_COMPUTE, method::SET_OBJECT, &[AMPERE_COMPUTE_B])?;
     p.inc(SUBC_COMPUTE, method::SET_SHADER_SHARED_MEMORY_WINDOW_A, &[(SHARED_WINDOW >> 32) as u32, SHARED_WINDOW as u32])?;
     p.inc(SUBC_COMPUTE, method::SET_SHADER_LOCAL_MEMORY_WINDOW_A, &[(LOCAL_WINDOW >> 32) as u32, LOCAL_WINDOW as u32])?;
@@ -165,7 +178,7 @@ pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
     p.inc(
         SUBC_COMPUTE,
         method::SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A,
-        &[(s.local_per_sm >> 32) as u32, s.local_per_sm as u32, s.max_sm_count],
+        &[(s.local_per_tpc >> 32) as u32, s.local_per_tpc as u32, s.max_sm_count],
     )?;
     let _ = s.local_memory_bytes;
     Ok(())
@@ -173,7 +186,10 @@ pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
 
 /// Launch the grid whose QMD is at `qmd` (256-byte aligned).
 pub fn dispatch(p: &mut Push, qmd: u64) -> Result<(), Error> {
-    debug_assert!(qmd % 256 == 0);
+    // clc7c0.h: SEND_PCAS_A.QMD_ADDRESS_SHIFTED8 is a 32-bit field.
+    if qmd % 256 != 0 || qmd >= 1 << 40 {
+        return Err(Error::FieldOutOfRange("QMD_ADDRESS_SHIFTED8"));
+    }
     p.inc(SUBC_COMPUTE, method::INVALIDATE_SHADER_CACHES_NO_WFI, &[INVALIDATE_NO_WFI_ALL])?;
     p.inc(SUBC_COMPUTE, method::SEND_PCAS_A, &[(qmd >> 8) as u32])?;
     p.inc(SUBC_COMPUTE, method::SEND_SIGNALING_PCAS2_B, &[PCAS_ACTION_INVALIDATE_COPY_SCHEDULE])
@@ -201,7 +217,9 @@ const CE_FLUSH_ENABLE: u32 = 1 << 2;
 const CE_RELEASE_ONE_WORD: u32 = 1 << 3;
 const CE_INTERRUPT_NON_BLOCKING: u32 = 2 << 5;
 const CE_DISABLE_PLC: u32 = 1 << 26;
-const CE_COPY_WITH_FLUSH: u32 = 2 | CE_FLUSH_ENABLE | (1 << 7) | (1 << 8);
+// R535 UVM uvm_hal_volta_ce_memcopy applies the class PLC mode to each launch.
+// uvm_hal_ampere_ce_plc_mode_c7b5 sets LAUNCH_DMA.DISABLE_PLC (bit 26).
+const CE_COPY_WITH_FLUSH: u32 = 2 | CE_FLUSH_ENABLE | (1 << 7) | (1 << 8) | CE_DISABLE_PLC;
 
 /// Encode the terminal AMPERE_DMA_COPY_B tracking semaphore used by NVIDIA R535 UVM.
 /// Append it after the copy methods on the same bound copy subchannel. The caller

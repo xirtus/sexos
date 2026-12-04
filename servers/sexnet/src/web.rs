@@ -700,6 +700,15 @@ impl Service {
                     OpenState::Opening => w::STATE_OPENING, OpenState::Open => w::STATE_OPEN,
                     OpenState::PeerClosed => w::STATE_PEER_CLOSED, OpenState::Closed => w::STATE_CLOSED,
                 };
+                // A closed socket may already have discarded outstanding data.
+                let state = if state == w::STATE_OPEN && value == w::STATE_WITH_TX_QUEUE {
+                    match engine.open_send_queue(i) {
+                        Ok(queued) => w::state_with_tx_queue(state, queued),
+                        Err(_) => state,
+                    }
+                } else {
+                    state
+                };
                 w::reply(seq, w::OK, state)
             }
             w::SEND => {

@@ -71,16 +71,16 @@ impl Sim {
         if self.coherent_vram.is_some() {
             assert_eq!(words, [
                 0x20018000, 0xc7b5,
-                0x20048100, 0, window + 0x40, 0, window + 0x5000, 0x20018106, bytes as u32, 0x200180c0, 0x186,
+                0x20048100, 0, window + 0x40, 0, window + 0x5000, 0x20018106, bytes as u32, 0x200180c0, 0x0400_0186,
                 0x20038090, 0, window + 0x2000, 1,
-                0x20048100, 0, window + 0x5000, 0, window + 0x1040, 0x20018106, bytes as u32, 0x200180c0, 0x18e,
+                0x20048100, 0, window + 0x5000, 0, window + 0x1040, 0x20018106, bytes as u32, 0x200180c0, 0x0400_018e,
                 0x20038090, 0, window + 0x2004, 2, 0x200180c0, 0x0400000c,
             ]);
         } else {
             assert_eq!(words, [
                 0x20018000, 0xc7b5,
                 0x20038090, 0, 0x402000, 1,
-                0x20048100, 0, 0x400040, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+                0x20048100, 0, 0x400040, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x0400_018e,
                 0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
             ]);
         }
@@ -128,9 +128,9 @@ impl Sim {
         let words = (0..30).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
         assert_eq!(words, [
             0x20018000, 0xc7b5,
-            0x20048100, 0, 0x400040, 0, 0x405000, 0x20018106, 64, 0x200180c0, 0x186,
+            0x20048100, 0, 0x400040, 0, 0x405000, 0x20018106, 64, 0x200180c0, 0x0400_0186,
             0x20038090, 0, 0x402000, 1,
-            0x20048100, 0, 0x405000, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+            0x20048100, 0, 0x405000, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x0400_018e,
             0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
         ]);
         if self.fail_step != 9 {
@@ -415,7 +415,7 @@ impl Sim {
                         w64(&mut body, rm::ALLOC_HDR + 88, 0x7fff);
                         0
                     }
-                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=219 | 225) => {
+                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=219 | 225 | 226) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
@@ -762,8 +762,9 @@ impl Sim {
                                 match head {
                                     0 => w32(p, 12, 0),
                                     1 => w32(p, 12, if matches!(self.fail_step, 46 | 54) { 16 } else { 8 }),
-                                    2 => w32(p, 12, 3), // malformed mask
-                                    _ => w32(p, 4, 0), // wrong head echoed
+                                    2 => w32(p, 12, if self.reg(0x680000) != 0 { 0 } else { 3 }),
+                                    _ if self.reg(0x680000) == 0 => w32(p, 4, 0), // wrong head echoed before commit
+                                    _ => {},
                                 }
                             }
                         }
@@ -792,7 +793,8 @@ impl Sim {
                             match r32(p, 4) {
                                 8 | 16 => {
                                     let tmds = r32(p, 4) == 8;
-                                    let index = if self.fail_step == 63 && !tmds { 1 } else { 3 };
+                                    let index = if (self.fail_step == 63 && !tmds)
+                                        || (tmds && self.reg(0x680000) != 0) { 1 } else { 3 };
                                     for (at, v) in [(8, index), (12, 2), (16, if tmds { if self.hdmi_720p { 2 } else { 1 } } else { 8 }),
                                             (20, 4), (24, 2), (28, 1), (32, 7), (36, 5)] {
                                         w32(p, at, v);
@@ -805,7 +807,7 @@ impl Sim {
                                         w32(p, 8, 2);
                                     }
                                 }
-                                0x8000_0000 if matches!(self.fail_step, 201..=205 | 218 | 225) => {
+                                0x8000_0000 if matches!(self.fail_step, 201..=205 | 218 | 225 | 226) => {
                                     w32(p, 36, if self.fail_step == 202 { 5 } else { 6 });
                                     w32(p, 12, 2);
                                     w32(p, 16, 1);
@@ -835,7 +837,10 @@ impl Sim {
                         0x730122 => {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 4), r32(p, 12)), (0, 0, 0));
-                            let connected = if self.fail_step == 205 { 0 } else { r32(p, 8) & 8 };
+                            let connected = if self.fail_step == 205
+                                || (self.fail_step == 226 && self.edid_reads >= 2) {
+                                0
+                            } else { r32(p, 8) & 8 };
                             w32(p, 8, connected);
                             if self.fail_step == 206 { w32(p, 0, 1); }
                             if self.fail_step == 207 { w32(p, 8, connected | 16); }
@@ -987,7 +992,7 @@ impl Mmio for Sim {
             let address = (self.reg(0x1700) << 16) + a - 0x700000;
             let value = self.reg(address);
             let bad_userd = self.fail_step == 7 && address == 0x180648c && value != 0;
-            let bad_descriptor = self.fail_step == 41 && address & 0xffff == 0x2000 && value == 5;
+            let bad_descriptor = self.fail_step == 41 && address & 0xffff == 0x2000 && value == 0x45;
             return value ^ u32::from(bad_userd || bad_descriptor);
         }
         if (regs::PROM..regs::PROM + regs::PROM_SIZE).contains(&a) {
@@ -1375,7 +1380,7 @@ fn reads_paginated_copy_routes_and_method_buffer_size() {
 fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
     use sex_gpu_nv::{dcb::DigitalPath, hdmi_diagnostic::HdmiInventory, scanout::HdmiMode};
 
-    for step in [0, 201, 202, 203, 204, 205, 218, 225] {
+    for step in [0, 201, 202, 203, 204, 205, 218, 225, 226] {
         let (boot, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             session.open_device(sim, time).unwrap();
@@ -1409,6 +1414,8 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
                 205 => assert!(result.unwrap().is_none()),
                 218 => assert!(matches!(result, Err(Error::Gsp("DFP info reply for different display")))),
                 225 => assert!(matches!(result, Err(Error::Gsp("HDMI EDID changed between reads")))),
+                226 => assert!(matches!(result,
+                    Err(Error::Gsp("HDMI monitor disconnected during EDID read")))),
                 201 | 204 => {
                     let monitor = result.unwrap().unwrap();
                     assert_eq!((monitor.display_id, monitor.connector.index, monitor.edid.vendor_str()), (8, 3, "DEL"));
@@ -1421,7 +1428,7 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
                 _ => unreachable!(),
             }
             assert!(sim.display_instance.is_none());
-            assert_eq!(sim.edid_reads, if matches!(step, 201 | 203 | 204 | 225) { 2 } else { 0 });
+            assert_eq!(sim.edid_reads, if matches!(step, 201 | 203 | 204 | 225 | 226) { 2 } else { 0 });
             assert!(sim.lifecycle.is_empty());
             assert_eq!(sim.free_requests, if step == 0 { vec![] } else { vec![0x0073_0000] });
             assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 203);
@@ -1599,9 +1606,10 @@ fn queries_display_common_over_the_rm_queues() {
         let words = |methods: &[Method]| methods.iter().flat_map(|m| m.packet()).collect::<Vec<_>>();
         assert_eq!(words(&plan.owner_update), [0x41100,1, 0x40218,0, 0x4021c,0, 0x40200,1]);
         assert_eq!(words(&plan.core_setup), [
+            0x4244c,0x04380780, 0x42458,0x04380780,
             0x42464,0x04650898, 0x42468,0x0004002b, 0x4246c,0x002800bf,
             0x42470,0x0460083f, 0x42474,1, 0x42408,0, 0x4240c,148500000, 0x42428,148500000,
-            0x42430,0x1114, 0x4244c,0x04380780, 0x42458,0x04380780, 0x42404,0xfc000040,
+            0x42430,0x1114, 0x42418,0x10, 0x42400,0, 0x42404,0xfc000040,
         ]);
         assert_eq!(words(&plan.window_setup), [
             0x40308,1, 0x40224,0x04380780, 0x40228,0, 0x4022c,0xe6, 0x40230,120, 0x40240,0xbeef,
@@ -1617,14 +1625,15 @@ fn queries_display_common_over_the_rm_queues() {
         assert_eq!(core_page, [0xa5; 256]);
         assert_eq!(window_page, [0xa5; 256]);
         let puts = plan.encode(&mut core_page, &mut window_page).unwrap();
-        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 40, 38));
+        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 40, 44));
         let bytes = |methods: &[Method]| words(methods).into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         assert_eq!(&core_page[..32], bytes(&plan.owner_update));
-        assert_eq!(&core_page[32..128], bytes(&plan.core_setup));
-        assert_eq!(&core_page[128..152], bytes(&plan.core_update));
+        assert_eq!(&core_page[32..144], bytes(&plan.core_setup));
+        assert_eq!(&core_page[144..168], bytes(&plan.core_update));
         assert_eq!(&window_page[..136], bytes(&plan.window_setup));
         assert_eq!(&window_page[136..160], bytes(&plan.window_update));
-        assert_eq!(&core_page[152..], &[0xa5; 104]);
+        assert_eq!(&core_page[168..176], &[0; 8]);
+        assert_eq!(&core_page[176..], &[0xa5; 80]);
         for invalid in [LinearImage { context: 0, ..image }, LinearImage { offset: 1, ..image },
                 LinearImage { offset: 1 << 40, ..image }, LinearImage { offset: (1 << 40) - 256, ..image }, LinearImage { allocation_bytes: 256, ..image },
                 LinearImage { pitch_bytes: 7681, ..image }, LinearImage { pitch_bytes: 8192 * 64, ..image }] {
@@ -2361,7 +2370,7 @@ fn copy_probe_requires_consumed_fifo_entry_even_with_matching_fence_and_bytes() 
             sim.regs.insert(0x1806488, get);
             sim.regs.insert(0x180648c, put);
             assert_eq!(probe.completion(&mut session, sim, time),
-                       Err(Error::Gsp("unexpected one-shot copy FIFO indices")));
+                       Err(Error::Gsp("unexpected copy FIFO indices")));
         }
         sim.regs.insert(0x1806488, 1);
         sim.regs.insert(0x180648c, 1);
@@ -2718,7 +2727,7 @@ fn opens_display_root_and_channels_and_retains_partial_failure() {
                 sim.regs.insert(0x692004, 1);
                 assert_eq!(channels.stage_scanout(sim, &plan), Err(Error::Gsp("display DMA channel has nonzero PUT or GET")));
                 sim.regs.insert(0x692004, 0);
-                assert_eq!(channels.stage_scanout(sim, &plan).unwrap().core_update, 38);
+                assert_eq!(channels.stage_scanout(sim, &plan).unwrap().core_update, 44);
                 assert_eq!(channels.stage(), ChannelStage::Staged);
                 assert!(channels.stage_scanout(sim, &plan).is_err());
             }
@@ -2748,8 +2757,8 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
             let mut scratch = [0; 4096];
             assert!(unsafe { owner.bind_scanout_and_sync(sim, &mut scratch, 2, 0xbeef, 0x123) }.is_err());
             unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
-            let binding = display_ramht::linear_window_binding(
-                &[[0; 2]; display_ramht::SLOTS], 2, 0xbeef, rm::CLIENT, 0x2000, surface, info.fb_length,
+            let [_, binding, _] = display_ramht::fresh_bindings(
+                2, 0xbeef, 0x123, rm::CLIENT, surface, sync_extent,
             ).unwrap();
             let entry = instance + binding.slot as u32 * 8;
             sim.copy_dma = Some(0); // enable the simulated PRAMIN window
@@ -2763,7 +2772,7 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
                 assert_eq!((image.context, image.offset, image.pitch_bytes), (0xbeef, 0, 7680));
                 assert_eq!([sim.reg(entry), sim.reg(entry + 4)], binding.entry);
                 for (index, word) in binding.descriptor.into_iter().enumerate() {
-                    assert_eq!(sim.reg(instance + 0x2000 + index as u32 * 4), word);
+                    assert_eq!(sim.reg(instance + 0x2020 + index as u32 * 4), word);
                 }
                 use sex_gpu_nv::display_notifier::{Record, Status};
                 let sync = owner.sync_page().unwrap();
@@ -2789,6 +2798,150 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
                 assert!(matches!(result, Err(Error::Gsp("PRAMIN page readback mismatch"))));
                 assert_eq!([sim.reg(entry), sim.reg(entry + 4)], [0, 0]);
             }
+        });
+        result.unwrap();
+    }
+}
+
+#[test]
+fn isolated_core_notifier_timeout_never_opens_or_kicks_a_window() {
+    use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram};
+    for (split, drain) in [(false, true), (true, true), (true, false)] {
+    let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        let info = session.static_info(sim, time).unwrap();
+        session.open_device(sim, time).unwrap();
+        let mut owner = DisplayVram::default();
+        let limit = report.layout.non_wpr_heap.addr;
+        owner.reserve_instance(&info, limit, Some(&[])).unwrap();
+        owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap();
+        owner.reserve_sync_page(&info, limit, Some(&[])).unwrap();
+        unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
+        sim.copy_dma = Some(0);
+        unsafe { owner.bind_scanout_and_sync(sim, &mut [0; 4096], 2, 0xbeef, 0x123) }.unwrap();
+        let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
+        let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
+        unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
+        let sync = owner.sync_page().unwrap();
+        let mut mmio = SplitArm { sim, drain, fe_override: None, fe_pending_once: false, writes: Vec::new() };
+        assert_eq!(unsafe { channels.probe_core_notifier(&mut mmio, time, sync, 0x123, split) },
+                   Err(Error::Gsp(if split && !drain {
+                       "display DMA initialization GET timeout"
+                   } else { "display notifier timeout" })));
+        if split {
+            let arm = channels.isolated_arm().expect("first block readback");
+            assert_eq!(arm.get, if drain { 4 } else { 0 });
+            assert_eq!(arm.notifier, [0; 4]);
+            assert_eq!(mmio.writes, if drain { &[16, 48][..] } else { &[16][..] });
+        } else {
+            assert_eq!(channels.isolated_arm(), None);
+            assert_eq!(mmio.writes, [48]);
+        }
+        assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
+        assert_eq!(mmio.sim.reg(0x680000), if split && !drain { 16 } else { 48 });
+        assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
+        drop(channels);
+        assert!(DisplayChannels::reserve(&mut owner, 2, 4, page(0xa000), page(0xb000)).is_err());
+    });
+    result.unwrap();
+    }
+}
+
+struct SplitArm<'a> { sim: &'a mut Sim, drain: bool, fe_override: Option<u32>, fe_pending_once: bool, writes: Vec<u32> }
+
+impl Mmio for SplitArm<'_> {
+    fn read(&mut self, address: u32) -> u32 {
+        if address == 0x610630 {
+            if self.fe_pending_once && self.writes.last() == Some(&256) {
+                self.fe_pending_once = false;
+                return 0x280b0000;
+            }
+            if let Some(fe) = self.fe_override { return fe; }
+        }
+        self.sim.read(address)
+    }
+    fn write(&mut self, address: u32, value: u32) {
+        self.sim.write(address, value);
+        if address == 0x680000 {
+            self.writes.push(value);
+            if self.drain { self.sim.regs.insert(0x680004, value); }
+        }
+    }
+}
+
+#[test]
+fn isolated_full_core_init_drains_before_notifier_update_without_window() {
+    use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram};
+    let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        let info = session.static_info(sim, time).unwrap();
+        session.open_device(sim, time).unwrap();
+        let mut owner = DisplayVram::default();
+        let limit = report.layout.non_wpr_heap.addr;
+        owner.reserve_instance(&info, limit, Some(&[])).unwrap();
+        owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap();
+        owner.reserve_sync_page(&info, limit, Some(&[])).unwrap();
+        unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
+        sim.copy_dma = Some(0);
+        unsafe { owner.bind_scanout_and_sync(sim, &mut [0; 4096], 2, 0xbeef, 0x123) }.unwrap();
+        let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
+        let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
+        unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
+        let sync = owner.sync_page().unwrap();
+        let mut mmio = SplitArm { sim, drain: true, fe_override: None, fe_pending_once: false, writes: Vec::new() };
+        assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123, false, false) },
+                   Err(Error::Gsp("display notifier timeout")));
+        assert_eq!(channels.isolated_init().unwrap().get, 52);
+        assert_eq!(mmio.writes, [208, 256]);
+        assert_eq!(mmio.sim.reg(0x680004), 256);
+        assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
+        assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
+        drop(channels);
+        assert!(DisplayChannels::reserve(&mut owner, 2, 4, page(0xa000), page(0xb000)).is_err());
+    });
+    result.unwrap();
+}
+
+#[test]
+fn core_init_waits_for_fe_idle_before_publishing_update() {
+    use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram};
+    for idle in [false, true] {
+        let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            let info = session.static_info(sim, time).unwrap();
+            session.open_device(sim, time).unwrap();
+            let mut owner = DisplayVram::default();
+            let limit = report.layout.non_wpr_heap.addr;
+            owner.reserve_instance(&info, limit, Some(&[])).unwrap();
+            owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap();
+            owner.reserve_sync_page(&info, limit, Some(&[])).unwrap();
+            unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
+            sim.copy_dma = Some(0);
+            unsafe { owner.bind_scanout_and_sync(sim, &mut [0; 4096], 2, 0xbeef, 0x123) }.unwrap();
+            let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
+            let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
+            unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
+            let sync = owner.sync_page().unwrap();
+            let fe = if idle { 0x200b0000 } else { 0xa20c0005 };
+            let mut mmio = SplitArm { sim, drain: true, fe_override: Some(fe), fe_pending_once: idle, writes: Vec::new() };
+            assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123, true, idle) },
+                Err(Error::Gsp(if idle { "display notifier timeout" } else { "display core init FE idle timeout" })));
+            assert_eq!(channels.isolated_init().unwrap().get, 52);
+            assert_eq!(channels.isolated_init_idle().unwrap().fe, fe);
+            if idle {
+                let trace = channels.isolated_fe_trace().unwrap();
+                assert!(trace.notifier_write_pending_seen);
+                assert!(trace.transitions >= 1);
+                assert_eq!(trace.first, 0x280b0000);
+                assert_eq!(trace.last, 0x200b0000);
+            } else {
+                assert_eq!(channels.isolated_fe_trace(), None);
+            }
+            assert_eq!(mmio.writes, if idle { &[208, 256][..] } else { &[208][..] });
+            assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
+            assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
+            drop(channels);
+            assert!(DisplayChannels::reserve(&mut owner, 2, 4, page(0xa000), page(0xb000)).is_err());
         });
         result.unwrap();
     }
@@ -2844,7 +2997,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     let image = unsafe { owner.bind_scanout_and_sync(sim, &mut [0; 4096], 2, 0xbeef, 0x123) }.unwrap();
                     let plan = plan_hdmi(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
                     let wrong = plan_hdmi(&monitor, 0, 0, 0xf, 0xff, image).unwrap();
-                    let mut core = [0; 256];
+                    let mut core = [0; 512];
                     let mut window = [0; 256];
                     assert!(wrong.encode_hdmi(&mut core, &mut window, &route).is_err());
                     if !fallback {
@@ -2856,7 +3009,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                                    Err(Error::Gsp("HDMI route has a different scanout mode")));
                     }
                     let puts = plan.encode_hdmi(&mut core, &mut window, &route).unwrap();
-                    assert_eq!((puts.owner_update, puts.core_update), (8, 42));
+                    assert_eq!((puts.owner_update, puts.core_update), (8, 48));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x42420, 8));
                     assert_eq!((r32(&core, 40), r32(&core, 44)), (0x40320, 0x202));
                     let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
@@ -2864,40 +3017,72 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     unsafe { channels.open(&mut session, sim, time, &info) }.unwrap();
                     assert!(channels.stage_notified_hdmi(sim, &plan, &route, 0).is_err());
                     let notified = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0x123).unwrap();
-                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (14, 44, 52));
-                    if fallback {
-                        // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
-                        let expected = [
-                            0x42464, 0x02ee0672, 0x42468, 0x00040027,
-                            0x4246c, 0x00180103, 0x42470, 0x02e80603,
-                            0x42474, 1, 0x42408, 0, 0x4240c, 74250000, 0x42428, 74250000,
-                            0x42430, 0x1114, 0x4244c, 0x02d00500, 0x42458, 0x02d00500,
-                            0x42404, 0xfc000040,
-                        ];
-                        assert_eq!(expected, std::array::from_fn(|i| r32(&core, 72 + 4 * i)));
-                        assert_eq!((r32(&window, 8), r32(&window, 12)), (0x40224, 0x02d00500));
-                        assert_eq!((r32(&window, 32), r32(&window, 36)), (0x40230, 80));
+                    assert_eq!((notified.core_init, notified.owner_update, notified.core_update),
+                               (DISPLAY_PUTS[0].1, DISPLAY_PUTS[1].1, DISPLAY_PUTS[3].1));
+                    assert_eq!(notified.window_update, DISPLAY_PUTS[2].1);
+                    if !cfg!(feature = "diag-r535-owner-packing") {
+                        assert_eq!((r32(&core, 8), r32(&core, 12)), (0x41004, 0x0f));
+                        assert_eq!((r32(&core, 24), r32(&core, 28)), (0x41010, 0x0011_7fff));
+                        assert_eq!((r32(&core, 192), r32(&core, 196)), (0x41390, 0x0011_7fff));
+                        assert_eq!(&core[200..208], &[0; 8]);
+                        assert_eq!((r32(&core, 208), r32(&core, 212)), (0x42420, 8));
+                        assert_eq!((r32(&core, 336), r32(&core, 340)), (0x41000, 0));
+                        assert_eq!((r32(&core, 392), r32(&core, 396)), (0x41380, 3));
+                        assert_eq!((r32(&core, 312), r32(&core, 316)), (0x42418, 0x10));
+                        assert_eq!((r32(&core, 320), r32(&core, 324)), (0x42400, 0));
+                        assert_eq!(&core[440..448], &[0; 8]);
+                        assert_eq!(&core[488..496], &[0; 8]);
+                        if fallback {
+                            // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
+                            let expected = [
+                                0x4244c, 0x02d00500, 0x42458, 0x02d00500,
+                                0x42464, 0x02ee0672, 0x42468, 0x00040027,
+                                0x4246c, 0x00180103, 0x42470, 0x02e80603,
+                                0x42474, 1, 0x42408, 0, 0x4240c, 74250000, 0x42428, 74250000,
+                                0x42430, 0x1114, 0x42418, 0x10, 0x42400, 0,
+                                0x42404, 0xfc000040,
+                            ];
+                            assert_eq!(expected, std::array::from_fn(|i| r32(&core, 224 + 4 * i)));
+                            assert_eq!((r32(&window, 8), r32(&window, 12)), (0x40224, 0x02d00500));
+                            assert_eq!((r32(&window, 32), r32(&window, 36)), (0x40230, 80));
+                        }
+                        assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
+                        assert_eq!((r32(&core, 416), r32(&core, 420)), (0x4021c, 0));
+                        assert_eq!((r32(&core, 464), r32(&core, 468)), (0x4021c, 4));
                     }
-                    assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
-                    assert_eq!((r32(&core, 32), r32(&core, 36)), (0x4021c, 0));
-                    assert_eq!((r32(&core, 184), r32(&core, 188)), (0x4021c, 4));
                     assert_eq!((r32(&window, 136), r32(&window, 140)), (0x4021c, 0x123));
                     assert_eq!((r32(&window, 144), r32(&window, 148)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
+                    {
+                        let (staged_core, staged_window) = channels.staged_notified_push_bytes(notified).unwrap();
+                        assert_eq!(staged_core, &core[..notified.core_update as usize * 4]);
+                        assert_eq!(staged_window, &window[..notified.window_update as usize * 4]);
+                        assert_eq!(staged_core.len(), DISPLAY_PUTS[3].1 as usize * 4);
+                        assert_eq!(staged_window.len(), 176);
+                    }
                     let sync = owner.sync_page().unwrap();
                     let mut commit = DisplayCommit { sim, sync_addr, withhold_owner: fail == 44, withhold_window: false, writes: Vec::new() };
-                    let result = unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) };
+                    let result = unsafe { channels.commit_notified_hdmi_with_trace(
+                        &mut commit, time, sync, fail == 44) };
                     assert!(unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) }.is_err());
                     if fail == 0 {
                         let completed = result.unwrap();
                         assert_eq!(channels.stage(), ChannelStage::Completed);
-                        assert_eq!(commit.writes, [(0x680000, 14), (0x692000, 44), (0x680000, 52)]);
+                        assert_eq!(commit.writes, DISPLAY_PUTS);
                         unsafe { completed.send_avi(&mut session, &mut commit, time, false, false) }.unwrap();
                         assert_eq!(commit.sim.lifecycle.last(), Some(&0x730288));
                     } else {
                         assert_eq!(result, Err(Error::Gsp("display notifier timeout")));
                         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
-                        assert_eq!(commit.writes, [(0x680000, 14)]);
+                        assert_eq!(commit.writes, DISPLAY_PUTS[..2]);
+                        if fail == 44 {
+                            let trace = channels.owner_fe_trace().expect("owner FE trace retained");
+                            assert_eq!(trace.get, DISPLAY_PUTS[1].1);
+                            assert!(trace.samples >= 257);
+                            assert!(!trace.notifier_write_pending_seen);
+                        } else {
+                            assert_eq!(channels.owner_fe_trace(), None);
+                        }
                     }
                 } else {
                     assert!(matches!(configured, Err(Error::Rm { what: 0x730293, status: 0x56 })));
@@ -2909,6 +3094,14 @@ fn assigns_and_configures_an_external_tmds_route_once() {
         result.unwrap();
     }
 }
+
+const DISPLAY_PUTS: [(u32, u32); 4] = if cfg!(feature = "diag-r535-owner-exact-cursor") {
+    [(0x680000, 42), (0x680000, 96), (0x692000, 44), (0x680000, 108)]
+} else if cfg!(feature = "diag-r535-owner-packing") {
+    [(0x680000, 44), (0x680000, 100), (0x692000, 44), (0x680000, 112)]
+} else {
+    [(0x680000, 52), (0x680000, 112), (0x692000, 44), (0x680000, 124)]
+};
 
 struct DisplayCommit<'a> {
     sim: &'a mut Sim,
@@ -2924,19 +3117,23 @@ impl Mmio for DisplayCommit<'_> {
     fn write(&mut self, address: u32, value: u32) {
         self.sim.write(address, value);
         if !matches!(address, 0x680000 | 0x692000) { return; }
-        self.writes.push((address, value));
+        let (put_address, put_dwords) = DISPLAY_PUTS[self.writes.len()];
+        assert_eq!((address, value), (put_address, put_dwords * 4), "raw display USER PUT");
+        self.writes.push((address, value >> 2));
+        self.sim.regs.insert(address + 4, value);
         let core = self.sync_addr;
         let window = core + 0xe0;
         assert_eq!(self.sim.reg(core), 0, "reset core before each update");
-        match self.writes.as_slice() {
-            [(0x680000, 14)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
-            [(0x680000, 14)] => {}
-            [_, (0x692000, 44)] => assert_eq!(self.sim.reg(window), 0),
-            [_, _, (0x680000, 52)] => {
+        match self.writes.len() {
+            1 => {}
+            2 if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
+            2 => {}
+            3 => assert_eq!(self.sim.reg(window), 0),
+            4 => {
                 if !self.withhold_window { self.sim.regs.insert(window, 0x40000000); }
                 self.sim.regs.insert(core, 0x80000000);
             }
-            writes => panic!("unexpected display PUT sequence {writes:?}"),
+            _ => unreachable!(),
         }
     }
 }
@@ -3081,6 +3278,125 @@ fn close_device_and_unload_rejects_header_only_free() {
 }
 
 #[test]
+fn hdmi_native_bar_flush_follows_verified_ramht_staging() {
+    use sex_gpu_nv::{
+        dcb::DigitalPath,
+        display::{CommonStage, Connector},
+        display_dma::{ChannelStage, DisplayChannels},
+        display_vram::DisplayVram,
+        hdmi_diagnostic::HdmiDiagnostic,
+    };
+
+    const FLUSH: u32 = 0x070000;
+    const SELECTOR: u32 = 0x1700;
+    struct FlushMmio<'a> {
+        sim: &'a mut Sim,
+        samples: &'a [u32],
+        verified_pages: Vec<u32>,
+        writes: usize,
+        reads: usize,
+    }
+
+    impl Mmio for FlushMmio<'_> {
+        fn read(&mut self, offset: u32) -> u32 {
+            if offset == FLUSH {
+                assert_eq!(self.writes, 1, "poll must follow the single BAR0 trigger");
+                let status = self.samples[self.reads.min(self.samples.len() - 1)];
+                self.reads += 1;
+                return status;
+            }
+            if (0x700000..0x800000).contains(&offset) {
+                assert_eq!(self.writes, 0, "PRAMIN readback must finish before the flush");
+                if offset & 0xfff == 0xffc {
+                    self.verified_pages.push((self.sim.reg(SELECTOR) << 16) + offset - 0x700000 - 0xffc);
+                }
+            }
+            self.sim.read(offset)
+        }
+
+        fn write(&mut self, offset: u32, value: u32) {
+            if offset == FLUSH {
+                self.writes += 1;
+                assert_eq!(value, 1);
+                let base = self.sim.display_instance.unwrap() as u32;
+                assert_eq!(
+                    self.verified_pages[self.verified_pages.len() - 3..],
+                    [base + 0x2000, base, base + 0x1000],
+                    "descriptor and both RAMHT pages must be verified"
+                );
+                assert_eq!(self.sim.reg(SELECTOR), 0x60, "PRAMIN selector must be restored");
+                return;
+            }
+            if offset == SELECTOR || (0x700000..0x800000).contains(&offset) {
+                assert_eq!(self.writes, 0, "PRAMIN writes must finish before the flush");
+            }
+            self.sim.write(offset, value);
+        }
+    }
+
+    for (enabled, samples, expected_reads, expected) in [
+        (false, &[][..], 0, Ok(None)),
+        (true, &[0x4][..], 1, Ok(Some(0x4))),
+        (true, &[0x2, 0x3, 0x1][..], 3, Ok(Some(0x1))),
+        (true, &[0x2][..], 2001, Err(Error::Timeout { reg: FLUSH, last: 0x2 })),
+        (true, &[u32::MAX][..], 2001, Err(Error::Timeout { reg: FLUSH, last: u32::MAX })),
+    ] {
+        let (booted, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            let mut info = session.static_info(sim, time).unwrap();
+            info.bar1_pde_base = 0;
+            session.open_device(sim, time).unwrap();
+            sim.hdmi_720p = true;
+            sim.copy_dma = Some(0);
+            sim.regs.insert(SELECTOR, 0x60);
+            let request = HdmiDiagnostic {
+                path: DigitalPath {
+                    dcb_index: 5, output_type: 2, connector_index: 3, connector_type: 0x61,
+                    edid_port: 0, hpd_gpio: None, possible_heads: 0xf, assignment_mask: 2,
+                    link_mask: 2, hdmi_enabled: true,
+                },
+                connector: Connector { index: 3, kind: 0x61, location: 4 },
+                display_id: 8, head: 1, window: 2, present_heads: 0xf,
+                present_windows: 4, boot_report: report, live_vram: &[],
+                plain_tmds_4k30: false, high_tmds_4k60: false,
+                image_handle: 0xbeef, sync_handle: 0x123, instance_override: None, scanout_override: None,
+                second_scanout_override: None,
+                native_bar_flush: enabled,
+            };
+            let mut owner = DisplayVram::default();
+            let mut m = FlushMmio { sim, samples, verified_pages: Vec::new(), writes: 0, reads: 0 };
+            let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
+            let result = unsafe {
+                request.prepare(&mut owner, &mut session, &mut m, time, &info,
+                    &mut [0; 4096], page(0x8000), page(0x9000))
+            };
+            assert_eq!((m.writes, m.reads), (usize::from(enabled), expected_reads));
+            assert_eq!(owner.instance().unwrap().common_stage(), CommonStage::Open);
+            assert!(owner.sync_page().is_some());
+            assert!(m.sim.lifecycle.is_empty(), "no SOR or HDMI configuration");
+            assert_eq!((m.sim.reg(0x680000), m.sim.reg(0x692000)), (0, 0));
+            match expected {
+                Ok(status) => {
+                    let prepared = result.unwrap();
+                    assert_eq!(prepared.native_bar_flush_status, status);
+                    assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
+                }
+                Err(error) => {
+                    assert!(matches!(result, Err(actual) if actual == error));
+                    // The failed comparator retains the owner without consuming
+                    // its one-shot channel reservation.
+                    let channels = DisplayChannels::reserve(
+                        &mut owner, 2, 4, page(0xa000), page(0xb000)
+                    ).unwrap();
+                    assert_eq!(channels.stage(), ChannelStage::Reserved);
+                }
+            }
+        });
+        booted.unwrap();
+    }
+}
+
+#[test]
 fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
     use sex_gpu_nv::{
         dcb::{DigitalPath, DigitalTopology}, display::{CommonStage, Connector}, display_dma::ChannelStage,
@@ -3108,7 +3424,11 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 path, connector: Connector { index: connector_index, kind: 0x61, location: 4 },
                 display_id: 8, head: 1, window: 2, present_heads: 0xf,
                 present_windows: 4, boot_report: report,
-                live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
+                live_vram: &[], plain_tmds_4k30: false, high_tmds_4k60: false, image_handle: 0xbeef, sync_handle: 0x123,
+                instance_override: None,
+                scanout_override: None,
+                second_scanout_override: None,
+                native_bar_flush: false,
             };
             let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
             let mut scratch = [0; 4096];
@@ -3149,44 +3469,42 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 let mut prepared = prepared.unwrap();
                 assert_eq!(owner.sync_page().unwrap().extent().addr, 0x1000, "sync excludes the BAR1 root");
                 assert_eq!(prepared.plan.mode(), HdmiMode::P720p60);
+                assert_eq!(prepared.native_bar_flush_status, None);
                 assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
-                assert_eq!(sim.reg(scanout_start), 0x00ffffff);
-                assert_eq!(sim.reg(scanout_start + 160 * 4), 0x00ffff00);
+                assert_eq!(sim.reg(scanout_start), 0xffff_ffff);
+                assert_eq!(sim.reg(scanout_start + 160 * 4), 0xffff_ff00);
                 sim.regs.insert(0x610060, 0x70f);
                 sim.regs.insert(0x610074, 0x404);
                 sim.regs.insert(0x688340, 1);
                 let inventory = session.display_static_info(sim, time, &info).unwrap();
                 let chip = Chip::decode(report.boot0).unwrap();
                 let heads = session.ga104_head_modes(sim, time, chip, &info, &inventory).unwrap();
+                // SOR2 is held by another owner. The caller passes that RM
+                // exclusion explicitly rather than inferring it from the
+                // native armed-bank words on a GSP-controlled GPU.
+                let held_sor = 0x4;
 
-                sim.regs.insert(0x688320, u32::MAX);
-                assert!(matches!(unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
-                }, Err(Error::Gsp("invalid GA104 armed SOR owner mask"))));
-                sim.regs.insert(0x688320, 2);
-                assert!(matches!(unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
-                }, Err(Error::Gsp("no free HDMI diagnostic SOR"))));
-
-                sim.regs.insert(0x688320, 0);
                 if fail == 0 {
+                    // The GSP path must not use the native SOR armed bank as
+                    // an ownership veto; the physical x17 readback is invalid.
+                    sim.regs.insert(0x688320, u32::MAX);
                     for occupied in [61, 62] {
                         sim.fail_step = occupied;
                         assert!(matches!(unsafe {
-                            prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                            prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                         }, Err(Error::Gsp("HDMI target head or display is already active"))));
                     }
                     sim.fail_step = 63;
                     assert!(matches!(unsafe {
-                        prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                        prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                     }, Err(Error::Gsp("no free HDMI diagnostic SOR"))));
                 }
                 sim.fail_step = fail;
                 let acquired = unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                 };
                 assert!(matches!(unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                 }, Err(Error::Gsp("display route assignment unavailable"))));
                 assert_eq!(owner.instance().unwrap().common_stage(), CommonStage::Open);
                 assert!(owner.sync_page().is_some());
@@ -3215,7 +3533,8 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     assert_eq!(prepared.channels.stage(), ChannelStage::Open);
                 } else {
                     let puts = staged.unwrap();
-                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (14, 44, 52));
+                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update),
+                               (DISPLAY_PUTS[1].1, DISPLAY_PUTS[2].1, DISPLAY_PUTS[3].1));
                     assert_eq!(prepared.channels.stage(), ChannelStage::Staged);
                     let sync_addr = owner.sync_page().unwrap().extent().addr as u32;
                     let mut commit = DisplayCommit {
@@ -3241,25 +3560,17 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     } else {
                         ChannelStage::Completed
                     });
-                    let puts = [(0x680000, 14), (0x692000, 44), (0x680000, 52)];
-                    assert_eq!(commit.writes, puts[..if fail == 44 { 1 } else { 3 }]);
+                    let puts = DISPLAY_PUTS;
+                    assert_eq!(commit.writes, puts[..if fail == 44 { 2 } else { 4 }]);
                     assert_eq!(commit.sim.lifecycle.contains(&0x730288), matches!(fail, 0 | 47));
 
                     if fail == 0 {
                         let topology = DigitalTopology { dcb_version: 0x41, paths: vec![path] };
-                        assert!(matches!(prepared.qualify_source(
+                        commit.sim.fail_step = 46;
+                        let wrong_route = prepared.qualify_source(
                             &acquired, &topology, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("armed HDMI SOR does not match scanout"))));
-                        commit.sim.regs.insert(0x688320, 0x202);
-                        assert!(matches!(prepared.qualify_source(
-                            &acquired, &topology, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("HDMI board pad does not match acquired SOR"))));
-                        commit.sim.regs.insert(0x612488, 0x12);
-                        commit.sim.regs.insert(0x68a464, 0x02ee0672);
-                        assert!(matches!(prepared.qualify_source(
-                            &acquired, &topology, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("armed HDMI raster does not match planned mode"))));
-                        commit.sim.regs.insert(0x68a40c, 74_250_000);
+                        );
+                        assert!(matches!(wrong_route, Err(Error::Gsp("RM HDMI route does not match scanout"))), "{wrong_route:?}");
                         for step in [55, 60] {
                             commit.sim.fail_step = step;
                             assert!(matches!(prepared.qualify_source(
@@ -3271,13 +3582,13 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                         };
                         assert!(matches!(prepared.qualify_source(
                             &acquired, &unrelated_rom, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("HDMI source has no unique DCB 4.1 pad"))));
+                        ), Err(Error::Gsp("HDMI source has no unique DCB 4.1 path"))));
                         commit.sim.fail_step = 59;
                         assert_eq!(prepared.qualify_source(
                             &acquired, &topology, &heads, &mut session, &mut commit, time,
                         ), Ok(HdmiSourceState {
                             display_id: 8, head: 1, sor: 1, link: TmdsLink::B,
-                            pad_macro: 1, pad_link: 1, programmed_clock_hz: 74_250_000,
+                            mode: HdmiMode::P720p60,
                             scanlines: [10, 31],
                         }));
                         assert_eq!(commit.writes, puts);

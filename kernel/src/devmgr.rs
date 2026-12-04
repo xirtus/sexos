@@ -78,7 +78,9 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
             // HDMI/DisplayPort-only audio on a graphics card plays nothing from the
             // speakers; it must not take the sound slot.
             Lease::Hda if crate::device_lease::display_audio(&dev) => {
-                serial_println!("[kernel.cap.class.skip] kind=Hda reason=display_audio vendor={:04x} device={:04x}", dev.vendor_id, dev.device_id);
+                let staged = crate::device_lease::staged_display_audio(&dev);
+                serial_println!("[kernel.cap.class.{}] kind=Hda reason=display_audio_stage vendor={:04x} device={:04x}",
+                    if staged { "probe" } else { "skip" }, dev.vendor_id, dev.device_id);
                 if dev.vendor_id == 0x10de && dev.func == 1 {
                     let gpu_id = unsafe { crate::hal::pci::pci_config_read(dev.bus, dev.dev, 0, 0x00) };
                     match crate::gpu_sibling_receipt::read_x17_ga104_sibling(dev.bus, dev.dev, gpu_id, |off| dev.read_u32(off)) {
@@ -98,7 +100,13 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
                         }
                     }
                 }
-                false
+                if staged {
+                    // The display codec gets a physically distinct pool; the laptop
+                    // controller retains the ordinary HDA pool at SLOT_DMA_REGION.
+                    let ok = class_lease(&dev, crate::device_lease::Kind::Hda, pd, slot, false);
+                    if ok { crate::boot_memory::display_hda_dma(pd.id); }
+                    ok
+                } else { false }
             }
             Lease::Hda => class_lease(&dev, crate::device_lease::Kind::Hda, pd, slot, first),
             Lease::Ahci => class_lease(&dev, crate::device_lease::Kind::Ahci, pd, slot, first),
@@ -331,6 +339,10 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
         bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
         bar0_view: Some(view), command: Some(command), virtio: None, class: kind.class(dev), window,
     }));
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    if kind == crate::device_lease::Kind::NvidiaGpu {
+        crate::gpu_bar3_page::reserve(pd, slot, dev);
+    }
     if first { crate::boot_memory::class_dma(pd.id, kind); }
     serial_println!("[kernel.cap.class.grant] pd={} slot={} kind={:?} bytes={}", pd.id, slot, kind, view.length);
     true

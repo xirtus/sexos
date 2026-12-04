@@ -163,9 +163,51 @@ impl<'a> SmokeDma<'a> {
         (first, terminal)
     }
 
-    pub(crate) fn first_ring_entry(&self) -> u64 {
-        let ptr = unsafe { self.data.cpu.as_ptr().add(Page::Ring.offset()).cast::<u64>() };
-        u64::from_le(unsafe { ptr.read_volatile() })
+    /// Reuse these private pages only after the prior terminal fence, copy
+    /// fence, FIFO consumption, and byte guards were all verified. The new
+    /// source seed and zeroed fence words distinguish a second execution from
+    /// stale data left by the first one.
+    ///
+    /// # Safety
+    /// The previous GPU submission must be complete. No other producer may
+    /// access the source, destination, fence, or push page until publication.
+    pub(crate) unsafe fn rearm_after_completion(&mut self, seed: u8) -> Result<(), Error> {
+        if seed == self.payload.seed {
+            return Err(Error::Gsp("second copy requires a new source seed"));
+        }
+        self.payload.seed = seed;
+        let range = self.payload.range();
+        let source = Page::Source.offset();
+        let destination = Page::Destination.offset();
+        self.data.cpu[source..source + PAGE].fill(SOURCE_GUARD);
+        self.data.cpu[destination..destination + PAGE].fill(DESTINATION_GUARD);
+        for (i, byte) in self.data.cpu[source + range.start..source + range.end]
+            .iter_mut().enumerate()
+        {
+            *byte = pattern(i, seed);
+        }
+        let fence_ptr = unsafe {
+            self.data.cpu.as_mut_ptr().add(Page::Fence.offset()).cast::<u32>()
+        };
+        unsafe {
+            fence_ptr.write_volatile(0);
+            fence_ptr.add(1).write_volatile(0);
+        }
+        fence(Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub(crate) fn ring_entry_at(&self, index: u32) -> u64 {
+        assert!((index as usize) < PAGE / size_of::<u64>());
+        // The CPU mapping is only guaranteed to be four-byte aligned.
+        // GPFIFO entries are two little-endian dwords and only the CPU writes them.
+        let ptr = unsafe {
+            self.data.cpu.as_ptr().add(Page::Ring.offset() + index as usize * size_of::<u64>())
+                .cast::<u32>()
+        };
+        let low = u32::from_le(unsafe { ptr.read_volatile() });
+        let high = u32::from_le(unsafe { ptr.add(1).read_volatile() });
+        u64::from(low) | (u64::from(high) << 32)
     }
 
     /// # Safety
@@ -242,5 +284,39 @@ mod tests {
         assert_eq!(unsafe { first.verify(1) }, Verification::Complete);
         assert_eq!(unsafe { second.verify(1) }, Verification::DataMismatch);
         assert_eq!(second.mappings()[0].page - first.mappings()[0].page, 6 * PAGE as u64);
+    }
+
+    #[test]
+    fn completed_pages_rearm_with_new_seed_and_zero_fences() {
+        #[repr(align(8))]
+        struct Arena([u8; 6 * PAGE + 4]);
+        let mut arena = Arena([0; 6 * PAGE + 4]);
+        let dma_bytes = &mut arena.0[4..];
+        assert_eq!(dma_bytes.as_ptr().align_offset(8), 4);
+        let (mut dma, _) = SmokeDma::reserve_payload(
+            Dma::new(dma_bytes, 0x5000_0000), PAGE as u32, 0x40_0000,
+            CopyPayload::seeded(0x35),
+        ).unwrap();
+        let source = unsafe { dma.page_mut(Page::Source) }[DATA_OFFSET..DATA_OFFSET + COPY_BYTES].to_vec();
+        unsafe {
+            dma.page_mut(Page::Destination)[DATA_OFFSET..DATA_OFFSET + COPY_BYTES]
+                .copy_from_slice(&source);
+            dma.page_mut(Page::Fence)[..8].copy_from_slice(&[1, 0, 0, 0, 2, 0, 0, 0]);
+        }
+        assert_eq!(unsafe { dma.verify(1) }, Verification::Complete);
+        assert!(unsafe { dma.rearm_after_completion(0x35) }.is_err());
+        assert_eq!(unsafe { dma.rearm_after_completion(0xca) }, Ok(()));
+        assert_eq!(dma.fence_words(), (0, 0));
+        assert_eq!(unsafe { dma.verify(3) }, Verification::Pending);
+        unsafe { dma.page_mut(Page::Ring)[8..16].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes()) };
+        assert_eq!(dma.ring_entry_at(1), 0x1122_3344_5566_7788);
+        let second = unsafe { dma.page_mut(Page::Source) }[DATA_OFFSET..DATA_OFFSET + COPY_BYTES].to_vec();
+        assert_ne!(source, second);
+        unsafe {
+            dma.page_mut(Page::Destination)[DATA_OFFSET..DATA_OFFSET + COPY_BYTES]
+                .copy_from_slice(&second);
+            dma.page_mut(Page::Fence)[..8].copy_from_slice(&[3, 0, 0, 0, 4, 0, 0, 0]);
+        }
+        assert_eq!(unsafe { dma.verify(3) }, Verification::Complete);
     }
 }

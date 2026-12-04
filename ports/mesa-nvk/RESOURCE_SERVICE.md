@@ -1,0 +1,9 @@
+# GA104 bounded VRAM service
+
+Building sexgpu-nv with `nvk-resource-service` replaces the automatic memory-list diagnostic with an on-demand operation. A native caller with a GPU endpoint uses resource.h to enqueue an allocation, waits for the PD53 reply, and can free the returned handle from the same task. Serialize calls at the PD level because replies share the caller domain inbox.
+
+This build accepts one allocation in the first boot GPU generation, with size 32768 and alignment 4096. The service checks the exclusive BOOT lease, framebuffer and sleeping display heads, reserves an extent in the host VRAM pool, and registers it with R535. It sends the client handle after successful registration and quiet postflight. Free acknowledges removal of the registration, and the physical reservation remains occupied until reset. An abandoned object also remains reserved through reset. A new service incarnation cannot reissue the handle. The default service responds unavailable to resource calls.
+
+The owner can reserve one aligned 32 KiB GPU VA interval, map the whole object read/write once, unmap, and release the interval. Mapping stages eight local-VRAM leaves in a private coherent DMA hierarchy, requests a new R535 external VAS, attaches its root, and waits for the initial TLB invalidate. Unmapping detaches and destroys that VAS. The service never creates a channel in it. It requires release before memory free and retains all backing on device loss. The fixed interval and table backing cannot be recycled within this boot.
+
+These operations are a transport slice for Mesa 25.0.3 nvkmd. CPU mappings, arbitrary VA ranges, remapping, execution and Vulkan synchronization still require backend operations. The VA path has a target build check and requires on-device validation. No Vulkan heap or queue capability is advertised by this slice.

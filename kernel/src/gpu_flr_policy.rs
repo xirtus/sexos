@@ -39,6 +39,13 @@ pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 pub(crate) const PCIE_DEVCAP_FLR: u32 = 1 << 28;
 pub(crate) const PCI_PMCSR_STATE_MASK: u16 = 0x0003; // 0 = D0
 
+/// Linux v6.13 `pcie_flr` waits 100 ms after the reset write before
+/// accessing the function. The first tick after the sample can arrive
+/// immediately, so only the intervals between subsequent ticks count.
+pub(crate) fn flr_settled(elapsed_ticks: u64, tick_us: u32) -> bool {
+    tick_us != 0 && elapsed_ticks.saturating_sub(1) >= 100_000_u64.div_ceil(u64::from(tick_us))
+}
+
 /// The first qualified reset creates firmware epoch 2. A subsequent reset may
 /// start only after the preceding epoch was admitted; an incomplete attempt
 /// remains quarantined. Never wrap an epoch counter into an older receipt.
@@ -315,6 +322,16 @@ pub(crate) fn validate_post_flr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flr_settle_requires_full_ticks_after_the_write() {
+        assert!(!flr_settled(0, 1000));
+        assert!(!flr_settled(100, 1000));
+        assert!(flr_settled(101, 1000));
+        assert!(!flr_settled(34, 3000));
+        assert!(flr_settled(35, 3000));
+        assert!(!flr_settled(u64::MAX, 0));
+    }
 
     const X17_GPU_BARS: [u64; 3] = [0x8300_0000, 0x60_0000_0000, 0x62_0000_0000];
     const X17_HDA_BAR0: u64 = 0x8400_0000;

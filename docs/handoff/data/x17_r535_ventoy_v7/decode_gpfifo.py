@@ -8,6 +8,8 @@ from pathlib import Path
 HEADER = struct.Struct("<8sIIIII")
 RECORD = struct.Struct("<QQ12I")
 CAPACITY = 256
+RING_ENTRIES = 1024
+VA_LIMIT = 1 << 40
 
 
 def decode(data):
@@ -25,14 +27,17 @@ def decode(data):
          gp_put_after, flags) = RECORD.unpack_from(data, HEADER.size + i * RECORD.size)
         if rec_epoch != epoch:
             raise ValueError("mixed capture epochs")
-        if (push_va & 3 or push_bytes & 3 or not 0 < push_bytes <= 0x7fffff or
-                flags & ~3):
+        if (push_va & 3 or push_bytes & 3 or not 0 < push_bytes <= 0x7fffff
+                or push_va + push_bytes > VA_LIMIT or flags & ~3
+                or not 0 <= ring_index < RING_ENTRIES):
             raise ValueError("invalid GPFIFO push fields")
-        expected = [push_va & 0xffffffff,
-                    ((push_va >> 32) | (push_bytes << 8) | ((flags & 1) << 31)) & 0xffffffff]
-        if [entry_lo, entry_hi] != expected:
+        entry_va = ((entry_hi & 0xff) << 32) | entry_lo
+        entry_bytes = ((entry_hi >> 10) & 0x1fffff) * 4
+        entry_no_prefetch = (entry_hi >> 31) & 1
+        if (entry_va != push_va or entry_bytes != push_bytes
+                or entry_no_prefetch != (flags & 1) or entry_hi & 0x300):
             raise ValueError("ring readback differs from submitted encoding")
-        if gp_put_after != ((ring_index + 1) & 0x3ff):
+        if gp_put_after != (ring_index + 1) % RING_ENTRIES:
             raise ValueError("USERD GP_PUT differs from ring index")
         records.append({
             "time_ns": time_ns, "push_va": push_va, "push_bytes": push_bytes,

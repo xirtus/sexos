@@ -41,6 +41,20 @@ fn acquired_external_route_yields_ordered_hdmi_controls_and_core_methods() {
 
 #[test]
 fn avi_vic16_checksum_and_od_packet_abi() {
+    // NVIDIA 535.113.01 ctrl0073specific.h and nvtypes.h. Guard against
+    // confusing the tail padding with padding before aPacket.
+    #[repr(C)]
+    struct R535OdPacket {
+        sub_device_instance: u32,
+        display_id: u32,
+        transmit_control: u32,
+        packet_size: u32,
+        target_head: u32,
+        use_psr_head: u8,
+        packet: [u8; 36],
+    }
+    assert_eq!(core::mem::offset_of!(R535OdPacket, packet), 21);
+    assert_eq!(core::mem::size_of::<R535OdPacket>(), 60);
     assert_eq!(SET_OD_PACKET, 0x730288);
     let golden = [
         0x82, 2, 13, 0x25, 0x12, 0x28, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0,

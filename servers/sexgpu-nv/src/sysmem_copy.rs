@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The opt-in C7B5 copy diagnostic keeps the entire BOOT DMA pool pinned.
+#[cfg(all(feature = "diagnostic-ce2-same-channel", feature = "diagnostic-ce2-irq-source"))]
+compile_error!("same-channel CE2 diagnostic requires the IRQ source experiment to be disabled");
 use sex_gpu_nv::{boot::{self, Report}, channel::HostCopyChannels, chip::Chip,
     copy_dma::{Verification, COPY_BYTES}, copy_probe::{self, CoherentConfig, Retired},
     fifo::CopyRoute, rm::{self, Session, StaticInfo}, Dma, Error, Mmio};
@@ -20,44 +22,6 @@ pub(super) const LABEL: &str = "[nvidia.copy.vram]";
 #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
 pub(super) const LABEL: &str = "[nvidia.copy.sysmem]";
 
-fn select_route(
-    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
-    info: &StaticInfo, chip: Chip, requested: Option<u8>,
-) -> Result<Option<CopyRoute>, Error> {
-    let mut routes = [const { None::<CopyRoute> }; n::COPY_ENGINE_COUNT as usize];
-    let mut base = 0;
-    loop {
-        let page = session.fifo_devices(bar0, clock, info, base)?;
-        for route in page.copy_routes() {
-            let index = route.index as usize;
-            if routes[index].is_some() || routes.iter().flatten().any(|other| {
-                other.descriptor == route.descriptor
-                    || (other.runlist == route.runlist) != (other.runlist_base == route.runlist_base)
-            }) {
-                return Err(Error::Gsp("conflicting R535 copy route identity"));
-            }
-            routes[index] = Some(route);
-        }
-        let Some(next) = page.next_base() else { break };
-        base = next;
-    }
-    for route in routes.into_iter().flatten()
-        .filter(|route| requested.is_none_or(|index| route.index == u32::from(index)))
-    {
-        let caps = match session.physical_copy_caps(bar0, clock, info, &route) {
-            Ok(caps) => caps,
-            Err(Error::Rm { status, .. }) => {
-                log!("{} ce={} unavailable rm_status={:#x}", LABEL, route.index, status);
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        if caps.supports_async_sysmem_copy() && route.ga104_geometry(bar0, chip).is_ok() {
-            return Ok(Some(route)); // Automatic selection prefers the lowest qualified CE.
-        }
-    }
-    Ok(None)
-}
 
 const BATCH_PASSES: u16 = 2;
 const EPOCH_PASSES: u16 = 4;
@@ -294,7 +258,7 @@ impl<'dma> Sweep<'dma> {
         }
         #[cfg(feature = "diagnostic-sysmem-sweep")]
         copy_status::route_step(n::SweepDetail::EngineRoute);
-        let Some(route) = select_route(session, bar0, &mut clock, info, chip, engine)? else {
+        let Some(route) = super::copy_route::select_route(session, bar0, &mut clock, info, chip, engine, LABEL)? else {
             check_events(session, bar0, &mut clock)?;
             if engine.is_some() {
                 // Only read-only queries ran. The next request can use the
@@ -582,12 +546,13 @@ fn run_pass<'dma>(
             log!("{} prepare_failed stage={:?} reason={:?}", LABEL, failure.stage, failure.error);
             failure.error
         })?;
-    #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
+    #[cfg(any(feature = "diagnostic-ce2-irq-msi-repeat", feature = "diagnostic-ce2-same-channel"))]
     {
         // Each pass owns a fresh zeroed fence page and a distinct payload pair.
         let (copy, terminal) = copy_probe::diagnostic_fence_tokens(fence_epoch, ordinal)
             .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?;
         prepared.set_fence_tokens(copy, terminal)?;
+        #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
         log!("[nvidia.irq.ce2_repeat] phase=fence_tokens pass={} copy={:#x} terminal={:#x}",
             ordinal, copy, terminal);
     }
@@ -718,11 +683,15 @@ fn run_pass<'dma>(
     }
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Publish);
-    let probe = unsafe { prepared.publish(session, bar0, clock) }.map_err(|failure| {
+    #[allow(unused_mut)]
+    let mut probe = unsafe { prepared.publish(session, bar0, clock) }.map_err(|failure| {
         #[cfg(feature = "diagnostic-sysmem-sweep")]
         copy_status::prepare_failure(failure.stage);
         failure.error
     })?;
+    #[cfg(feature = "diagnostic-ce2-same-channel")]
+    copy_publication_receipt(ordinal, chid, 1, probe.progress(bar0)?)?;
+    #[cfg(not(feature = "diagnostic-ce2-same-channel"))]
     log!("{} published progress={:?} chram={:?}", LABEL, probe.progress(bar0),
         route.ga104_channel_state(bar0, chip, chid));
     log!("{} pbdma_after={:?}", LABEL, route.ga104_pbdma_readbacks(bar0, chip, chid));
@@ -827,13 +796,53 @@ fn run_pass<'dma>(
             irq_route.validate_masked_result(bar0)?;
         }
     }
-    let (copy_fence_token, terminal_fence_token) = if cfg!(feature = "diagnostic-ce2-irq-msi-repeat") {
+    let (copy_fence_token, terminal_fence_token) = if cfg!(feature = "diagnostic-ce2-irq-msi-repeat")
+        || cfg!(feature = "diagnostic-ce2-same-channel") {
         copy_probe::diagnostic_fence_tokens(fence_epoch, ordinal)
             .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?
     } else { (copy_probe::FENCE_TOKEN, copy_probe::TERMINAL_FENCE_TOKEN) };
-    log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
-        LABEL, copy_fence_token, bytes);
-    log!("{} terminal_sys_fence value={:#x}", LABEL, terminal_fence_token);
+    #[cfg(not(feature = "diagnostic-ce2-same-channel"))]
+    {
+        log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
+            LABEL, copy_fence_token, bytes);
+        log!("{} terminal_sys_fence value={:#x}", LABEL, terminal_fence_token);
+    }
+    #[cfg(feature = "diagnostic-ce2-same-channel")]
+    {
+        log!("[nvidia.copy.same_channel] phase=verified pass={} chid={} packet=1 gp_get=1 gp_put=1 copy={:#x} terminal={:#x} seed={:#x} bytes={} guards=verified",
+            ordinal, chid, copy_fence_token, terminal_fence_token, seed, bytes);
+        let (copy, terminal) = copy_probe::diagnostic_second_fence_tokens(fence_epoch, ordinal)
+            .ok_or(Error::Gsp("same-channel CE2 pass exceeds fence sequence"))?;
+        let second_seed = seed ^ 0x5a;
+        unsafe { probe.publish_second(session, bar0, clock, copy, terminal, second_seed) }?;
+        copy_publication_receipt(ordinal, chid, 2, probe.progress(bar0)?)?;
+        let start = sex_pdx::get_ticks();
+        loop {
+            clock.check()?;
+            match probe.completion(session, bar0, clock)? {
+                Verification::Complete => break,
+                Verification::DataMismatch => return Err(Error::Gsp("second CE2 copy data mismatch")),
+                Verification::GuardChanged => return Err(Error::Gsp("second CE2 copy changed guard bytes")),
+                Verification::Pending => {}
+            }
+            if sex_pdx::get_ticks().wrapping_sub(start) >= COPY_TIMEOUT_MS {
+                let progress = probe.progress(bar0)?;
+                log!("[nvidia.copy.same_channel] phase=timeout pass={} chid={} packet=2 gp_get={} gp_put={} copy={:#x} terminal={:#x}",
+                    ordinal, chid, progress.gp_get, progress.gp_put, progress.copy_fence, progress.terminal_fence);
+                return Err(Error::Gsp("second same-channel CE2 copy timed out"));
+            }
+            clock.pause()?;
+        }
+        let progress = probe.progress(bar0)?;
+        if progress.gp_get != 2 || progress.gp_put != 2 || progress.ring_slot != 1
+            || progress.ring_entry == 0
+            || progress.copy_fence != copy || progress.terminal_fence != terminal
+        {
+            return Err(Error::Gsp("second same-channel CE2 completion receipt inconsistent"));
+        }
+        log!("[nvidia.copy.same_channel] phase=verified pass={} chid={} packet=2 gp_get=2 gp_put=2 copy={:#x} terminal={:#x} seed={:#x} bytes={} guards=verified",
+            ordinal, chid, copy, terminal, second_seed, bytes);
+    }
     report_pcie("before_stop");
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Retire);
@@ -862,6 +871,24 @@ fn run_pass<'dma>(
     // The caller installs this token into the generation owner before any
     // later quiet or IRQ check. STOP/FREE alone does not prove PCI drain.
     Ok((unused, retired))
+}
+
+#[cfg(feature = "diagnostic-ce2-same-channel")]
+fn copy_publication_receipt(
+    pass: u16, chid: u16, packet: u32, progress: copy_probe::CopyProgress,
+) -> Result<(), Error> {
+    // The synchronous GP_PUT readback already succeeded. GP_GET may have
+    // advanced before this snapshot. Keep the full record within Spindle's
+    // 158-byte report line, including the encoded VA/length and doorbell.
+    if progress.gp_put != packet || progress.gp_get > packet
+        || progress.ring_slot != packet - 1 || progress.ring_entry == 0
+    {
+        return Err(Error::Gsp("same-channel CE2 publication receipt inconsistent"));
+    }
+    log!("[nvidia.copy.same_channel] phase=published pass={} chid={} packet={} gp_get={} gp_put={} slot={} token={:#010x} entry={:#018x}",
+        pass, chid, packet, progress.gp_get, progress.gp_put, progress.ring_slot,
+        progress.token, progress.ring_entry);
+    Ok(())
 }
 
 fn report_pcie(phase: &str) {

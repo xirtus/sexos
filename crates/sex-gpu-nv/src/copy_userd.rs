@@ -13,6 +13,23 @@ const RING_ENTRIES: u32 = 512;
 // NOTIFY_CHANNEL_PENDING is the inherited usermode method at 0x90.
 const NOTIFY_CHANNEL_PENDING: u32 = 0xbb0090;
 
+pub(crate) fn coherent_slot(chid: u16) -> usize {
+    usize::from(chid % 8) * USERD_BYTES as usize
+}
+
+/// Read GET/PUT from a retained coherent USERD page without a submit token.
+pub(crate) fn coherent_indices(page: &Dma<'_>, slot: usize) -> Result<(u32, u32), Error> {
+    if page.len() != 4096 || page.cpu.as_ptr().align_offset(4) != 0
+        || slot % USERD_BYTES as usize != 0 || slot > page.len() - USERD_BYTES as usize {
+        return Err(Error::Gsp("invalid coherent USERD slot"));
+    }
+    let read = |at: u64| {
+        let ptr = unsafe { page.cpu.as_ptr().add(slot + at as usize).cast::<u32>() };
+        u32::from_le(unsafe { ptr.read_volatile() })
+    };
+    Ok((read(GP_GET), read(GP_PUT)))
+}
+
 enum Backing<'a> {
     Local(u64),
     Coherent { page: ManuallyDrop<Dma<'a>>, slot: usize },
@@ -50,7 +67,23 @@ impl<'a> CopyUserd<'a> {
         {
             return Err(Error::Gsp("copy USERD backing does not match coherent descriptor"));
         }
-        let slot = usize::from(plan.channel_id % 8) * USERD_BYTES as usize;
+        let slot = coherent_slot(plan.channel_id);
+        Ok(Self { backing: Backing::Coherent { page, slot }, token, uncertain: false })
+    }
+
+    /// Borrow the coherent USERD page of an already admitted channel.
+    ///
+    /// # Safety
+    /// The caller correlates the slot and token to that exact live channel
+    /// and retains the page and its mapping independently of this borrow.
+    pub(crate) unsafe fn borrow_coherent(
+        page: &'a mut Dma<'_>, chid: u16, token: u32,
+    ) -> Result<Self, Error> {
+        if page.len() != 4096 || page.cpu.as_ptr().align_offset(4) != 0 {
+            return Err(Error::Gsp("invalid coherent USERD page"));
+        }
+        let slot = coherent_slot(chid);
+        let page = ManuallyDrop::new(Dma::new(page.cpu, page.bus));
         Ok(Self { backing: Backing::Coherent { page, slot }, token, uncertain: false })
     }
 
@@ -60,15 +93,17 @@ impl<'a> CopyUserd<'a> {
             Backing::Local(slot) => pramin::with_window(mmio, slot + GP_GET, |mmio, offset| {
                 Ok((mmio.read(offset), mmio.read(offset + (GP_PUT - GP_GET) as u32)))
             }),
-            Backing::Coherent { page, slot } => {
-                let read = |at: u64| {
-                    // The constructor checked alignment and the complete owned slot.
-                    let ptr = unsafe { page.cpu.as_ptr().add(slot + at as usize).cast::<u32>() };
-                    u32::from_le(unsafe { ptr.read_volatile() })
-                };
-                Ok((read(GP_GET), read(GP_PUT)))
-            }
+            Backing::Coherent { page, slot } => coherent_indices(page, *slot),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_coherent_get(&mut self, get: u32) {
+        let Backing::Coherent { page, slot } = &mut self.backing else {
+            panic!("expected coherent USERD");
+        };
+        let ptr = unsafe { page.cpu.as_mut_ptr().add(*slot + GP_GET as usize).cast::<u32>() };
+        unsafe { ptr.write_volatile(get.to_le()) };
     }
 
     pub(crate) fn snapshot_indices(&self, mmio: &mut impl Mmio) -> Result<(u32, u32), Error> {
@@ -100,14 +135,29 @@ impl<'a> CopyUserd<'a> {
         Ok(())
     }
 
-    /// GP_GET reaching the only published index records FIFO consumption
-    /// separately from the CE's data fence.
-    pub(crate) fn consumed_one(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
-        let (get, put) = self.indices(mmio)?;
-        if put != 1 || get > 1 {
-            return Err(Error::Gsp("unexpected one-shot copy FIFO indices"));
-        }
+    /// GP_GET reaching the published index records FIFO consumption
+    /// separately from the CE's data fence. This diagnostic publishes at
+    /// most two entries, so an index ahead of PUT cannot be a wrapped GET.
+    pub(crate) fn consumed_at(&self, mmio: &mut impl Mmio, expected_put: u32) -> Result<bool, Error> {
+        let (get, put) = self.indices_at(mmio, expected_put)?;
         Ok(get == put)
+    }
+
+    /// One outstanding entry in a previously drained ring. At the boundary,
+    /// GET may still be 511 while PUT has wrapped to zero.
+    pub(crate) fn upload_consumed(&self, mmio: &mut impl Mmio, expected: u32) -> Result<bool, Error> {
+        upload_indices(self.indices(mmio)?, expected)
+    }
+
+    pub(crate) fn indices_at(&self, mmio: &mut impl Mmio, expected_put: u32)
+        -> Result<(u32, u32), Error> {
+        let (get, put) = self.indices(mmio)?;
+        if expected_put >= RING_ENTRIES || put != expected_put || get >= RING_ENTRIES
+            || get > expected_put
+        {
+            return Err(Error::Gsp("unexpected copy FIFO indices"));
+        }
+        Ok((get, put))
     }
 
     /// Publish the ring index, verify the coherent readback, then ring the
@@ -146,9 +196,52 @@ impl<'a> CopyUserd<'a> {
     }
 }
 
+fn upload_indices((get, put): (u32, u32), expected: u32) -> Result<bool, Error> {
+    if expected >= RING_ENTRIES || put != expected
+        || (get != expected && get != (expected + RING_ENTRIES - 1) % RING_ENTRIES) {
+        return Err(Error::Gsp("unexpected desktop CE2 FIFO indices"));
+    }
+    Ok(get == expected)
+}
+
 fn require_ga104(mmio: &mut impl Mmio) -> Result<(), Error> {
     if !Chip::decode(mmio.read(regs::PMC_BOOT_0)).is_some_and(|chip| chip.chipset == 0x174) {
         return Err(Error::Gsp("GA104 became unreachable during copy publication"));
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_accepts_exactly_one_pending_entry_across_wrap() {
+        assert_eq!(upload_indices((511, 0), 0), Ok(false));
+        assert_eq!(upload_indices((0, 0), 0), Ok(true));
+        assert!(upload_indices((510, 0), 0).is_err());
+        assert!(upload_indices((0, 511), 0).is_err());
+        assert!(upload_indices((512, 0), 0).is_err());
+        assert_eq!(upload_indices((2, 3), 3), Ok(false));
+    }
+
+    #[test]
+    fn coherent_userd_snapshot_reads_only_the_selected_slot() {
+        #[repr(align(4))]
+        struct Page([u8; 4096]);
+        let mut bytes = Page([0; 4096]);
+        let slot = coherent_slot(33);
+        assert_eq!(slot, 512);
+        bytes.0[GP_GET as usize..GP_PUT as usize].copy_from_slice(&99u32.to_le_bytes());
+        bytes.0[slot + GP_GET as usize..slot + GP_PUT as usize]
+            .copy_from_slice(&7u32.to_le_bytes());
+        bytes.0[slot + GP_PUT as usize..slot + GP_PUT as usize + 4]
+            .copy_from_slice(&11u32.to_le_bytes());
+        let before = bytes.0;
+        let page = Dma::new(&mut bytes.0, 0x1000);
+        assert_eq!(coherent_indices(&page, slot), Ok((7, 11)));
+        assert!(coherent_indices(&page, 4096).is_err());
+        assert_eq!(page.cpu, &before);
+    }
 }
