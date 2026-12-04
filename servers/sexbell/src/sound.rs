@@ -854,8 +854,13 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<Ga104PcmProof, &'static str> {
             proof.elapsed_ms = sex_pdx::get_ticks().saturating_sub(started);
             // This is only a software stream qualification; human audibility
             // still needs confirmation from the connected monitor.
+            // The stream may still have queued periods at the bounded stop.
+            // They are retired by shutdown; requiring an empty ring would
+            // reject valid continuous playback (v291: 45 of 48 played, LG
+            // tone heard). The completed count and live RUN/pin/error checks
+            // below establish the diagnostic's stream progress.
             proof.audible = proof.elapsed_ms >= 1_000 && proof.periods_submitted >= 24
-                && proof.periods_completed >= 24 && flying == 0;
+                && proof.periods_completed >= 24;
         }
         let (lpib, control, status, sense) = h.playback_evidence();
         proof.final_lpib = lpib;
@@ -868,6 +873,11 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<Ga104PcmProof, &'static str> {
             && proof.stream_errors == 0
             && (sense & (crate::hdmi::SENSE_PRESENT | crate::hdmi::SENSE_ELD_VALID))
                 == (crate::hdmi::SENSE_PRESENT | crate::hdmi::SENSE_ELD_VALID);
+        sex_pdx::serial_record!("[bell.hdmi.ga104.pcm.proof] submitted={} completed={} queued={} elapsed_ms={} lpib={} ctl={:#010x} status={:#04x} errors={:#04x} pin={:#010x} stream_qualified={}",
+            proof.periods_submitted, proof.periods_completed,
+            proof.periods_submitted.saturating_sub(proof.periods_completed),
+            proof.elapsed_ms, proof.final_lpib, proof.stream_control,
+            proof.stream_status, proof.stream_errors, proof.pin_sense, proof.audible as u8);
         let stopped = h.shutdown();
         if !stopped { return Err("stream_teardown"); }
         Ok(proof)
