@@ -14,7 +14,7 @@ spec.loader.exec_module(inspect)
 
 def frame() -> bytearray:
     data = bytearray(inspect.FRAME_BYTES)
-    for offset, value in [(0, 0xC1D00002), (4, 0xD1D00000), (8, 0xF1F00000),
+    for offset, value in [(0, 0xC1D00002), (4, 0xDE1D0000), (8, 0xF1F00000),
                           (12, 0xC56F), (20, 360), (32 + 16, 512),
                           (32 + 20, (1 << 5) | (1 << 21)),
                           (32 + 28, 0x90F10002), (32 + 128, 1)]:
@@ -74,6 +74,9 @@ class CaptureTests(unittest.TestCase):
         reply = bytearray(request)
         struct.pack_into("<I", reply, 16, 0x1F)
         self.assertFalse(inspect.inspect(log(request, reply))["accepted_backing"])
+        wrong_class = bytearray(request)
+        struct.pack_into("<I", wrong_class, 12, 0xC7C0)
+        self.assertFalse(inspect.inspect(log(wrong_class, wrong_class))["accepted_backing"])
 
     def test_reference_diff_preserves_raw_addresses(self):
         reference = frame()
