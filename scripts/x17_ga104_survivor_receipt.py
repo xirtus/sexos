@@ -22,12 +22,28 @@ BLOCKED = (
 
 def inspect_capture(serial):
     records = []
+    replay_nvidia = False
     for line in serial.splitlines():
         # Tether may pad frames with NULs. Its console echoes carry an outer tag.
         line = line.strip("\x00\r")
+        if line == "spindle> hw nvidia":
+            replay_nvidia = True
+            continue
+        if replay_nvidia:
+            if line == "[tether.app] [console] hw nvidia":
+                replay_nvidia = False
+            continue
+        if line.startswith("  ") and records:
+            # `hw` filters can wrap one serial record across console rows.
+            # Join only indented continuations; never invent a missing row.
+            tag, payload = records[-1]
+            records[-1] = (tag, payload + " " + line.strip())
+            continue
         tag, _, payload = line.partition(" ")
         if line.startswith("["):
             records.append((tag, payload))
+    if replay_nvidia:
+        raise ValueError("incomplete Tether hw nvidia replay")
 
     def one(tag, pattern):
         matches = [(i, re.fullmatch(pattern, payload))

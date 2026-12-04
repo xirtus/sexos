@@ -60,6 +60,23 @@ class SurvivorReceiptTest(unittest.TestCase):
             with self.subTest(tail=tail), self.assertRaises(ValueError):
                 inspect_capture(ARMED + tail)
 
+    def test_tether_hw_replay_does_not_duplicate_original_gpu_records(self):
+        wrapped = ARMED.replace(
+            "riscv_cpuctl=0x00000010 flush_low=0x00000000",
+            "riscv_cpuctl=0x00000010\n  flush_low=0x00000000",
+        ).replace(
+            "pool=0x50000000+0x4000000 intact=1 faults=0",
+            "pool=0x50000000+0x4000000\n  intact=1 faults=0",
+        )
+        replay = "spindle> hw nvidia\n" + "\n".join(
+            row for row in ARMED.splitlines() if row.startswith("[nvidia.")
+        ) + "\n[tether.app] [console] hw nvidia\n"
+        at = wrapped.index("[gpu.power.custody]")
+        result = inspect_capture(wrapped[:at] + replay + wrapped[at:])
+        self.assertEqual(result["result"], "wpr2_still_armed")
+        with self.assertRaises(ValueError):
+            inspect_capture(wrapped[:at] + replay.rsplit("[tether.app]", 1)[0])
+
 
 if __name__ == "__main__":
     unittest.main()
