@@ -50,7 +50,11 @@ The pilot builds `src/nouveau/compiler/libnak_rs.a` before the ICD and records t
 
 The archive contains x86-64 ELF compiler objects exporting `nak_compiler_create` and `nak_compile_shader`. The archive and generated bindings live under the pilot output directory. The shader compiler has not been executed on SexOS.
 
-The next failure in the full nouveau ICD build is the headless Vulkan WSI. At `src/vulkan/wsi/wsi_common_headless.c:39`, Mesa includes `drm_fourcc.h`, which includes `drm.h`. Its non-Linux path requests `sys/ioccom.h` at line 47, absent from the SexOS SDK. The headless source uses `DRM_FORMAT_MOD_INVALID` in image setup.
+## Headless WSI and the Nouveau winsys
+
+Mesa’s FourCC header uses two unsigned types, 32-bit and 64-bit, to define format codes and modifiers. On SexOS the header obtains those types from `<stdint.h>`. The original Mesa macros produce `DRM_FORMAT_XRGB8888 == 0x34325258`, `DRM_FORMAT_MOD_LINEAR == 0` and `DRM_FORMAT_MOD_INVALID == 0x00ffffffffffffff`. Headless WSI now compiles as an x86-64 object. Its swapchain creation still requests `WSI_IMAGE_TYPE_DRM`, whose implementation in `wsi_common.c` requires `HAVE_LIBDRM`. Headless presentation remains unavailable.
+
+Ninja next enters `src/nouveau/winsys`, where `nouveau_bo.c:3` and `nouveau_context.c:5` include `nouveau_drm.h`. That header includes `drm.h` at line 30. Compilation stops at `drm.h:47` on the missing `sys/ioccom.h`. `nouveau_bo.c` uses GEM allocation and VM binding. `nouveau_context.c` uses NVIF, channel allocation and push-buffer submission. Mesa’s `src/nouveau/vulkan/meson.build` selects both this winsys and its NVKMD backend. A native ICD needs the SexOS NVKMD backend selected there, with owner-scoped memory, VA, context and submit operations.
 
 Replay the focused checks in the output directory:
 

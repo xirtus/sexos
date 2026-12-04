@@ -26,6 +26,7 @@ patch -d "$src" -p1 < "$here/sexos-time.patch"
 patch -d "$src" -p1 < "$here/sexos-memory-info.patch"
 patch -d "$src" -p1 < "$here/sexos-process-name.patch"
 patch -d "$src" -p1 < "$here/nak-compiler-bindings.patch"
+patch -d "$src" -p1 < "$here/sexos-fourcc.patch"
 
 # Mesa verifies source_hash in each wrap. An optional pre-fetched cache
 # lets nodownload builds resolve the NAK host proc-macro dependencies.
