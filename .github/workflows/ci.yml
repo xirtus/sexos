@@ -62,10 +62,10 @@ jobs:
     if: needs.changes.outputs.scope == 'full'
     # Runs on the self-hosted Mac (x86_64 container under Rosetta, tools/ci/mac-runner)
     # when the repo variable SEXOS_MAC_RUNNER is 'on', never for pull requests from forks.
-    runs-on: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-mac"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-mac"]') || (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-zima"]') || 'ubuntu-latest' }}
     # 23-35 min warm; a cold cargo cache (after a red master) or a slow apt mirror
     # needs more. Rosetta on the Mac is slower.
-    timeout-minutes: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 120 || 60 }}
+    timeout-minutes: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 120 || (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 120 || 60 }}
     steps:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
@@ -359,8 +359,8 @@ jobs:
     if: needs.changes.outputs.scope == 'full'
     # Runs on the self-hosted Mac (x86_64 container under Rosetta, tools/ci/mac-runner)
     # when the repo variable SEXOS_MAC_RUNNER is 'on', never for pull requests from forks.
-    runs-on: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-mac"]') || 'ubuntu-latest' }}
-    timeout-minutes: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 60 || 30 }}
+    runs-on: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-mac"]') || (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-zima"]') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 60 || (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1315,8 +1315,8 @@ jobs:
     name: Native LLVM tools cross-build (host proof)
     needs: changes
     if: needs.changes.outputs.scope == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
+    runs-on: ${{ (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-zima"]') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 360 || 240 }}
     steps:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
@@ -1401,8 +1401,8 @@ jobs:
     name: Pure-Rust linker (wild, programs)
     needs: changes
     if: needs.changes.outputs.scope == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    runs-on: ${{ (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-zima"]') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 180 || 120 }}
     steps:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
@@ -1514,8 +1514,8 @@ jobs:
     name: Lossless encoder guest proof
     needs: changes
     if: needs.changes.outputs.scope == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    runs-on: ${{ (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-zima"]') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ (vars.SEXOS_LINUX_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 180 || 120 }}
     steps:
     - uses: actions/checkout@v4
       with:

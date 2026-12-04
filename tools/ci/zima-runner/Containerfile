@@ -1,0 +1,23 @@
+# SexOS CI runner: one job per container (ephemeral), close to GitHub's ubuntu-24.04 image.
+FROM docker.io/library/ubuntu:24.04
+ARG RUNNER_VERSION=2.338.2
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl wget git git-lfs jq sudo unzip zip xz-utils zstd file rsync \
+      build-essential pkg-config python3 python3-pip python3-venv python3-pil \
+      ripgrep clang lld llvm wabt nasm musl-dev cmake ninja-build meson acpica-tools mtools \
+      gdisk fdisk dosfstools e2fsprogs ruby xorriso genisoimage udftools qemu-system-x86 qemu-utils \
+      ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
+      aria2 openssh-client libicu74 libssl3 libkrb5-3 zlib1g iproute2 procps \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -u 1001 -G sudo runner && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner \
+ && groupadd -f kvm
+USER runner
+WORKDIR /home/runner
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+ENV PATH=/home/runner/.cargo/bin:$PATH
+RUN mkdir actions-runner && cd actions-runner \
+ && curl -fsSL -o r.tgz https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz \
+ && tar xzf r.tgz && rm r.tgz
+COPY --chown=runner entrypoint.sh /home/runner/entrypoint.sh
+ENTRYPOINT ["/home/runner/entrypoint.sh"]

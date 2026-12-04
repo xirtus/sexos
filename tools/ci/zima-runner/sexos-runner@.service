@@ -1,0 +1,18 @@
+[Unit]
+Description=SexOS GitHub runner slot %i (ephemeral, rootless podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ghrunner
+Group=ghrunner
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+ExecStartPre=/bin/sh -c 'podman rm -f sexos-runner-%i >/dev/null 2>&1 || true'
+ExecStart=/usr/local/bin/sexos-runner-slot %i
+Restart=always
+RestartSec=30
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

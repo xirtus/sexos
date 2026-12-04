@@ -1,0 +1,20 @@
+#!/bin/bash
+# One ephemeral GitHub runner slot: mint a registration token, run one job in a fresh
+# container, remove it, repeat. Runs as ghrunner (rootless podman).
+set -uo pipefail
+slot="$1"; source /etc/sexos-runner/runner.env
+pat_file=/etc/sexos-runner/pat
+while true; do
+  if [ ! -r "$pat_file" ]; then echo "no token at $pat_file; waiting"; sleep 60; continue; fi
+  tok=$(curl -fsS -X POST -H "Authorization: Bearer $(cat "$pat_file")" -H "Accept: application/vnd.github+json" \
+        "https://api.github.com/repos/${RUNNER_REPO}/actions/runners/registration-token" | jq -r .token) || tok=""
+  if [ -z "$tok" ] || [ "$tok" = null ]; then echo "registration token request failed; retry in 60s"; sleep 60; continue; fi
+  name="zima-${slot}-$(date +%s)"
+  podman run --rm --name "sexos-runner-${slot}" --pull=never \
+    --device /dev/kvm --group-add keep-groups \
+    --cpus "$RUNNER_CPUS" --memory "$RUNNER_MEMORY" --memory-swap "$RUNNER_MEMORY" --pids-limit 8192 \
+    --security-opt label=disable \
+    -e RUNNER_REPO -e RUNNER_LABELS -e RUNNER_NAME="$name" -e RUNNER_TOKEN="$tok" \
+    localhost/sexos-runner:latest
+  echo "job container exited ($?)"; podman image prune -f >/dev/null 2>&1; sleep 5
+done
