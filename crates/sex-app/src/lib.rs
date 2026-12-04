@@ -203,6 +203,20 @@ mod pages {
 }
 
 impl Window {
+    /// Ask for full screen (a game: no title bar, no SilkBar) or leave it
+    /// (`sex_pdx::app_fullscreen`). Shell answers with an [`Event::Resize`] to the whole
+    /// screen, and shows it full screen while this window has focus.
+    pub fn set_fullscreen(&self, on: bool) -> bool {
+        let arg = if on { sex_pdx::app_fullscreen::ENTER } else { sex_pdx::app_fullscreen::LEAVE };
+        for _ in 0..64 {
+            match pdx_call_checked(SLOT_SHELL, sex_pdx::app_fullscreen::OP_FULLSCREEN, arg, 0, 0) {
+                Ok(_) => return true,
+                Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
+                Err(_) => return false,
+            }
+        }
+        false
+    }
     /// This window's Shell surface id (what a Vulkan surface names, `VK_SEXOS_surface`).
     pub fn surface(&self) -> u64 { self.surface }
     /// The row's own window, framed by Shell and on screen.

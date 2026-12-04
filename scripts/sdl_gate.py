@@ -16,7 +16,11 @@ The gate types `run sdltest` into Spindle, as a person would, and checks four th
 * timer: SDL_Delay(100) must take 100 to 200 ms by SDL_GetTicks.
 * input: a K key pressed in the window must arrive as SDL_KEYDOWN (scancode 14,
   SDL_SCANCODE_K), then SDL_TEXTINPUT "k", then SDL_KEYUP. The program must then
-  quit with status 0 and its window must close."""
+  quit with status 0 and its window must close.
+* full screen: `sdltest fullscreen` asks for SDL_WINDOW_FULLSCREEN_DESKTOP. Shell must
+  give it the whole screen as its area, and the screendump must show its picture from
+  the screen's top-left pixel, over where the SilkBar and a title bar would be, and
+  black past it: no bar, no frame. A key still reaches it and it quits."""
 import argparse,os,re,shutil,time
 from pathlib import Path
 from PIL import Image
@@ -94,12 +98,36 @@ def main():
   g['wait'](rf'\[std\.exit\] target={target} task={task} status=0\n',s,60)
   # A program that took its window for pixels closes it when it ends.
   g['wait'](rf'\[app\.private\.retired\] target={target} task={task} ',s,120)
+  # Full screen.
+  time.sleep(1);s=len(t());type_line('run sdltest fullscreen')
+  launch=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,120)
+  target,task,surface=int(launch[1]),int(launch[2]),int(launch[3])
+  sw,sh=map(int,a.resolution.split('x'))
+  fs=line(rf'fullscreen w={sw} h={sh} flags=0x[0-9a-f]+',120)
+  g['wait'](rf'\[shell.fullscreen\] sid={surface} on=1',s,30)
+  line(r'waiting for key',60)
+  g['focus'](surface)
+  g['wait'](rf'\[display.fullscreen\] surface={surface} owner={target}',s,30)
+  time.sleep(1.5);shot2=out/'sdltest-fullscreen.ppm';q.cmd('screendump',{'filename':str(shot2)});time.sleep(.5)
+  img=Image.open(shot2).convert('RGB');fs_checked=0
+  for py in range(3,H-3,7):
+   for px in range(3,W-3,7):
+    want=expected(px,py)
+    if want is None:continue
+    r,gr,b=img.getpixel((px,py));got=(r<<16)|(gr<<8)|b;fs_checked+=1
+    assert near(got,want),f'full screen: pixel ({px},{py}) of the screen is {got:06x}, not {want:06x} (bar or frame drawn?)'
+  for px,py in ((W+40,10),(sw-20,sh-20),(sw//2,sh-20)):
+   r,gr,b=img.getpixel((px,py));assert (r,gr,b)==(0,0,0),f'full screen: ({px},{py}) is {(r,gr,b)}, not black'
+  s=len(t());q.key('k')
+  line(r'key down scancode=14 name=K sym=K',60);line(r'done',30)
+  g['wait'](rf'\[std\.exit\] target={target} task={task} status=0\n',s,60)
+  g['wait'](r'\[shell.fullscreen.shown\] sid=0 owner=0',s,60)
   text=t();assert 'KERNEL PANIC' not in text and '[std.abort]' not in text and 'KERNEL PAGE FAULT' not in text and 'panicked' not in text
   q.cmd('quit');g['proc'].wait(30)
   heard=[(round(st,2),round(ln,2),round(hz)) for st,ln,hz in segments(wav)]
   tone=[x for x in heard if 0.8<=x[1]<=1.3 and abs(x[2]-440)<=9]
   assert tone,f'no one-second 440 Hz tone in the card output: {heard}'
   for r in report:print(r)
-  print({'ok':True,'drain_ms':int(drained[1]),'frames':int(audio[1]),'nonsilent':int(audio[2]),'tone':tone[0],'pixels_checked':checked,'colours':seen,'area':(aw,ah)})
+  print({'ok':True,'drain_ms':int(drained[1]),'frames':int(audio[1]),'nonsilent':int(audio[2]),'tone':tone[0],'pixels_checked':checked,'fullscreen_checked':fs_checked,'colours':seen,'area':(aw,ah)})
  finally:g['stop']()
 if __name__=='__main__':main()

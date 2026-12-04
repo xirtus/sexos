@@ -5,7 +5,11 @@
  * timer, waits for a key and reports each step on standard output. Game controllers
  * are opened as they arrive and their buttons and sticks reported; pressing a
  * button rumbles the controller and turns a light bar pink, and releasing it ends
- * the wait as a key does. */
+ * the wait as a key does.
+ *
+ * `sdltest fullscreen [seconds]` asks for a full-screen window instead, waits for the
+ * Shell to give it the whole screen, draws the same picture at the screen's top left
+ * on black, and skips the tone. */
 #include <SDL.h>
 #include <SDL_mixer.h>
 #include <SDL_vulkan.h>
@@ -36,7 +40,8 @@ int main(int argc, char **argv)
     SDL_AudioSpec want, got;
     Sint16 *tone;
     Uint32 start, t0, t1, left;
-    int i, seconds = argc > 1 ? atoi(argv[1]) : 120;
+    int fs = argc > 1 && SDL_strcmp(argv[1], "fullscreen") == 0;
+    int i, seconds = argc > 1 + fs ? atoi(argv[1 + fs]) : 120;
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0) {
         printf("[sdltest] SDL_Init failed: %s\n", SDL_GetError());
@@ -61,12 +66,34 @@ int main(int argc, char **argv)
         printf("[sdltest] vulkan=none reason=%s\n", SDL_GetError());
     }
 
-    window = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);
+    window = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H,
+                              fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     if (!window) {
         printf("[sdltest] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return 1;
     }
-    surface = SDL_GetWindowSurface(window);
+    if (fs) {
+        /* The Shell answers with the whole screen as the window's area. */
+        int fw = 0, fh = 0;
+        start = SDL_GetTicks();
+        while (SDL_GetTicks() - start < 5000) {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) {
+            }
+            SDL_GetWindowSize(window, &fw, &fh);
+            if (fw > W && fh > H) {
+                break;
+            }
+            SDL_Delay(10);
+        }
+        printf("[sdltest] fullscreen w=%d h=%d flags=%#x\n", fw, fh, (unsigned)SDL_GetWindowFlags(window));
+        surface = SDL_GetWindowSurface(window);
+        if (surface) {
+            fill(surface, 0, 0, surface->w, surface->h, 0, 0, 0);
+        }
+    } else {
+        surface = SDL_GetWindowSurface(window);
+    }
     if (!surface) {
         printf("[sdltest] SDL_GetWindowSurface failed: %s\n", SDL_GetError());
         return 1;
@@ -86,6 +113,9 @@ int main(int argc, char **argv)
            (unsigned)pixel(surface, 10, H - 10), (unsigned)pixel(surface, W - 10, H - 10),
            (unsigned)pixel(surface, W / 2, H / 2));
 
+    if (fs) {
+        goto wait_key;
+    }
     t0 = SDL_GetTicks();
     SDL_Delay(100);
     t1 = SDL_GetTicks();
@@ -122,6 +152,7 @@ int main(int argc, char **argv)
     printf("[sdltest] audio drained left=%u ms=%u\n", (unsigned)left, (unsigned)(SDL_GetTicks() - start));
     SDL_CloseAudio();
 
+wait_key:
     printf("[sdltest] waiting for key\n");
     fflush(stdout);
     start = SDL_GetTicks();

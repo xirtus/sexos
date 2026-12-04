@@ -64,6 +64,7 @@ mod shortcuts_glue;
 mod widgets_glue;
 mod weather_glue;
 mod pads_glue;
+mod fullscreen_glue;
 mod layout_plugin;
 mod layout_plugin_glue;
 mod theme_glue;
@@ -226,7 +227,8 @@ unsafe fn program_resize_flush() {
     for entry in pending.iter_mut() {
         let Some((sid, w, h)) = *entry else { continue };
         let Some(destination) = program_participant(sid) else { *entry = None; continue };
-        let (aw, ah) = sex_pdx::pixel_region::area_scaled(w,h,sex_pdx::desktop_style::ui_scale());
+        // A full-screen program's area is the whole screen, however its frame is tiled.
+        let (aw, ah) = if fullscreen_glue::wants(sid) { fullscreen_glue::screen() } else { sex_pdx::pixel_region::area_scaled(w,h,sex_pdx::desktop_style::ui_scale()) };
         let input = app_input::Input::Resize(sex_pdx::pixel_region::resize_wire(aw, ah));
         if APP_INPUT.push_resize(app_input::Item { destination, input }) { *entry = None; }
     }
@@ -10416,6 +10418,10 @@ fn is_pointer_move(word:u64)->bool{
 /// relative to its pixel area, and whether the pointer is inside that area.
 unsafe fn program_pointer_target()->Option<(u64,sex_pdx::clipboard::Participant,i16,i16,bool)>{
     if OVERVIEW.is_open() || SCREENSHOT.is_open() || COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED || LAUNCHER_ACTIVE || CLOCK_ACTIVE || STATUS_ACTIVE || BELL_ACTIVE || SCENE_SETTINGS_ACTIVE {return None}
+    // Full screen: the whole screen is the program's area.
+    if let Some((sid,p))=fullscreen_glue::shown(){
+        return Some((sid,p,POINTER_X.clamp(i16::MIN as i32,i16::MAX as i32) as i16,POINTER_Y.clamp(i16::MIN as i32,i16::MAX as i32) as i16,true));
+    }
     let sid=if POINTER_CAPTURE!=0 {POINTER_CAPTURE} else {
         if matches!(INTERACTION,InteractionState::Dragging{..}){return None}
         match hit_test_at(POINTER_X,POINTER_Y){HitTarget::Surface(sid)=>sid,_=>return None}
@@ -27051,6 +27057,7 @@ pub extern "C" fn _start() -> ! {
         wait_observer::poll();
         // Game controllers for the focused program (pads_glue.rs).
         unsafe { pads_glue::poll(); }
+        unsafe { fullscreen_glue::poll(); }
         if shell_ready_publisher.poll() {
             serial_println!("[silk-shell.ready.notify] to=sexinput");
         }
@@ -27790,6 +27797,7 @@ pub extern "C" fn _start() -> ! {
         if msg.type_id==sex_pdx::document_view::OPEN_LINEN{unsafe{if APP_CUSTODY.iter().flatten().any(|e|document_view_sender(e,&msg)){focus_or_open_linen();sex_pdx::serial_record!("[shell.document.open] target={} linen=200",msg.caller_pd);}}continue;}
         if msg.type_id==sex_pdx::app_pad::OP_PAD{unsafe{pads_glue::received(&msg);}continue;}
         if msg.type_id==sex_pdx::app_pad::OP_PAD_OUT{unsafe{pads_glue::program_output(&msg);}continue;}
+        if msg.type_id==sex_pdx::app_fullscreen::OP_FULLSCREEN{unsafe{fullscreen_glue::request(&msg);}continue;}
         match msg.type_id {
                 OP_AUTODEMO_TICK => {
                     unsafe { maybe_run_cursor_autodemo(); }

@@ -65,6 +65,14 @@ mod shim {
         unsafe { *w = width as i32; *h = height as i32; }
     }
 
+    /// Full screen on (1) or off (0): 1 when the Shell took the request.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_window_fullscreen(on: i32) -> i32 {
+        let ok = window().set_fullscreen(on != 0);
+        sex_std::record(&format!("[sdl.fullscreen] on={} sent={}", (on != 0) as u8, ok as u8));
+        ok as i32
+    }
+
     /// The window's Shell surface id, for `VK_SEXOS_surface`.
     #[no_mangle]
     pub extern "C" fn sex_sdl_window_surface() -> u64 { window().surface() }

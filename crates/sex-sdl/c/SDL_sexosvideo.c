@@ -72,6 +72,17 @@ static int SEXOS_CreateWindow(_THIS, SDL_Window *window)
     return 0;
 }
 
+/* Full screen: no title bar and no SilkBar while the window has focus (Shell). */
+static void SEXOS_SetWindowFullscreen(_THIS, SDL_Window *window, SDL_VideoDisplay *display, SDL_bool fullscreen)
+{
+    (void)_this;
+    (void)window;
+    (void)display;
+    if (!sex_sdl_window_fullscreen(fullscreen ? 1 : 0)) {
+        SDL_SetError("The Shell did not take the full-screen request");
+    }
+}
+
 static void SEXOS_SetWindowTitle(_THIS, SDL_Window *window)
 {
     (void)_this;
@@ -279,9 +290,19 @@ static void SEXOS_PumpEvents(_THIS)
                 SDL_SendQuit();
             }
             break;
+        case SEX_SDL_RESIZE:
+            /* A full-screen window follows its area (the whole screen, which Shell
+             * sends after SetWindowFullscreen), and so does the display's mode. Other
+             * windows keep their own size: what lies past the area is cut off, and a
+             * larger area shows the window at its top left. */
+            if (shown_window && (shown_window->flags & SDL_WINDOW_FULLSCREEN) && e.x > 0 && e.y > 0) {
+                SDL_VideoDisplay *display = &_this->displays[0];
+                display->desktop_mode.w = display->current_mode.w = e.x;
+                display->desktop_mode.h = display->current_mode.h = e.y;
+                SDL_SendWindowEvent(shown_window, SDL_WINDOWEVENT_RESIZED, e.x, e.y);
+            }
+            break;
         default:
-            /* The pixel area changed size. The SDL window keeps its own size: what lies
-             * past the area is cut off, and a larger area shows the window at its top left. */
             break;
         }
     }
@@ -311,6 +332,7 @@ static SDL_VideoDevice *SEXOS_CreateDevice(void)
     device->PumpEvents = SEXOS_PumpEvents;
     device->CreateSDLWindow = SEXOS_CreateWindow;
     device->SetWindowTitle = SEXOS_SetWindowTitle;
+    device->SetWindowFullscreen = SEXOS_SetWindowFullscreen;
     device->DestroyWindow = SEXOS_DestroyWindow;
     device->CreateWindowFramebuffer = SEXOS_CreateWindowFramebuffer;
     device->UpdateWindowFramebuffer = SEXOS_UpdateWindowFramebuffer;
