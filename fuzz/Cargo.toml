@@ -56,6 +56,7 @@ sex-pkg = { path = "../crates/sex-pkg" }
 sex-wifi = { path = "../crates/sex-wifi" }
 sex-thunderbolt = { path = "../crates/sex-thunderbolt", features = ["alloc"] }
 sex-kms = { path = "../crates/sex-kms" }
+moan = { path = "../apps/moan", default-features = false }
 
 [[bin]]
 name = "fuzz_archive"
@@ -294,5 +295,11 @@ doc = false
 [[bin]]
 name = "fuzz_brootlite_qupid_cinema"
 path = "fuzz_targets/fuzz_brootlite_qupid_cinema.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_moan_spectral_reverb"
+path = "fuzz_targets/fuzz_moan_spectral_reverb.rs"
 test = false
 doc = false
