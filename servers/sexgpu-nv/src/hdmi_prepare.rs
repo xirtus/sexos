@@ -406,8 +406,7 @@ fn run_once(
             clock.check()?;
             check_events(session, bar0, &mut clock)?;
         }
-        let scdc = (request.plain_tmds_4k30 || request.high_tmds_4k60)
-            && monitor.edid.hdmi_forum.is_some_and(|caps| caps.scdc);
+        let scdc = monitor.edid.hdmi_forum.is_some_and(|caps| caps.scdc);
         let sink_caps = SinkCaps { scdc, scrambling: request.high_tmds_4k60,
             scramble_low_rates: false };
         log!("{} phase=acquire attempt=1 excluded=0x0 panel_reserved=rm_inventory",
