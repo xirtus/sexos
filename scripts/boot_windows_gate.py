@@ -24,6 +24,7 @@ def main():
   print(f'[boot.windows.gate] metal timer={timer[0]!r} windows={windows[0]!r}',flush=True)
   assert timer[1]!='none' and int(timer[2])>0,f'timer had no clock: {timer[0]}'
   assert 'first_frame=hidden surfaces=200,201,300' in windows[0],windows[0]
+  g['wait'](r'\[boot.firstpaint.display_surface\] ok=1 settings=current mode=light',0,90)
   g['wait'](r'\[bootgraph\.boot\.dormant\] target=kaleidoscope id=15 reason=quiet_desktop',0,90)
   g['wait'](r'\[sexbell\.ready\]',0,90)
   g['wait'](r'\[shell.boot.whorl\] open=1 surface=153',0,90)
