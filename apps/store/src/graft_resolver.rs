@@ -824,9 +824,12 @@ impl GraftPlanner {
             let mut dep_conflict = false;
             for dep in &candidate.dependencies {
                 if !self.has_package(&dep.name) {
-                    return Err(ResolveError::NotFound {
+                    // This candidate cannot be grafted; an older version may still work.
+                    state.last_error = Some(ResolveError::NotFound {
                         package: dep.name.clone(),
                     });
+                    dep_conflict = true;
+                    break;
                 }
                 if let Some(already) = chosen.get(&dep.name) {
                     if !dep.req.matches(already.version) {
@@ -1208,6 +1211,23 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_missing_dependency_backtracks_to_an_older_version() {
+        let mut planner = GraftPlanner::new();
+        planner.add_catalog_package(pkg("app", "2.0.0", &[("gone", "^1.0.0")]));
+        planner.add_catalog_package(pkg("app", "1.0.0", &[]));
+        let plan = planner
+            .plan_graft_one("app", req("*"))
+            .expect("app 1.0.0 needs nothing that is missing");
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].name(), "app");
+        assert_eq!(plan.steps[0].target_version(), ver("1.0.0"));
+
+        // With no older version to fall back on, the missing package is named.
+        let err = planner.plan_graft_one("app", req("^2.0.0")).expect_err("app 2 needs gone");
+        assert_eq!(err, ResolveError::NotFound { package: "gone".to_string() });
     }
 
     #[test]

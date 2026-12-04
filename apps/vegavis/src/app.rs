@@ -495,7 +495,8 @@ impl App {
         } else {
             self.models.first().map(|m| m.id.clone()).unwrap_or_default()
         };
-        let local_available = !self.models.is_empty() || !self.server.is_empty();
+        // Only a server that answered discovery with models counts; `server` is set before trying.
+        let local_available = !self.models.is_empty();
         crate::skills::ModelRouter::new(
             endpoint,
             local_model,

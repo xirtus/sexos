@@ -488,6 +488,10 @@ impl App {
         self.origins.clear();
         self.cursor = 0; self.top = 0;
         self.found = Some(sr.query.clone());
+        // The `/` filter narrows these results, not the listing they replaced.
+        self.all_entries = self.entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        self.filter.clear();
+        self.quicklook.invalidate();
         self.status = if finished { format!("{} found in {} files ({} ms).", sr.results.len(), sr.looked, sr.elapsed_ms()) } else { "Stopped searching: what was found so far is below.".into() };
     }
     fn stop_job(&mut self, window: &mut Window) {
@@ -861,8 +865,14 @@ impl App {
             match (key.code, sex_app::nav(key)) {
                 (ESC, _) => { self.filter.clear(); self.apply_live_filter(); }
                 (ENTER, _) => {
+                    // Take the chosen entry, then bring the whole listing back with the cursor on it.
+                    let chosen = self.entries.get(self.cursor).map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size });
                     self.filter.clear();
-                    if let Some(e) = self.entries.get(self.cursor) {
+                    self.apply_live_filter();
+                    if let Some(e) = chosen {
+                        if let Some(i) = self.entries.iter().position(|x| x.name == e.name) {
+                            self.cursor = i;
+                        }
                         let path = join(&self.cwd, &e.name);
                         if e.dir { self.go(window, path); }
                         else if matches!(self.question.as_ref().map(|q| q.mode), Some(Pick::Open)) { self.answer(window, Some(path)); }
