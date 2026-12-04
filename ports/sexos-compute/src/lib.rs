@@ -9,8 +9,15 @@ pub use resource::{Placement, MAX_OBJECT, MAX_TOTAL, PAGE, SLOTS, VA_END, VA_STA
 #[cfg(not(target_arch = "x86_64"))]
 #[path = "../../../crates/sex-pdx/src/nvk_resource_v2.rs"]
 pub mod resource;
+#[cfg(not(target_arch = "x86_64"))]
+use resource as resource_v2;
+#[cfg(not(target_arch = "x86_64"))]
+#[path = "../../../crates/sex-pdx/src/nvk_submit_v2.rs"]
+pub mod submit;
 #[cfg(target_arch = "x86_64")]
 pub use sex_pdx::nvidia_gpu::resource_v2 as resource;
+#[cfg(target_arch = "x86_64")]
+pub use sex_pdx::nvidia_gpu::submit_v2 as submit;
 
 /// Qualified service inventory. The adapter supplies this only after
 /// authenticating the device and the required resource-bound operations.
@@ -53,24 +60,6 @@ pub enum Exchange<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Kernel {
-    MesaSm86AddOne,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Submit {
-    pub context: u64,
-    pub object: u64,
-    pub kernel: Kernel,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Poll {
-    pub context: u64,
-    pub point: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PointState {
     Pending,
     Complete,
@@ -79,18 +68,21 @@ pub enum PointState {
 /// Transport and authorized staging adapter for one owner task.
 ///
 /// Each call completes or reports uncertainty before another can start.
-/// Correlate replies to PD53, the owner, and the request. The submit/poll
-/// records describe a resource-bound backend interface. They are not PDX
-/// wire packets and must not be lowered to the standalone fixture op.
+/// Correlate replies to PD53, the owner, and the request. Copy the exact
+/// submit record into the beginning of the context's authorized staging
+/// grant before enqueuing the wire call. Hold that range until its reply.
 pub trait Backend {
     fn inventory(&mut self) -> Result<Inventory, BackendError>;
     fn resource(&mut self, wire: Wire, bytes: Exchange<'_>) -> Result<u64, BackendError>;
-    fn submit(&mut self, request: Submit) -> Result<u64, BackendError>;
-    fn poll(&mut self, request: Poll) -> Result<PointState, BackendError>;
+    fn submit(
+        &mut self,
+        request: submit::Wire,
+        record: &[u8; submit::MAX_RECORD_BYTES],
+    ) -> Result<u64, BackendError>;
+    fn poll(&mut self, request: submit::Wire) -> Result<u64, BackendError>;
 }
 
 const CONTEXT_LOW_MASK: u64 = (1 << 20) - 1;
-const FIRST_POINT: u64 = 1;
 const EXCHANGE_BYTES: usize = resource::STAGING_BYTES as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -314,16 +306,29 @@ impl<B: Backend> Context<'_, B> {
             return Err(Error::Invalid);
         }
         self.check_epoch()?;
+        let record = submit::Record::new(
+            self.token,
+            submit::POINT,
+            submit::Kernel::MesaSm86AddOne,
+            &[submit::Scatter {
+                object: buffer.0,
+                offset: 0,
+                bytes: PAGE as u32,
+                access: submit::Access::ReadWrite,
+            }],
+        )
+        .map_err(|_| Error::Invalid)?;
+        let staging = record.encode();
         let result = self
             .backend
-            .submit(Submit {
-                context: self.token,
-                object: buffer.0,
-                kernel: Kernel::MesaSm86AddOne,
-            })
-            .map_err(backend_error);
+            .submit(
+                submit::Wire::new(submit::Method::Submit, self.token, submit::POINT),
+                &staging,
+            )
+            .map_err(backend_error)
+            .and_then(resource_reply);
         let point = self.record(result)?;
-        if point != FIRST_POINT {
+        if point != submit::POINT {
             return self.poison(Error::Protocol);
         }
         self.phase = Phase::Pending;
@@ -334,7 +339,7 @@ impl<B: Backend> Context<'_, B> {
     }
 
     pub fn poll(&mut self, fence: Fence) -> Result<PointState, Error> {
-        if fence.context != self.token || fence.point != FIRST_POINT {
+        if fence.context != self.token || fence.point != submit::POINT {
             return Err(Error::Stale);
         }
         match self.phase {
@@ -348,16 +353,21 @@ impl<B: Backend> Context<'_, B> {
         }
         let result = self
             .backend
-            .poll(Poll {
-                context: fence.context,
-                point: fence.point,
-            })
-            .map_err(backend_error);
-        let state = self.record(result)?;
-        if state == PointState::Complete {
-            self.phase = Phase::Complete;
+            .poll(submit::Wire::new(
+                submit::Method::Poll,
+                fence.context,
+                fence.point,
+            ))
+            .map_err(backend_error)
+            .and_then(resource_reply);
+        match self.record(result)? {
+            0 => Ok(PointState::Pending),
+            point if point == fence.point => {
+                self.phase = Phase::Complete;
+                Ok(PointState::Complete)
+            }
+            _ => self.poison(Error::Protocol),
         }
-        Ok(state)
     }
 
     /// Perform up to `poll_limit` status calls. Timeout keeps the queue
