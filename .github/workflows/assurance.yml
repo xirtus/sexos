@@ -413,7 +413,8 @@ jobs:
           --bin fuzz_kaleidoscope_js_dom --bin fuzz_kaleidoscope_http_media \
           --bin fuzz_es2024_stdlib_crypto --bin fuzz_wasm_jit_workers_loop \
           --bin fuzz_html5_flex_stacking_css4 --bin fuzz_editing_observers_woff2_a11y \
-          --bin fuzz_http_cache_cors_csp_tls --bin fuzz_oopif_spa_shields_oauth
+          --bin fuzz_http_cache_cors_csp_tls --bin fuzz_oopif_spa_shields_oauth \
+          --bin fuzz_wgsl_webgl2_threejs_svg2 --bin fuzz_4k60_eme_webrtc_h264_vp9
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -458,7 +459,8 @@ jobs:
           fuzz_kaleidoscope_js_dom fuzz_kaleidoscope_http_media \
           fuzz_es2024_stdlib_crypto fuzz_wasm_jit_workers_loop \
           fuzz_html5_flex_stacking_css4 fuzz_editing_observers_woff2_a11y \
-          fuzz_http_cache_cors_csp_tls fuzz_oopif_spa_shields_oauth; do
+          fuzz_http_cache_cors_csp_tls fuzz_oopif_spa_shields_oauth \
+          fuzz_wgsl_webgl2_threejs_svg2 fuzz_4k60_eme_webrtc_h264_vp9; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \

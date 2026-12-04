@@ -672,6 +672,18 @@ path = "fuzz_targets/fuzz_oopif_spa_shields_oauth.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_wgsl_webgl2_threejs_svg2"
+path = "fuzz_targets/fuzz_wgsl_webgl2_threejs_svg2.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_4k60_eme_webrtc_h264_vp9"
+path = "fuzz_targets/fuzz_4k60_eme_webrtc_h264_vp9.rs"
+test = false
+doc = false
+
 
 
 

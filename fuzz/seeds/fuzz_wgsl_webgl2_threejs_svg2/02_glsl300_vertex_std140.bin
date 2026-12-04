@@ -1,0 +1,7 @@
+#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec2 aUv;
+out vec2 vUv;
+layout(std140) uniform Frame { mat4 uViewProj; vec4 uColor; };
+void main() { vUv = aUv; gl_Position = uViewProj * vec4(aPosition, 1.0); }
