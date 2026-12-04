@@ -76,6 +76,12 @@ enum sexos_present_result sexos_present_detach(struct sexos_present_chain *chain
 void sexos_present_resize(struct sexos_present_chain *chain);
 enum sexos_present_result sexos_present_recreate(struct sexos_present_chain *chain,
     const struct sexos_present_caps *caps, uint64_t completed_release);
+/* oldSwapchain path: caller retains old backing and its chain until all old
+ * producer work and display releases finish. New acquisitions use new_chain. */
+enum sexos_present_result sexos_present_replace(struct sexos_present_chain *old_chain,
+    struct sexos_present_chain *new_chain, const struct sexos_present_caps *caps);
+enum sexos_present_result sexos_present_retire_old(
+    const struct sexos_present_chain *old_chain, uint64_t completed_release);
 void sexos_present_device_lost(struct sexos_present_chain *chain);
 
 #endif

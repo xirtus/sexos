@@ -194,11 +194,19 @@ fn observe_sor_bank(bar: &mut Bar0, phase: &str) {
 
 // Snapshot of PCI lease and BOOT0 observations made in this service lifetime.
 static NVK_IDENTITY: AtomicU64 = AtomicU64::new(0);
+// A PD restart and an in-place GSP firmware restart are distinct invalidation
+// boundaries for client GPU objects. Keep both in the advertised epoch.
+static NVK_GPU_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn reply_or_reject(message: sex_pdx::PdxMessage) {
     if message.type_id == n::NVK_CAPABILITY_OP {
         let epoch = if NVK_IDENTITY.load(Ordering::Relaxed) != 0 {
-            sex_pdx::crash_log::self_epoch().ok()
+            let generation = NVK_GPU_GENERATION.load(Ordering::Acquire);
+            sex_pdx::crash_log::self_epoch().ok().and_then(|pd_epoch| {
+                if generation == 0 || generation > u64::from(u16::MAX) ||
+                    pd_epoch > u64::from(u32::MAX) { None }
+                else { Some((pd_epoch << 16) | generation) }
+            })
         } else {
             None
         };
@@ -593,6 +601,7 @@ pub extern "C" fn _start() -> ! {
         log!("[nvidia.gsp.failed] step=chip reason=unsupported boot0={:#010x}", boot0); park()
     };
     NVK_IDENTITY.store(n::nvk_identity_word(id.vendor, id.product, bars.bus, bars.devfn, chip.chipset), Ordering::Relaxed);
+    NVK_GPU_GENERATION.store(1, Ordering::Release);
     #[cfg(feature = "diagnostic-copy-elf-swap")]
     if chip.chipset == 0x174 {
         // The x17's FB-size register returned 0xbadf5108 for roughly one
@@ -977,6 +986,7 @@ pub extern "C" fn _start() -> ! {
                                                                                             }
                                                                                         };
                                                                                         let ready = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &fresh, chip, framebuffer_disjoint.ok());
+                                                                                        NVK_GPU_GENERATION.store(2, Ordering::Release);
                                                                                         log!("[nvidia.fresh_epoch] gsp_ready=1 rm_ready={} chipset={:#x} epoch=2 pool=retained",
                                                                                             ready.is_some() as u8, fresh.chipset);
                                                                                         #[cfg(feature = "diagnostic-copy-second-epoch")]

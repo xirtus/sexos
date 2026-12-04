@@ -51,8 +51,13 @@ enum sexos_present_result sexos_present_acquire(struct sexos_present_chain *chai
     if (chain->lost) return SEXOS_PRESENT_DEVICE_LOST;
     if (chain->out_of_date) return SEXOS_PRESENT_OUT_OF_DATE;
     if (chain->next_serial == UINT64_MAX) return SEXOS_PRESENT_DEVICE_LOST;
+    *acquire_wait_value = 0;
+    uint64_t next_release = UINT64_MAX;
     for (uint32_t i = 0; i < chain->caps.image_count; i++) {
         struct sexos_present_image *image = &chain->images[i];
+        if (image->release_value > completed_release &&
+            image->release_value < next_release)
+            next_release = image->release_value;
         if (image->phase != SEXOS_IMAGE_FREE || image->release_value > completed_release)
             continue;
         image->phase = SEXOS_IMAGE_ACQUIRED;
@@ -62,6 +67,9 @@ enum sexos_present_result sexos_present_acquire(struct sexos_present_chain *chai
         *acquire_wait_value = image->release_value;
         return SEXOS_PRESENT_OK;
     }
+    /* Zero means wait for a Display release event: an acquired or visible
+     * image has not yet received a release timeline value. */
+    if (next_release != UINT64_MAX) *acquire_wait_value = next_release;
     return SEXOS_PRESENT_NOT_READY;
 }
 
@@ -89,6 +97,7 @@ enum sexos_present_result sexos_present_publish(struct sexos_present_chain *chai
     struct sexos_present_image *image;
     enum sexos_present_result result = ticket_image(chain, ticket, &image);
     if (result != SEXOS_PRESENT_OK) return result;
+    if (chain->out_of_date) return SEXOS_PRESENT_OUT_OF_DATE;
     if (image->phase != SEXOS_IMAGE_QUEUED) return SEXOS_PRESENT_BAD_STATE;
     if (image->producer_value > completed_producer) return SEXOS_PRESENT_NOT_READY;
     if (image->frame_sequence <= chain->last_published_sequence)
@@ -172,4 +181,34 @@ enum sexos_present_result sexos_present_recreate(struct sexos_present_chain *cha
 void sexos_present_device_lost(struct sexos_present_chain *chain)
 {
     if (chain) chain->lost = true;
+}
+
+enum sexos_present_result sexos_present_replace(struct sexos_present_chain *old_chain,
+    struct sexos_present_chain *new_chain, const struct sexos_present_caps *caps)
+{
+    if (!old_chain || !new_chain || old_chain == new_chain || !valid_caps(caps))
+        return SEXOS_PRESENT_BAD_ARGUMENT;
+    if (old_chain->lost) return SEXOS_PRESENT_DEVICE_LOST;
+    if (caps->service_epoch != old_chain->caps.service_epoch ||
+        old_chain->generation == UINT64_MAX)
+        return SEXOS_PRESENT_BAD_STATE;
+    enum sexos_present_result result = sexos_present_init(new_chain, caps);
+    if (result != SEXOS_PRESENT_OK) return result;
+    new_chain->generation = old_chain->generation + 1;
+    old_chain->out_of_date = true;
+    return SEXOS_PRESENT_OK;
+}
+
+enum sexos_present_result sexos_present_retire_old(
+    const struct sexos_present_chain *old_chain, uint64_t completed_release)
+{
+    if (!old_chain) return SEXOS_PRESENT_BAD_ARGUMENT;
+    if (old_chain->lost) return SEXOS_PRESENT_DEVICE_LOST;
+    if (!old_chain->out_of_date || old_chain->has_visible)
+        return SEXOS_PRESENT_BAD_STATE;
+    for (uint32_t i = 0; i < old_chain->caps.image_count; i++)
+        if (old_chain->images[i].phase != SEXOS_IMAGE_FREE ||
+            old_chain->images[i].release_value > completed_release)
+            return SEXOS_PRESENT_NOT_READY;
+    return SEXOS_PRESENT_OK;
 }

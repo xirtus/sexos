@@ -4,6 +4,9 @@
 
 int main(void)
 {
+    assert(SEXOS_NVK_ENGINE_COPY == 1 && SEXOS_NVK_ENGINE_2D == 2);
+    assert(SEXOS_NVK_ENGINE_GRAPHICS == 4 && SEXOS_NVK_ENGINE_M2MF == 8);
+    assert(SEXOS_NVK_ENGINE_COMPUTE == 16 && SEXOS_NVK_ENGINE_BIND == 32);
     struct sexos_nvk_identity id = {0};
     uint64_t fixture = UINT64_C(0x9d74010010de24dd);
     assert(sexos_nvk_read_identity(1, 52, fixture, &id) == SEXOS_NVK_UNRELATED);
