@@ -59,6 +59,8 @@ sex-kms = { path = "../crates/sex-kms" }
 moan = { path = "../apps/moan", default-features = false }
 sex-collar = { path = "../crates/sex-collar" }
 sex-js = { path = "../crates/sex-js" }
+sex-arch-aarch64 = { path = "../crates/sex-arch-aarch64" }
+patchwork = { path = "../servers/patchwork" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -321,5 +323,17 @@ doc = false
 [[bin]]
 name = "fuzz_js_regexp_promise"
 path = "fuzz_targets/fuzz_js_regexp_promise.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_aarch64_hal_mmu_dtb_virtio"
+path = "fuzz_targets/fuzz_aarch64_hal_mmu_dtb_virtio.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_patchwork_ota_rollback"
+path = "fuzz_targets/fuzz_patchwork_ota_rollback.rs"
 test = false
 doc = false

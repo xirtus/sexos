@@ -1,0 +1,9 @@
+[package]
+name = "sex-arch-aarch64"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "AArch64 models: 4 KiB-granule page tables, GICv3 and generic timer, VirtIO MMIO virtqueues, FDT parser (host-tested, not wired in)"
+
+[lib]
+path = "src/lib.rs"

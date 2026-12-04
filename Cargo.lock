@@ -5996,6 +5996,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "patchwork"
+version = "0.1.0"
+
+[[package]]
 name = "path_abs"
 version = "0.5.1"
 dependencies = [
@@ -7462,6 +7466,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-arch-aarch64"
+version = "0.1.0"
+
+[[package]]
 name = "sex-archive"
 version = "0.1.0"
 dependencies = [
@@ -7689,6 +7697,10 @@ version = "0.1.0"
 
 [[package]]
 name = "sex-hotplug"
+version = "0.1.0"
+
+[[package]]
+name = "sex-hotswap"
 version = "0.1.0"
 
 [[package]]
