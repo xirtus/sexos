@@ -11,6 +11,7 @@ pub mod decor_lut;
 pub mod frame_pace;
 pub mod frame_pipeline;
 pub mod glass;
+pub mod glass_compositor_pass;
 pub mod hdr_gamut;
 pub mod liquid_glass;
 pub mod live_compositor;

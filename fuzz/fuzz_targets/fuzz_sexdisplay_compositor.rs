@@ -33,6 +33,10 @@ mod liquid_glass;
 #[path = "../../servers/sexdisplay/src/wallpaper_accent.rs"]
 mod wallpaper_accent;
 
+#[allow(dead_code)]
+#[path = "../../servers/sexdisplay/src/glass_compositor_pass.rs"]
+mod glass_compositor_pass;
+
 #[allow(dead_code, unexpected_cfgs)]
 #[path = "../../servers/sexdisplay/src/live_compositor.rs"]
 mod live_compositor;
