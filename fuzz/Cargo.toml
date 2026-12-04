@@ -47,6 +47,7 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+moan = { path = "../apps/moan", default-features = false }
 
 [[bin]]
 name = "fuzz_archive"
@@ -210,4 +211,8 @@ path = "fuzz_targets/fuzz_swingers_rpc.rs"
 test = false
 doc = false
 
-
+[[bin]]
+name = "fuzz_moan_spectral_reverb"
+path = "fuzz_targets/fuzz_moan_spectral_reverb.rs"
+test = false
+doc = false
