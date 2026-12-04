@@ -7,6 +7,8 @@ or accepted x17 release. The installed x17 image was v320 when this receipt
 was written. The separate UI v321 and Bell v322 image builds own their
 release numbers; the add-one hardware diagnostic must use v323 or later on
 an exact accepted base.
+The v321 signed image was produced from `596c28737` and reported ready on
+PR #1024; its x17 acceptance and `/bin` refresh need separate receipts.
 
 The UI base already contains Qupid's fullscreen/scaling source
 (`5136e1f2e`) and Stream Tube's standalone playback, network launch grant,
@@ -16,17 +18,37 @@ that same build, because installed copies override the program store.
 ## Source and host gates
 
 * `cargo test --locked --offline -p sex-gpu-nv -p sex-satin` passed after the
-  first UI/GPU merge. The later `gr_vm` planner passed all 172 library tests,
-  focused mapping tests, and lifetime doctests.
+  first UI/GPU merge. The later writable external-VRAM add-one fixture passed
+  all 175 GPU library tests, integration tests, and lifetime doctests. It
+  remains host-only until a server diagnostic and hardware receipt exist.
 * `make -C ports/mesa-nvk check` passed, including the owner dispatcher,
   bound memory, slice, fixture, discovery, and presentation contract tests.
 * `bash scripts/ga104_nak_sm86/verify.sh` passed the pinned Mesa fixture
   manifest.
 * x86-64 release PIE checks passed for the GA104 add-one `sexgpu-nv` server,
   `sexbell`, and the standalone NVK resource and submit service features.
+  `nvk-resource-v2-plan` also compiles inside the actual x86-64 GPU service;
+  the v2 planner is feature gated and does not advertise a live device.
   The resource+submit combined feature remains compile-guarded: one shared
   GPU epoch, execution VAS, inbox, and retirement contract must be proven
   before advertising capability or removing the guard.
+* The pinned Mesa 25.0.3 native port pilot linked a SexOS x86-64 static PIE
+  with upstream NAK `bitview` and reached full Meson NVK configuration.
+  Its first C executable probe cannot link until the SDK supplies an
+  authentic `crt0.o`, target compiler builtins, and libc. See
+  [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
+
+## Kernel separation
+
+The GPU/NVK changes in this branch add no lines under `kernel/src` relative
+to the UI base. Hardware policy, RM ABI, command planning, and resource
+lifetimes stay under `crates/sex-gpu-nv`, `crates/sex-pdx`, and
+`servers/sexgpu-nv`. This follows PR #1079's half-kernel direction: the
+kernel keeps generic lease, MMIO, DMA isolation, and reset mechanism, while
+device-specific policy belongs in services. A dry-run merge with the current
+PR #1079 head reports conflicts in `kernel/src/device_lease.rs` and
+`kernel/src/devmgr.rs` as well as UI and Bell files; resolve these when the
+release branches are reconciled, not during the v321 signing window.
 
 A new **unsigned** one-module rehearsal based on the exact accepted v320 FAT
 image SHA-256 `d198943d75a9caa7611e9b23aa130f73e6f1bc333f44ee3058b6992b6f1cbf05`
