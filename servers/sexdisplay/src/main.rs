@@ -5144,12 +5144,8 @@ pub extern "C" fn _start() -> ! {
     };
     #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
     let mut nvidia_snapshot = {
-        // Exclusive to PD1's single display loop. The diagnostic .bss holds
-        // the frame while Intel keeps using both normal rendering spans.
-        static mut FRAME: [u32; sex_pdx::nvidia_desktop_strip::FRAME_PIXELS] =
-            [0; sex_pdx::nvidia_desktop_strip::FRAME_PIXELS];
-        let publisher = nvidia_snapshot::SnapshotPublisher::open(
-            unsafe { &mut *core::ptr::addr_of_mut!(FRAME) });
+        // This main loop is the sole user of the PD1-private BOOT frame.
+        let publisher = unsafe { nvidia_snapshot::SnapshotPublisher::open() };
         sex_pdx::serial_record!("[display.nvidia.snapshot] cpu_handoff={}", publisher.is_some() as u8);
         publisher
     };

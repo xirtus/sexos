@@ -24,6 +24,10 @@ pub const MAX_HEIGHT: usize = 1080;
 pub const MAX_ROWS: usize = 32;
 pub const MAX_PIXELS: usize = MAX_WIDTH * MAX_ROWS;
 pub const FRAME_PIXELS: usize = MAX_WIDTH * MAX_HEIGHT;
+pub const DISPLAY_FRAME_SLOT: u64 = 1018;
+pub const DISPLAY_FRAME_REGION_ID: u32 = 0x440c;
+pub const FRAME_BYTES: u64 = (FRAME_PIXELS * core::mem::size_of::<u32>()) as u64;
+const _: () = assert!(FRAME_BYTES % 4096 == 0);
 pub const HASH_SEED: u64 = 0xcbf29ce484222325;
 
 /// FNV-1a of the little-endian A8R8G8B8 bytes staged for scanout.

@@ -19,8 +19,20 @@ pub struct SnapshotPublisher<'a> {
 
 impl<'a> SnapshotPublisher<'a> {
     #[cfg(target_os = "none")]
-    pub fn open(snapshot: &'a mut [u32; FRAME_PIXELS]) -> Option<Self> {
-        Some(Self::new(Producer::open()?, snapshot))
+    /// # Safety
+    /// Resolve once in PD1's sole display loop. It must hold exclusive use of
+    /// the private frame mapping for the lifetime of this publisher.
+    pub unsafe fn open() -> Option<Self> {
+        use sex_pdx::{memory_region::{QUERY_VIEW, READ, WRITE}, nvidia_desktop_strip as strip};
+        let bank = Producer::open()?;
+        let view = sex_pdx::memory_region_full_view(strip::DISPLAY_FRAME_SLOT,
+            QUERY_VIEW | READ | WRITE).ok()?;
+        if view.region_id != strip::DISPLAY_FRAME_REGION_ID || view.length != strip::FRAME_BYTES
+            || view.dma_address.is_some() || view.virtual_address == 0 || view.virtual_address % 4096 != 0 {
+            return None;
+        }
+        let snapshot = unsafe { &mut *(view.virtual_address as *mut [u32; FRAME_PIXELS]) };
+        Some(Self::new(bank, snapshot))
     }
 
     fn new(bank: Producer, snapshot: &'a mut [u32; FRAME_PIXELS]) -> Self {
