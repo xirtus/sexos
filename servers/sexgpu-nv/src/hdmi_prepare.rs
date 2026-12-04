@@ -446,9 +446,19 @@ fn run_once(
             let crc = owner.crc_page().ok_or(Error::Gsp("CRC notifier not retained"))?;
             let handle = request.sync_handle.checked_add(2)
                 .ok_or(Error::Gsp("CRC handle overflow"))?;
-            let core_put = unsafe { prepared.channels.commit_crc_probe(
+            let crc_commit = unsafe { prepared.channels.commit_crc_probe(
                 bar0, &mut clock, crc, source.head, handle,
-                sex_gpu_nv::display_crc::Source::Sor0) }?;
+                sex_gpu_nv::display_crc::Source::Sor0) };
+            if let Err(error) = &crc_commit {
+                log!("{} phase=crc_fault reason={:?} trace={:?} notifier_extent={:?} handle={:#x} core_raw=[{:08x},{:08x}] fe=[{:08x},{:08x},{:08x}] event={:08x}",
+                    LABEL, error, prepared.channels.crc_probe_trace(), crc.extent(), handle,
+                    bar0.read(0x680000), bar0.read(0x680004),
+                    bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028),
+                    bar0.read(0x611848));
+                log_crc_ramht_readback(owner, bar0, &mut scratch, window,
+                    request.image_handle, request.sync_handle, handle, info.fb_length);
+            }
+            let core_put = crc_commit?;
             log!("{} phase=crc_arm core_put={} core_get={} exception={:08x?}",
                 LABEL, core_put,
                 sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)),
@@ -537,6 +547,60 @@ fn crc_snapshot(owner: &DisplayVram, bar0: &mut Bar0,
             sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004)));
     }
     Ok(())
+}
+
+#[cfg(feature = "diagnostic-hdmi-live-crc")]
+fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
+    scratch: &mut [u8; 4096], window: u8, image_handle: u32,
+    sync_handle: u32, crc_handle: u32, fb_bytes: u64) {
+    use sex_gpu_nv::{display_ramht, rm};
+    let Some(instance) = owner.instance() else {
+        log!("{} phase=crc_ramht_readback skipped=missing_instance", LABEL);
+        return;
+    };
+    let Some((image, _, _)) = owner.staged_scanout_layout() else {
+        log!("{} phase=crc_ramht_readback skipped=missing_image", LABEL);
+        return;
+    };
+    let (Some(sync), Some(crc)) = (owner.sync_page(), owner.crc_page()) else {
+        log!("{} phase=crc_ramht_readback skipped=missing_owned_pages", LABEL);
+        return;
+    };
+    let expected = match display_ramht::fresh_r535_bindings_with_crc(window,
+        image_handle, sync_handle, crc_handle, rm::CLIENT, image, sync.extent(),
+        crc.extent(), fb_bytes) {
+        Ok(bindings) => bindings[19],
+        Err(error) => {
+            log!("{} phase=crc_ramht_readback expected_error={:?}", LABEL, error);
+            return;
+        }
+    };
+    let extent = instance.extent();
+    let owned = extent.addr..extent.end();
+    let desc_page = extent.addr + 0x2000;
+    let read_word = |bytes: &[u8; 4096], at: usize| -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    };
+    let descriptor = match unsafe { pramin::read_page(bar0, owned.clone(), desc_page, scratch) } {
+        Ok(()) => core::array::from_fn::<_, 5, _>(|i| read_word(scratch, 0x260 + i * 4)),
+        Err(error) => {
+            log!("{} phase=crc_ramht_readback descriptor_error={:?}", LABEL, error);
+            return;
+        }
+    };
+    let table_offset = expected.slot * 8;
+    let table_page = extent.addr + (table_offset & !4095) as u64;
+    let entry = match unsafe { pramin::read_page(bar0, owned, table_page, scratch) } {
+        Ok(()) => [read_word(scratch, table_offset & 4095),
+                   read_word(scratch, (table_offset & 4095) + 4)],
+        Err(error) => {
+            log!("{} phase=crc_ramht_readback entry_error={:?}", LABEL, error);
+            return;
+        }
+    };
+    log!("{} phase=crc_ramht_readback handle={:#x} slot={} descriptor_expected={:08x?} descriptor_actual={:08x?} entry_expected={:08x?} entry_actual={:08x?}",
+        LABEL, crc_handle, expected.slot, expected.descriptor, descriptor,
+        expected.entry, entry);
 }
 
 /// Collect one generation through the CPU-only PD1→PD53 strip bank before

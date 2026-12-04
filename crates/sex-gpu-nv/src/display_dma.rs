@@ -118,6 +118,7 @@ pub struct DisplayChannels {
     window: u8,
     notified: Option<(crate::scanout::ScanoutPuts, u8, u32, crate::scanout::HdmiMode)>,
     completed_core_put: Option<u32>,
+    crc_probe_trace: Option<CrcProbeTrace>,
     owner_kick: Option<[u32; 4]>,
     isolated_arm: Option<CoreArmReadback>,
     isolated_init: Option<CoreInitReadback>,
@@ -134,6 +135,18 @@ pub struct CoreArmReadback {
     pub fe: u32,
     pub exception: [u32; 3],
     pub notifier: [u32; 4],
+}
+
+/// Raw FE and USERD observations around the opt-in C67D CRC publication.
+/// These are retained even when a failed submission parks the GPU epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrcProbeTrace {
+    pub context: u32,
+    pub control: u32,
+    pub cursor_before: [u32; 2],
+    pub cursor_after: [u32; 2],
+    pub exception_before: [u32; 3],
+    pub exception_after: [u32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +222,7 @@ impl DisplayChannels {
             window,
             notified: None,
             completed_core_put: None,
+            crc_probe_trace: None,
             owner_kick: None,
             isolated_arm: None,
             isolated_init: None,
@@ -221,6 +235,8 @@ impl DisplayChannels {
     pub fn stage(&self) -> ChannelStage {
         self.stage
     }
+
+    pub fn crc_probe_trace(&self) -> Option<CrcProbeTrace> { self.crc_probe_trace }
 
     /// GET, FE channel state, block status and core exception sampled
     /// immediately after the first notified owner PUT.
@@ -660,17 +676,34 @@ impl DisplayChannels {
         }
         wait_get(m, c, CORE_USER, prior)?;
         let exception_before = core_exception(m);
-        if exception_before.contains(&u32::MAX) {
-            return Err(Error::Gsp("CRC core exception registers unreadable"));
+        if !crc_fe_clear(exception_before) {
+            return Err(Error::Gsp("CRC core FE already faulted or unreadable"));
         }
+        let control = crate::display_crc::enable_methods(head, context, source)?[1].1;
+        self.crc_probe_trace = Some(CrcProbeTrace {
+            context, control,
+            cursor_before: [m.read(CORE_USER), m.read(CORE_USER + 4)],
+            cursor_after: [m.read(CORE_USER), m.read(CORE_USER + 4)],
+            exception_before, exception_after: exception_before,
+        });
         let next = crate::display_crc::append_core_probe(self.pages[0].cpu,
             prior, head, context, source)?;
         self.stage = ChannelStage::CommitUnconfirmed;
-        advance(m, CORE_USER, prior, next)?;
-        wait_get(m, c, CORE_USER, next)?;
+        let advanced = advance(m, CORE_USER, prior, next);
+        if let Some(trace) = self.crc_probe_trace.as_mut() {
+            trace.cursor_after = [m.read(CORE_USER), m.read(CORE_USER + 4)];
+            trace.exception_after = core_exception(m);
+        }
+        advanced?;
+        let drained = wait_get(m, c, CORE_USER, next);
         let exception_after = core_exception(m);
-        if !same_readable_exception(exception_before, exception_after) {
-            return Err(Error::Gsp("CRC core update changed display exception state"));
+        if let Some(trace) = self.crc_probe_trace.as_mut() {
+            trace.cursor_after = [m.read(CORE_USER), m.read(CORE_USER + 4)];
+            trace.exception_after = exception_after;
+        }
+        drained?;
+        if !crc_fe_clear(exception_after) {
+            return Err(Error::Gsp("CRC core update reported FE exception"));
         }
         self.completed_core_put = Some(next);
         self.stage = ChannelStage::Completed;
@@ -678,10 +711,12 @@ impl DisplayChannels {
     }
 }
 
-/// The GA104 successful C67D baseline can read `[0x83, 0, 0]`; nonzero is
-/// therefore not a fault predicate. Compare the complete stable readback.
-fn same_readable_exception(before: [u32; 3], after: [u32; 3]) -> bool {
-    !before.contains(&u32::MAX) && !after.contains(&u32::MAX) && before == after
+/// GA102 dev_display_withoffset: EXCEPT bits 11:0 are the last method offset,
+/// bits 14:12 are REASON; EXCEPTERR bits 23:0 are the error code. The valid
+/// `[0x83, 0, 0]` baseline has reason zero. Method-offset changes are normal.
+fn crc_fe_clear(raw: [u32; 3]) -> bool {
+    !raw.contains(&u32::MAX) && ((raw[0] >> 12) & 0x7) == 0
+        && (raw[2] & 0x00ff_ffff) == 0
 }
 
 fn core_exception(m: &mut impl crate::Mmio) -> [u32; 3] {
@@ -690,14 +725,15 @@ fn core_exception(m: &mut impl crate::Mmio) -> [u32; 3] {
 
 #[cfg(test)]
 mod crc_exception_tests {
-    use super::same_readable_exception;
+    use super::crc_fe_clear;
 
     #[test]
-    fn successful_nonzero_c67d_baseline_is_not_a_fault() {
-        assert!(same_readable_exception([0x83, 0, 0], [0x83, 0, 0]));
-        assert!(!same_readable_exception([0x83, 0, 0], [0x83, 1, 0]));
-        assert!(!same_readable_exception([0x83, 0, 0], [0x84, 0, 0]));
-        assert!(!same_readable_exception([0x83, 0, 0], [u32::MAX, 0, 0]));
+    fn method_offset_may_change_without_fe_fault() {
+        assert!(crc_fe_clear([0x83, 0, 0]));
+        assert!(crc_fe_clear([0x184, 0, 0]));
+        assert!(!crc_fe_clear([0x4184, 0, 0])); // INVALID_ARG reason 4
+        assert!(!crc_fe_clear([0x83, 0, 1]));
+        assert!(!crc_fe_clear([u32::MAX, 0, 0]));
     }
 }
 

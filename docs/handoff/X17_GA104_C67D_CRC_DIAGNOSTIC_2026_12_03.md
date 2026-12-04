@@ -60,11 +60,16 @@ requires the separately owned two-image path. It adds
 a 64 KiB `DisplayVram` reservation, zeroes and verifies its sixteen pages,
 binds a distinct core-user RAMHT context at instance offset `0x2260`, and
 appends a six-dword C67D packet after the first completed display commit.
-A bounded C67D GET wait and unchanged exception readback precede two
+A bounded C67D GET wait and decoded FE exception readback precede two
 50 ms-separated PRAMIN snapshots of the first 32 indexed entries. The
 distinct second-image window flip follows, then two more snapshots. Any
 timeout retains all allocations. Successful x17 v249-v252 core exception
-readbacks were `[0x83, 0, 0]`, so zero is not used as the no-fault predicate.
+readbacks were `[0x83, 0, 0]`. GA102's published `NV_PDISP_FE_EXCEPT`
+layout gives bits 11:0 as the last method offset and bits 14:12 as the
+exception reason; the method offset may change on a healthy UPDATE. The
+probe now checks reason zero and `EXCEPTERR` code zero, and saves complete
+pre/post raw FE and USERD words even when a fault parks the epoch. On failure
+it also reads the pinned CRC RAMHT descriptor and hash entry through PRAMIN.
 
 This is **not yet hardware validated**. The readback is diagnostic: a zero
 entry can mean no frame written, a valid zero CRC, or a delayed first vblank.
@@ -81,3 +86,4 @@ Do not describe a CRC read as pixel correctness without these checks.
 - Nouveau v6.13: <https://raw.githubusercontent.com/torvalds/linux/v6.13/drivers/gpu/drm/nouveau/dispnv50/crcc57d.c>
 - Nouveau v6.13: <https://raw.githubusercontent.com/torvalds/linux/v6.13/drivers/gpu/drm/nouveau/dispnv50/crcc37d.h>
 - Nouveau v6.13: <https://raw.githubusercontent.com/torvalds/linux/v6.13/drivers/gpu/drm/nouveau/dispnv50/crcc37d.c>
+- NVIDIA GA102 display register definitions: <https://raw.githubusercontent.com/NVIDIA/open-gpu-doc/master/manuals/ampere/ga102/dev_display_withoffset.ref.txt>
