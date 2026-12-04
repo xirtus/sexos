@@ -113,6 +113,8 @@ jobs:
       run: bash scripts/rtc_host_gate.sh
     - name: Rounded window corners and soft shadows (Display decoration pass) on the host
       run: bash scripts/display_decor_host_gate.sh
+    - name: Display library modules (damage regions, cursor plane, glass, pacing, colour) and SilkBar status pills on the host
+      run: bash scripts/display_modules_host_gate.sh
     - name: Deadline scheduling class (earliest first, share of each window) on the host
       run: bash scripts/scheduler_deadline_host_gate.sh
     - name: Velvet game rules and Weft input integration
