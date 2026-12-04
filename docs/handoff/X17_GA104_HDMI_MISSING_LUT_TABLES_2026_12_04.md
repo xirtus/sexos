@@ -28,11 +28,12 @@ two addresses. Each 8-byte table entry is `u16 R, u16 G, u16 B, pad`.
 - **v239 solid purple.** Scanout was at `0x2090000`, so the OLUT address
   `0x209a000` was inside the test image (row 5). The ILUT at `0x208e000`
   was unowned, most likely zero, so every pixel became input 0 and the
-  output was OLUT entry 0: the first two pixels after the 32-byte header,
-  both from the white bar, stored as `0x00ffffff`. Read as an entry that is
-  `R=0xffff, G=0x00ff, B=0xffff`: purple.
+  output was OLUT entry 0: the two pixels at image offset `0xa020`
+  (row 5, column 648 at pitch 7680). With eight 240-pixel vertical bars
+  that is the cyan bar, stored as `0x0000ffff`. Read as a table entry that
+  is `R=0xffff, G=0x0000, B=0xffff`: purple.
 - **v240-v250 solid white.** The only change in v240 was the alpha byte,
-  `0xffffffff` per pixel. The same entry becomes `R=G=B=0xffff`: white.
+  now `0xff`. The same entry becomes `R=0xffff, G=0xff00, B=0xffff`: white.
   One changed byte in the image changed the colour of the whole screen,
   which a real scanout of eight bars cannot do.
 - **v251-v258 solid black.** The image moved to `0x2200000`. `0x209a000`
