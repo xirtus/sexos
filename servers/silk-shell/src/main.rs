@@ -5950,6 +5950,8 @@ unsafe fn workspace_refresh_poll() {
     }
 }
 unsafe fn linen_async_poll() {
+    // The BOOT Linen list is dormant on the physical desktop: nothing would answer.
+    if sex_pdx::display_boot::quiet_desktop() { return; }
     if let Some(request) = LINEN_ASYNC.request() {
         if pdx_call_checked(sex_pdx::SLOT_LINEN, request.opcode, request.args[0], request.args[1], request.args[2]).is_ok() {
             LINEN_ASYNC.sent();
@@ -14659,6 +14661,8 @@ unsafe fn open_loom() -> bool {
 /// focus, and tile. If Linen is already visible in the active scene, focuses it.
 /// Returns true if Linen became visible/focused.
 unsafe fn open_linen_in_active_scene() -> bool {
+    // The physical desktop's file manager is Loom; the BOOT Linen list stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
     // Coalesce refreshes and consume the rescan acknowledgment before metadata.
     // Input and lifecycle traffic continue through the ordinary dispatcher.
     LINEN_ASYNC.refresh(true);
@@ -14894,6 +14898,8 @@ unsafe fn open_app_in_active_scene_by_sid(sid: u64) {
 }
 
 unsafe fn open_quil_in_active_scene() -> bool {
+    // The physical desktop's Quil is the editor program; the BOOT text console stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return spotlight_glue::start_program("quil"); }
     let Ok(instance)=quil_activation_info(false) else{return false};
     if instance.state==1 {
         launcher_focus_discard();
@@ -18529,6 +18535,8 @@ unsafe fn program_rebirth_poll(){
     }
 }
 unsafe fn open_browser_in_active_scene()->bool{
+    // The physical desktop's browser is the Kaleidoscope program; the BOOT reader stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return spotlight_glue::start_program("kaleidoscope"); }
     if sex_pdx::display_boot::quiet_desktop() {
         return spotlight_glue::start_program("kaleidoscope");
     }
@@ -27756,7 +27764,7 @@ pub extern "C" fn _start() -> ! {
                 unsafe { flush_pending_cursor_send(); }
                 // A full input ring may recover while the shell has no work.
                 // Return to the publisher instead of blocking in listen.
-                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || LINEN_ASYNC.can_send() || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
+                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || (LINEN_ASYNC.can_send() && !sex_pdx::display_boot::quiet_desktop()) || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
                     sys_yield();
                     continue;
                 }

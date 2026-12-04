@@ -1191,12 +1191,15 @@ pub fn init() {
 
     serial_println!("init: Revoking kernel write access...");
 
-    // Keep the diagnostic reader's BOOT identity and grants on the physical
-    // desktop, but leave its task dormant. Kaleidoscope launches as a program.
+    // The old BOOT text apps (the diagnostic reader, Linen's object list, Quil's
+    // text console) keep their BOOT identity and grants on the physical desktop,
+    // but their tasks stay dormant: no window, no boot proofs, no disk traffic
+    // ahead of the Shell's settings read. Kaleidoscope, Loom and Quil run as programs.
     let quiet_desktop = sex_pdx::display_boot::quiet_desktop();
     for pd_id in 1..crate::program_records::BASE {
-        if quiet_desktop && pd_id == kaleido_id {
-            serial_println!("[bootgraph.boot.dormant] target=kaleidoscope id={} reason=quiet_desktop", pd_id);
+        let dormant = [(kaleido_id, "kaleidoscope"), (linen_id, "linen"), (quil_id, "quil")];
+        if let Some((_, name)) = dormant.iter().find(|(id, _)| quiet_desktop && *id != 0 && *id == pd_id) {
+            serial_println!("[bootgraph.boot.dormant] target={} id={} reason=quiet_desktop", name, pd_id);
             continue;
         }
         if let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(pd_id) {
