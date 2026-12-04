@@ -21,7 +21,7 @@ import run_next_wave_gates as gates  # noqa: E402
 class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
     def test_discover_live_repo_suites_all_exist(self) -> None:
         discovered = gates.discover_suites(ROOT)
-        self.assertEqual(len(discovered), 19, "Expected 19 registered core gate suites")
+        self.assertEqual(len(discovered), 20, "Expected 20 registered core gate suites")
         self.assertEqual(len(discovered), len(gates.DEFAULT_SUITES))
         missing = [suite.suite_id for suite, exists in discovered if not exists]
         self.assertEqual(missing, [], f"Registered suites missing on disk: {missing}")
@@ -43,6 +43,7 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertIn("arch-invariants", ids)
         self.assertIn("rc-release-gate", ids)
         self.assertIn("kaleidoscope-conquest", ids)
+        self.assertIn("ga-1-0-signoff", ids)
         self.assertIn("gate-runner-self", ids)
 
         eff_suite = next(s for s, _ in discovered if s.suite_id == "resource-efficiency")
@@ -70,6 +71,11 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertEqual(conquest_suite.category, "browser")
         self.assertEqual(conquest_suite.path, "scripts/tests/test_kaleidoscope_conquest_gate.py")
 
+        ga_suite = next(s for s, _ in discovered if s.suite_id == "ga-1-0-signoff")
+        self.assertFalse(ga_suite.slow)
+        self.assertEqual(ga_suite.category, "release")
+        self.assertEqual(ga_suite.path, "scripts/tests/test_wave39_ga_gate.py")
+
         self_suite = next(s for s, _ in discovered if s.suite_id == "gate-runner-self")
         self.assertFalse(self_suite.slow)
         self.assertEqual(self_suite.path, "scripts/tests/test_run_next_wave_gates.py")
@@ -91,8 +97,9 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertIn("arch-invariants", run_ids)
         self.assertIn("rc-release-gate", run_ids)
         self.assertIn("kaleidoscope-conquest", run_ids)
+        self.assertIn("ga-1-0-signoff", run_ids)
         self.assertIn("gate-runner-self", run_ids)
-        self.assertEqual(len(to_run), 17)
+        self.assertEqual(len(to_run), 18)
         self.assertEqual(len(skipped), 2)
         self.assertTrue(all(not s.slow for s in to_run))
         self.assertTrue(all(s.slow for s, _ in skipped))
@@ -155,7 +162,7 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
             fast=False,
             selected_suites=["release"],
         )
-        self.assertEqual([s.suite_id for s in to_run_rel], ["rc-release-gate"])
+        self.assertEqual([s.suite_id for s in to_run_rel], ["rc-release-gate", "ga-1-0-signoff"])
 
         # Browser category selector
         to_run_browser, _ = gates.filter_suites(
