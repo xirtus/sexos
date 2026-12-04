@@ -134,11 +134,11 @@ a947e57a405316312fe334d17fdfdb2d3e6b59e708b4d61f416a4db6275ee4cb  kernel/src/app
 
 99e2089130ccb63dec906a478946d6c18939b21c2554895e49fb6789033c1ada  kernel/src/app_resource_state.rs
 
-a1ea50bd67e79b18ae7d66a53995220c456777c746fc9188d3d2abd08bd6bff7  kernel/src/app_resources.rs
+a8c5235dfafbb49a1eaefc1931955283d882d5c02dbc9ccfb1aaad5474051fca  kernel/src/app_resources.rs
 
 f6246b2ba9d3c3aa8354736e5a1f51f9b55972b078efa2008a9e3d0e259125b3  kernel/src/boot_display_state.rs
 
-dbd0ac70b7075539f202897ae7dcd89c11450553f4d5f82fd12ed7e6f93c837a  kernel/src/boot_memory.rs
+02f648c510d8b6dbdbd7a25dcb59766ac247164a68fc636e8a7ecb5409a94242  kernel/src/boot_memory.rs
 
 2fd25f89091106c70503869c40f52cfeb6662fab8ddfcd2c6202d2e04550fe69  kernel/src/boot_network.rs
 
@@ -160,7 +160,7 @@ e8be235ab6c6e1142a06a206737934a9812d100aa9762ee875ebab12fb41980d  kernel/src/fau
 
 cf020f742459f6862a152fbed48da11da00a0b3a12c95e2f755c84ff6441be74  kernel/src/history_recovery.rs
 
-3f63dc9128c7e7ad2e96157f299f2e54c54148f5aa9836c18f72087111df4bb8  kernel/src/interrupts.rs
+5a501c8f5427aadb2300dfe4e49b0399cfac1a6a83e498ddc7cc7d305aa32173  kernel/src/interrupts.rs
 
 f25562e67603fc36890b49da80e63df399abc735214e9c6486594cd49f06b536  kernel/src/ipc.rs
 
@@ -180,7 +180,7 @@ cae67c2ff9adc1e53c84114f80246865f1b7dd70b6a2718098d45738ed846fda  kernel/src/ipc
 
 bdd336b802c5971b861cdefee87c4f5c4764d457516fdc8b97f2df7aa6158cb6  kernel/src/svm.rs
 
-5688e1aa6249b86730784e3851959d4d254f3eabed6b2d947b0d6d0b5ec1c0e5  kernel/src/syscalls/mod.rs
+5900f49595c08f9f22e3cd0101dfa8fda655b845e23227f0b9c3edeb34c77b87  kernel/src/syscalls/mod.rs
 
 d96aa774f2c9ddf72f5fca8c9aa31e6127d182038f9bff826faa5e55ef8083eb  kernel/src/trust_source.rs
 

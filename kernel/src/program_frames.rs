@@ -21,9 +21,13 @@ pub fn take() -> Option<u64> {
     Some(frame)
 }
 /// An unzeroed frame for a caller that immediately overwrites all 4096 bytes.
-pub fn take_unzeroed() -> Option<u64> {
+pub fn take_unzeroed() -> Option<u64> { lend(FLOOR) }
+/// A zeroed frame past the floor, for a service that must not fault for want of one
+/// (Display reading a pixel page its program never painted).
+pub fn take_past_floor() -> Option<u64> { let frame = lend(0)?; crate::boot_memory::zero_frame(frame); Some(frame) }
+fn lend(floor: u64) -> Option<u64> {
     pressure();
-    if GLOBAL_ALLOCATOR.free_frames() <= FLOOR { return None; }
+    if GLOBAL_ALLOCATOR.free_frames() <= floor { return None; }
     let frame = GLOBAL_ALLOCATOR.alloc(0)?;
     let lent = LENT.fetch_add(1, Ordering::Relaxed) + 1;
     PEAK.fetch_max(lent, Ordering::Relaxed);
