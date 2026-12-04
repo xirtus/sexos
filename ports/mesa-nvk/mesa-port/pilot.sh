@@ -23,6 +23,7 @@ tar -xf "$archive" -C "$out"
 src="$out/mesa-25.0.3"
 patch -d "$src" -p1 < "$here/sexos-no-libdl.patch"
 patch -d "$src" -p1 < "$here/sexos-time.patch"
+patch -d "$src" -p1 < "$here/sexos-memory-info.patch"
 
 # Mesa verifies source_hash in each wrap. An optional pre-fetched cache
 # lets nodownload builds resolve the NAK host proc-macro dependencies.
@@ -191,4 +192,10 @@ python3 "$here/cc.py" "$(command -v clang)" \
     "$out/rust-build/x86_64-sex-std/release/libsexos_mesa_crt.a" "$sdk" \
     -isystem "$sdk/include-c" -mno-red-zone -fPIC "$here/time-smoke.c" \
     "$out/mesa-build/$time_object" -o "$out/time-smoke"
+misc_object=src/util/libmesa_util.a.p/os_misc.c.o
+ninja -C "$out/mesa-build" "$misc_object"
+python3 "$here/cc.py" "$(command -v clang)" \
+    "$out/rust-build/x86_64-sex-std/release/libsexos_mesa_crt.a" "$sdk" \
+    -isystem "$sdk/include-c" -mno-red-zone -fPIC "$here/memory-info-smoke.c" \
+    "$out/mesa-build/$misc_object" -o "$out/memory-info-smoke"
 meson compile -C "$out/mesa-build" -j 4 vulkan_nouveau 2>&1 | tee "$out/build.log"

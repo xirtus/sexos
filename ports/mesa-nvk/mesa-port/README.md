@@ -36,13 +36,15 @@ The port supplies the variadic `asprintf` entry through SexOS `vasprintf` and en
 
 The time patch selects SexOS only inside Mesa’s `os_time.c`. Its monotonic reads use `clock_gettime(CLOCK_MONOTONIC)`, relative sleeps use `nanosleep`, and polling loops use `sched_yield`. The pilot links the actual Mesa object with a C smoke program against the target CRT. The resulting static PIE has no undefined symbols. Runtime timing on x17 remains untested.
 
-The next clean Ninja failure is `src/util/os_misc.c`. Clang reports unsupported platforms at lines 80 (platform headers), 336 (`os_get_total_physical_memory`), and 436 (`os_get_page_size`). Resolving those checks requires accurate system-memory and page-size reporting or the API’s documented failure result when unavailable.
+Mesa’s `os_misc.c` uses the target’s `sysconf`. SexOS implements `_SC_PAGE_SIZE` as 4096. It returns -1 and sets `EINVAL` for `_SC_PHYS_PAGES`, so Mesa returns false for total physical memory and leaves the output untouched. The generic available-memory path also returns false. The PDX overview reports free program pages and kernel statistics report free frames. Neither represents installed physical memory or the memory budget of a consuming GPU context. In NVK 25.0.3, `nvk_get_sysmem_heap_size` and `nvk_get_sysmem_heap_available` consequently report zero. The target link smoke encodes all three query results for subsequent on-device verification.
+
+Ninja next reaches `src/util/u_process.c:104`, where `program_invocation_short_name` is undeclared. The Meson header probe uses `program_invocation_name` with GNU feature visibility. The C++ utility `u_qsort.cpp` also exposes an SDK search-order problem: libc++ expects its wrapper headers before the C headers. The pilot currently supplies those paths in the opposite order.
 
 Replay the focused checks in the output directory:
 
 ```sh
 llvm-nm crt-smoke | rg ' (_start|runtime_entry|__wrap_main|main|calloc|asprintf|vasprintf|__udivti3)$'
-llvm-nm -u crt-smoke time-smoke
+llvm-nm -u crt-smoke time-smoke memory-info-smoke
 rg '64bit atomics|atomic builtins required|clock_gettime|Build targets in project' configure.log
 rg -m 2 'FAILED:|error:' build.log
 ```
