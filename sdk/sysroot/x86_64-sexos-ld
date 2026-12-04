@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+"""The SexOS sysroot's linker driver. clang hands the link to it (`-ccc-gcc-name
+x86_64-sexos-ld`, set by the x86_64-sexos clang config) with gcc-style arguments;
+this turns them into one ld.lld run that makes a finished SexOS program:
+
+  * a position-independent static image (no shared objects exist on SexOS),
+  * the sysroot's C runtime (`libc.a`: start code, sex-libc, Rust std) and libc++,
+    with `--wrap=main` so the start code reaches the program's own `main`,
+  * `.eh_frame_hdr` for C++ exceptions,
+  * loader-clean code: the program loader refuses WRPKRU/XRSTOR(S) bytes anywhere in
+    code (key_bytes.py). If the first layout has any, the link is redone with the
+    code and constant sections shuffled by seeds 1..512 until one is clean (a big
+    program averages a few chance hits per layout).
+
+Environment: SEXOS_LD (ld.lld to run; default `ld.lld`, then `rust-lld -flavor gnu`).
+"""
+import os, shutil, subprocess, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import key_bytes  # noqa: E402  (copied next to this file by build_sysroot.sh)
+
+LIB = HERE.parent / 'lib'
+DEFAULTS = ['-pie', '--eh-frame-hdr', '-z', 'noexecstack', '-z', 'stack-size=8388608',
+            '--gc-sections', '-O1', '--strip-debug', '--no-dependent-libraries', '--wrap=main']
+RUNTIME = ['--start-group', '-lc++', '-lc++abi', '-lc', '--end-group']
+# Driver flags that mean nothing for this link (compile options gcc drivers also pass).
+IGNORED_PREFIXES = ('-f', '-O', '-g', '-m', '-std=', '-W', '-D', '-U', '-I', '-isystem', '--sysroot', '-B', '--ld-path', '-fuse-ld', '--target')
+IGNORED = {'-nostdlib', '-nostartfiles', '-nodefaultlibs', '-static', '-static-pie', '-pie', '-no-pie',
+           '-rdynamic', '-pthread', '-pipe', '-v', '-s', '-static-libgcc', '-static-libstdc++'}
+
+
+def ld_command():
+    chosen = os.environ.get('SEXOS_LD')
+    if chosen:
+        return chosen.split()
+    for name in ('ld.lld', 'ld.lld-18', 'ld.lld-19', 'ld.lld-20'):
+        if shutil.which(name):
+            return [name]
+    if shutil.which('rust-lld'):
+        return ['rust-lld', '-flavor', 'gnu']
+    # rustup keeps rust-lld beside the host toolchain, off PATH (macOS has no ld.lld).
+    try:
+        rustc_root = subprocess.run(['rustc', '--print', 'sysroot'], capture_output=True, text=True, check=True).stdout.strip()
+        for lld in Path(rustc_root).glob('lib/rustlib/*/bin/rust-lld'):
+            return [str(lld), '-flavor', 'gnu']
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    sys.exit('x86_64-sexos-ld: no ld.lld found (set SEXOS_LD)')
+
+
+def translate(args):
+    """(linker arguments in order, output path, relocatable?)"""
+    out, rel, res, i = 'a.out', False, [], 0
+    while i < len(args):
+        a = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else None
+        if a == '-o':
+            out = nxt; res += ['-o', nxt]; i += 2; continue
+        if a in ('-L', '-l', '-u', '-e', '-T', '-z'):
+            res += [a, nxt]; i += 2; continue
+        if a in ('-Xlinker', '--for-linker'):
+            res.append(nxt); i += 2; continue
+        if a.startswith('-Wl,'):
+            res += [p for p in a[4:].split(',') if p]; i += 1; continue
+        if a == '-shared':
+            sys.exit('x86_64-sexos-ld: SexOS programs are single static images; there are no shared objects')
+        if a == '-r':
+            rel = True; res.append(a); i += 1; continue
+        if a in IGNORED:
+            i += 1; continue
+        if a[:2] in ('-L', '-l', '-T', '-u', '-z') and len(a) > 2:
+            res.append(a); i += 1; continue
+        if a in ('-target', '-arch', '-isysroot'):
+            i += 2; continue
+        if a.startswith(IGNORED_PREFIXES):
+            i += 1; continue
+        res.append(a); i += 1
+    return res, out, rel
+
+
+def main():
+    args, out, rel = translate(sys.argv[1:])
+    ld = ld_command()
+    if rel:
+        sys.exit(subprocess.call(ld + args))
+    base = ld + DEFAULTS + ['-L', str(LIB)] + args + RUNTIME
+    for seed in range(0, 513):
+        extra = [] if seed == 0 else [f'--shuffle-sections=.text*={seed}', f'--shuffle-sections=.rodata*={seed}']
+        r = subprocess.call(base + extra)
+        if r != 0:
+            sys.exit(r)
+        hits = key_bytes.scan(out)
+        if not hits:
+            if seed:
+                print(f'x86_64-sexos-ld: {out}: loader-clean with layout seed {seed}', file=sys.stderr)
+            return
+    sys.exit(f'x86_64-sexos-ld: {out}: no loader-clean layout in 512 seeds')
+
+
+if __name__ == '__main__':
+    main()

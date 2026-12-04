@@ -192,6 +192,7 @@ its own program with only the grants of its row: games (Steam and Epic titles,
 recompiled ports), DXVK, vkd3d-proton, Mesa/NVK, and ported engines such as V8. We do
 not rewrite third-party games in Rust. Such a program reaches SexOS only through its C
 library (`crates/sex-libc`) and our Rust interfaces, never through new kernel calls made
-for it. Toolchain: `scripts/build_libcxx.sh` (libc++, libc++abi, libunwind, with
-exceptions and RTTI) and `sdk/cmake/sexos-toolchain.cmake`; `apps/cxxhello` is the
-pattern and its test.
+for it. Toolchain: the SexOS sysroot (`scripts/build_sysroot.sh`: clang configuration,
+linker driver, sex-libc with its start code, libc++/libc++abi/libunwind with exceptions
+and RTTI) and `sdk/cmake/sexos-toolchain.cmake`; `apps/cxxhello` is the pattern and its
+test.

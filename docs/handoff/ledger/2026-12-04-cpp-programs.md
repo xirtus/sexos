@@ -16,16 +16,29 @@ engines); the core stays Rust. Written down as `docs/DESIGN_GUARDRAILS.md` secti
   UTF-8), `fdopendir`/`dirfd`, and `openat`/`unlinkat`/`mkdirat`/`fstatat`. A descriptor
   opened with O_DIRECTORY remembers its path and `*at` calls join to it, because SexOS
   paths are names, not inodes.
-- `sdk/cmake/sexos-toolchain.cmake`: an ordinary CMake project configured with it builds
-  static libraries for x86_64-sex-std.json (clang, musl headers, libc++, `__sexos__`
-  defined). A small Rust launcher crate links them and starts `main` on sex-libc.
-- `apps/cxxhello`: the pattern and the test. `build.rs` runs CMake on `cxx/` (a plain
-  CMakeLists.txt), renames `main` to `sex_c_main` with llvm-objcopy, and links libc++.
-  30 checks: exceptions across files, through destructors, rethrow, exception_ptr, through a
-  future, four threads throwing at once, exceptions from the library (`at`, `stoi`,
-  `variant`, `optional`, `function`), RTTI (`dynamic_cast`, `typeid`, `bad_cast`),
-  iostreams, fstream, std::filesystem (including `remove_all`, which uses openat), threads,
-  condition variables, thread_local, steady_clock.
+- The SexOS sysroot (`scripts/build_sysroot.sh` -> `target/sexos-sysroot`): stock clang
+  compiles and LINKS finished SexOS programs, so ordinary build systems (CMake, Meson,
+  autotools) work unchanged, configure-time link checks included.
+  - `crates/sex-crt` -> `lib/libc.a`: sex-std's start code, sex-libc and Rust std as one
+    archive. Programs link with `--wrap=main`: std's start calls `__wrap_main`, which hands
+    the program's `main` to `sex_libc::posix::run` (environ, static constructors, exit).
+  - `sdk/sysroot/x86_64-sexos.cfg` / `x86_64-sexos++.cfg` (clang config) and the wrappers
+    `x86_64-sexos-clang`/`-clang++`: target, code rules (PIC, SSE2, no AVX, no red zone),
+    headers after clang's own, and `-ccc-gcc-name x86_64-sexos-ld` so clang's link step
+    runs our driver instead of a host gcc.
+  - `sdk/sysroot/x86_64-sexos-ld`: turns gcc-style link arguments into one ld.lld run
+    (static PIE, `.eh_frame_hdr`, runtime group `-lc++ -lc++abi -lc`), refuses `-shared`,
+    and relinks with shuffled sections (seeds 1..512) until the code is loader-clean
+    (key_bytes.py). Falls back to rustup's rust-lld on macOS.
+  - `sdk/cmake/sexos-toolchain.cmake` points CMake at the sysroot compilers.
+- New image-build action `sysroot_program` (both builders run
+  `scripts/build_sysroot_program.sh`): an ordinary CMake project becomes a program.
+- `apps/cxxhello`: a plain CMakeLists.txt (`add_executable`, plus two configure-time link
+  checks). 30 checks: exceptions across files, through destructors, rethrow, exception_ptr,
+  through a future, four threads throwing at once, exceptions from the library (`at`,
+  `stoi`, `variant`, `optional`, `function`), RTTI (`dynamic_cast`, `typeid`, `bad_cast`),
+  iostreams, fstream, std::filesystem (including `remove_all`, which uses openat),
+  threads, condition variables, thread_local, steady_clock.
 - `scripts/program_std_gate.py` runs `cxxhello one two` twice in QEMU (CI "boot" job, step
   "Ordinary Rust and C programs").
 
@@ -34,10 +47,16 @@ No kernel, server or ABI change. The program store gains one 1.6 MB fixture.
 ## Proof
 
 - Host: the same C++ sources built with the host compiler pass 30/30.
-- Cross build: `cxxhello` links for x86_64-sex-std.json with a PT_GNU_EH_FRAME segment;
+- Cross build: `cxxhello` links through the sysroot with a PT_GNU_EH_FRAME segment,
+  entry `_start`, loader-clean; a C program using `fork` fails its link as it should;
   `apps/cpp` (x86_64-sex-app.json, no exceptions) still links against the new archives.
+  sexbuild's host tests pass.
 - QEMU: the CI program gate (this PR's run).
 
 ## Next
 
-S2 in the Sexport plan: SDL with gamepads for C++ games, then Vulkan graphics.
+- Headers that list exactly what sex-libc provides (today: musl's, so a missing function
+  shows only at link time), with a test that keeps the two in step.
+- Real folder handles in the file service, replacing the path-remembering `openat`
+  (thread "Give programs real folder handles").
+- S2 in the Sexport plan: SDL with gamepads for C++ games, then Vulkan graphics.

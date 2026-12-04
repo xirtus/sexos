@@ -188,6 +188,14 @@ run_stage() {
       cp "$src" "$dst"
       python3 scripts/build_input_receipt.py finish "$stage"
       ;;
+    sysroot_program)
+      # C/C++ programs: an ordinary CMake project linked by the SexOS sysroot.
+      local project program dst
+      project="$(rg -n '^project\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
+      program="$(rg -n '^program\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
+      dst="$(rg -n '^dest_artifact\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
+      bash scripts/build_sysroot_program.sh "$project" "$program" "$dst"
+      ;;
     copy_file)
       local src dst
       src="$(rg -n '^src\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
