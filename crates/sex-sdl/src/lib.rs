@@ -65,6 +65,10 @@ mod shim {
         unsafe { *w = width as i32; *h = height as i32; }
     }
 
+    /// The window's Shell surface id, for `VK_SEXOS_surface`.
+    #[no_mangle]
+    pub extern "C" fn sex_sdl_window_surface() -> u64 { window().surface() }
+
     static PRESENTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
     #[no_mangle]

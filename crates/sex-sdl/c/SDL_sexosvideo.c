@@ -292,6 +292,13 @@ static void SEXOS_DeleteDevice(SDL_VideoDevice *device)
     SDL_free(device);
 }
 
+/* SDL_sexosvulkan.c */
+int SEXOS_Vulkan_LoadLibrary(_THIS, const char *path);
+void SEXOS_Vulkan_UnloadLibrary(_THIS);
+SDL_bool SEXOS_Vulkan_GetInstanceExtensions(_THIS, SDL_Window *window, unsigned *count, const char **names);
+SDL_bool SEXOS_Vulkan_CreateSurface(_THIS, SDL_Window *window, VkInstance instance, VkSurfaceKHR *surface);
+void SEXOS_Vulkan_GetDrawableSize(_THIS, SDL_Window *window, int *w, int *h);
+
 static SDL_VideoDevice *SEXOS_CreateDevice(void)
 {
     SDL_VideoDevice *device = (SDL_VideoDevice *)SDL_calloc(1, sizeof(SDL_VideoDevice));
@@ -308,6 +315,11 @@ static SDL_VideoDevice *SEXOS_CreateDevice(void)
     device->CreateWindowFramebuffer = SEXOS_CreateWindowFramebuffer;
     device->UpdateWindowFramebuffer = SEXOS_UpdateWindowFramebuffer;
     device->DestroyWindowFramebuffer = SEXOS_DestroyWindowFramebuffer;
+    device->Vulkan_LoadLibrary = SEXOS_Vulkan_LoadLibrary;
+    device->Vulkan_UnloadLibrary = SEXOS_Vulkan_UnloadLibrary;
+    device->Vulkan_GetInstanceExtensions = SEXOS_Vulkan_GetInstanceExtensions;
+    device->Vulkan_CreateSurface = SEXOS_Vulkan_CreateSurface;
+    device->Vulkan_GetDrawableSize = SEXOS_Vulkan_GetDrawableSize;
     device->free = SEXOS_DeleteDevice;
     return device;
 }

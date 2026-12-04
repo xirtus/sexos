@@ -203,6 +203,8 @@ mod pages {
 }
 
 impl Window {
+    /// This window's Shell surface id (what a Vulkan surface names, `VK_SEXOS_surface`).
+    pub fn surface(&self) -> u64 { self.surface }
     /// The row's own window, framed by Shell and on screen.
     pub fn open() -> Self {
         let identity = lifecycle::catalog(lifecycle::SELF_CATALOG_SLOT).unwrap_or_else(|_| sex_pdx::task_finish(3));

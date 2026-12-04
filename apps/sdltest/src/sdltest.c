@@ -8,6 +8,7 @@
  * the wait as a key does. */
 #include <SDL.h>
 #include <SDL_mixer.h>
+#include <SDL_vulkan.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +53,12 @@ int main(int argc, char **argv)
         printf("[sdltest] mixer version=%d.%d.%d decoders=%s\n", m->major, m->minor, m->patch,
                (Mix_Init(want) & want) == want ? "ogg,flac,mp3,wav" : "partial");
         Mix_Quit();
+    }
+    if (SDL_Vulkan_LoadLibrary(NULL) == 0) {
+        printf("[sdltest] vulkan=linked\n");
+        SDL_Vulkan_UnloadLibrary();
+    } else {
+        printf("[sdltest] vulkan=none reason=%s\n", SDL_GetError());
     }
 
     window = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);

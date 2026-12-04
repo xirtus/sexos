@@ -47,6 +47,8 @@ struct sex_sdl_pad {
     int32_t battery;     /* percent | 0x80 charging, or 0x7F: none reported */
 };
 /* 1 and the oldest controller event, or 0 when none waits. */
+/* The window's Shell surface id (VK_SEXOS_surface). */
+uint64_t sex_sdl_window_surface(void);
 int32_t sex_sdl_pad_take(struct sex_sdl_pad *out);
 /* Rumble (0..65535 each motor) or light controller `pad`; 1 when sent, 0 when not. */
 int32_t sex_sdl_pad_rumble(int32_t pad, uint16_t low, uint16_t high);

@@ -34,7 +34,7 @@ const MIXER: &[&str] = &[
     "src/codecs/music_ogg_stb.c", "src/codecs/music_drflac.c", "src/codecs/music_minimp3.c", "src/codecs/mp3utils.c",
 ];
 const MIXER_DEFINES: &[&str] = &["-DMUSIC_WAV", "-DMUSIC_OGG", "-DOGG_USE_STB", "-DMUSIC_FLAC_DRFLAC", "-DMUSIC_MP3_MINIMP3"];
-const BACKENDS: &[&str] = &["SDL_sexosvideo.c", "SDL_sexosaudio.c", "SDL_sexosjoystick.c", "SDL_sexosstubs.c"];
+const BACKENDS: &[&str] = &["SDL_sexosvideo.c", "SDL_sexosaudio.c", "SDL_sexosjoystick.c", "SDL_sexosvulkan.c", "sexos_vulkan_wsi.c", "SDL_sexosstubs.c"];
 
 fn c_files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path()))
@@ -50,6 +50,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", sdl.display());
     println!("cargo:rerun-if-changed={}", mixer.display());
     println!("cargo:rerun-if-changed=c");
+    println!("cargo:rerun-if-changed=../../sdk/include");
     println!("cargo:rerun-if-env-changed=MUSL_INCLUDE");
     println!("cargo::rustc-check-cfg=cfg(sdl)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("hermit") { return; }
@@ -113,6 +114,9 @@ fn main() {
                     .arg("-I").arg(&include)
                     .arg("-I").arg(&src)
                     .arg("-I").arg(here.join("c"))
+                    // VK_SEXOS_surface (vulkan/vulkan_sexos.h) and the Khronos headers it includes.
+                    .arg("-I").arg(here.join("../../sdk/include"))
+                    .arg("-I").arg(src.join("video/khronos/vulkan"))
                     // SDL's dynamic API needs dlopen, which programs do not have.
                     .args(["-DDYNAPI_NEEDS_DLOPEN=1", "-c"]).arg(&file).arg("-o").arg(&obj)
                     .status().expect("clang");
