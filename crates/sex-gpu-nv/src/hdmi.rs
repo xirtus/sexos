@@ -7,6 +7,18 @@ pub const SET_HDMI_ENABLE: u32 = 0x730273;
 pub const SET_HDMI_SINK_CAPS: u32 = 0x730293;
 /// NV0073_CTRL_CMD_DFP_SET_ELD_AUDIO_CAPS, pinned R535.113.01 public ABI.
 pub const SET_ELD_AUDIO_CAPS: u32 = 0x731144;
+/// NV0073_CTRL_CMD_DFP_SET_AUDIO_ENABLE, pinned R535.113.01 public ABI.
+pub const SET_AUDIO_ENABLE: u32 = 0x731150;
+
+/// NV0073_CTRL_DFP_SET_AUDIO_ENABLE_PARAMS is three little-endian NvU32 words
+/// (`NvBool` occupies the low byte of the final word in this ABI).
+pub fn audio_enable_control(display: u32, enable: bool) -> Result<[u8; 12], Error> {
+    if !display.is_power_of_two() { return Err(Error::Gsp("audio enable requires one active display")); }
+    let mut params = [0u8; 12];
+    wr32(&mut params, 4, display);
+    wr32(&mut params, 8, u32::from(enable));
+    Ok(params)
+}
 
 /// Build the fixed 120-byte R535 ELD publication for one active display/head.
 /// The baseline advertises the HDMI-required 2-channel 32/44.1/48-kHz LPCM.
@@ -215,5 +227,12 @@ mod eld_tests {
         assert_eq!(&p[32..37], b"LG TV");
         assert_eq!(&p[37..40], &[0x09, 0x07, 0x01]);
         assert_eq!(&p[108..120], &[3,0,0,0, 3,0,0,0, 0,0,0,0]);
+    }
+
+    #[test]
+    fn r535_audio_enable_uses_documented_dfp_abi() {
+        assert_eq!(audio_enable_control(0x1000, true).unwrap(),
+            [0,0,0,0, 0,0x10,0,0, 1,0,0,0]);
+        assert!(audio_enable_control(0x3000, true).is_err());
     }
 }

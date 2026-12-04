@@ -331,6 +331,13 @@ impl Session<'_, '_> {
         self.write_display_control(m, c, crate::hdmi::SET_ELD_AUDIO_CAPS, &params)
     }
 
+    /// Permit audio sample/timestamp packets only after Bell verified routed ELD.
+    pub fn set_audio_enable(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                            display: u32, enable: bool) -> Result<(), Error> {
+        let params = crate::hdmi::audio_enable_control(display, enable)?;
+        self.write_display_control(m, c, crate::hdmi::SET_AUDIO_ENABLE, &params)
+    }
+
     /// Allocate the display-common object under the driver's already-open device.
     pub fn open_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         const ALLOC_HDR: usize = crate::rm::ALLOC_HDR;

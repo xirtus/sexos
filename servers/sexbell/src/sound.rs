@@ -732,6 +732,11 @@ fn probe_ga104_display_audio(verify: bool) -> Option<crate::hda::DisplayProbe> {
         sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=header gcap={:#06x} vmin={} vmaj={} outpay={:#06x} inpay={:#06x} gctl={:#010x} statests={:#06x} wallclk={:#010x} bus_master=0 next=codec_reset_eld",
             slot, r16(0x00), r8(0x02), r8(0x03), r16(0x04), r16(0x06), r32(0x08), r16(0x0e), r32(0x30));
         if !verify { return None; }
+        let lease = sex_pdx::device::at_slot(slot);
+        let gcap = r16(0x00);
+        sex_pdx::serial_record!("[bell.hdmi.ga104.pcm_gate] slot={} output_streams={} input_streams={} vectors={} irq_mode={} dma=0 bus_master=0",
+            slot, gcap >> 12 & 0xf, gcap >> 8 & 0xf, lease.map_or(0, |l| l.vectors),
+            lease.map_or("none", |l| l.mode.name()));
         return match crate::hda::probe_display_codec(view) {
             Ok(probe) => Some(probe),
             Err(reason) => { sex_pdx::serial_record!("[bell.hdmi.ga104.fail] stage=codec_reset_eld reason={}", reason); None }

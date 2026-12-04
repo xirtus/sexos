@@ -501,6 +501,12 @@ fn run_once(
             log!("{} phase=hda_eld_verify complete reply={:#018x} pins={} routed={} nid={} dma=0 bus_master=0",
                 LABEL, reply.arg0, reply.arg0 >> 16 & 0xff, reply.arg0 >> 8 & 0xff,
                 reply.arg0 & 0xff);
+            #[cfg(feature = "diagnostic-hdmi-hda-audio-enable")]
+            {
+                session.set_audio_enable(bar0, &mut clock, source.display_id, true)?;
+                log!("{} phase=hda_audio_enable complete display={:#x} command={:#010x} enable=1 dma=0 bus_master=0",
+                    LABEL, source.display_id, sex_gpu_nv::hdmi::SET_AUDIO_ENABLE);
+            }
         }
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
