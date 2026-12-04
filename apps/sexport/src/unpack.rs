@@ -47,6 +47,8 @@ struct Writer<'a, 'b> {
     cur: Option<(String, u64, [u8; 4], Option<u32>)>,
     programs: Vec<(usize, usize, String)>,
     manifest: Option<Vec<u8>>,
+    /// True while the member being written is the top-level sexport.txt.
+    in_manifest: bool,
     failed: Option<String>,
 }
 
@@ -61,7 +63,8 @@ impl ExtractVisitor for Writer<'_, '_> {
             EntryKind::File => {
                 if let Err(e) = disk::mkdirs(&mut **d, disk::parent(&full)).and_then(|_| d.create(&full)) { self.failed.get_or_insert(e); return false; }
                 self.cur = Some((rel.to_string(), 0, [0; 4], entry.mode));
-                if rel == "sexport.txt" { self.manifest = Some(Vec::new()); }
+                self.in_manifest = rel == "sexport.txt";
+                if self.in_manifest { self.manifest = Some(Vec::new()); }
                 true
             }
             _ => { self.out.skipped += 1; false }
@@ -70,13 +73,16 @@ impl ExtractVisitor for Writer<'_, '_> {
     fn data(&mut self, bytes: &[u8]) -> Result<(), IoError> {
         let Some((rel, at, head, _)) = self.cur.as_mut() else { return Ok(()) };
         for (i, b) in bytes.iter().take(4usize.saturating_sub(*at as usize)).enumerate() { head[*at as usize + i] = *b; }
-        if let Some(m) = self.manifest.as_mut().filter(|m| m.len() < 4096) { m.extend_from_slice(bytes); }
+        if self.in_manifest {
+            if let Some(m) = self.manifest.as_mut() { let room = MANIFEST_MAX.saturating_sub(m.len()); m.extend_from_slice(&bytes[..bytes.len().min(room)]); }
+        }
         let full = disk::join(&self.dest, rel);
         self.disk.borrow_mut().write_at(&full, *at, bytes).map_err(|_| IoError("could not write a game file (is the disk full?)"))?;
         *at += bytes.len() as u64;
         Ok(())
     }
     fn end(&mut self, _entry: &Entry) -> Result<(), IoError> {
+        self.in_manifest = false;
         if let Some((rel, n, head, mode)) = self.cur.take() {
             self.out.files += 1;
             self.out.bytes += n;
@@ -90,6 +96,9 @@ impl ExtractVisitor for Writer<'_, '_> {
     }
     fn rejected(&mut self, _entry: &Entry) { self.out.skipped += 1; }
 }
+
+/// The most of sexport.txt that is read.
+const MANIFEST_MAX: usize = 4096;
 
 /// `key=value` lines of a port's sexport.txt.
 fn read_manifest(text: &str, out: &mut Unpacked) {
@@ -109,7 +118,7 @@ pub fn unpack(d: &mut dyn Disk, path: &str, name: &str, dest: &str, progress: &m
     let cell = RefCell::new(d);
     let archive = Archive::open_named(Source { disk: &cell, path: path.into(), len }, Some(name)).map_err(|e| alloc::format!("This archive can't be opened: {e}"))?;
     let strip = common_top(archive.entries());
-    let mut w = Writer { disk: &cell, dest: dest.into(), strip, out: Unpacked::default(), cur: None, programs: Vec::new(), manifest: None, failed: None };
+    let mut w = Writer { disk: &cell, dest: dest.into(), strip, out: Unpacked::default(), cur: None, programs: Vec::new(), manifest: None, in_manifest: false, failed: None };
     let mut prog = |p: Progress| if progress(p.done, p.total) { Flow::Continue } else { Flow::Cancel };
     archive.extract_all(&mut w, &mut prog).map_err(|e| alloc::format!("Unpacking stopped: {e}"))?;
     if let Some(e) = w.failed { return Err(e); }
@@ -170,6 +179,16 @@ mod tests {
         let mut bad = Unpacked::default();
         read_manifest("program=../../bin/sh\nsaves=/etc", &mut bad);
         assert_eq!((bad.program, bad.saves), (None, None));
+    }
+
+    #[test]
+    fn only_sexport_txt_is_read_as_the_manifest() {
+        let mut d = MemDisk::new();
+        disk::mkdirs(&mut d, "/dl").unwrap();
+        let data = zip(&[("sexport.txt", b"program=bin/game\n"), ("bin/game", b"\x7fELF"), ("config.ini", b"\nprogram=config.ini\nsaves=elsewhere\n")]);
+        disk::write_all(&mut d, "/dl/g.zip", &data).unwrap();
+        let u = unpack(&mut d, "/dl/g.zip", "g.zip", "/games/g", &mut |_, _| true).unwrap();
+        assert_eq!((u.program.as_deref(), u.saves.as_deref()), (Some("bin/game"), None));
     }
 
     #[test]

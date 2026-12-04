@@ -209,7 +209,11 @@ impl Job {
 pub struct Queue { pub jobs: Vec<Job> }
 
 impl Queue {
-    pub fn active(&self) -> Option<&Job> { self.jobs.iter().find(|j| !j.is_finished()) }
+    /// The job being worked on: the oldest unfinished one. Jobs are listed newest
+    /// first, so a graft added while another downloads waits its turn and never takes
+    /// over the exchange the older one started.
+    pub fn active(&self) -> Option<&Job> { self.jobs.iter().rev().find(|j| !j.is_finished()) }
+    pub fn active_mut(&mut self) -> Option<&mut Job> { self.jobs.iter_mut().rev().find(|j| !j.is_finished()) }
     pub fn for_game(&self, id: &str) -> Option<&Job> { self.jobs.iter().find(|j| j.id == id) }
     pub fn busy(&self, id: &str) -> bool { self.jobs.iter().any(|j| j.id == id && !j.is_finished()) }
     pub fn add(&mut self, j: Job) { self.jobs.retain(|o| o.id != j.id || !o.is_finished()); self.jobs.insert(0, j); }
@@ -218,6 +222,18 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_graft_waits_for_the_active_one() {
+        let mut q = Queue { jobs: Vec::new() };
+        q.add(Job::new("first", "First", "o/first", 0));
+        assert_eq!(q.active().map(|j| j.id.as_str()), Some("first"));
+        q.add(Job::new("second", "Second", "o/second", 0));
+        assert_eq!(q.jobs[0].id, "second", "newest is listed first");
+        assert_eq!(q.active().map(|j| j.id.as_str()), Some("first"), "the older job keeps its exchange");
+        q.active_mut().unwrap().cancel();
+        assert_eq!(q.active().map(|j| j.id.as_str()), Some("second"));
+    }
     fn release_json(digest: Option<&str>, sums: bool) -> String {
         let d = digest.map(|d| alloc::format!(",\"digest\":\"sha256:{d}\"")).unwrap_or_default();
         let s = if sums { ",{\"name\":\"SHA256SUMS\",\"size\":100,\"browser_download_url\":\"https://github.com/o/g/releases/download/v1/SHA256SUMS\"}" } else { "" };

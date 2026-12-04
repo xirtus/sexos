@@ -38,31 +38,56 @@ mod program {
 
     fn words(e: files::Error) -> String { String::from_utf8_lossy(files::message(e)).into_owned() }
 
+    /// The path Files reads as `path`. Files takes a plain path as one inside the
+    /// program's own folder (`/data/sexport`), so `/data/sexport/games/x` goes as
+    /// `/games/x`, and the folders above it (`/data`, made by `mkdirs`) as that folder
+    /// itself. Anything else goes as a grant (`@/…`), which Files refuses unless the
+    /// person gave it.
+    fn at(path: &str) -> Vec<u8> {
+        let root = library::ROOT;
+        if let Some(rest) = path.strip_prefix(root) {
+            if rest.is_empty() { return b"/".to_vec(); }
+            if rest.starts_with('/') { return rest.as_bytes().to_vec(); }
+        }
+        if root.starts_with(path) && root.as_bytes().get(path.len()) == Some(&b'/') { return b"/".to_vec(); }
+        granted(path)
+    }
+
+    /// `path` spelled whole, as Files' program launcher takes it: a program's own folder
+    /// under `/data`, written `@/data/NAME/…`, is always its own.
+    fn granted(path: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(path.len() + 1);
+        out.push(b'@');
+        out.extend_from_slice(path.as_bytes());
+        out
+    }
+
     /// Sexport's own folder, through Files.
     struct Files;
     impl Disk for Files {
-        fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, String> { direct::read_at(path.as_bytes(), offset, out).map_err(words) }
+        fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, String> { direct::read_at(&at(path), offset, out).map_err(words) }
         fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), String> {
-            let mut at = 0;
-            while at < data.len() {
-                let n = direct::write_at(path.as_bytes(), offset + at as u64, &data[at..]).map_err(words)?;
+            let path = at(path);
+            let mut done = 0;
+            while done < data.len() {
+                let n = direct::write_at(&path, offset + done as u64, &data[done..]).map_err(words)?;
                 if n == 0 { return Err("The disk is full".into()); }
-                at += n;
+                done += n;
             }
             Ok(())
         }
         fn create(&mut self, path: &str) -> Result<(), String> {
-            match direct::create(path.as_bytes()) { Ok(()) => Ok(()), Err(sex_pdx::fs::EXISTS) => direct::truncate(path.as_bytes(), 0).map_err(words), Err(e) => Err(words(e)) }
+            match direct::create(&at(path)) { Ok(()) => Ok(()), Err(sex_pdx::fs::EXISTS) => direct::truncate(&at(path), 0).map_err(words), Err(e) => Err(words(e)) }
         }
         fn mkdir(&mut self, path: &str) -> Result<(), String> {
-            match direct::mkdir(path.as_bytes()) { Ok(()) | Err(sex_pdx::fs::EXISTS) => Ok(()), Err(e) => Err(words(e)) }
+            match direct::mkdir(&at(path)) { Ok(()) | Err(sex_pdx::fs::EXISTS) => Ok(()), Err(e) => Err(words(e)) }
         }
-        fn remove(&mut self, path: &str) -> Result<(), String> { direct::remove(path.as_bytes()).map_err(words) }
-        fn rename(&mut self, from: &str, to: &str) -> Result<(), String> { direct::rename(from.as_bytes(), to.as_bytes()).map_err(words) }
+        fn remove(&mut self, path: &str) -> Result<(), String> { direct::remove(&at(path)).map_err(words) }
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), String> { direct::rename(&at(from), &at(to)).map_err(words) }
         fn list(&mut self, dir: &str) -> Result<Vec<Item>, String> {
-            Ok(direct::list(dir.as_bytes()).map_err(words)?.into_iter().map(|e| Item { name: String::from_utf8_lossy(&e.name).into_owned(), dir: e.dir, size: e.size }).collect())
+            Ok(direct::list(&at(dir)).map_err(words)?.into_iter().map(|e| Item { name: String::from_utf8_lossy(&e.name).into_owned(), dir: e.dir, size: e.size }).collect())
         }
-        fn size(&mut self, path: &str) -> Option<u64> { direct::stat(path.as_bytes()).ok().map(|s| if s.dir { 0 } else { s.size }) }
+        fn size(&mut self, path: &str) -> Option<u64> { direct::stat(&at(path)).ok().map(|s| if s.dir { 0 } else { s.size }) }
     }
 
     /// The network side of the job being worked on.
@@ -88,7 +113,7 @@ mod program {
             if let Err(e) = disk::write_all(&mut Files, library::LIBRARY, text.as_bytes()) { sex_pdx::serial_record!("[sexport.save.failed] {}", e); }
         }
 
-        fn job(&mut self) -> Option<&mut Job> { self.s.queue.jobs.iter_mut().find(|j| !j.is_finished()) }
+        fn job(&mut self) -> Option<&mut Job> { self.s.queue.active_mut() }
 
         /// Moves the active job on, a few network steps at most, so the window stays
         /// quick. True when its words or step changed.
@@ -176,7 +201,7 @@ mod program {
                 if sex_pdx::get_ticks() >= budget { break; }
             }
             let after = self.job_state();
-            if let (Some(j), true) = (self.s.queue.jobs.first(), after != before) {
+            if let (Some(j), true) = (self.s.queue.active().or(self.s.queue.jobs.first()), after != before) {
                 sex_pdx::serial_record!("[sexport.graft] id={} step={:?} words={}", j.id, j.step, j.words());
             }
             after != before
@@ -184,7 +209,7 @@ mod program {
 
         /// The active job's step and words, to see whether anything changed.
         fn job_state(&self) -> (Option<String>, String) {
-            match self.s.queue.jobs.iter().find(|j| !j.is_finished()).or(self.s.queue.jobs.first()) {
+            match self.s.queue.active().or(self.s.queue.jobs.first()) {
                 Some(j) => (Some(alloc::format!("{}:{:?}", j.id, j.step)), j.words()),
                 None => (None, String::new()),
             }
@@ -219,7 +244,13 @@ mod program {
             self.s.jobs_changed(&mut self.app.ui, false);
             self.app.present();
             // An update: back the saves up first; the new files go over the old ones.
-            if let Some(old) = self.s.library.get(&j.id).cloned() { self.backup(&old, false); }
+            if let Some(old) = self.s.library.get(&j.id).cloned() {
+                if let Err(e) = self.backup(&old, false) {
+                    let _ = Files.remove(&part);
+                    if let Some(j) = self.job() { j.fail(alloc::format!("The saves couldn't be backed up, so the update stopped: {e}")); }
+                    return;
+                }
+            }
             let res = if choice.packing.is_archive() { unpack::unpack(&mut Files, &part, &name, &dest, &mut |_, _| true) } else { unpack::place(&mut Files, &part, &name, &dest) };
             let _ = Files.remove(&part);
             let u = match res { Ok(u) => u, Err(e) => { if let Some(j) = self.job() { j.unpacked(Err(e)); } return; } };
@@ -241,14 +272,18 @@ mod program {
         }
 
         /// Backs up a game's saves; `say` tells the person how it went.
-        fn backup(&mut self, g: &Game, say: bool) {
+        /// Backs the game's saves up. Callers about to delete or replace them stop
+        /// unless this is Ok: the saves are never removed without a backup.
+        fn backup(&mut self, g: &Game, say: bool) -> Result<(), String> {
             let zip = disk::join(&g.backups_folder(), &saves::name_for(&g.id, civil()));
-            match saves::backup(&mut Files, &g.saves_folder(), &zip, (civil() / 1000) as i64) {
+            let r = saves::backup(&mut Files, &g.saves_folder(), &zip, (civil() / 1000) as i64);
+            match &r {
                 Ok(0) => if say { self.s.say(&mut self.app.ui, "No saves to back up yet") },
                 Ok(n) => { sex_pdx::serial_record!("[sexport.backup] id={} files={}", g.id, n); if say { self.s.say(&mut self.app.ui, &alloc::format!("Backed up {n} save files")); } }
-                Err(e) => self.s.say(&mut self.app.ui, &alloc::format!("Backup failed: {e}")),
+                Err(e) => { sex_pdx::serial_record!("[sexport.backup.failed] id={}", g.id); self.s.say(&mut self.app.ui, &alloc::format!("Backup failed: {e}")); }
             }
             self.list_backups(&g.id);
+            r.map(|_| ())
         }
 
         fn list_backups(&mut self, id: &str) {
@@ -268,7 +303,7 @@ mod program {
                 launch::run(g.program.as_bytes(), b"", false, cookie)
             } else {
                 let path = disk::join(&g.folder(), &g.program);
-                direct::prepare(path.as_bytes(), b"").map_err(launch::Error::Files).and_then(|t| launch::start_ticket(t, false, false, cookie))
+                direct::prepare(&granted(&path), b"").map_err(launch::Error::Files).and_then(|t| launch::start_ticket(t, false, false, cookie))
             };
             sex_pdx::serial_record!("[sexport.play] id={} ok={}", id, r.is_ok() as u8);
             match r {
@@ -354,7 +389,7 @@ mod program {
                 }
                 Do::Prune(id) => {
                     let Some(g) = self.s.library.get(&id).cloned() else { return };
-                    self.backup(&g, false);
+                    if let Err(e) = self.backup(&g, false) { self.s.say(&mut self.app.ui, &alloc::format!("{} was not pruned: its saves couldn't be backed up ({e})", g.title)); return; }
                     match disk::remove_tree(&mut Files, &g.folder()) {
                         Ok(()) => {
                             self.s.library.remove(&id);
@@ -366,12 +401,12 @@ mod program {
                         Err(e) => self.s.say(&mut self.app.ui, &alloc::format!("Couldn't prune {}: {e}", g.title)),
                     }
                 }
-                Do::Backup(id) => { if let Some(g) = self.s.library.get(&id).cloned() { self.backup(&g, true); } }
+                Do::Backup(id) => { if let Some(g) = self.s.library.get(&id).cloned() { let _ = self.backup(&g, true); } }
                 Do::Restore { id, backup } => {
                     let Some(g) = self.s.library.get(&id).cloned() else { return };
                     let zip = disk::join(&g.backups_folder(), &backup);
                     // What is there now is kept first.
-                    self.backup(&g, false);
+                    if let Err(e) = self.backup(&g, false) { self.s.say(&mut self.app.ui, &alloc::format!("Nothing was restored: the current saves couldn't be backed up ({e})")); return; }
                     match saves::restore(&mut Files, &zip, &g.saves_folder()) {
                         Ok(n) => { sex_pdx::serial_record!("[sexport.restore] id={} files={}", id, n); self.s.say(&mut self.app.ui, &alloc::format!("Restored {n} save files")); }
                         Err(e) => self.s.say(&mut self.app.ui, &alloc::format!("Restore failed: {e}")),
