@@ -221,8 +221,8 @@ fn run_once(
             cfg!(feature = "diagnostic-hdmi-notifier-fe-trace"), prepared.channels.isolated_fe_trace());
         log!("{} phase=isolated_core_arm split={} readback={:08x?}", LABEL,
             cfg!(feature = "diagnostic-hdmi-notifier-split-arm"), prepared.channels.isolated_arm());
-        let core_put = bar0.read(0x680000);
-        let core_get = bar0.read(0x680004);
+        let core_put = sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680000));
+        let core_get = sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004));
         let fe = bar0.read(0x610630);
         let exception = [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)];
         let blocks = bar0.read(0x611408);
@@ -333,8 +333,8 @@ fn run_once(
                 bar0.read(0x68020c), bar0.read(0x68021c));
             log!("{} phase=publish_core_owner owner={:#010x} head={:#010x}",
                 LABEL, bar0.read(0x681000), bar0.read(0x613878));
-            let core_put = bar0.read(0x680000);
-            let core_get = bar0.read(0x680004);
+            let core_put = sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680000));
+            let core_get = sex_gpu_nv::display_dma::user_cursor(bar0.read(0x680004));
             let fe = bar0.read(0x610630);
             if core_put == core_get && fe & 0xf == 0 && (fe >> 16) & 0x1f == 0xb {
                 if let Some(instance) = owner.instance() {
@@ -381,9 +381,14 @@ fn run_once(
             }
             let window_base = 0x690000 + u32::from(window) * 0x1000;
             for sample in 0..3 {
-                log!("{} phase=publish_readback sample={} core_put={:#010x} core_get={:#010x} window_put={:#010x} window_get={:#010x} expected_owner_put={} expected_window_put={} expected_core_put={}",
-                    LABEL, sample, bar0.read(0x680000), bar0.read(0x680004),
-                    bar0.read(window_base), bar0.read(window_base + 4),
+                let core_raw = [bar0.read(0x680000), bar0.read(0x680004)];
+                let window_raw = [bar0.read(window_base), bar0.read(window_base + 4)];
+                let [core_put, core_get] = core_raw.map(sex_gpu_nv::display_dma::user_cursor);
+                let [window_put, window_get] = window_raw.map(sex_gpu_nv::display_dma::user_cursor);
+                log!("{} phase=publish_cursor_raw sample={} core={:08x?} window={:08x?}",
+                    LABEL, sample, core_raw, window_raw);
+                log!("{} phase=publish_readback sample={} core_put={} core_get={} window_put={} window_get={} expected_owner_put={} expected_window_put={} expected_core_put={}",
+                    LABEL, sample, core_put, core_get, window_put, window_get,
                     puts.owner_update, puts.window_update, puts.core_update);
                 clock.pause()?;
             }

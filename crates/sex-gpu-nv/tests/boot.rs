@@ -2832,13 +2832,13 @@ fn isolated_core_notifier_timeout_never_opens_or_kicks_a_window() {
             let arm = channels.isolated_arm().expect("first block readback");
             assert_eq!(arm.get, if drain { 4 } else { 0 });
             assert_eq!(arm.notifier, [0; 4]);
-            assert_eq!(mmio.writes, if drain { &[4, 12][..] } else { &[4][..] });
+            assert_eq!(mmio.writes, if drain { &[16, 48][..] } else { &[16][..] });
         } else {
             assert_eq!(channels.isolated_arm(), None);
-            assert_eq!(mmio.writes, [12]);
+            assert_eq!(mmio.writes, [48]);
         }
         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
-        assert_eq!(mmio.sim.reg(0x680000), if split && !drain { 4 } else { 12 });
+        assert_eq!(mmio.sim.reg(0x680000), if split && !drain { 16 } else { 48 });
         assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
         drop(channels);
         assert!(DisplayChannels::reserve(&mut owner, 2, 4, page(0xa000), page(0xb000)).is_err());
@@ -2852,7 +2852,7 @@ struct SplitArm<'a> { sim: &'a mut Sim, drain: bool, fe_override: Option<u32>, f
 impl Mmio for SplitArm<'_> {
     fn read(&mut self, address: u32) -> u32 {
         if address == 0x610630 {
-            if self.fe_pending_once && self.writes.last() == Some(&64) {
+            if self.fe_pending_once && self.writes.last() == Some(&256) {
                 self.fe_pending_once = false;
                 return 0x280b0000;
             }
@@ -2892,8 +2892,8 @@ fn isolated_full_core_init_drains_before_notifier_update_without_window() {
         assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123, false, false) },
                    Err(Error::Gsp("display notifier timeout")));
         assert_eq!(channels.isolated_init().unwrap().get, 52);
-        assert_eq!(mmio.writes, [52, 64]);
-        assert_eq!(mmio.sim.reg(0x680004), 64);
+        assert_eq!(mmio.writes, [208, 256]);
+        assert_eq!(mmio.sim.reg(0x680004), 256);
         assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
         drop(channels);
@@ -2937,7 +2937,7 @@ fn core_init_waits_for_fe_idle_before_publishing_update() {
             } else {
                 assert_eq!(channels.isolated_fe_trace(), None);
             }
-            assert_eq!(mmio.writes, if idle { &[52, 64][..] } else { &[52][..] });
+            assert_eq!(mmio.writes, if idle { &[208, 256][..] } else { &[208][..] });
             assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
             assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
             drop(channels);
@@ -3095,7 +3095,9 @@ fn assigns_and_configures_an_external_tmds_route_once() {
     }
 }
 
-const DISPLAY_PUTS: [(u32, u32); 4] = if cfg!(feature = "diag-r535-owner-packing") {
+const DISPLAY_PUTS: [(u32, u32); 4] = if cfg!(feature = "diag-r535-owner-exact-cursor") {
+    [(0x680000, 42), (0x680000, 96), (0x692000, 44), (0x680000, 108)]
+} else if cfg!(feature = "diag-r535-owner-packing") {
     [(0x680000, 44), (0x680000, 100), (0x692000, 44), (0x680000, 112)]
 } else {
     [(0x680000, 52), (0x680000, 112), (0x692000, 44), (0x680000, 124)]
@@ -3115,12 +3117,13 @@ impl Mmio for DisplayCommit<'_> {
     fn write(&mut self, address: u32, value: u32) {
         self.sim.write(address, value);
         if !matches!(address, 0x680000 | 0x692000) { return; }
-        self.writes.push((address, value));
+        let (put_address, put_dwords) = DISPLAY_PUTS[self.writes.len()];
+        assert_eq!((address, value), (put_address, put_dwords * 4), "raw display USER PUT");
+        self.writes.push((address, value >> 2));
         self.sim.regs.insert(address + 4, value);
         let core = self.sync_addr;
         let window = core + 0xe0;
         assert_eq!(self.sim.reg(core), 0, "reset core before each update");
-        assert!(DISPLAY_PUTS.starts_with(&self.writes), "unexpected display PUT sequence {:?}", self.writes);
         match self.writes.len() {
             1 => {}
             2 if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
