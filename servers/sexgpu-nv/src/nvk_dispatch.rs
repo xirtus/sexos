@@ -161,6 +161,9 @@ impl<'a> Dispatcher<'a> {
     /// While the GR fixture is in flight, only memory-free protocol
     /// operations are possible here. The service has no Session or BAR0.
     pub(super) fn service_one(&self) {
+        if let Some(queue) = &self.queue {
+            queue.retry_ack();
+        }
         if let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
             self.observe(m);
         }
@@ -179,10 +182,12 @@ impl<'a> Dispatcher<'a> {
 
     pub(super) fn serve_terminal(&self) -> ! {
         loop {
-            while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-                self.observe(m);
+            self.service_one();
+            if let Some(queue) = &self.queue {
+                queue.wait_for_activity();
+            } else {
+                sex_pdx::sys_wait_self();
             }
-            sex_pdx::sys_wait_self();
         }
     }
 
