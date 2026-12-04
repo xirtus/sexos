@@ -136,6 +136,8 @@ mod nvk_resource_v2;
 mod nvk_resource_v2_inbox;
 #[cfg(feature = "nvk-resource-v2-plan")]
 mod nvk_v2_r535;
+#[cfg(feature = "nvk-resource-v2-plan")]
+mod nvk_v2_startup_batch;
 #[cfg(feature = "nvk-submit-service")]
 mod nvk_submit;
 #[cfg(any(feature = "nvk-resource-v2-plan", feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback", feature = "diagnostic-hdmi-i2c-402c-ports", feature = "diagnostic-hdmi-i2c-402c-read"))]

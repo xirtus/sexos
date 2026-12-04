@@ -70,6 +70,15 @@ pub(super) struct RetireTarget {
 }
 
 impl RootReceipt {
+    pub(super) fn scope_for(&self, ticket: ExecutionTicket) -> Option<Scope> {
+        (self.ticket == ticket).then_some(self.scope)
+    }
+
+    #[cfg(test)]
+    pub(super) fn modeled(scope: Scope, ticket: ExecutionTicket) -> Self {
+        Self { scope, ticket }
+    }
+
     /// # Safety
     /// The channel was admitted against this exact root and is the only
     /// channel authorized to access the execution's mappings.
