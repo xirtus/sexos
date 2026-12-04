@@ -175,6 +175,16 @@ fn exact(vendor: u16, device: u16) -> Option<Device> {
         (0x8086, 0x9a1b) | (0x8086, 0x9a1d) => known("Tiger Lake Thunderbolt 4 NHI", Usb, InProgress),
         (0x8086, 0x9a1f) | (0x8086, 0x9a21) => known("Tiger Lake-H Thunderbolt 4 NHI", Usb, InProgress),
         (0x8086, 0x1137) => known("Maple Ridge Thunderbolt 4 NHI", Usb, Planned),
+        // AMD Strix Halo platform (ASUS TUF A14 2026 FA401EA, Ryzen AI Max+ 392). Ids from
+        // Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them.
+        (0x1002, 0x1586) => known("Radeon 8060S / 8050S (Strix Halo, RDNA 3.5)", Display, Firmware),
+        (0x1002, 0x1640) => known("Radeon HD Audio (HDMI/DP, Strix Halo)", Bell, Planned),
+        (0x1022, 0x15e2) => known("AMD Audio Coprocessor (ACP, built-in mics)", Bell, Planned),
+        (0x1022, 0x17e0) => known("AMD Platform Security Processor (CCP/ASP)", Kernel, Platform),
+        (0x1022, 0x17f0) => known("AMD XDNA 2 NPU", Nothing, Planned),
+        (0x1022, 0x1587) => known("AMD USB 3.x xHCI (Strix Halo)", Usb, Driven),
+        (0x10ec, 0xc852) => known("Realtek RTL8852CE Wi-Fi 6E", Net, Planned),
+        (0x144d, 0xa80d) => known("NVMe SSD (Samsung PM9C1a)", Drive, Driven),
         // Intel Wi-Fi (iwlwifi family). Killer AX1675 is an AX210 or AX211 module.
         (0x8086, 0x2725) => known("Wi-Fi 6E AX210 / Killer AX1675x", Net, InProgress),
         (0x8086, 0x2723) => known("Wi-Fi 6 AX200 / Killer AX1650x", Net, InProgress),
@@ -284,8 +294,10 @@ pub fn advice(id: Id) -> Option<&'static str> {
     }
     match (id.class, id.subclass) {
         (0x01, 0x04) => Some("RAID controller without a driver: disks behind it are hidden"),
+        (0x03, _) if id.vendor == 0x1002 && id.device == 0x1586 => Some("Radeon 8060S runs on the firmware framebuffer until the native display takeover lands: the panel stays at its boot mode"),
         (0x03, _) if id.vendor == 0x10de => Some("NVIDIA GPU has no native driver yet: the picture comes from the firmware framebuffer. On a laptop, Hybrid mode lets the Intel GPU drive the panel"),
         (0x02, 0x80) if id.vendor == 0x8086 => Some("Intel Wi-Fi driver is new and untried on this machine: join with Spindle `wifi join N PASSWORD`; if it fails, use Ethernet and save `hw` output"),
+        (0x02, 0x80) if id.vendor == 0x10ec && id.device == 0xc852 => Some("Realtek RTL8852CE Wi-Fi driver is planned, not written: use a USB Ethernet adapter or USB tether"),
         (0x02, 0x80) => Some("no Wi-Fi driver for this maker yet: use Ethernet"),
         _ => None,
     }
