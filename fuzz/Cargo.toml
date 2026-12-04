@@ -58,6 +58,7 @@ sex-thunderbolt = { path = "../crates/sex-thunderbolt", features = ["alloc"] }
 sex-kms = { path = "../crates/sex-kms" }
 moan = { path = "../apps/moan", default-features = false }
 sex-collar = { path = "../crates/sex-collar" }
+sex-js = { path = "../crates/sex-js" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -308,5 +309,17 @@ doc = false
 [[bin]]
 name = "fuzz_collar_rules"
 path = "fuzz_targets/fuzz_collar_rules.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_es2024_stdlib_crypto"
+path = "fuzz_targets/fuzz_es2024_stdlib_crypto.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_js_regexp_promise"
+path = "fuzz_targets/fuzz_js_regexp_promise.rs"
 test = false
 doc = false
