@@ -88,15 +88,44 @@
   controller, disabled R535 audio, cleared PCI bus mastering, and recorded no
   VT-d faults. It stopped at the first advancement; sustained audible output
   is still unproven.
+- v286 queued a short HDMI tone and Bell reported clean teardown and PCI bus
+  mastering off. The user **did not hear it** on the LG. Its last-token
+  completion receipt did not prove that a sustained stream reached the sink.
+- v287 kept the GA104 flush-page guard and recorded zero RTX VT-d faults. A
+  sentinel-filled legacy `NV2080_CTRL_CMD_I2C_READ_REG` request came back
+  untouched, so the driver stopped before interpreting its bytes. That API
+  does not provide a proven SCDC read path on this board.
+- v288 created a fresh graphics RM client/device/subdevice and VAS with
+  successful R535 status and zero observed VT-d faults. It recorded the
+  context-image mapping plan and raw control request/reply, but the reserved
+  PDE readback stayed zero. No graphics channel or draw was submitted; the
+  reserved mapping still needs source/trace correlation.
+- v289 allocated R535 `NV40_I2C` (`0x402c`) and inventoried the x17 ports.
+  Ports 3, 4, and 5 reported DDC capability, with zero transactions or
+  writes. v290 then read EDID over those ports and matched the active LG
+  uniquely on port 5. A read-only SCDC `TMDS_CONFIG` byte returned `0x00`.
+  Both runs had zero observed RTX VT-d faults. This proves a usable bus map,
+  not 4K60 or a successful SCDC write.
+- v291 played a 1.5-second HDMI tone that the user **heard on the LG**. Bell
+  recorded 48 periods submitted, 45 retired, 46 completion interrupts and
+  an advancing final LPIB with zero observed RTX VT-d faults. The software
+  gate rejected the run because three periods were still queued at its
+  bounded stop. Those periods represent ordinary continuous playback; the
+  v292 diagnostic removes that mistaken empty-ring requirement and prints a
+  compact stream/pin/error receipt. On the x17, v292 again produced a tone
+  heard on the LG. Bell recorded 48 submitted, 45 completed, LPIB 122028,
+  RUN set, `status=0x20`, sticky errors `0x00`, pin sense `0xc0000000`
+  (present and ELD-valid), and `stream_qualified=1`. The RTX VT-d counters
+  remained zero in the sampled boot phases. Persistent app audio is separate.
 
 ## Next hardware gates
 
-1. Verify the flush-page and VT-d guard on hardware, then find exactly one
-   R535 I2C port matching the active LG EDID and read SCDC `TMDS_CONFIG`.
-   Keep writes disabled until the bus map and fault-free boot are proven.
-2. Test a short LG tone after v285's silent DMA launch proof, then build a
-   persistent HDMI PCM route for apps. Keep the laptop HDA pool separate and
-   resolve per-requester IOMMU isolation before permanent concurrent output.
+1. Use the uniquely matched R535 I2C port 5 to read the LG's SCDC capability,
+   then stage a gated SCDC write/readback and 4K60 pattern test. Keep the
+   source TMDS/scrambling setup and rollback explicit.
+2. Test the reviewed persistent HDMI PCM route with real app audio. Keep the
+   laptop HDA pool separate and confirm per-requester IOMMU isolation on the
+   x17, plus safe teardown on GPU reload and monitor unplug.
 3. Investigate desktop-producer idle gaps and serial copy/flip work until
    sustained motion reaches the 60 Hz LG mode without long frame gaps.
 4. Physically check Qupid's video double-click and fullscreen button. Keep
@@ -105,5 +134,6 @@
 
 Raw serial captures, SHA-256 manifests, exact image hashes, and the package
 hash are in private `sexosdotfiles`, commits `3ba78b5`, `3643cdc`, `65dac0c`,
-`2214d5d`, `4d59259`, `684d074`, `7137fe5`, and `282df52`. All source changes are on
+`2214d5d`, `4d59259`, `684d074`, `7137fe5`, `282df52`, `ef40109`, and
+`e0c11c9`, and `3304e43`. All source changes are on
 `codex/ga104-compute-graphics-integration`.
