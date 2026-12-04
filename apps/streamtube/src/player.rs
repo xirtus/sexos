@@ -321,6 +321,7 @@ pub struct Playback {
     open_wait: Option<u64>,
     source_quality: Option<(u32, u32)>,
     queued_seek: Option<u64>,
+    high_resolution: bool,
 }
 
 impl Playback {
@@ -339,6 +340,7 @@ impl Playback {
             open_wait: None,
             source_quality: None,
             queued_seek: None,
+            high_resolution: false,
         }
     }
 
@@ -399,7 +401,7 @@ impl Playback {
         }
     }
 
-    fn start_decoder(&mut self) -> Result<bool, String> {
+    fn start_decoder(&mut self, viewport: (usize, usize)) -> Result<bool, String> {
         let (header, ready, live) = {
             let cache = self.cache.borrow();
             let n = cache.reach(0);
@@ -423,7 +425,12 @@ impl Playback {
                         .checked_div(denominator)
                         .unwrap_or(0);
                     self.source_quality = Some((info.height, fps));
-                    sex_media::fit(info.width as usize, info.height as usize, 960, 540)
+                    let (max_w, max_h) = if self.high_resolution {
+                        (viewport.0.clamp(960, 1920), viewport.1.clamp(540, 1080))
+                    } else {
+                        (960, 540)
+                    };
+                    sex_media::fit(info.width as usize, info.height as usize, max_w, max_h)
                 } else {
                     (0, 0)
                 };
@@ -476,7 +483,7 @@ impl Playback {
             return Update::Failed(error);
         }
         if self.player.is_none() {
-            match self.start_decoder() {
+            match self.start_decoder(window.size()) {
                 Ok(true) => {}
                 Ok(false) => return Update::Buffering,
                 Err(error) => return Update::Failed(error),
@@ -494,10 +501,11 @@ impl Playback {
                 self.shown = true;
                 if n < 3 || n % 150 == 0 {
                     sex_pdx::serial_record!(
-                        "[streamtube.player.frame] n={} ms={} pcm_played={}",
+                        "[streamtube.player.frame] n={} ms={} pcm_played={} worst_late_ms={}",
                         n,
                         at_ms,
-                        player.played()
+                        player.played(),
+                        player.late_ms
                     );
                 }
                 Update::Frame
@@ -547,6 +555,10 @@ impl Playback {
                 self.queued_seek = Some(ms);
             }
         }
+    }
+
+    pub fn set_high_resolution(&mut self, enabled: bool) {
+        self.high_resolution = enabled;
     }
 
     pub fn source_quality(&self) -> Option<(u32, u32)> {

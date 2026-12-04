@@ -204,6 +204,7 @@ struct App {
     sponsorblock: bool,
     dearrow: bool,
     audio_only: bool,
+    high_resolution: bool,
     quality: u16,
     detail: Option<usize>,
     detail_back: Page,
@@ -219,7 +220,7 @@ struct App {
     engine: Option<player::Playback>,
     playing_video: Option<Video>,
     stream: Option<ActiveStream>,
-    inline_frame: Option<sex_image::Image>,
+    first_frame_seen: bool,
     inline_playback: Option<PlaybackState>,
     last_player_paint: u64,
     playback_ended: bool,
@@ -256,7 +257,7 @@ impl App {
             let host = host.trim().split(':').next().unwrap_or("");
             bridge = bridge_origin(&format!("http://{host}:8797")).unwrap_or_default();
         }
-        let mut settings = [0; 4];
+        let mut settings = [0; 5];
         let settings_len = files::read(window, b"settings", &mut settings).unwrap_or(0);
         Self {
             page: Page::Home,
@@ -288,6 +289,7 @@ impl App {
             sponsorblock: settings_len >= 2 && settings[0] == b'1',
             dearrow: settings_len >= 2 && settings[1] == b'1',
             audio_only: settings_len >= 3 && settings[2] == b'1',
+            high_resolution: settings_len >= 5 && settings[4] == b'1',
             quality: [240, 360, 480, 720, 1080]
                 .get(settings[3].wrapping_sub(b'0') as usize)
                 .copied()
@@ -306,7 +308,7 @@ impl App {
             engine: None,
             playing_video: None,
             stream: None,
-            inline_frame: None,
+            first_frame_seen: false,
             inline_playback: None,
             last_player_paint: 0,
             playback_ended: false,
@@ -650,6 +652,7 @@ impl App {
         };
         match result {
             Ok(mut engine) => {
+                engine.set_high_resolution(self.high_resolution);
                 engine.set_volume(self.volume);
                 engine.set_speed(self.speed);
                 self.status = format!("Buffering {}", video.title);
@@ -676,7 +679,7 @@ impl App {
         self.playing_video = None;
         self.stream = None;
         self.inline_playback = None;
-        self.inline_frame = None;
+        self.first_frame_seen = false;
         self.playback_ended = false;
     }
 
@@ -783,6 +786,10 @@ impl App {
 
     fn source_quality(&self) -> Option<(u32, u32)> {
         self.engine.as_ref()?.source_quality()
+    }
+
+    fn picture(&self) -> Option<(&[u32], usize, usize)> {
+        self.engine.as_ref()?.picture()
     }
 
     fn fullscreen(&mut self) {
@@ -1260,18 +1267,9 @@ impl App {
         let mut dirty = false;
         match update {
             player::Update::Frame => {
-                if let Some((pixels, width, height)) = engine.picture() {
-                    let first_frame = self.inline_frame.is_none();
-                    let frame = self.inline_frame.get_or_insert_with(|| sex_image::Image {
-                        width,
-                        height,
-                        pixels: Vec::new(),
-                    });
-                    frame.width = width;
-                    frame.height = height;
-                    frame.pixels.clear();
-                    frame.pixels.extend_from_slice(pixels);
-                    if first_frame {
+                if let Some((_, width, height)) = engine.picture() {
+                    if !self.first_frame_seen {
+                        self.first_frame_seen = true;
                         sex_pdx::serial_record!(
                             "[streamtube.inline.frame] w={} h={} duration_ms={}",
                             width,
@@ -1304,7 +1302,7 @@ impl App {
             }
             _ => {}
         }
-        if (self.inline_frame.is_some() || engine.position_ms() > 0)
+        if (self.first_frame_seen || engine.position_ms() > 0)
             && let Some(video) = self.playing_video.take()
         {
             let _ = store_video(window, b"history", &video, false);
@@ -1382,6 +1380,7 @@ impl App {
             b'0' + u8::from(self.dearrow),
             b'0' + u8::from(self.audio_only),
             b'0' + quality as u8,
+            b'0' + u8::from(self.high_resolution),
         ];
         if files::write(window, b"settings", &settings).is_err() {
             self.status = "Could not save settings.".into();
@@ -1635,6 +1634,10 @@ impl App {
             }
             Action::ToggleAudio => {
                 self.audio_only = !self.audio_only;
+                self.save_settings(window);
+            }
+            Action::ToggleHighResolution => {
+                self.high_resolution = !self.high_resolution;
                 self.save_settings(window);
             }
             Action::CycleQuality => {

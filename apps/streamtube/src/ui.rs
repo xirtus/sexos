@@ -99,6 +99,7 @@ pub enum Action {
     ToggleSponsorBlock,
     ToggleDeArrow,
     ToggleAudio,
+    ToggleHighResolution,
     CycleQuality,
 }
 
@@ -116,6 +117,7 @@ pub struct Ui {
     columns: usize,
     inline: Option<InlineLayout>,
     inline_hits: Vec<(Rect, Action)>,
+    skipped_presentations: u64,
     seek: Option<(Rect, u64)>,
     comments_bounds: Option<Rect>,
 }
@@ -130,6 +132,7 @@ impl Ui {
             columns: 1,
             inline: None,
             inline_hits: Vec::with_capacity(5),
+            skipped_presentations: 0,
             seek: None,
             comments_bounds: None,
         }
@@ -202,7 +205,7 @@ impl Ui {
             self.inline_picture(
                 &mut canvas,
                 layout,
-                app.inline_frame.as_ref(),
+                app.picture(),
                 playback,
                 app.audio_only,
                 app.caption(),
@@ -241,6 +244,16 @@ impl Ui {
         if !playback.fullscreen && app.editing && !app.suggestions.is_empty() {
             return false;
         }
+        if !window.ready() {
+            self.skipped_presentations += 1;
+            if self.skipped_presentations == 1 || self.skipped_presentations % 150 == 0 {
+                sex_pdx::serial_record!(
+                    "[streamtube.present.busy] skips={}",
+                    self.skipped_presentations
+                );
+            }
+            return true;
+        }
         let (w, h) = window.size();
         let Some(mut canvas) = Canvas::new(window.pixels(), w, h) else {
             return false;
@@ -248,7 +261,7 @@ impl Ui {
         self.inline_picture(
             &mut canvas,
             layout,
-            app.inline_frame.as_ref(),
+            app.picture(),
             playback,
             app.audio_only,
             app.caption(),
@@ -922,7 +935,7 @@ impl Ui {
             self.inline_picture(
                 canvas,
                 layout,
-                app.inline_frame.as_ref(),
+                app.picture(),
                 playback,
                 app.audio_only,
                 app.caption(),
@@ -1278,7 +1291,7 @@ impl Ui {
         &mut self,
         canvas: &mut Canvas,
         layout: InlineLayout,
-        image: Option<&sex_image::Image>,
+        image: Option<(&[u32], usize, usize)>,
         playback: &PlaybackState,
         audio_only: bool,
         caption: Option<&str>,
@@ -1288,8 +1301,8 @@ impl Ui {
         self.seek = None;
         let mut picture = layout.picture;
         if !picture.is_empty() {
-            if let Some(image) = image {
-                blit_contained(canvas, picture, image);
+            if let Some((pixels, width, height)) = image {
+                blit_contained(canvas, picture, pixels, width, height);
                 if let Some(caption) = caption {
                     self.caption(canvas, picture, layout.controls.y, caption);
                 }
@@ -1895,14 +1908,21 @@ impl Ui {
             ),
             (
                 "Video quality",
-                "Maximum playback resolution",
+                "Maximum source resolution",
                 None,
                 Action::CycleQuality,
+            ),
+            (
+                "High-resolution output",
+                "Render up to 1080p when the playback window is large enough",
+                Some(app.high_resolution),
+                Action::ToggleHighResolution,
             ),
         ];
         let first_y = y + 62;
         let gap = 7;
-        let row_height = ((bounds.bottom() - first_y - gap * 3) / 4).clamp(27, 61);
+        let rows = options.len() as i32;
+        let row_height = ((bounds.bottom() - first_y - gap * (rows - 1)) / rows).clamp(27, 61);
         for (index, (label, detail, enabled, action)) in options.into_iter().enumerate() {
             let row = Rect::new(
                 bounds.x,
@@ -1958,10 +1978,18 @@ impl Ui {
         let bounds = Rect::new(0, height - FOOTER, width, FOOTER);
         canvas.fill(bounds, CHROME);
         canvas.hline(0, bounds.y, width, LINE);
+        let media_quality =
+            app.source_quality()
+                .zip(app.picture())
+                .map(|((source, _), (_, w, h))| {
+                    format!("Source {source}p · Video buffer {w}×{h} · F to fill the window")
+                });
         let text = if !app.status.is_empty() {
             app.status.as_str()
         } else if app.editing {
             "Enter to search · Esc to leave search"
+        } else if let Some(quality) = media_quality.as_deref() {
+            quality
         } else if app.inline_playback.is_some() {
             "Space to pause or play · M to mute · F to fill the window"
         } else if app.page == Page::Detail {
@@ -1991,10 +2019,16 @@ fn clock_label(milliseconds: u64) -> alloc::string::String {
     }
 }
 
-fn blit_contained(canvas: &mut Canvas, bounds: Rect, image: &sex_image::Image) {
-    if image.width == 0
-        || image.height == 0
-        || image.width.saturating_mul(image.height) > image.pixels.len()
+fn blit_contained(
+    canvas: &mut Canvas,
+    bounds: Rect,
+    pixels: &[u32],
+    source_w: usize,
+    source_h: usize,
+) {
+    if source_w == 0
+        || source_h == 0
+        || source_w.saturating_mul(source_h) > pixels.len()
         || bounds.is_empty()
         || bounds.x < 0
         || bounds.y < 0
@@ -2005,26 +2039,22 @@ fn blit_contained(canvas: &mut Canvas, bounds: Rect, image: &sex_image::Image) {
         return;
     }
     let (width, height) = (bounds.w as usize, bounds.h as usize);
-    let fit_width = width
-        .min(height.saturating_mul(image.width) / image.height)
-        .max(1);
-    let fit_height = height
-        .min(width.saturating_mul(image.height) / image.width)
-        .max(1);
+    let fit_width = width.min(height.saturating_mul(source_w) / source_h).max(1);
+    let fit_height = height.min(width.saturating_mul(source_h) / source_w).max(1);
     let x = bounds.x as usize + (width - fit_width) / 2;
     let y = bounds.y as usize + (height - fit_height) / 2;
     if fit_width < width || fit_height < height {
         canvas.fill(bounds, 0);
     }
-    let x_step = ((image.width as u64) << 16) / fit_width as u64;
-    let y_step = ((image.height as u64) << 16) / fit_height as u64;
+    let x_step = ((source_w as u64) << 16) / fit_width as u64;
+    let y_step = ((source_h as u64) << 16) / fit_height as u64;
     for row in 0..fit_height {
-        let source = ((row as u64 * y_step) >> 16) as usize * image.width;
+        let source = ((row as u64 * y_step) >> 16) as usize * source_w;
         let dest = (y + row) * canvas.w + x;
         let row_pixels = &mut canvas.px[dest..dest + fit_width];
         for (column, pixel) in row_pixels.iter_mut().enumerate() {
             let index = source + ((column as u64 * x_step) >> 16) as usize;
-            *pixel = image.pixels[index] & 0x00ff_ffff;
+            *pixel = pixels[index] & 0x00ff_ffff;
         }
     }
 }
