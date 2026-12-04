@@ -4815,6 +4815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leeloo-keychain"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leeloo-trousseau"
 version = "0.1.0"
 dependencies = [
@@ -7531,6 +7540,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-keychain",
  "leeloo-trousseau",
  "leeloo-wink",
 ]
@@ -8353,6 +8363,7 @@ name = "sexnet"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.1",
+ "leeloo-keychain",
  "libsys",
  "linked_list_allocator",
  "serde",

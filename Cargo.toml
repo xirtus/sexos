@@ -106,6 +106,7 @@ members = [
     "crates/leeloo-wink",
     "crates/leeloo-accounts",
     "crates/leeloo-trousseau",
+    "crates/leeloo-keychain",
     "crates/sex-mail",
     "crates/sexfs",
     "crates/sex-volumes",

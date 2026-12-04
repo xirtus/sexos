@@ -1,0 +1,12 @@
+[package]
+name = "leeloo-keychain"
+version = "0.1.0"
+edition = "2021"
+# Shared with other systems that adopt Leeloo Multipass accounts.
+license = "GPL-2.0-or-later OR MIT"
+description = "Leeloo keychain: one store of keys and passwords for every app, values filled into requests only for the hosts an entry allows, and files sealed under per-app keys that never leave it; no_std, no I/O"
+
+[dependencies]
+sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
+hmac = { version = "=0.12.1", default-features = false }
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
