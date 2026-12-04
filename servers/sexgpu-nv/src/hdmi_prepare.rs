@@ -122,7 +122,12 @@ fn run_once(
         LABEL, heads.sleep);
 
     let mut inventory = HdmiInventory::default();
-    let monitor = inventory.probe(session, bar0, &mut clock, path, |_| {})?
+    let monitor = inventory.probe(session, bar0, &mut clock, path, |connection| {
+        log!("{} inventory connection={:?}", LABEL, connection);
+    })?;
+    log!("{} inventory hpd_after={:?}", LABEL,
+        path.hpd_gpio.map(|gpio| gpio.sample_ga104(bar0)));
+    let monitor = monitor
         .ok_or(Error::Gsp("HDMI monitor disconnected during inventory"))?;
     if !monitor.dfp.hdmi_capable() || !monitor.dfp.hdmi_allowed()
         || monitor.mode.is_none()
