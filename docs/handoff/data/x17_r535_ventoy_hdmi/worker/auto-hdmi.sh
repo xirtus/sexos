@@ -9,6 +9,7 @@ status=FAIL
 reason=preflight
 out=
 probe_pid=
+probe_out=
 hdmi=/sys/kernel/debug/nouveau_r535_hdmi_v1
 hdmi_arm=/sys/kernel/debug/nouveau_r535_hdmi_arm_v1
 rpc=/sys/kernel/debug/nouveau_r535_boot_v5
@@ -33,6 +34,9 @@ finish() {
   echo "x17 HDMI AUTO: status=$status reason=$reason"
   [[ -n $probe_pid ]] && kill "$probe_pid" 2>/dev/null || true
   if [[ -n $out ]]; then
+    if [[ -n $probe_out && -f $probe_out/probe.txt ]]; then
+      cp "$probe_out/probe.txt" "$out/probe.txt" 2>/dev/null || true
+    fi
     dmesg | tail -c 16777216 > "$out/dmesg-last16MiB.txt" 2>/dev/null || true
     manifest
   fi
@@ -150,7 +154,7 @@ echo "card=$card" >> "$out/receipt.txt"
 [[ " $(cat /proc/cmdline) " == *" nouveau.modeset=1 "* ]] || fail kms_boot_profile_disabled
 
 phase_snapshot() {
-  local phase=$1 dir="$out/$1" rc=0
+  local phase=$1 dir="$out/$1" rc=0 gate=0
   mkdir -p "$dir"
   echo 0 > "$hdmi_arm" || rc=1
   echo 0 > "$rpc_arm" || rc=1
@@ -161,16 +165,19 @@ phase_snapshot() {
   python3 /opt/x17/hdmi/decode_hdmi.py "$dir/hdmi.bin" > "$dir/hdmi.json" 2> "$dir/hdmi-decode-error.txt" || rc=1
   python3 /opt/x17/hdmi/decode_rpc.py "$dir/rpc.bin" > "$dir/rpc.json" 2> "$dir/rpc-decode-error.txt" || rc=1
   if [[ $phase == first-modeset || $phase == flip2 ]]; then
-    python3 - "$dir/hdmi.json" "$phase" > "$dir/producer-gate.txt" <<'PY' || rc=1
+    python3 - "$dir/hdmi.json" "$phase" > "$dir/producer-gate.txt" <<'PY' || gate=1
 import json, sys
 data=json.load(open(sys.argv[1]))
 events=data.get('events', [])
 core=[e for e in events if e['kind']=='push' and e['class']==0xc67d]
+window=[e for e in events if e['kind']=='push' and e['class']==0xc67e]
 fe=[e for e in events if e['kind']=='fe']
 ntfy=[e for e in events if e['kind']=='notifier']
-print(f"phase={sys.argv[2]} c67d_push={len(core)} fe={len(fe)} notifier={len(ntfy)}")
-if not core:
+print(f"phase={sys.argv[2]} c67d_push={len(core)} c67e_push={len(window)} fe={len(fe)} notifier={len(ntfy)}")
+if sys.argv[2]=='first-modeset' and not core:
     raise SystemExit('missing raw C67D core producer')
+if sys.argv[2]=='flip2' and not window:
+    raise SystemExit('missing raw C67E window producer')
 PY
   fi
   echo "phase=$phase snapshot_rc=$rc end_monotonic_ns=$(now_ns)" > "$dir/phase.txt"
@@ -178,6 +185,7 @@ PY
     sort -z | xargs -0 sha256sum > SHA256SUMS)
   (cd "$dir" && sha256sum -c SHA256SUMS > manifest-check.txt) || rc=1
   sync
+  [[ $gate == 0 ]] || fail "$(printf '%s_display_push_missing' "$phase")"
   [[ $rc == 0 ]] || fail "$(printf '%s_capture_loss_or_export' "$phase")"
 }
 phase_arm() {

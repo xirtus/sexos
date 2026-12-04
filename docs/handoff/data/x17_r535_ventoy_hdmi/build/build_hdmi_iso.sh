@@ -9,7 +9,7 @@ job=$(cd -- "$here/.." && pwd)
 work=$(cd -- "$job/.." && pwd)
 v8="$work/v8-agent"
 release=6.13.8-artix1-1-x17-r535-v5
-iso="$job/x17-nouveau-r535-hdmi-v3-AUTO-6.13.8.iso"
+iso="$job/x17-nouveau-r535-hdmi-v4-AUTO-6.13.8.iso"
 mapfile -t module < <(find "$job/module-root" -type f -name nouveau.ko.zst -print 2>/dev/null)
 worker="$job/livefs/opt/x17/hdmi/auto-hdmi.sh"
 early="$job/initramfs-early-hdmi.cpio"
