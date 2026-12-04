@@ -92,7 +92,7 @@ fn run(img: &[u8], sim: &mut Sim, index: u8, ps: &mut [u32]) -> Result<sex_gpu_a
     let rom = Rom::parse(img).unwrap();
     let (c, d) = rom.master_tables();
     assert_eq!((c, d), (COMMANDS, DATA));
-    Interpreter::new(img, c, d).run(sim, index, ps, &mut [0; 64], 10_000)
+    Interpreter::new(img, c, d).run(sim, index, ps, &mut [0; 64], &mut [0; 1024], 10_000)
 }
 
 #[test]
@@ -204,8 +204,10 @@ fn nested_tables_see_shifted_parameters() {
     assert_eq!(st.calls, 2);
     // A table calling itself stops at the depth limit.
     let (c, d) = Rom::parse(&img).unwrap().master_tables();
-    assert_eq!(Interpreter::new(&img, c, d).run(&mut Sim::default(), 3, &mut [], &mut [], 10_000), Err(AtomError::TooDeep));
-    assert_eq!(Interpreter::new(&img, c, d).run(&mut Sim::default(), 9, &mut [], &mut [], 10_000), Err(AtomError::NoTable(9)));
+    assert_eq!(Interpreter::new(&img, c, d).run(&mut Sim::default(), 3, &mut [], &mut [], &mut [0; 1024], 10_000), Err(AtomError::TooDeep));
+    assert_eq!(Interpreter::new(&img, c, d).run(&mut Sim::default(), 9, &mut [], &mut [], &mut [0; 1024], 10_000), Err(AtomError::NoTable(9)));
+    // Workspaces come from the caller's pool: table 2 needs one dword.
+    assert_eq!(Interpreter::new(&img, c, d).run(&mut Sim::default(), 1, &mut [0; 4], &mut [], &mut [], 10_000), Err(AtomError::Workspace));
 }
 
 #[test]
@@ -235,7 +237,7 @@ fn data_blocks_mul32_div32_and_scratch() {
     let (c, d) = Rom::parse(&img).unwrap().master_tables();
     let mut ps = [0u32; 9];
     let mut scratch = [0u32; 16];
-    let st = Interpreter::new(&img, c, d).run(&mut Sim::default(), 1, &mut ps, &mut scratch, 10_000).unwrap();
+    let st = Interpreter::new(&img, c, d).run(&mut Sim::default(), 1, &mut ps, &mut scratch, &mut [0; 1024], 10_000).unwrap();
     assert_eq!(ps[0], 0xDEAD_BEEF);
     // Bytes 2..6 of the table: revisions, workspace and parameter sizes.
     assert_eq!(ps[1], u32::from_le_bytes(table[2..6].try_into().unwrap()));
@@ -289,7 +291,7 @@ fn registers_past_the_lease_and_damage() {
     t.b(&[MOVE + K_REG, attr(IMM, DWORD, 0)]).w(0x200).d(1).b(&[EOT]);
     let img = image(&[(1, t.bytes())], &[]);
     let (c, d) = Rom::parse(&img).unwrap().master_tables();
-    assert_eq!(Interpreter::new(&img, c, d).run(&mut Small(Sim::default()), 1, &mut [], &mut [], 100), Err(AtomError::Register(0x200)));
+    assert_eq!(Interpreter::new(&img, c, d).run(&mut Small(Sim::default()), 1, &mut [], &mut [], &mut [0; 1024], 100), Err(AtomError::Register(0x200)));
     // Truncations and single-byte damage in a table never panic.
     let mut big = T::new(4, 8);
     big.label("l").b(&[ADD + K_WS, attr(IMM, DWORD, 0), 0]).d(1).b(&[COMPARE + K_WS, attr(IMM, DWORD, 0), 0]).d(3).b(&[JUMP_BELOW]).to("l");
@@ -301,10 +303,10 @@ fn registers_past_the_lease_and_damage() {
     for at in 0x1000..0x1060 {
         for flip in [0xFFu8, 0x01, 0x80] {
             let mut x = img.clone(); x[at] ^= flip;
-            let _ = Interpreter::new(&x, c, d).run(&mut Sim::default(), 1, &mut [0; 4], &mut [0; 8], 2000);
+            let _ = Interpreter::new(&x, c, d).run(&mut Sim::default(), 1, &mut [0; 4], &mut [0; 8], &mut [0; 64], 2000);
         }
     }
     for cut in (0..0x1100).step_by(5) {
-        let _ = Interpreter::new(&img[..cut], c, d).run(&mut Sim::default(), 1, &mut [0; 4], &mut [0; 8], 2000);
+        let _ = Interpreter::new(&img[..cut], c, d).run(&mut Sim::default(), 1, &mut [0; 4], &mut [0; 8], &mut [0; 64], 2000);
     }
 }

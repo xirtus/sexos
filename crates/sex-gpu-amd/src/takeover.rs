@@ -164,7 +164,8 @@ impl Chain {
     }
 }
 
-/// CURSOR_LINES_PER_CHUNK for a 32-bit cursor `width` wide (log2 of the lines).
+/// CURSOR_LINES_PER_CHUNK for a 32-bit cursor `width` wide (log2 of the lines), as
+/// amdgpu's `hubp2_get_lines_per_chunk`.
 pub fn cursor_lines_per_chunk(width: u32) -> u32 {
     match width { 0..=32 => 4, 33..=64 => 3, 65..=128 => 2, _ => 1 }
 }
@@ -184,6 +185,7 @@ pub fn cursor_set(m: &mut impl Mmio, asic: &Asic, p: u32, size: u32, address: u6
     m.write(hubp(p, CURSOR_SIZE), (size & CURSOR_FIELD9) << 16 | (size & CURSOR_FIELD9));
     m.write(hubp(p, CURSOR_CONTROL), CURSOR_MODE_ARGB_UNPREMULTIPLIED << CURSOR_MODE_SHIFT
         | pitch << CURSOR_PITCH_SHIFT | cursor_lines_per_chunk(size) << CURSOR_LINES_PER_CHUNK_SHIFT);
+    m.write(hubp(p, cursor_settings(asic.layout)), CURSOR_SETTINGS_VALUE);
     m.modify(dpp(p, cnvc_cursor_control(asic.layout)), CUR0_MODE_MASK | CUR0_ENABLE, CURSOR_MODE_ARGB_UNPREMULTIPLIED << CUR0_MODE_SHIFT);
     Ok(())
 }

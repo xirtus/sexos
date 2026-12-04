@@ -21,8 +21,6 @@
 //! instead of a 5 s stuck-jump timer, jumps and switch cases must land inside
 //! their table, registers must lie inside the lease.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use crate::Mmio;
 
 /// Hooks the interpreter needs besides registers.
@@ -46,6 +44,8 @@ pub enum AtomError {
     Budget,
     TooDeep,
     BadSwitch(usize),
+    /// The caller's workspace pool cannot hold the nested tables' workspaces.
+    Workspace,
 }
 
 // Operand kinds (attribute bits 0..2) and alignments (bits 3..5).
@@ -126,7 +126,7 @@ fn u16_at(b: &[u8], o: usize) -> Result<u16, AtomError> { Ok(u8_at(b, o)? as u16
 fn u32_at(b: &[u8], o: usize) -> Result<u32, AtomError> { Ok(u16_at(b, o)? as u32 | (u16_at(b, o + 2)? as u32) << 16) }
 
 /// One running table: its bounds, parameter window and workspace.
-struct Frame<'p> { start: usize, end: usize, ps: &'p mut [u32], ws: Vec<u32>, ws_size: usize }
+struct Frame<'p> { start: usize, end: usize, ps: &'p mut [u32], ws: &'p mut [u32], ws_size: usize }
 
 impl<'a> Interpreter<'a> {
     /// `commands` and `data`: the master command and data table offsets from the
@@ -192,14 +192,16 @@ impl<'a> Interpreter<'a> {
     /// bytecode steps, including nested tables.
     /// `scratch`: the firmware scratch area FB operands address (amdgpu: 20 KiB
     /// unless the VBIOS asks for more), kept by the caller across runs.
-    pub fn run(&self, host: &mut impl Host, index: u8, params: &mut [u32], scratch: &mut [u32], budget: u32) -> Result<Stats, AtomError> {
+    /// `work`: a pool the tables' workspaces are carved from, nested tables
+    /// stacked after their callers (no heap needed).
+    pub fn run(&self, host: &mut impl Host, index: u8, params: &mut [u32], scratch: &mut [u32], work: &mut [u32], budget: u32) -> Result<Stats, AtomError> {
         let mut g = Shared { data_block: 0, reg_block: 0, fb_base: 0, io_mode: IO_MM, io_attr: 0, shift: 0, divmul: [0; 2], equal: false, above: false,
             steps_left: budget, stats: Stats::default(), scratch };
-        self.exec(host, &mut g, index, params, 0)?;
+        self.exec(host, &mut g, index, params, work, 0)?;
         Ok(g.stats)
     }
 
-    fn exec(&self, host: &mut impl Host, g: &mut Shared, index: u8, ps: &mut [u32], depth: usize) -> Result<(), AtomError> {
+    fn exec(&self, host: &mut impl Host, g: &mut Shared, index: u8, ps: &mut [u32], pool: &mut [u32], depth: usize) -> Result<(), AtomError> {
         if depth >= MAX_DEPTH { return Err(AtomError::TooDeep); }
         let (start, _, _) = self.table(index)?;
         let len = u16_at(self.rom, start)? as usize;
@@ -208,7 +210,10 @@ impl<'a> Interpreter<'a> {
         let ws_size = u8_at(self.rom, start + CT_WS)? as usize;
         let ps_size = (u8_at(self.rom, start + CT_PS)? & 0x7F) as usize;
         g.stats.calls += 1;
-        let mut f = Frame { start, end, ps, ws: vec![0; ws_size], ws_size };
+        if ws_size > pool.len() { return Err(AtomError::Workspace); }
+        let (ws, rest) = pool.split_at_mut(ws_size);
+        ws.fill(0);
+        let mut f = Frame { start, end, ps, ws, ws_size };
         let mut ip = start + CT_CODE;
         loop {
             if g.steps_left == 0 { return Err(AtomError::Budget); }
@@ -253,7 +258,7 @@ impl<'a> Interpreter<'a> {
                     if u16_at(self.rom, self.commands + 4 + 2 * idx as usize)? != 0 {
                         // The callee's parameters start after the caller's own.
                         let shift = (ps_size / 4).min(f.ps.len());
-                        self.exec(host, g, idx, &mut f.ps[shift..], depth + 1)?;
+                        self.exec(host, g, idx, &mut f.ps[shift..], rest, depth + 1)?;
                     }
                 }
                 90 => {}

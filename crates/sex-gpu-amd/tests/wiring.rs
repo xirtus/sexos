@@ -96,6 +96,9 @@ fn vfct_finds_the_leased_gpus_image() {
     assert_eq!(vbios::vfct_image(&t, u32::MAX, u32::MAX, u32::MAX, 0x1002, 0x1586).map(|r| r.len()), Ok(apu.len()));
     assert_eq!(vbios::vfct_image(&t, 0x05, u32::MAX, u32::MAX, 0x1002, 0x1586), Err(VbiosError::NoImage));
     assert_eq!(vbios::vfct_image(b"APIC", 0, 0, 0, 0x1002, 0x1586), Err(VbiosError::NoImage));
+    // An empty entry is stepped over, as amdgpu does.
+    let e = vfct(&[(0x03, 0x7480, vec![]), (0xC4, 0x1586, apu.clone())]);
+    assert_eq!(vbios::vfct_image(&e, 0xC4, u32::MAX, u32::MAX, 0x1002, 0x1586).map(|r| r.len()), Ok(apu.len()));
     // An image claiming more bytes than the table holds.
     let mut bad = t.clone();
     put32(&mut bad, 76 + 24, 0x10_0000);

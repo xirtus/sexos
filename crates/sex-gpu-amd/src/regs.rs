@@ -123,6 +123,11 @@ pub const CURSOR_SIZE: u32 = 0x067B;
 pub const CURSOR_POSITION: u32 = 0x067C;
 pub const CURSOR_HOT_SPOT: u32 = 0x067D;
 pub const CURSOR_DST_OFFSET: u32 = 0x067F;
+/// HUBPREQn_CURSOR_SETTINGS: 0x065B on DCN 3.5, 0x065C on 3.1, 0x065E on 2.x (HUBP stride).
+pub const fn cursor_settings(l: Layout) -> u32 { match l { Layout::Dcn35 => 0x065B, Layout::Dcn31 => 0x065C, Layout::Dcn20 => 0x065E } }
+/// CURSOR0_CHUNK_HDL_ADJUST (bits 9:8): amdgpu's `hubp2_cursor_set_attributes` writes 3
+/// ("used to shift the cursor chunk request deadline") with DST_Y_OFFSET 0.
+pub const CURSOR_SETTINGS_VALUE: u32 = 3 << 8;
 
 pub const CURSOR_ENABLE: u32 = 1 << 0;
 pub const CURSOR_MODE_SHIFT: u32 = 8;

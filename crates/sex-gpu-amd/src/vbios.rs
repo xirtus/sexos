@@ -44,7 +44,9 @@ pub fn vfct_image(t: &[u8], bus: u32, dev: u32, func: u32, vendor: u16, device: 
         let size = u32_at(t, at + 24)? as usize;
         let start = at + VFCT_IMAGE_HEADER;
         let end = start.checked_add(size).ok_or(VbiosError::Malformed)?;
-        if size == 0 || end > len { return Err(VbiosError::Malformed); }
+        if end > len { return Err(VbiosError::Malformed); }
+        // amdgpu (`amdgpu_acpi_vfct_bios`) steps over an empty entry to the next.
+        if size == 0 { at = end; continue; }
         let here = |want: u32, got: u32| want == u32::MAX || want == got;
         if v == vendor && id == device && here(bus, b) && here(dev, d) && here(func, f) { return Ok(start..end); }
         at = end;

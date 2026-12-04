@@ -61,9 +61,10 @@ pub fn report() -> bool {
     });
     for (otg, ht, vt) in heads.iter().flatten().copied() {
         let d = refresh::read_dto(&mut bar, otg);
-        let khz = d.pixel_khz().unwrap_or(0);
-        sex_pdx::serial_record!("[display.amd.clock] otg={} dp_dto={} phase={} modulo={} pixel_khz={} refresh_mhz={}",
-            otg, d.enabled as u8, d.phase, d.modulo, khz, refresh::refresh_mhz(khz, ht, vt));
+        let odm = refresh::odm_segments(&mut bar, otg);
+        let khz = d.pixel_khz().map_or(0, |k| k * odm);
+        sex_pdx::serial_record!("[display.amd.clock] otg={} dp_dto={} phase={} modulo={} odm={} pixel_khz={} refresh_mhz={}",
+            otg, d.enabled as u8, d.phase, d.modulo, odm, khz, refresh::refresh_mhz(khz, ht, vt));
     }
     sex_pdx::serial_record!("[display.amd.aperture] base={:#x} top={:#x} offset={:#x}", fb.base, fb.top, fb.offset);
     if asic.apu {
@@ -201,7 +202,7 @@ pub struct Amd {
 }
 
 #[derive(Clone, Copy)]
-struct Rate { pixel_khz: u32, htotal: u32, boot_vtotal: u32, vtotal: u32 }
+struct Rate { pixel_khz: u32, htotal: u32, boot_vtotal: u32, vtotal: u32, saved: refresh::Saved }
 
 /// Write back cache lines: DCN reads the carve-out without snooping CPU caches.
 fn flush(start: u64, bytes: u64) {
@@ -251,8 +252,9 @@ pub fn take_over(width: u32, height: u32, boot_fb: u64, boot_pitch_px: u32) -> R
     let mut amd = Amd { bar, asic, chain, cursor, cursor_scale: 0, va: so.virtual_address, place, height: h, width: w, behind: (0, 0), rate: None };
     let o = readout::read_otg(&mut amd.bar, &asic, amd.chain.otg);
     let (htotal, vtotal) = (o.h.total_minus_1 + 1, o.v.total_minus_1 + 1);
-    amd.rate = refresh::read_dto(&mut amd.bar, amd.chain.otg).pixel_khz()
-        .map(|pixel_khz| Rate { pixel_khz, htotal, boot_vtotal: vtotal, vtotal });
+    let saved = refresh::save(&mut amd.bar, &asic, amd.chain.otg);
+    amd.rate = refresh::stream_pixel_khz(&mut amd.bar, amd.chain.otg)
+        .map(|pixel_khz| Rate { pixel_khz, htotal, boot_vtotal: vtotal, vtotal, saved });
     if let Some(r) = amd.rate {
         // Variable refresh needs the panel to ignore the stream's MSA timing.
         let mut cap = [0u8; 1];
@@ -357,11 +359,11 @@ impl Amd {
         let target = if mhz == 0 { refresh::refresh_mhz(r.pixel_khz, r.htotal, r.boot_vtotal) } else { mhz };
         let vt = refresh::plan(r.pixel_khz, r.htotal, r.boot_vtotal, target, unsafe { PANEL_RANGE }).map_err(|e| e.name())?;
         if vt == r.vtotal { return Ok(refresh::refresh_mhz(r.pixel_khz, r.htotal, vt)); }
-        refresh::apply(&mut self.bar, &self.asic, self.chain.otg, vt, 400_000).map_err(|e| e.name())?;
+        self.vertical_total(&r, vt).map_err(|e| e.name())?;
         let want = refresh::refresh_mhz(r.pixel_khz, r.htotal, vt);
         let got = self.measure_mhz();
         if got.abs_diff(want) as u64 * 100 > want as u64 * 3 {
-            let _ = refresh::apply(&mut self.bar, &self.asic, self.chain.otg, r.vtotal, 400_000);
+            let _ = self.vertical_total(&r, r.vtotal);
             sex_pdx::serial_record!("[display.amd.refresh] refused=measured want_mhz={} measured_mhz={} vtotal={} back_to={}", want, got, vt, r.vtotal);
             return Err("measured_off");
         }
@@ -371,9 +373,16 @@ impl Amd {
         Ok(want)
     }
 
+    /// Run `vt` lines a frame: the boot total is firmware's own state given back,
+    /// any other goes through the variable-refresh limits.
+    fn vertical_total(&mut self, r: &Rate, vt: u32) -> Result<(), refresh::Refusal> {
+        if vt == r.boot_vtotal { refresh::restore(&mut self.bar, &self.asic, self.chain.otg, &r.saved, 400_000) }
+        else { refresh::apply(&mut self.bar, &self.asic, self.chain.otg, vt, 400_000) }
+    }
+
     /// Give the panel back to firmware's surface.
     pub fn release(&mut self, reason: &str) {
-        if let Some(r) = self.rate { if r.vtotal != r.boot_vtotal { let _ = refresh::apply(&mut self.bar, &self.asic, self.chain.otg, r.boot_vtotal, 400_000); } }
+        if let Some(r) = self.rate { if r.vtotal != r.boot_vtotal { let _ = self.vertical_total(&r, r.boot_vtotal); } }
         self.chain.release(&mut self.bar, &self.asic);
         sex_pdx::serial_record!("[display.amd.fallback] reason={} flips={} firmware_surface={:#x}", reason, self.chain.flips, self.chain.firmware);
     }

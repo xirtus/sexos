@@ -238,6 +238,9 @@ fn hardware_cursor_moves_by_register_writes_only() {
     assert_eq!((ctl & CURSOR_PITCH_MASK) >> CURSOR_PITCH_SHIFT, 0, "64 px pitch");
     assert_eq!((ctl & CURSOR_LINES_PER_CHUNK_MASK) >> CURSOR_LINES_PER_CHUNK_SHIFT, 3, "8 lines per chunk at 64 px");
     assert_eq!(f.get(hubp(0, CURSOR_SIZE)), 64 << 16 | 64);
+    // dcn_3_5_1_offset.h regHUBPREQ0_CURSOR_SETTINGS 0x065b; CHUNK_HDL_ADJUST 3 as amdgpu writes it.
+    assert_eq!(f.get(hubp(0, cursor_settings(asic.layout))), 3 << 8);
+    assert_eq!(hubp(1, cursor_settings(asic.layout)), (SEG2 + 0x0737) * 4);
     let addr = (f.get(hubp(0, CURSOR_SURFACE_ADDRESS_HIGH)) as u64) << 32 | f.get(hubp(0, CURSOR_SURFACE_ADDRESS)) as u64;
     assert_eq!(addr, p.display_at(2));
     cur.show(&mut f, &asic, 100, 200);
