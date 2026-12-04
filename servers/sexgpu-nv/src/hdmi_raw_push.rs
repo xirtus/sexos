@@ -28,8 +28,8 @@ pub(super) fn staged(
         puts.core_update, core.len(), window.len()));
     for (side, bytes) in [("core", core), ("window", window)] {
         emit(format_args!("{} side={} bytes={} rows={} sha256={:x}",
-            LABEL, side, bytes.len(), bytes.len() / ROW_BYTES, Sha256::digest(bytes)));
-        for (index, row) in bytes.chunks_exact(ROW_BYTES).enumerate() {
+            LABEL, side, bytes.len(), bytes.len().div_ceil(ROW_BYTES), Sha256::digest(bytes)));
+        for (index, row) in bytes.chunks(ROW_BYTES).enumerate() {
             emit(format_args!("{} side={} at={:04x} data={:02x?}",
                 LABEL, side, index * ROW_BYTES, row));
         }
@@ -83,5 +83,6 @@ mod tests {
         let mut lines = Vec::new();
         staged(puts, &[0; 456], &[0; 148], |args| lines.push(args.to_string())).unwrap();
         assert!(lines[0].contains("puts=44,100,37,114"));
+        assert!(lines.iter().any(|line| line.contains("side=window at=0090 data=")));
     }
 }
