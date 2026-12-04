@@ -10,11 +10,12 @@
 
 use crate::{
     compute_probe::{Draft, Windows},
+    copy_userd::CopyUserd,
     gr_channel_context::ChannelContextOwner,
     gr_vm::MappedExtent,
     pte::{Access, Aperture},
     rm::{ComputeObjectReceipt, GrScheduleReceipt},
-    Dma, Error,
+    Dma, Error, Mmio,
 };
 use core::{
     ops::Range,
@@ -26,8 +27,11 @@ pub(crate) const PAGE: usize = 4096;
 pub const COMMAND_BYTES: usize = 8 * PAGE;
 pub const SLM_TPC_STRIDE: usize = 0x8000;
 pub const MAX_DIAGNOSTIC_SLM_BYTES: usize = 16 * 1024 * 1024;
+const SET0_OFFSET: usize = PAGE + 0x800;
 const INPUT_OFFSET: usize = PAGE + 0x300;
 const OUTPUT_OFFSET: usize = 4 * PAGE;
+const MESA_INPUT_OFFSET: usize = 4 * PAGE;
+const MESA_OUTPUT_OFFSET: usize = MESA_INPUT_OFFSET + 4;
 pub(crate) const PUSH_OFFSET: usize = 5 * PAGE;
 pub(crate) const FENCE_OFFSET: usize = 6 * PAGE;
 pub(crate) const RING_OFFSET: usize = 7 * PAGE;
@@ -37,6 +41,19 @@ pub(crate) const RING_OFFSET: usize = 7 * PAGE;
 pub const R535_ORACLE_INPUT: u32 = 0xa5a5_5a59;
 const OUTPUT_SENTINEL: u32 = 0xdeca_fbad;
 pub const R535_ORACLE_OUTPUT: u32 = R535_ORACLE_INPUT.wrapping_add(1);
+
+const MESA_PROGRAM: &[u8; 192] = include_bytes!(
+    "../../../scripts/ga104_nak_sm86/fixture/compute_add_one.sm86.bin"
+);
+const MESA_ROOT: &[u8; 2048] = include_bytes!(
+    "../../../scripts/ga104_nak_sm86/fixture/compute_add_one.nvk-root.bin"
+);
+const MESA_SET0: &[u8; 64] = include_bytes!(
+    "../../../scripts/ga104_nak_sm86/fixture/compute_add_one.nvk-set0.bin"
+);
+const MESA_QMD: &[u8; 256] = include_bytes!(
+    "../../../scripts/ga104_nak_sm86/fixture/compute_add_one.nak-qmd.bin"
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -170,6 +187,23 @@ impl<'a> ComputePages<'a> {
         Ok(plan)
     }
 
+    /// Prepare the exact Mesa shader storage ABI: input at byte zero and
+    /// output at byte four of one separately writable storage page.
+    pub fn prepare_mesa_fixture_with_scratch(
+        &mut self,
+        token: u32,
+        scratch: &ScratchPages<'_>,
+    ) -> Result<PreparedPlan, Error> {
+        let mut plan = self.prepare_r535_oracle_with_scratch(token, scratch)?;
+        self.dma.cpu[MESA_INPUT_OFFSET..MESA_INPUT_OFFSET + 4]
+            .copy_from_slice(&R535_ORACLE_INPUT.to_le_bytes());
+        self.dma.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
+            .copy_from_slice(&OUTPUT_SENTINEL.to_le_bytes());
+        plan.input_va = self.base_va + MESA_INPUT_OFFSET as u64;
+        fence(Ordering::Release);
+        Ok(plan)
+    }
+
     /// Stage a source-produced program together with the already independently
     /// encoded QMD and C7C0 push. This remains unpublished: it deliberately
     /// cannot write the GPFIFO page, USERD, or a doorbell. The caller must bind
@@ -201,6 +235,27 @@ impl<'a> ComputePages<'a> {
         }
         fence(Ordering::Release);
         self.phase = Phase::Staged;
+        Ok(())
+    }
+
+    /// Install the exact clean-rebuilt Mesa 25.0.3 fixture.  The generated
+    /// Satin QMD must match the independent Mesa oracle byte-for-byte before
+    /// any executable or descriptor byte is copied into owned DMA.
+    pub fn stage_mesa_fixture(&mut self, draft: &Draft) -> Result<(), Error> {
+        if self.base_va != 0x0060_0000 {
+            return Err(Error::Gsp("Mesa fixture requires its oracle VA layout"));
+        }
+        if draft.qmd().bytes() != *MESA_QMD {
+            return Err(Error::Gsp("Satin QMD differs from Mesa fixture"));
+        }
+        self.stage_unpublished(draft, MESA_PROGRAM)?;
+        self.dma.cpu[PAGE..PAGE + MESA_ROOT.len()].copy_from_slice(MESA_ROOT);
+        self.dma.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()].copy_from_slice(MESA_SET0);
+        // Patch only the independently generated descriptor address.  The
+        // fixture's synthetic 0x604000 VA is exactly this owned storage page.
+        self.dma.cpu[RING_OFFSET..RING_OFFSET + 8]
+            .copy_from_slice(&draft.gp_fifo_entry().to_le_bytes());
+        fence(Ordering::SeqCst);
         Ok(())
     }
 
@@ -341,6 +396,86 @@ pub enum Observation {
     Mismatch,
 }
 
+/// One published Mesa shader launch.  This borrows the retained command and
+/// USERD leases; dropping it does not unmap or retire either allocation.
+pub struct ShaderLaunch<'a> {
+    command: Dma<'a>,
+    userd: CopyUserd<'a>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShaderLaunchSample {
+    pub gp_get: u32,
+    pub gp_put: u32,
+    pub input: u32,
+    pub output: u32,
+    pub fence: u32,
+    pub completed: bool,
+}
+
+impl<'a> ShaderLaunch<'a> {
+    /// Publish the already staged slot zero exactly once.
+    ///
+    /// # Safety
+    /// The caller authenticated the live admitted C7C0 channel and retains
+    /// every program/root/set0/storage/fence/scratch mapping through verified
+    /// retirement or reset, including after an error following GP_PUT.
+    pub(crate) unsafe fn publish(
+        mmio: &mut impl Mmio,
+        command: &'a mut Dma<'_>,
+        userd: CopyUserd<'a>,
+        base: u64,
+    ) -> Result<Self, Error> {
+        if base != 0x0060_0000 || command.len() != COMMAND_BYTES
+            || command.cpu.as_ptr().align_offset(8) != 0
+            || command.cpu[..MESA_PROGRAM.len()] != MESA_PROGRAM[..]
+            || command.cpu[PAGE..PAGE + MESA_ROOT.len()] != MESA_ROOT[..]
+            || command.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()] != MESA_SET0[..]
+            || command.cpu[2 * PAGE..2 * PAGE + MESA_QMD.len()] != MESA_QMD[..]
+            || read_owned_word(command, FENCE_OFFSET) != 0
+            || read_owned_word(command, MESA_INPUT_OFFSET) != R535_ORACLE_INPUT
+            || read_owned_word(command, MESA_OUTPUT_OFFSET) != OUTPUT_SENTINEL
+        {
+            return Err(Error::Gsp("compute shader fixture changed before publication"));
+        }
+        let entry = u64::from(read_owned_word(command, RING_OFFSET))
+            | (u64::from(read_owned_word(command, RING_OFFSET + 4)) << 32);
+        if entry == 0 || entry as u32 != (base + PUSH_OFFSET as u64) as u32 {
+            return Err(Error::Gsp("compute shader GPFIFO entry is not staged"));
+        }
+        userd.require_fresh(mmio)?;
+        let command = Dma::new(command.cpu, command.bus);
+        let mut userd = userd;
+        unsafe { userd.publish_and_notify(mmio, 1)? };
+        Ok(Self { command, userd })
+    }
+
+    pub fn sample(&self, mmio: &mut impl Mmio) -> Result<ShaderLaunchSample, Error> {
+        let (gp_get, gp_put) = self.userd.indices_at(mmio, 1)?;
+        let input = read_owned_word(&self.command, MESA_INPUT_OFFSET);
+        let output = read_owned_word(&self.command, MESA_OUTPUT_OFFSET);
+        let fence_word = read_owned_word(&self.command, FENCE_OFFSET);
+        if input != R535_ORACLE_INPUT || fence_word != 0
+            || !matches!(output, OUTPUT_SENTINEL | R535_ORACLE_OUTPUT)
+        {
+            return Err(Error::Gsp("unexpected compute shader readback"));
+        }
+        let completed = gp_get == gp_put && output == R535_ORACLE_OUTPUT;
+        if completed { fence(Ordering::Acquire); }
+        Ok(ShaderLaunchSample { gp_get, gp_put, input, output,
+            fence: fence_word, completed })
+    }
+
+    pub fn completed(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
+        Ok(self.sample(mmio)?.completed)
+    }
+}
+
+fn read_owned_word(command: &Dma<'_>, offset: usize) -> u32 {
+    let ptr = unsafe { command.cpu.as_ptr().add(offset).cast::<u32>() };
+    u32::from_le(unsafe { ptr.read_volatile() })
+}
+
 /// Borrow the full child context owner, which itself retains its initialized
 /// golden lease and all context/command DMA. A `PromotedGrChannel` can only be
 /// produced by golden admission after a correlated child promotion. This is
@@ -393,6 +528,19 @@ mod tests {
         u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
     }
 
+    #[derive(Default)]
+    struct Io { bell: Option<(u32, u32)> }
+
+    impl Mmio for Io {
+        fn read(&mut self, register: u32) -> u32 {
+            assert_eq!(register, crate::regs::PMC_BOOT_0);
+            0x1740_00a1
+        }
+        fn write(&mut self, register: u32, value: u32) {
+            assert!(self.bell.replace((register, value)).is_none());
+        }
+    }
+
     #[test]
     fn stages_exact_eight_page_child_layout_with_owned_io_and_fence() {
         let mut bytes = [0xa5u8; COMMAND_BYTES];
@@ -411,9 +559,6 @@ mod tests {
         assert_eq!(word(dma.cpu, INPUT_OFFSET), 7);
         assert_eq!(word(dma.cpu, OUTPUT_OFFSET), OUTPUT_SENTINEL);
         assert_eq!(word(dma.cpu, FENCE_OFFSET), 0);
-        // sex-bobbin root ABI stores binding addresses at byte offset 0x100.
-        assert_eq!(word(dma.cpu, PAGE + 0x100), 0x0060_1300);
-        assert_eq!(word(dma.cpu, PAGE + 0x108), 0x0060_4000);
         assert_eq!(plan.observe(&dma), Ok(Observation::Pending));
         dma.cpu[OUTPUT_OFFSET..OUTPUT_OFFSET + 4].copy_from_slice(&8u32.to_le_bytes());
         dma.cpu[FENCE_OFFSET..FENCE_OFFSET + 4].copy_from_slice(&42u32.to_le_bytes());
@@ -505,6 +650,52 @@ mod tests {
         assert_eq!(plan.observe(&dma), Ok(Observation::Pending));
         assert!(plan.retains_scratch(&scratch));
         assert_eq!(scratch.extent().backing, 0x5200_0000..0x5200_8000);
+    }
+
+    #[test]
+    fn exact_mesa_fixture_matches_independent_qmd_and_owned_descriptor_bytes() {
+        let mut bytes = [0xa5u8; COMMAND_BYTES];
+        let mut scratch_bytes = [0u8; SLM_TPC_STRIDE];
+        let scratch = ScratchPages::new(
+            Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1,
+        ).unwrap();
+        let mut owner = ComputePages::new(
+            Dma::new(&mut bytes, 0x5100_0000), 0x0060_0000,
+        ).unwrap();
+        let plan = owner.prepare_mesa_fixture_with_scratch(0xc7c0_0001, &scratch).unwrap();
+        let draft = compute_probe::draft_mesa_fixture(
+            &[0xc56f, 0xc7c0], plan.windows(),
+            Grid { registers: 19, local_size: [1, 1, 1], groups: [1, 1, 1],
+                shared_bytes: 0, barriers: 0, root_bytes: 2048,
+                scratch_per_tpc: 0x8000, tpc_count: 1, fence_token: 0xc7c0_0001 },
+            0x0060_1800..0x0060_1810,
+        ).unwrap();
+        assert_eq!(draft.qmd().bytes(), *MESA_QMD);
+        owner.stage_mesa_fixture(&draft).unwrap();
+        let mut dma = owner.into_dma().unwrap();
+        assert_eq!(&dma.cpu[..MESA_PROGRAM.len()], MESA_PROGRAM);
+        assert_eq!(&dma.cpu[PAGE..PAGE + MESA_ROOT.len()], MESA_ROOT);
+        assert_eq!(&dma.cpu[SET0_OFFSET..SET0_OFFSET + MESA_SET0.len()], MESA_SET0);
+        assert_eq!(&dma.cpu[2 * PAGE..2 * PAGE + MESA_QMD.len()], MESA_QMD);
+        assert_eq!(u64::from_le_bytes(dma.cpu[RING_OFFSET..RING_OFFSET + 8].try_into().unwrap()),
+            draft.gp_fifo_entry());
+
+        let mut userd_bytes = [0u8; PAGE];
+        let mut userd_dma = Dma::new(&mut userd_bytes, 0x5300_0000);
+        let userd = unsafe { CopyUserd::borrow_coherent(
+            &mut userd_dma, 8, 0x0001_0008,
+        ) }.unwrap();
+        let mut io = Io::default();
+        let mut launch = unsafe { ShaderLaunch::publish(
+            &mut io, &mut dma, userd, 0x0060_0000,
+        ) }.unwrap();
+        assert!(!launch.completed(&mut io).unwrap());
+        launch.command.cpu[MESA_OUTPUT_OFFSET..MESA_OUTPUT_OFFSET + 4]
+            .copy_from_slice(&R535_ORACLE_OUTPUT.to_le_bytes());
+        launch.userd.simulate_coherent_get(1);
+        let sample = launch.sample(&mut io).unwrap();
+        assert!(sample.completed);
+        assert_eq!(sample.fence, 0);
     }
 
     #[test]

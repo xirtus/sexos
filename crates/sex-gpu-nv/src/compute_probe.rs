@@ -162,6 +162,34 @@ fn disjoint(w: &Windows) -> bool {
 /// both classes. A GR engine route and RM object allocation are still separate
 /// hardware admissions; callers must not interpret this as a runnable channel.
 pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
+    draft_with_cbuf1(classes, w, g, None, true)
+}
+
+/// Draft the pinned Mesa/NVK shader shape.  Unlike [`draft`], completion is
+/// not encoded in the QMD: the checked-in Mesa oracle has semaphore release
+/// disabled, and CBUF 1 names the independently owned descriptor table.
+pub fn draft_mesa_fixture(
+    classes: &[u32],
+    w: &Windows,
+    g: Grid,
+    set0: Range<u64>,
+) -> Result<Draft, Error> {
+    bounded("set0", &set0, 16, 16)?;
+    if set0.start < w.root.start || set0.end > w.root.end {
+        return Err(Error::InvalidRange("set0"));
+    }
+    // nvk_cmd_upload_qmd aligns the 16-byte set payload to the device's
+    // 64-byte minimum CBUF alignment (also the committed set0 blob size).
+    draft_with_cbuf1(classes, w, g, Some((set0.start, 64)), false)
+}
+
+fn draft_with_cbuf1(
+    classes: &[u32],
+    w: &Windows,
+    g: Grid,
+    cbuf1: Option<(u64, u32)>,
+    release: bool,
+) -> Result<Draft, Error> {
     if !classes.contains(&CHANNEL_CLASS) {
         return Err(Error::MissingChannelClass);
     }
@@ -202,7 +230,7 @@ pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
     {
         return Err(Error::InvalidLaunch);
     }
-    let qmd = qmd::build(&Launch {
+    let mut qmd = qmd::build(&Launch {
         program: w.program.start,
         regs: g.registers,
         local_size: g.local_size,
@@ -211,9 +239,18 @@ pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
         barriers: g.barriers,
         root: w.root.start,
         root_bytes: g.root_bytes,
-        release: Some((w.fence.start, g.fence_token)),
+        release: release.then_some((w.fence.start, g.fence_token)),
     })
     .map_err(Error::Qmd)?;
+    if let Some((address, bytes)) = cbuf1 {
+        qmd.set(qmd::cb_valid(1), 1).map_err(Error::Qmd)?;
+        qmd.set(qmd::cb_addr_lower(1), address & 0xffff_ffff)
+            .map_err(Error::Qmd)?;
+        qmd.set(qmd::cb_addr_upper(1), address >> 32)
+            .map_err(Error::Qmd)?;
+        qmd.set(qmd::cb_size_shifted4(1), u64::from(bytes.div_ceil(16)))
+            .map_err(Error::Qmd)?;
+    }
     let mut packet = [0u32; PACKET_WORDS];
     let mut push = Push::new(&mut packet);
     push::compute_setup(

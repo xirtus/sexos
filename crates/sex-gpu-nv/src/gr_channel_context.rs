@@ -3,6 +3,7 @@
 //! The owner retains its mappings throughout the one-shot compute control.
 
 use crate::{channel::{HostChannelReservation, PARAM_BYTES},
+    compute_owned::ShaderLaunch,
     compute_channel::GrChannel, compute_probe::Windows,
     copy_vm::Mapping, display_vram::GrVramReservation, external_vas::ExternalVas,
     gr_child_dma::ChannelBacking, gr_compute_control::{ComputeControl, ControlKind, GrControl},
@@ -503,6 +504,34 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     ) -> Result<ComputeControl<'_>, Error> {
         unsafe { self.submit_fresh_control(mmio, chip, vas, reservation, route,
             object.client(), object.channel(), rm_token, ControlKind::Compute) }
+    }
+
+    /// Publish the single exact Mesa SM86 shader already staged in this
+    /// fresh child command lease.  There is no retry or timeout unmap path.
+    ///
+    /// # Safety
+    /// The original VAS, C7C0 receipt, token, command pages and separate SLM
+    /// lease remain pinned until independently verified retirement or reset.
+    pub unsafe fn submit_fresh_compute_shader(&mut self, mmio: &mut impl Mmio,
+        chip: crate::chip::Chip, vas: &R535Vas<'_>, reservation: &HostChannelReservation,
+        route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32,
+    ) -> Result<ShaderLaunch<'_>, Error> {
+        let identity = self.require_fresh_control_owner(
+            reservation, route, object.client(), object.channel())?;
+        if !identity.matches_handoff(vas.attached_identity(), vas.attached_root()) {
+            return Err(Error::Gsp("fresh compute shader VAS differs from allocated channel"));
+        }
+        self.control_attempted = true;
+        let token = control_doorbell(reservation, route, object.channel(), Ok(rm_token))?;
+        if !route.ga104_channel_ready(mmio, chip, reservation.id)? {
+            return Err(Error::Gsp("compute shader channel became busy before publication"));
+        }
+        let base = self.command_base.ok_or(Error::Gsp("missing compute shader command VA"))?;
+        let command = self.command.as_mut().ok_or(Error::Gsp("missing compute shader command DMA"))?;
+        let backing = self.backing.as_mut().ok_or(Error::Gsp("missing compute shader USERD"))?;
+        let userd = unsafe { CopyUserd::borrow_coherent(
+            backing.userd_mut(), reservation.id, token)? };
+        unsafe { ShaderLaunch::publish(mmio, command, userd, base) }
     }
 
     /// Publish one C797 no-op and fence on this retained fresh R535 VAS.
