@@ -116,6 +116,9 @@ struct State {
     vendor: Vendor,
     units: Vec<Unit>,
     domains: Vec<Domain>,
+    /// Requester-scoped domains which deliberately split one service's devices.
+    /// They have no lending window: runtime loans remain on the service domain.
+    isolated: Vec<(Bdf, u16, Table)>,
     devices: Vec<Device>,
     levels: u8,
     frames: KernelFrames,
@@ -438,7 +441,7 @@ fn secondary_bus(b: Bdf) -> Option<(u8, u8)> {
 fn fmt(b: Bdf) -> (u8, u8, u8) { (b.bus, b.dev, b.func) }
 
 /// Who leases what: every device lease with registers, and every BOOT DMA pool.
-fn leases() -> (Vec<(Bdf, u32)>, Vec<(u32, u64, u64)>) {
+fn leases() -> (Vec<(Bdf, u32)>, Vec<(u32, u32, u64, u64)>) {
     let (mut devices, mut pools) = (Vec::new(), Vec::new());
     for id in 1..crate::ipc::MAX_DOMAINS as u32 {
         let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(id) else { continue };
@@ -447,7 +450,7 @@ fn leases() -> (Vec<(Bdf, u32)>, Vec<(u32, u64, u64)>) {
                 Some(CapabilityData::Pci(d)) if d.bar0_view.is_some() =>
                     devices.push((Bdf::new(d.bus, d.dev, d.func), id)),
                 Some(CapabilityData::Region(g)) => if let Some(base) = g.dma_base {
-                    pools.push((id, base, g.length));
+                    pools.push((id, g.region_id, base, g.length));
                 },
                 _ => {}
             }
@@ -606,7 +609,7 @@ pub fn init_boot() {
     let window_frames = range_tables(0, abi::WINDOW_BYTES) + 3;
     let mut need: u64 = 64 + units.len() as u64 + (leased.len() as u64) * 2;
     for &pd in &service_pds {
-        need += 1 + window_frames + pools.iter().filter(|p| p.0 == pd).map(|&(_, b, l)| range_tables(b, l)).sum::<u64>()
+        need += 1 + window_frames + pools.iter().filter(|p| p.0 == pd).map(|&(_, _, b, l)| range_tables(b, l)).sum::<u64>()
             + reserved.iter().filter(|r| leased.iter().any(|&(lb, lp)| lp == pd && covers(r, lb))).map(|r| range_tables(r.start, r.end.saturating_sub(r.start))).sum::<u64>();
     }
     for r in &reserved {
@@ -636,7 +639,7 @@ pub fn init_boot() {
             if let Hw::Vtd { root, .. } = &mut u.hw { *root = table; }
         }
     }
-    let mut state = State { vendor, units, domains: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1, sink: 0, offers: Vec::new() };
+    let mut state = State { vendor, units, domains: Vec::new(), isolated: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1, sink: 0, offers: Vec::new() };
 
     // One domain per service with at least one translated device.
     for &(bdf, pd) in &leased {
@@ -653,10 +656,10 @@ pub fn init_boot() {
             if did as u32 >= max_did { serial_println!("[iommu.domain.skip] pd={} reason=domain_ids", pd); continue; }
             let table = Table::new(&mut state.frames, levels, format).expect("IOMMU_DOMAIN_TABLE");
             let mut busy: Vec<(u64, u64)> = Vec::new();
-            for &(owner, base, length) in pools.iter().filter(|p| p.0 == pd) {
+            for &(owner, region, base, length) in pools.iter().filter(|p| p.0 == pd && p.1 != sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID) {
                 table.map_range(&mut state.frames, base, base, length, READ | WRITE).expect("IOMMU_POOL_MAP");
                 busy.push((base, base + length));
-                serial_println!("[iommu.domain.pool] pd={} did={} base={:#x} bytes={} identity=1", owner, did, base, length);
+                serial_println!("[iommu.domain.pool] pd={} did={} region={:#x} base={:#x} bytes={} identity=1", owner, did, region, base, length);
             }
             for r in &reserved {
                 if !leased.iter().any(|&(lb, lp)| lp == pd && covers(r, lb)) || busy.iter().any(|&(s, e)| s < r.end && r.start < e) { continue; }
@@ -674,8 +677,27 @@ pub fn init_boot() {
             state.next_did += 1;
             state.domains.push(Domain { pd, did, table, window: Window::new(base), loans: Vec::new(), faults: 0, page_zero_reads: 0, active: false, stuck: 0 });
         }
-        let Some(dom) = state.domains.iter().find(|x| x.pd == pd) else { continue };
-        let (root, did) = (dom.table.root, dom.did);
+        let isolated_hda = bdf == Bdf::new(1, 0, 1);
+        if isolated_hda && !state.isolated.iter().any(|x| x.0 == bdf) {
+            let Some(&(_, _, base, length)) = pools.iter().find(|p| p.0 == pd && p.1 == sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID) else {
+                serial_println!("[iommu.domain.skip] device=01:00.1 pd={} reason=no_display_hda_pool", pd);
+                continue;
+            };
+            let did = state.next_did;
+            if did as u32 >= max_did { serial_println!("[iommu.domain.skip] device=01:00.1 pd={} reason=domain_ids", pd); continue; }
+            let table = Table::new(&mut state.frames, levels, format).expect("IOMMU_ISOLATED_HDA_TABLE");
+            table.map_range(&mut state.frames, base, base, length, READ | WRITE).expect("IOMMU_ISOLATED_HDA_POOL");
+            state.next_did += 1;
+            serial_println!("[iommu.domain.isolated] device=01:00.1 pd={} did={} region={:#x} base={:#x} bytes={} lending=refused", pd, did, sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID, base, length);
+            state.isolated.push((bdf, did, table));
+        }
+        let (root, did) = if isolated_hda {
+            let Some((_, did, table)) = state.isolated.iter().find(|x| x.0 == bdf) else { continue };
+            (table.root, *did)
+        } else {
+            let Some(dom) = state.domains.iter().find(|x| x.pd == pd) else { continue };
+            (dom.table.root, dom.did)
+        };
         for (source, how) in [(Some(bdf), ""), (firmware.alias(bdf), " alias=1"), (behind_vmd, " vmd_endpoint=1")] {
             let Some(source) = source else { continue };
             if let Some(other) = state.devices.iter().find(|d| d.bdf == source) {
@@ -686,7 +708,7 @@ pub fn init_boot() {
             assert!(state.units[unit].attach(&mut state.frames, source, Some((root, did)), levels), "IOMMU_CONTEXT");
             state.devices.push(Device::new(source, pd, unit));
             let (b, d, f) = fmt(source);
-            serial_println!("[iommu.device] {:02x}:{:02x}.{} pd={} did={} unit={} translation=domain{}", b, d, f, pd, did, unit, how);
+            serial_println!("[iommu.device] {:02x}:{:02x}.{} pd={} did={} unit={} translation={}{}", b, d, f, pd, did, unit, if isolated_hda { "requester_isolated" } else { "domain" }, how);
         }
     }
 
