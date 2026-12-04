@@ -47,6 +47,7 @@ pub mod render_pass_exr;
 pub mod rig;
 pub mod rig_constraints;
 pub mod sculpt;
+pub mod sculpt_csg_ui;
 pub mod seqedit;
 pub mod screen;
 pub mod settings;
