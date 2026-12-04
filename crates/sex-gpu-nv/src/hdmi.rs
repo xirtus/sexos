@@ -121,6 +121,8 @@ pub(crate) fn avi_control(
     wr32(&mut params, 4, display);
     wr32(&mut params, 8, 1);
     wr32(&mut params, 12, packet.len() as u32);
+    // R535 NvBool is one byte; aPacket immediately follows it at byte 21.
+    // The three bytes of C padding are at the end of the 60-byte struct.
     params[21..21 + packet.len()].copy_from_slice(&packet);
     Ok(params)
 }
