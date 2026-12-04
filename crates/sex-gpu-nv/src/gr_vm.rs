@@ -164,6 +164,7 @@ impl R535LocalImage<'_> {
 /// };
 /// drop(resource);
 /// ```
+#[derive(Clone)]
 pub struct ExecutionResource<'a> {
     extent: MappedExtent,
     // The constructors tie this value to the source lease without allowing
@@ -203,6 +204,10 @@ impl<'a> ExecutionResource<'a> {
     ) -> Result<Self, Error> {
         let extent = lease.extent();
         Self::from_lease(extent.addr, extent.size, bytes, gpu_va, access, Aperture::LocalVideo)
+    }
+
+    pub(crate) fn backing(&self) -> Range<u64> {
+        self.extent.backing.clone()
     }
 
     fn from_lease(
@@ -589,6 +594,53 @@ mod tests {
                 .unwrap());
         assert_eq!(word(image.bytes(), slot15 + 8), 0);
         assert_eq!(word(image.bytes(), 16 * PAGE as usize) & (1 << 5), 1 << 5);
+    }
+
+    #[test]
+    fn gr_external_add_one_plan_stages_the_selected_vram_slice_with_other_resources() {
+        use crate::compute_owned::{
+            ComputePages, ScratchPages, COMMAND_BYTES, EXTERNAL_ADD_ONE_VA, MESA_FIXTURE_VA,
+            SLM_TPC_STRIDE,
+        };
+
+        #[repr(align(8))]
+        struct Arena([u8; COMMAND_BYTES]);
+        let mut command = Arena([0; COMMAND_BYTES]);
+        let mut scratch_bytes = [0; SLM_TPC_STRIDE];
+        let mut upload_bytes = [0; PAGE as usize];
+        let scratch = ScratchPages::new(
+            Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1,
+        ).unwrap();
+        let upload = Dma::new(&mut upload_bytes, 0x5300_0000);
+        let mut pages = ComputePages::new(
+            Dma::new(&mut command.0, 0x5100_0000), MESA_FIXTURE_VA,
+        ).unwrap();
+        let arena = GrVramReservation::modeled(0x0600_0000, 3 * PAGE);
+        let external = pages.stage_external_add_one_gr_vram(
+            &[0xc56f, 0xc7c0], 19, 1, &scratch, &arena, PAGE..2 * PAGE,
+        ).unwrap();
+        let command = pages.into_dma().unwrap();
+        let context = modeled_context();
+        let resources = [
+            external.mapping().unwrap(),
+            ExecutionResource::coherent(&upload, 0..PAGE, EXTERNAL_ADD_ONE_VA + PAGE, Access::ReadOnly).unwrap(),
+        ];
+        let mappings = ExecutionMappings::build(
+            external.plan(), &command, &scratch, &context, &resources,
+        ).unwrap();
+        let tables = GrVramReservation::modeled(0x0400_0000, TABLE_PAGES as u64 * PAGE);
+        let mut bytes = std::vec![0xff; TABLE_PAGES * PAGE as usize];
+        let image = mappings.stage(&mut bytes, &tables).unwrap();
+
+        let slot = (EXTERNAL_ADD_ONE_VA / WINDOW * PAGE) as usize;
+        let storage = arena.extent().addr + PAGE;
+        assert_eq!(word(image.bytes(), slot), pte::copy_leaf(
+            Aperture::LocalVideo, storage..storage + PAGE, storage, Access::ReadWrite,
+        ).unwrap());
+        assert_eq!(word(image.bytes(), slot + 8), pte::copy_leaf(
+            Aperture::CoherentSystem, upload.bus..upload.bus + PAGE, upload.bus, Access::ReadOnly,
+        ).unwrap());
+        assert_eq!(word(image.bytes(), slot + 16), 0);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 use crate::{
     compute_probe::{Draft, Windows},
     copy_userd::CopyUserd,
-    display_vram::CopyVramReservation,
+    display_vram::{CopyVramReservation, GrVramReservation},
     gr_channel_context::ChannelContextOwner,
     gr_vm::{ExecutionResource, MappedExtent},
     pramin,
@@ -307,11 +307,47 @@ impl<'a> ComputePages<'a> {
         &mut self, classes: &[u32], input: u32, token: u32, scratch: &ScratchPages<'_>,
         lease: &'vram CopyVramReservation,
     ) -> Result<ExternalAddOne<'vram>, Error> {
-        let extent = lease.extent();
-        let page_end = extent.addr.checked_add(PAGE as u64)
-            .filter(|_| extent.size >= PAGE as u64)
-            .ok_or(Error::Gsp("external add-one needs one owned VRAM page"))?;
-        ExecutionResource::copy_vram(lease, 0..PAGE as u64, EXTERNAL_ADD_ONE_VA, Access::ReadWrite)?;
+        let backing = ExecutionResource::copy_vram(
+            lease, 0..PAGE as u64, EXTERNAL_ADD_ONE_VA, Access::ReadWrite,
+        )?;
+        self.stage_external_page(classes, input, token, scratch, backing)
+    }
+
+    /// Stage the pinned kernel against one page within its GR VRAM lease.
+    /// The byte range is relative to the reservation and must match the
+    /// bound BO. The caller must keep this lease in the same execution epoch.
+    ///
+    /// ```compile_fail
+    /// use sex_gpu_nv::{
+    ///     compute_owned::{ComputePages, ExternalAddOne, ScratchPages},
+    ///     display_vram::GrVramReservation,
+    /// };
+    /// fn detached(
+    ///     pages: &mut ComputePages<'_>, scratch: &ScratchPages<'_>,
+    ///     lease: GrVramReservation,
+    /// ) -> ExternalAddOne<'static> {
+    ///     pages.stage_external_add_one_gr_vram(
+    ///         &[0xc56f, 0xc7c0], 19, 1, scratch, &lease, 0..4096,
+    ///     ).unwrap()
+    /// }
+    /// ```
+    pub fn stage_external_add_one_gr_vram<'vram>(
+        &mut self, classes: &[u32], input: u32, token: u32, scratch: &ScratchPages<'_>,
+        lease: &'vram GrVramReservation, bytes: Range<u64>,
+    ) -> Result<ExternalAddOne<'vram>, Error> {
+        if bytes.end.checked_sub(bytes.start) != Some(PAGE as u64) {
+            return Err(Error::Gsp("external add-one requires exactly one GR VRAM page"));
+        }
+        let backing = ExecutionResource::vram(
+            lease, bytes, EXTERNAL_ADD_ONE_VA, Access::ReadWrite,
+        )?;
+        self.stage_external_page(classes, input, token, scratch, backing)
+    }
+
+    fn stage_external_page<'vram>(
+        &mut self, classes: &[u32], input: u32, token: u32, scratch: &ScratchPages<'_>,
+        backing: ExecutionResource<'vram>,
+    ) -> Result<ExternalAddOne<'vram>, Error> {
         if self.base_va != MESA_FIXTURE_VA
             || scratch.window.start < EXTERNAL_ADD_ONE_VA + PAGE as u64
                 && EXTERNAL_ADD_ONE_VA < scratch.window.end
@@ -322,7 +358,7 @@ impl<'a> ComputePages<'a> {
         let plan = self.prepare_mesa_layout(input, token, scratch)?;
         let draft = plan.mesa_draft(classes, scratch)?;
         self.stage_mesa_storage(&draft, EXTERNAL_ADD_ONE_VA)?;
-        Ok(ExternalAddOne { plan, lease, physical: extent.addr..page_end })
+        Ok(ExternalAddOne { plan, backing })
     }
 
     /// Transfer the prepared, pinned pages to the existing GR child owner.
@@ -596,18 +632,20 @@ fn validate_mesa_command(
 }
 
 /// The external storage lease and the prepared command layout for one launch.
-/// Both the seed and result live in the first page of the reservation.
+/// Both the seed and result live in the exact page selected from the lease.
 pub struct ExternalAddOne<'vram> {
     pub(crate) plan: PreparedPlan,
-    lease: &'vram CopyVramReservation,
-    physical: Range<u64>,
+    backing: ExecutionResource<'vram>,
 }
 
 impl<'vram> ExternalAddOne<'vram> {
     pub fn command_spans(&self) -> &[MappedExtent; 8] { self.plan.spans() }
 
+    /// Build the shared R535 execution image using this exact command layout.
+    pub fn plan(&self) -> &PreparedPlan { &self.plan }
+
     pub fn mapping(&self) -> Result<ExecutionResource<'vram>, Error> {
-        ExecutionResource::copy_vram(self.lease, 0..PAGE as u64, EXTERNAL_ADD_ONE_VA, Access::ReadWrite)
+        Ok(self.backing.clone())
     }
 
     /// Initialize and verify the unpublished page through the owned aperture.
@@ -620,13 +658,15 @@ impl<'vram> ExternalAddOne<'vram> {
         bytes[0..4].copy_from_slice(&self.plan.input.to_le_bytes());
         bytes[4..8].copy_from_slice(&mesa_sentinel(self.plan.input).to_le_bytes());
         bytes[8..12].copy_from_slice(&MESA_GUARD.to_le_bytes());
-        unsafe { pramin::stage_page(mmio, self.physical.clone(), self.physical.start, bytes) }
+        let physical = self.backing.backing();
+        unsafe { pramin::stage_page(mmio, physical.clone(), physical.start, bytes) }
     }
 
     unsafe fn read(
         &self, mmio: &mut impl Mmio, bytes: &mut [u8; PAGE], expected: u32,
     ) -> Result<(), Error> {
-        unsafe { pramin::read_page(mmio, self.physical.clone(), self.physical.start, bytes)? };
+        let physical = self.backing.backing();
+        unsafe { pramin::read_page(mmio, physical.clone(), physical.start, bytes)? };
         if bytes[0..4] != self.plan.input.to_le_bytes()
             || bytes[4..8] != expected.to_le_bytes()
             || bytes[8..12] != MESA_GUARD.to_le_bytes()
@@ -801,6 +841,65 @@ mod tests {
 
     #[test]
     fn external_add_one_checks_only_the_owned_vram_page_for_the_result() {
+        let lease = CopyVramReservation::modeled(0x0500_0000, 8 * PAGE as u64);
+        check_external_page(|pages, classes, seed, scratch| {
+            pages.stage_external_add_one(classes, seed, 1, scratch, &lease)
+        });
+    }
+
+    #[test]
+    fn gr_external_add_one_uses_the_selected_page_for_staging_and_readback() {
+        // Page one crosses the PRAMIN window boundary, so a read from
+        // page zero would use a different selector and offset.
+        let lease = GrVramReservation::modeled(0x04ff_f000, 3 * PAGE as u64);
+        check_external_page(|pages, classes, seed, scratch| {
+            pages.stage_external_add_one_gr_vram(
+                classes, seed, 1, scratch, &lease, PAGE as u64..2 * PAGE as u64,
+            )
+        });
+    }
+
+    #[test]
+    fn external_page_bounds_are_checked_before_command_staging() {
+        const CLASSES: &[u32] = &[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS];
+        #[repr(align(8))]
+        struct Command([u8; COMMAND_BYTES]);
+        let mut command = Command([0xa5; COMMAND_BYTES]);
+        let mut scratch_bytes = [0; SLM_TPC_STRIDE];
+        let scratch = ScratchPages::new(
+            Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1,
+        ).unwrap();
+        let lease = GrVramReservation::modeled(0x0500_0000, 3 * PAGE as u64);
+        let overflow = GrVramReservation::modeled(u64::MAX - PAGE as u64 + 1, PAGE as u64);
+        let copy_too_short = CopyVramReservation::modeled(0x0500_0000, 4);
+        let page = PAGE as u64;
+        let mut pages = ComputePages::new(Dma::new(&mut command.0, 0x5100_0000), MESA_FIXTURE_VA)
+            .unwrap();
+
+        assert!(pages.stage_external_add_one(CLASSES, 19, 1, &scratch, &copy_too_short).is_err());
+        for (lease, span) in [
+            (&lease, 0..0),
+            (&lease, 0..page - 1),
+            (&lease, 0..2 * page),
+            (&lease, 1..page + 1),
+            (&lease, 3 * page..4 * page),
+            (&lease, u64::MAX..0),
+            (&overflow, 0..page),
+        ] {
+            assert!(pages.stage_external_add_one_gr_vram(CLASSES, 19, 1, &scratch, lease, span).is_err());
+        }
+        assert!(pages.dma.cpu.iter().all(|&byte| byte == 0xa5));
+        let selected = pages
+            .stage_external_add_one_gr_vram(CLASSES, 19, 1, &scratch, &lease, 2 * page..3 * page)
+            .unwrap();
+        assert_eq!(selected.mapping().unwrap().backing(), 0x0500_2000..0x0500_3000);
+    }
+
+    fn check_external_page<'vram>(
+        stage: impl FnOnce(
+            &mut ComputePages<'_>, &[u32], u32, &ScratchPages<'_>,
+        ) -> Result<ExternalAddOne<'vram>, Error>,
+    ) {
         const CLASSES: &[u32] = &[compute_probe::CHANNEL_CLASS, compute_probe::COMPUTE_CLASS];
         const SEED: u32 = 19;
         const SELECTOR: u32 = 0x001700;
@@ -837,14 +936,12 @@ mod tests {
         let scratch = ScratchPages::new(
             Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1,
         ).unwrap();
-        let lease = CopyVramReservation::modeled(0x0500_0000, 8 * PAGE as u64);
-        let not_a_page = CopyVramReservation::modeled(0x0500_0000, 4);
         let mut pages = ComputePages::new(
             Dma::new(&mut command.0, 0x5100_0000), MESA_FIXTURE_VA,
         ).unwrap();
-        assert!(pages.stage_external_add_one(CLASSES, SEED, 1, &scratch, &not_a_page).is_err());
-        let external = pages.stage_external_add_one(CLASSES, SEED, 1, &scratch, &lease).unwrap();
-        let draft = external.plan.mesa_draft(CLASSES, &scratch).unwrap();
+        let external = stage(&mut pages, CLASSES, SEED, &scratch).unwrap();
+        assert_eq!(external.mapping().unwrap().backing(), 0x0500_0000..0x0500_1000);
+        let draft = external.plan().mesa_draft(CLASSES, &scratch).unwrap();
         let mut command = pages.into_dma().unwrap();
         assert_eq!(&command.cpu[..MESA_PROGRAM.len()], MESA_PROGRAM);
         assert_eq!(&command.cpu[PAGE..PAGE + MESA_ROOT.len()], MESA_ROOT);
