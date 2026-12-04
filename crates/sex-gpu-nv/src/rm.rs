@@ -105,6 +105,12 @@ pub struct GrAllocWordChange {
 pub struct GrAllocTelemetry {
     pub reply_len: usize,
     pub expected_len: usize,
+    /// Complete request frame and the bounded reply prefix, captured before
+    /// status or backing validation. `reply_len` records the wire length even
+    /// when it exceeds this fixed-size buffer.
+    pub request: [u8; ALLOC_HDR + crate::channel::PARAM_BYTES],
+    pub reply: [u8; ALLOC_HDR + crate::channel::PARAM_BYTES],
+    pub reply_captured: usize,
     pub reply_status: Option<u32>,
     pub reply_param_bytes: Option<u32>,
     pub changed_words: u16,
@@ -116,9 +122,14 @@ impl GrAllocTelemetry {
     fn capture(request: &[u8], reply: &[u8]) -> Self {
         let mut record = Self {
             reply_len: reply.len(), expected_len: request.len(),
+            request: [0; ALLOC_HDR + crate::channel::PARAM_BYTES],
+            reply: [0; ALLOC_HDR + crate::channel::PARAM_BYTES],
+            reply_captured: reply.len().min(ALLOC_HDR + crate::channel::PARAM_BYTES),
             reply_status: rd32(reply, 16), reply_param_bytes: rd32(reply, 20),
             changed_words: 0, captured_changes: 0, changed: [None; 12],
         };
+        record.request[..request.len()].copy_from_slice(request);
+        record.reply[..record.reply_captured].copy_from_slice(&reply[..record.reply_captured]);
         // Only complete returned words are comparable. A short reply is
         // reported by reply_len, not misrepresented as changed zero words.
         let available = reply.len().saturating_sub(ALLOC_HDR)
@@ -1058,6 +1069,9 @@ mod gr_alloc_telemetry_tests {
         wr32(&mut reply, ALLOC_HDR + 128, 0x5678);
         let record = GrAllocTelemetry::capture(&request, &reply);
         assert_eq!(record.reply_len, request.len());
+        assert_eq!(&record.request[..], &request);
+        assert_eq!(&record.reply[..], &reply);
+        assert_eq!(record.reply_captured, reply.len());
         assert_eq!(record.reply_param_bytes, Some(crate::channel::PARAM_BYTES as u32));
         assert_eq!(record.changed_words, 2);
         assert_eq!(record.changed[0].unwrap(), GrAllocWordChange {
@@ -1071,6 +1085,8 @@ mod gr_alloc_telemetry_tests {
         let request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
         let record = GrAllocTelemetry::capture(&request, &request[..ALLOC_HDR + 2]);
         assert_eq!(record.reply_len, ALLOC_HDR + 2);
+        assert_eq!(record.reply_captured, ALLOC_HDR + 2);
+        assert_eq!(&record.reply[..ALLOC_HDR + 2], &request[..ALLOC_HDR + 2]);
         assert_eq!(record.changed_words, 0);
         assert_eq!(record.captured_changes, 0);
     }
@@ -1086,6 +1102,17 @@ mod gr_alloc_telemetry_tests {
         assert_eq!(record.changed_words, 20);
         assert_eq!(record.captured_changes, 12);
         assert_eq!(record.changed[11].unwrap().offset, 44);
+    }
+
+    #[test]
+    fn oversized_reply_keeps_wire_length_and_marks_raw_prefix_incomplete() {
+        let request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        let mut reply = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES + 16];
+        reply[request.len()] = 0xa5;
+        let record = GrAllocTelemetry::capture(&request, &reply);
+        assert_eq!(record.reply_len, reply.len());
+        assert_eq!(record.reply_captured, request.len());
+        assert_eq!(&record.reply[..], &reply[..request.len()]);
     }
 }
 

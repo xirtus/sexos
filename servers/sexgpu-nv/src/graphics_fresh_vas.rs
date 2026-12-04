@@ -245,6 +245,19 @@ fn allocate_fresh(
         log!("{} phase=golden_channel_reply bytes={} expected={} status={:?} params={:?} changes={} captured={}",
             LABEL, record.reply_len, record.expected_len, record.reply_status,
             record.reply_param_bytes, record.changed_words, record.captured_changes);
+        log!("{} phase=golden_channel_raw side=request bytes={} rows={} complete=1",
+            LABEL, record.expected_len, record.expected_len.div_ceil(16));
+        for (index, row) in record.request[..record.expected_len].chunks(16).enumerate() {
+            log!("{} phase=golden_channel_raw_row side=request offset={:#04x} data={:02x?}",
+                LABEL, index * 16, row);
+        }
+        log!("{} phase=golden_channel_raw side=reply bytes={} captured={} complete={}",
+            LABEL, record.reply_len, record.reply_captured,
+            (record.reply_len == record.reply_captured) as u8);
+        for (index, row) in record.reply[..record.reply_captured].chunks(16).enumerate() {
+            log!("{} phase=golden_channel_raw_row side=reply offset={:#04x} data={:02x?}",
+                LABEL, index * 16, row);
+        }
         for change in record.changed.into_iter().flatten() {
             log!("{} phase=golden_channel_reply_diff offset={:#x} request={:#x} reply={:#x}",
                 LABEL, change.offset, change.requested, change.returned);
