@@ -1,6 +1,6 @@
 # Self-hosted runner on an Apple Silicon Mac
 
-GitHub gives this public repo 20 hosted job slots at a time, and one CI run is
+GitHub gives this public repo (in the Xaebia organization, Team plan) 60 hosted job slots at a time, and one CI run is
 27 jobs (~600 job-minutes). This adds slots from a Mac.
 
 ## What runs here
@@ -24,7 +24,7 @@ same apt packages preinstalled, same toolchain baked in.
 Otherwise they run on `ubuntu-latest`. When the Mac is off, set the variable to
 `off` (or delete it) so jobs do not wait for it:
 
-    gh variable set SEXOS_MAC_RUNNER -R xirtus/sexos -b off
+    gh variable set SEXOS_MAC_RUNNER -R Xaebia/sexos -b off
 
 Fork pull requests can edit the workflow in their own branch, so the repo also
 requires approval before any outside contributor's workflow runs (Settings >
