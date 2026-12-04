@@ -27,6 +27,7 @@ diagnostic-hdmi-r535-second-stage-parity = ["diagnostic-hdmi-r535-owner-packing"
 diagnostic-hdmi-post-commit-health = ["diagnostic-hdmi-r535-second-stage-parity"]
 diagnostic-hdmi-r535-zero-base-image = ["diagnostic-hdmi-post-commit-health", "sex-gpu-nv/diag-r535-zero-base-image"]
 diagnostic-hdmi-r535-full-fb-image = ["diagnostic-hdmi-r535-zero-base-image", "diagnostic-hdmi-raw-push", "sex-gpu-nv/diag-r535-full-fb-image"]
+diagnostic-hdmi-same-mode-second-pass = ["diagnostic-hdmi-r535-zero-base-image"]
 diagnostic-hdmi-desktop-snapshot = ["diagnostic-hdmi-post-commit-health"]
 diagnostic-hdmi-raw-push = ["diagnostic-hdmi-scanout"]
 diagnostic-hdmi-owner-fe-trace = ["diagnostic-hdmi-scanout"]

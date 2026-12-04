@@ -154,6 +154,35 @@ impl CorePacking {
 impl ScanoutPlan {
     pub fn mode(&self) -> HdmiMode { self.mode }
 
+    /// Append the captured ONN R535 same-mode C67E publication after the
+    /// initial 37-dword window packet. The alternate notifier at 0x70 keeps
+    /// the first publication's record intact for a separate observation.
+    pub fn encode_same_mode_second_window(&self, out: &mut [u8], prior_put: u32,
+        sync_handle: u32) -> Result<u32, Error> {
+        if self.mode != HdmiMode::P1080p60 || self.head != 0 || self.window != 0
+            || prior_put != 37 {
+            return Err(Error::Gsp("R535 same-mode window needs first 1080p head0 packet"));
+        }
+        let [arm_context, arm_offset] =
+            crate::display_notifier::window_arm(sync_handle, self.window, true)?;
+        let mut update = self.window_update;
+        // Nouveau's same-mode ONN modeset has no window/core interlock here.
+        update[0].1 = 0;
+        let mut methods = [Method(0, 0); 15];
+        methods[..2].copy_from_slice(&[arm_context, arm_offset]);
+        methods[2..12].copy_from_slice(&self.window_setup[..10]);
+        methods[5].1 = 0xcf; // captured R535 XRGB8888 C67E format
+        methods[12..].copy_from_slice(&update);
+        let start = prior_put as usize * 4;
+        let bytes = CorePacking::Window.bytes(&methods);
+        let end = start + bytes;
+        if end > out.len() {
+            return Err(Error::BufferTooSmall { need: end, have: out.len() });
+        }
+        CorePacking::Window.write(&mut out[start..end], &methods);
+        Ok((end / 4) as u32)
+    }
+
     /// Stage little-endian method words for the two channels together.
     /// Check both capacities before writing either page.
     pub fn encode(&self, core: &mut [u8], window: &mut [u8]) -> Result<ScanoutPuts, Error> {
@@ -489,5 +518,25 @@ mod tests {
         assert_eq!(rd(&window, 13), (image_offset >> 8) as u32);
         assert_eq!(rd(&window, 22), sync_handle + 1);
         assert_eq!(rd(&core, puts.owner_update as usize + 3), sync_handle + 1);
+    }
+
+    #[cfg(feature = "diag-r535-second-stage-parity")]
+    #[test]
+    fn same_mode_second_window_matches_captured_onn_bytes() {
+        let plan = plan_mode(HdmiMode::P1080p60, 0, 0, 0xf, 0xff, LinearImage {
+            context: 0xfb00_0000, offset: 0x209_0000,
+            allocation_bytes: 0x7f_0000, pitch_bytes: 7680,
+        }).unwrap();
+        let mut page = [0xa5; 4096];
+        let prior = 37 * 4;
+        assert_eq!(plan.encode_same_mode_second_window(&mut page[..prior + 99], 37,
+            0xf000_0000), Err(Error::BufferTooSmall { need: prior + 100, have: prior + 99 }));
+        assert!(page.iter().all(|b| *b == 0xa5));
+        assert_eq!(plan.encode_same_mode_second_window(&mut page, 37, 0xf000_0000), Ok(62));
+        let mut golden = *include_bytes!("../tests/fixtures/r535_onn_window_same_mode.bin");
+        golden[13 * 4..14 * 4].copy_from_slice(&0x20900u32.to_le_bytes());
+        assert_eq!(&page[prior..62 * 4], &golden);
+        assert!(page[..prior].iter().all(|b| *b == 0xa5));
+        assert!(page[62 * 4..].iter().all(|b| *b == 0xa5));
     }
 }

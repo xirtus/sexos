@@ -425,6 +425,25 @@ fn run_once(
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]
         post_commit_health(owner, session, bar0, &mut clock, &prepared, &acquired,
             &topology, &post_heads, &monitor, path, source.head, window, &mut scratch);
+        #[cfg(feature = "diagnostic-hdmi-same-mode-second-pass")]
+        {
+            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            let sync = owner.sync_page()
+                .ok_or(Error::Gsp("same-mode window has no retained sync page"))?;
+            log!("{} phase=same_mode_second begin first_window_put={} alternate_notifier=0x70",
+                LABEL, puts.window_update);
+            let second_put = unsafe { prepared.channels.commit_same_mode_second_window(
+                bar0, &mut clock, sync, &prepared.plan, request.sync_handle) }?;
+            log!("{} phase=same_mode_second complete window_put={} window_get={} notifier={:?} exception={:08x?}",
+                LABEL, second_put,
+                sex_gpu_nv::display_dma::user_cursor(bar0.read(0x690004 + u32::from(window) * 0x1000)),
+                unsafe { sync.record_words(bar0,
+                    sex_gpu_nv::display_notifier::Record::Window { id: window, alternate: true }) },
+                [bar0.read(0x611020 + (1 + u32::from(window)) * 12),
+                 bar0.read(0x611024 + (1 + u32::from(window)) * 12),
+                 bar0.read(0x611028 + (1 + u32::from(window)) * 12)]);
+        }
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }
     #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
