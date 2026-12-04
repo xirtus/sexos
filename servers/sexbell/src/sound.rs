@@ -708,7 +708,7 @@ fn open() -> Result<Player, &'static str> {
     if info.rights != m::QUERY_VIEW | m::READ | m::WRITE || info.peer_pd.is_some() { return Err("lease_rights"); }
     let view = sex_pdx::memory_region_full_view(v::SLOT_SOUND, m::QUERY_VIEW | m::READ | m::WRITE).map_err(|_| "no_view")?;
     let identity = sex_pdx::device_identity(v::SLOT_SOUND).map_err(|_| "no_identity")?;
-    if identity.vendor != v::VENDOR { return open_hda(view); }
+    if identity.vendor != v::VENDOR { return open_hda(view, identity.vendor); }
     if identity.product != v::SOUND { return Err("not_sound"); }
     let layout = v::layout(v::SLOT_SOUND).map_err(|_| "no_layout")?;
     if !layout.valid(view.length) || view.dma_address.is_some() { return Err("layout"); }
@@ -738,8 +738,9 @@ fn open() -> Result<Player, &'static str> {
     Ok(player_with(Card::Virtio { card, stream, input }))
 }
 
-/// An Intel HD Audio controller: its own DMA pool, then the codec bring-up.
-fn open_hda(view: m::RegionView) -> Result<Player, &'static str> {
+/// An HD Audio controller (Intel, AMD, Radeon HDMI/DP): its own DMA pool, then the
+/// codec bring-up.
+fn open_hda(view: m::RegionView, pci_vendor: u16) -> Result<Player, &'static str> {
     if view.dma_address.is_some() { return Err("lease_dma"); }
     let dma_info = sex_pdx::memory_region_info(sex_pdx::SLOT_DMA_REGION).map_err(|_| "no_dma")?;
     if dma_info.region_id != c::HDA_DMA_REGION_ID || dma_info.length != c::HDA_DMA_BYTES { return Err("dma_region"); }
@@ -749,7 +750,7 @@ fn open_hda(view: m::RegionView) -> Result<Player, &'static str> {
     // BOOT programs one MSI/MSI-X vector when the manifest asks and the controller
     // offers one; behind VMD or without either, Bell polls as it always did.
     let lease = sex_pdx::device::at_slot(v::SLOT_SOUND).filter(|l| l.vectors > 0);
-    let mut h = crate::hda::Hda::open(view, dma, lease.is_some())?;
+    let mut h = crate::hda::Hda::open(view, dma, lease.is_some(), pci_vendor)?;
     match lease {
         Some(l) => match sex_pdx::device::irq_unmask(v::SLOT_SOUND, 0) {
             Ok(()) => sex_pdx::serial_record!("[bell.hda.irq] mode={} vectors={} bit={} polling=0", l.mode.name(), l.vectors, l.first_bit),
