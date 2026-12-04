@@ -452,7 +452,11 @@ impl Player {
         let primary = mask & (hdmi_bit - 1);
         if primary != 0 && !self.card.select(primary) { return false; }
         self.primary_on = primary != 0;
-        if let Some(route) = display_route() { route.wanted = want_hdmi; route.hda.arm(want_hdmi); }
+        if let Some(route) = display_route() {
+            if !want_hdmi { route.hda.silence_playback(); }
+            route.wanted = want_hdmi;
+            route.hda.arm(want_hdmi);
+        }
         true
     }
 
@@ -1470,11 +1474,20 @@ pub fn mixer_request(action: u64, a: u64, b: u64, write: bool) -> u64 {
         mixer::INPUTS => player().map_or(mixer::inputs(0, 0, m.input), |p| p.inputs),
         mixer::STREAMING => mixer::STREAMING_TAG | player().is_some_and(|p| p.streaming()) as u64,
         _ if !write => return mixer::REFUSED,
-        mixer::SET_MASTER if a <= 100 => { m.master = a as u8; state(m) }
-        mixer::MUTE_MASTER if a <= 2 => { m.muted = if a == 2 { !m.muted } else { a == 1 }; state(m) }
+        mixer::SET_MASTER if a <= 100 => {
+            m.master = a as u8;
+            if m.master == 0 { if let Some(route) = display_route() { route.hda.silence_playback(); } }
+            state(m)
+        }
+        mixer::MUTE_MASTER if a <= 2 => {
+            m.muted = if a == 2 { !m.muted } else { a == 1 };
+            if m.muted { if let Some(route) = display_route() { route.hda.silence_playback(); } }
+            state(m)
+        }
         mixer::STEP_MASTER => {
             m.master = (m.master as i64 + a as i64).clamp(0, 100) as u8;
             m.muted = false;
+            if m.master == 0 { if let Some(route) = display_route() { route.hda.silence_playback(); } }
             state(m)
         }
         mixer::MUTE_MIC if a <= 2 => { m.mic_muted = if a == 2 { !m.mic_muted } else { a == 1 }; state(m) }
