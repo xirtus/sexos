@@ -28,10 +28,28 @@ struct Hw;
 impl Hw {
     fn page(f: Bdf) -> Option<u64> { PAGES.lock().iter().find(|p| p.0 == key(f)).map(|p| p.1) }
 }
+
+/// Read from a function's boot-validated ECAM mapping. An absent mapping
+/// returns None, even when the function is still reachable through CF8/CFC.
+pub(crate) fn read_ecam(f: Bdf, at: u16) -> Option<u32> {
+    let va = Hw::page(f)?;
+    Some(unsafe { ((va + (at as u64 & 0xFFC)) as *const u32).read_volatile() })
+}
+
+/// Optional Downstream Port Containment status and Root Port PIO status.
+/// Read only when the port advertises DPC Root Port Extensions.
+pub(crate) fn dpc_status(port: Bdf) -> Option<(u16, u32)> {
+    let at = sex_pcipm::find_ext_cap(&mut Hw, port, 0x1d)?;
+    if at > 0xff0 || read_ecam(port, at + 4)? & (1 << 5) == 0 { return None; }
+    let status = read_ecam(port, at + 8)?;
+    let pio = read_ecam(port, at + 12)?;
+    (status != u32::MAX && pio != u32::MAX).then_some((status as u16, pio))
+}
+
 impl Config for Hw {
     fn read(&mut self, f: Bdf, at: u16) -> u32 {
-        match Self::page(f) {
-            Some(va) => unsafe { ((va + (at as u64 & 0xFFC)) as *const u32).read_volatile() },
+        match read_ecam(f, at) {
+            Some(value) => value,
             None if at < 256 => unsafe { pci_config_read(f.bus, f.dev, f.func, at as u8 & 0xFC) },
             None => u32::MAX,
         }

@@ -110,6 +110,7 @@ pub fn capture_boot_image(target:u32,pkey:u8,elf:&[u8],base:u64,stack_top:u64)->
         capture_range(app,va,p.p_memsz)?;
     }}
     capture_range(app,stack_top.checked_sub(65536).ok_or("APP_STACK_RANGE")?,65536)?;
+    app.stack_top=stack_top;
     app.captured=true;Ok(())
 }
 /// At BOOT: whether `target` is planned as a program slot (its stack is its arena's).
@@ -174,7 +175,7 @@ pub fn reserve_successor_from(predecessor:u32,successor:u32,holder:u32,slot:usiz
             crate::boot_memory::copy_frame(page.expected&PHYSICAL_MASK,pristine+i as u64*4096);
         }
         app.pristine=pristine;app.reusable=true;
-        app.entry=task.context.rip;app.stack_top=task.context.rsp;
+        app.entry=task.context.rip;
         assert!(app.count<=app.boot_pages.len(),"PROGRAM_BOOT_MANIFEST");
         app.boot_pages[..app.count].copy_from_slice(&app.pages[..app.count]);app.boot_count=app.count;
         crate::program_tenancy::boot_pages(app.target,&app.pages[..app.count]);
@@ -776,6 +777,7 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
         // One shootdown for the whole run, before any frame is reused.
         if !app.forced{crate::smp::tlb::flush_pages(app.count+app.stack.len(),app.pages[..app.count].iter().chain(&app.stack).map(|p|p.va));}
         if app.reusable{
+            crate::pixel_pages::release(app.target);
             // The row keeps its authority and its BOOT frames for the next run; frames
             // lent to this run's arena go back for any program to use.
             for i in 0..app.count{

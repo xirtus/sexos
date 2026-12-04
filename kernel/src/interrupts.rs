@@ -494,6 +494,12 @@ pub extern "C" fn cpu_fault_handler(stack_frame: &mut InterruptStackFrame, error
         stack_frame.instruction_pointer.as_u64(), stack_frame.stack_pointer.as_u64());
 }
 
+/// The quarantined GPU has no automatic restart for an IPC client to retry.
+fn fault_ipc_status(pd: u32) -> u64 {
+    if pd == sex_pdx::nvidia_gpu::GPU_PD { sex_pdx::endpoint::E_CLOSED }
+    else { sex_pdx::endpoint::E_RESTARTED }
+}
+
 /// A program's own fault (a bad instruction, a divide by zero, a privileged
 /// instruction) ends only the faulting task, and a program worker's fault ends its
 /// whole run, as a page fault outside the pager's reach does. The machine keeps going.
@@ -507,7 +513,7 @@ unsafe fn end_user_fault(stack_frame: &mut InterruptStackFrame, vector: u64, err
     save_user_frame(&mut *ctx, stack_frame);
     (*current).state.exit();
     crate::scheduler::purge_handoff_for_task(current);
-    crate::ipc_v2::syscall::teardown_task(current, sex_pdx::endpoint::E_RESTARTED);
+    crate::ipc_v2::syscall::teardown_task(current, fault_ipc_status(cur_pd));
     crate::program_workers::faulted(current);
     serial_println!("fault.kill [cpu.fault.terminal] pd={} kind={} rip={:#x} error={:#x}",
         cur_pd, fault_name(vector), stack_frame.instruction_pointer.as_u64(), error_code);
@@ -740,6 +746,8 @@ pub extern "C" fn page_fault_handler(stack_frame: &mut InterruptStackFrame, erro
             Some(false) => { serial_println!("[service.stack.overflow] pd={} addr={:#x} rip={:#x}", cur_pd, fault_addr, fault_rip); }
             None => {}
         }
+        // A program's pixel page, or Display's view of one, is made on first touch.
+        if crate::pixel_pages::commit(cur_pd as u32, fault_addr) == Some(true) { return; }
     }
     // A fault inside a gate call is the callee's: the caller gets PEER_DIED.
     if unsafe { crate::gate::unwind(stack_frame, 14, error_code, fault_addr) } { return; }
@@ -793,20 +801,20 @@ pub extern "C" fn page_fault_handler(stack_frame: &mut InterruptStackFrame, erro
                 if parked != crate::scheduler::task_ownership::ParkResult::Blocked {
                     (*current_ptr).state.exit();
                     crate::scheduler::purge_handoff_for_task(current_ptr);
-                    crate::ipc_v2::syscall::teardown_task(current_ptr, sex_pdx::endpoint::E_RESTARTED);
+                    crate::ipc_v2::syscall::teardown_task(current_ptr, fault_ipc_status(cur_pd));
                     serial_println!("fault.kill [paging.fault.terminal] pd={} reason=owner_not_parkable", cur_pd);
                     crate::crash_log::fault(cur_pd, 14, fault_rip, fault_addr, error_code, "page fault");
                 } else if let Err(error) = crate::ipc::pagefault::forward_page_fault(fault_addr, error_code, cur_pd as u64) {
                     (*current_ptr).state.exit();
                     crate::scheduler::purge_handoff_for_task(current_ptr);
-                    crate::ipc_v2::syscall::teardown_task(current_ptr, sex_pdx::endpoint::E_RESTARTED);
+                    crate::ipc_v2::syscall::teardown_task(current_ptr, fault_ipc_status(cur_pd));
                     serial_println!("fault.kill [paging.fault.terminal] pd={} reason=dispatch_failed status={}", cur_pd, error);
                     crate::crash_log::fault(cur_pd, 14, fault_rip, fault_addr, error_code, "page fault");
                 }
             } else {
                 (*current_ptr).state.exit();
                 crate::scheduler::purge_handoff_for_task(current_ptr);
-                crate::ipc_v2::syscall::teardown_task(current_ptr, sex_pdx::endpoint::E_RESTARTED);
+                crate::ipc_v2::syscall::teardown_task(current_ptr, fault_ipc_status(cur_pd));
                 crate::program_workers::faulted(current_ptr);
                 serial_println!("fault.kill [paging.fault.terminal] pd={} reason=ineligible error={:#x}", cur_pd, error_code);
                 crate::crash_log::fault(cur_pd, 14, fault_rip, fault_addr, error_code, "page fault");

@@ -109,6 +109,8 @@ fn boot_span_alone(pool: &[Row], me: usize, span: u64) -> bool {
 /// closed everywhere but in its own view.
 pub fn claim_regions() {
     crate::views::init();
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    crate::gpu_bar3_page::open_view();
     let mut pool = POOL.lock();
     for (target, view) in INCARNATIONS.iter().filter_map(|r| view_of(r.target).map(|v| (r.target, v))) {
         let pd = crate::ipc::DOMAIN_REGISTRY.get(target).expect("PROGRAM_POOL_DOMAIN");
@@ -147,5 +149,10 @@ pub fn grant(target: u32, page: PrivatePage) {
 pub fn release(_target: u32) {}
 /// Called before any task runs: its view.
 pub fn before_dispatch(pd: u64) {
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    if pd == u64::from(sex_pdx::nvidia_gpu::GPU_PD) {
+        crate::views::enter(crate::views::GPU_BAR3_VIEW);
+        return;
+    }
     crate::views::enter(u32::try_from(pd).ok().and_then(view_of).unwrap_or(0));
 }

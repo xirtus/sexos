@@ -111,3 +111,47 @@ pub fn decode_fault(low: u64, high: u64) -> Option<Fault> {
         write: high & (1 << 62) == 0,
     })
 }
+
+/// The blocked zero-page read pattern counted by the NVIDIA diagnostics.
+pub fn is_page_zero_read(fault: Fault) -> bool {
+    fault.address == 0 && !fault.write && fault.reason == 0x06
+}
+
+/// Signature summary for one requester's contiguous interval of drained
+/// VT-d records. Overflow discards unknown records outside these totals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultRun {
+    pub first_record: u64,
+    pub last_record: u64,
+    pub first: Fault,
+    pub last: Fault,
+    pub matching_first: u64,
+    pub page_zero_reads: u64,
+}
+
+/// One bounded-memory observer per attached requester. Report every 32
+/// records through the first 512, then at powers of two.
+#[derive(Default)]
+pub struct FaultWindow {
+    total: u64,
+    run: Option<FaultRun>,
+}
+
+impl FaultWindow {
+    pub fn record(&mut self, fault: Fault) -> Option<FaultRun> {
+        self.total = self.total.saturating_add(1);
+        let run = self.run.get_or_insert(FaultRun {
+            first_record: self.total, last_record: self.total, first: fault, last: fault,
+            matching_first: 0, page_zero_reads: 0,
+        });
+        run.last_record = self.total;
+        run.last = fault;
+        run.matching_first = run.matching_first.saturating_add(u64::from(run.first == fault));
+        run.page_zero_reads = run.page_zero_reads.saturating_add(u64::from(is_page_zero_read(fault)));
+        if (self.total <= 512 && self.total % 32 == 0) || (self.total > 512 && self.total.is_power_of_two()) {
+            self.run.take()
+        } else {
+            None
+        }
+    }
+}

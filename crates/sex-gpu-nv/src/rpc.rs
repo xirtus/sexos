@@ -3,10 +3,32 @@
 
 use crate::{wr16, wr32, wr64, Error};
 
+pub const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
+
+/// Native 535.113.01 unload requests supported by nouveau on GA10x.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestDriverUnload {
+    DriverExit,
+    Suspend,
+}
+
+impl GuestDriverUnload {
+    /// Encode rpc_unloading_guest_driver_v1F_07. The GC6 flag remains clear.
+    /// Suspend requires separate saved-state DMA metadata for the booter.
+    pub const fn payload(self) -> [u8; 8] {
+        let (in_pm_transition, level) = match self {
+            Self::DriverExit => (0, 0),
+            Self::Suspend => (1, 3),
+        };
+        [in_pm_transition, 0, 0, 0, level, 0, 0, 0]
+    }
+}
+
 pub const FN_GSP_SET_SYSTEM_INFO: u32 = 72;
 pub const FN_SET_REGISTRY: u32 = 73;
 pub const FN_CONTINUATION_RECORD: u32 = 71;
 
+pub const FIRST_EVENT: u32 = 0x1000;
 pub const EV_GSP_INIT_DONE: u32 = 0x1001;
 pub const EV_GSP_RUN_CPU_SEQUENCER: u32 = 0x1002;
 pub const EV_POST_EVENT: u32 = 0x1003;
@@ -29,6 +51,9 @@ pub struct SystemInfo {
     pub bar_inst: u64,
     pub bus: u8,
     pub devfn: u8,
+    /// An explicitly classified OS framebuffer inventory. None preserves the
+    /// legacy unset wire field and supplies no evidence of VRAM ownership.
+    pub boot_console: Option<crate::boot_console::BootConsole>,
     pub max_user_va: u64,
 }
 
@@ -39,6 +64,7 @@ pub fn system_info(out: &mut [u8; SYSTEM_INFO_SIZE], i: &SystemInfo) {
     wr64(out, 8, i.bar1);
     wr64(out, 16, i.bar_inst);
     wr64(out, 24, ((i.bus as u64) << 8) | i.devfn as u64);
+    if let Some(console) = i.boot_console { wr64(out, 48, console.bytes()); }
     wr64(out, 56, i.max_user_va);
     wr32(out, 64, crate::regs::PCI_CONFIG_MIRROR);
     wr32(out, 68, crate::regs::PCI_CONFIG_MIRROR_SIZE);

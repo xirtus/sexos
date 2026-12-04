@@ -52,12 +52,14 @@ pub const FW_INVENTORY: u64 = 20;
 pub const FW_IDLE: u64 = 21;
 /// `FW_SENSORS`: arg, arg2, arg3 = words 1..=3 of `Sensors::encode`.
 pub const FW_SENSORS: u64 = 22;
-/// `FW_DGPU`: the discrete GPUs the kernel parked in D3hot at boot, for the ACPI half of
-/// D3cold. arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
-/// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | chain_len << 20 | vendor << 32,
+/// `FW_DGPU`: discrete GPUs owned by the kernel's power path. An active NVIDIA
+/// GPU is enrolled for a crash-only power cut and remains on at boot.
+/// arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
+/// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | recovery_only << 17 | chain_len << 20 | vendor << 32,
 ///   chain bdfs 0..4 (16 bits each, root port first), chain bdfs 4..8, device id].
 /// `DGPU_PORT_D3`: the root port above it to D3hot (only when the GPU is all behind it).
-/// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if the ACPI node was found.
+/// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if GPU PCI config vanished;
+///   returns [OK, cold, cold_generation, all_saved_functions_gone, saved_function_count].
 /// `DGPU_RESTORE`: back to D0, headers restored -> [OK, on, restored, waited_ms].
 /// `DGPU_PREPARE`: headers saved again and functions to D3hot, for another power-off.
 pub const FW_DGPU: u64 = 23;
@@ -66,6 +68,8 @@ pub const DGPU_PORT_D3: u64 = 1;
 pub const DGPU_DONE: u64 = 2;
 pub const DGPU_RESTORE: u64 = 3;
 pub const DGPU_PREPARE: u64 = 4;
+/// Read-only admission for waking a crash-parked GPU. No PCI or ACPI writes.
+pub const DGPU_RECOVERY_WAKE_READY: u64 = 5;
 /// `FW_CONTROL`: the next queued `CONTROL` word for the ACPI service -> [OK, word], or
 /// [UNAVAILABLE] when none is waiting.
 pub const FW_CONTROL: u64 = 24;
@@ -91,7 +95,8 @@ pub const REQUEST: u8 = 1;
 pub const FLUSH: u8 = 2;
 pub const SENSE: u8 = 4;
 pub const FIRMWARE: u8 = 8;
-/// May change CPU/thermal power profiles (`CTL_PROFILE`, `CTL_THERMAL_PROFILE`), never off/restart/sleep.
+/// May change CPU/thermal power profiles (`CTL_PROFILE`, `CTL_THERMAL_PROFILE`) and turn a
+/// parked discrete GPU on or off (`CTL_DGPU`), never off/restart/sleep.
 pub const PROFILE: u8 = 16;
 /// May ask for a `RESTART` only (Files still flushes first): Spindle's `restart`, so an
 /// update applied over the tether can be tried without someone at the machine.
@@ -281,6 +286,14 @@ pub const THERMAL_PERFORMANCE: u8 = 4;
 pub const THERMAL_COOL: u8 = 5;
 pub const THERMAL_LOW_POWER: u8 = 6;
 pub const THERMAL_GMODE: u8 = 7;
+/// A discrete GPU parked in D3cold at boot, back on or off at run time, queued for the ACPI
+/// service: value = `DGPU_ON` or `DGPU_OFF` | index << 1 (the kernel's `FW_DGPU` list; the
+/// x17's RTX 3070 is index 0). On: firmware `_ON` for the port and the GPU, then the kernel
+/// restores the saved headers (`DGPU_RESTORE`). Off: the boot path again (`DGPU_PREPARE`,
+/// `_PS3`, `_OFF`). Logs `[sexacpi.gpu]`. `PROFILE` right is enough (Spindle's `gpu`).
+pub const CTL_DGPU: u64 = 8;
+pub const DGPU_OFF: u8 = 0;
+pub const DGPU_ON: u8 = 1;
 pub const BUTTON_FALLBACK_TICKS: u64 = 10_000;
 pub const fn control_word(command: u64, value: u8) -> u64 { command | (value as u64) << 8 }
 

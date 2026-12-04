@@ -42,6 +42,21 @@ pub const STATE_OPEN: u32 = 1;
 pub const STATE_PEER_CLOSED: u32 = 2;
 pub const STATE_CLOSED: u32 = 3;
 
+/// Request the unacknowledged TCP send queue length along with STATE.
+pub const STATE_WITH_TX_QUEUE: u64 = 1;
+const STATE_TX_QUEUE_PRESENT: u32 = 1 << 23;
+pub const fn state_with_tx_queue(state: u32, queued: usize) -> u32 {
+    state | STATE_TX_QUEUE_PRESENT | ((queued as u32) << 2)
+}
+pub const fn state_tx_queue(value: u32) -> Option<usize> {
+    if value & STATE_TX_QUEUE_PRESENT == 0 {
+        None
+    } else {
+        Some(((value & (STATE_TX_QUEUE_PRESENT - 1)) >> 2) as usize)
+    }
+}
+pub const fn state_of(value: u32) -> u32 { value & 3 }
+
 const TAG: u64 = 0xF6;
 pub const fn reply(seq: u32, status: u8, value: u32) -> u64 {
     TAG << 56 | ((seq as u64) & 0xFF_FFFF) << 32 | (status as u64) << 24 | (value as u64 & 0xFF_FFFF)

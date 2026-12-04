@@ -41,14 +41,9 @@ fn dead(task: *mut Task) -> bool {
     matches!(s.phase, Phase::Constructed | Phase::Dead) && s.owner_core.is_none()
 }
 
-/// The core for a run's `n`th worker: spread over the cores programs use, away from
-/// the main task's own. A row's view may be entered on any core (`views`).
-fn core_for(target: u32, n: usize) -> u32 {
-    let home = crate::smp::logical_home(target as u64);
-    let spare = crate::smp::program_cores();
-    if spare <= 1 || home < 2 { return crate::smp::program_core(home); }
-    crate::smp::program_core(2 + ((home - 2) + 1 + n as u32) % spare)
-}
+/// The core for a new program worker, chosen from the run's live placements.
+#[path = "worker_placement.rs"]
+mod placement;
 
 /// Cores this run's workers use.
 fn cores(_target: u32) -> u64 { crate::smp::program_cores().max(1) as u64 }
@@ -89,14 +84,30 @@ pub fn spawn(pd: &crate::capability::ProtectionDomain, run: u32, id: u32, entry:
 fn spawn_on(pd: &crate::capability::ProtectionDomain, run: u32, id: u32, entry: u64, stack: u64, arg: u64, core: Option<u32>) -> Result<u64, u64> {
     if entry == 0 || stack < 16 { return Err(t::INVALID); }
     let mut table = table();
-    let live = table.workers.iter().filter(|w| w.target == pd.id && w.run == run && !dead(w.task)).count();
-    if live >= t::MAX_WORKERS { return Err(t::FULL); }
-    let n = table.workers.iter().filter(|w| w.target == pd.id && w.run == run).count();
-    // Reuse a task of this row that has been Dead for a while, or make one.
+    // Restart marks the service down before taking this lock to end its workers.
+    // A spawn that gets here later must not add a worker to that generation.
+    if run == SERVICE_RUN && crate::service_restart::down(pd.id) { return Err(t::DENIED); }
+    // Count only live workers. Short-lived threads leave reusable task records behind.
+    let mut loads = [0u8; SCHEDULERS.len()];
+    let mut live = 0;
     let now = crate::interrupts::TICKS.load(Ordering::Relaxed).max(1);
     for w in table.workers.iter_mut().filter(|w| w.target == pd.id) {
-        if !dead(w.task) { w.dead_since = 0; } else if w.dead_since == 0 { w.dead_since = now; }
+        if dead(w.task) {
+            if w.dead_since == 0 { w.dead_since = now; }
+        } else {
+            w.dead_since = 0;
+            if w.run == run {
+                live += 1;
+                loads[unsafe { (*w.task).home.load(Ordering::Acquire) } as usize] += 1;
+            }
+        }
     }
+    if live >= t::MAX_WORKERS { return Err(t::FULL); }
+    let home = core.unwrap_or_else(|| placement::choose(
+        crate::smp::logical_home(pd.id as u64), crate::smp::program_cores(),
+        &loads, crate::smp::program_core,
+    ));
+    // Reuse a task of this row that has been Dead for a while, or make one.
     let task = match table.workers.iter_mut().find(|w| w.target == pd.id && w.dead_since != 0 && now - w.dead_since >= REUSE_TICKS) {
         Some(w) => { w.run = run; w.dead_since = 0; w.task }
         None => {
@@ -115,7 +126,7 @@ fn spawn_on(pd: &crate::capability::ProtectionDomain, run: u32, id: u32, entry: 
         let frame = (*task).context.kstack_top as *mut u64;
         *frame.add(6) = arg;
         (*task).context.rdi = arg;
-        (*task).home.store(core.unwrap_or_else(|| core_for(pd.id, n)), Ordering::Release);
+        (*task).home.store(home, Ordering::Release);
     }
     drop(table);
     let core = crate::core_local::CoreLocal::get().core_id as usize;

@@ -347,15 +347,40 @@ fn device(r: &Record) -> crate::hal::pci::PciDevice {
 
 /// BOOT, as a restartable service is captured: remember how each of its devices is set up.
 pub fn snapshot(pd: u32) {
+    use crate::pci_flr_receipt as flr;
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+
+    let mut gpu_lease = false;
     for r in RECORDS.lock().iter_mut().flatten().filter(|r| r.pd == pd) {
         let dev = device(r);
-        for (i, at) in SAVED.iter().enumerate() { r.saved[i] = dev.read_u32(*at); }
-        let mut at = if dev.read_u32(0x04) & CAP_LIST != 0 { byte(&dev, 0x34) & !3 } else { 0 };
-        for _ in 0..48 {
-            if at < 0x40 { break; }
-            if byte(&dev, at) == 0x10 { r.pcie = at; r.devctl = [dev.read_u32(at + 8), dev.read_u32(at + 0x28)]; break; }
-            at = byte(&dev, at + 1) & !3;
+        let read = |at| dev.read_u32(at);
+        for (i, at) in SAVED.iter().enumerate() { r.saved[i] = read(*at); }
+        let pcie = flr::pcie_capability(read);
+        if let Ok(at) = pcie {
+            if let Some(control2) = at.checked_add(0x28) {
+                r.pcie = at;
+                r.devctl = [read(at + 8), read(control2)];
+            }
         }
+        if pd == GPU_PD && r.lease.slot == SLOT && r.lease.vendor == 0x10de {
+            gpu_lease = true;
+            let bdf = sex_pcipm::Bdf::new(dev.bus, dev.dev, dev.func);
+            let expected = u32::from(dev.vendor_id) | (u32::from(dev.device_id) << 16);
+            match flr::read_flr(expected, pcie, read) {
+                Ok(s) => {
+                    crate::serial_println!("[nvidia.pci.flr] pd={} slot={} at={} id={:04x}:{:04x} available=1 pcie_cap={:#x} devcap={:#010x} devsta={:#06x} flr={} transaction_pending={}",
+                        pd, SLOT, bdf, dev.vendor_id, dev.device_id, s.capability,
+                        s.device_capabilities, s.device_status, s.supported() as u8, s.transaction_pending() as u8);
+                }
+                Err(e) => {
+                    crate::serial_println!("[nvidia.pci.flr] pd={} slot={} at={} id={:04x}:{:04x} available=0 reason={} detail={:#x?}",
+                        pd, SLOT, bdf, dev.vendor_id, dev.device_id, e.reason(), e);
+                }
+            }
+        }
+    }
+    if pd == GPU_PD && !gpu_lease {
+        crate::serial_println!("[nvidia.pci.flr] pd={} slot={} available=0 reason=no_nvidia_lease", pd, SLOT);
     }
 }
 
@@ -366,10 +391,10 @@ pub fn reset_begin(pd: u32) -> bool {
     let mut started = false;
     for r in RECORDS.lock().iter().flatten().filter(|r| r.pd == pd && r.pcie != 0) {
         let dev = device(r);
-        // The function must still be the one BOOT leased, and say it can reset itself.
-        if dev.read_u32(0x00) != r.lease.vendor as u32 | (r.lease.device as u32) << 16 { continue; }
-        if dev.read_u32(r.pcie + 4) & 1 << 28 == 0 { continue; }
-        dev.write_u32(r.pcie + 8, dev.read_u32(r.pcie + 8) | 1 << 15);
+        let expected = u32::from(r.lease.vendor) | (u32::from(r.lease.device) << 16);
+        let Ok(status) = crate::pci_flr_receipt::read_flr(expected, Ok(r.pcie), |at| dev.read_u32(at)) else { continue; };
+        let Some(value) = status.reset_write() else { continue; };
+        dev.write_u32(r.pcie + 8, value);
         crate::serial_println!("[device.reset.flr] pd={} {:02x}:{:02x}.{}", pd, r.lease.bus, r.lease.dev, r.lease.func);
         started = true;
     }
@@ -414,6 +439,48 @@ pub fn reset_end(pd: u32) {
         dev.write_u32(0x04, (dev.read_u32(0x04) & 0xffff) | INTX_DISABLE);
     }
     if (pd as usize) < PENDING.len() { PENDING[pd as usize].store(0, Ordering::Release); }
+}
+
+/// Reprogram only the x17 GPU's BOOT-owned plain MSI after a qualified FLR.
+/// Leave it masked; do not restore PCI Command, BARs, or Bus Master here.
+pub(crate) fn rearm_x17_gpu_msi_masked() -> Result<(u8, u8), &'static str> {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    let records = RECORDS.lock();
+    let mut matching = records.iter().flatten().filter(|r| {
+        r.pd == GPU_PD && r.lease.slot == SLOT
+            && (r.lease.bus, r.lease.dev, r.lease.func) == (1, 0, 0)
+            && (r.lease.vendor, r.lease.device) == (0x10de, 0x24dd)
+    });
+    let r = matching.next().ok_or("gpu_msi_record_missing")?;
+    if matching.next().is_some() || r.lease.mode != Mode::Msi
+        || r.lease.vectors != 1 || r.msi == 0
+    { return Err("gpu_msi_record_ambiguous"); }
+    let dev = device(r);
+    if dev.read_u32(0) != 0x24dd_10de || dev.read_u32(4) as u16 & 0x6 != 0x2 {
+        return Err("gpu_msi_pci_state_changed");
+    }
+    let vector = FIRST_VECTOR as u32 + r.vector as u32;
+    let target = address(crate::apic::local_id());
+    let data_at = if r.msi_wide { r.msi + 12 } else { r.msi + 8 };
+    if r.msi_wide { dev.write_u32(r.msi + 8, 0); }
+    dev.write_u32(r.msi + 4, target);
+    dev.write_u32(data_at, vector);
+    let control = dev.read_u32(r.msi);
+    if r.msi_masking {
+        let mask_at = data_at + 4;
+        dev.write_u32(mask_at, dev.read_u32(mask_at) | 1);
+        dev.write_u32(r.msi, control | 1 << 16);
+    } else {
+        dev.write_u32(r.msi, control & !(1 << 16));
+    }
+    if dev.read_u32(r.msi + 4) != target
+        || dev.read_u32(data_at) as u16 != vector as u16
+        || (r.msi_masking && (dev.read_u32(data_at + 4) & 1 == 0
+            || dev.read_u32(r.msi) & (1 << 16) == 0))
+        || (!r.msi_masking && dev.read_u32(r.msi) & (1 << 16) != 0)
+    { return Err("gpu_msi_rearm_readback_failed"); }
+    PENDING[GPU_PD as usize].store(0, Ordering::Release);
+    Ok((r.vector as u8, r.lease.vectors))
 }
 
 /// Syscall 86. rdi=op; see `sex_pdx::device`.

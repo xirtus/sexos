@@ -16,11 +16,14 @@ pub const USERD_GP_PUT: usize = 0x8c;
 pub trait Channel {
     fn write_entry(&mut self, slot: u32, entry: u64);
     fn write_userd(&mut self, offset: usize, v: u32);
-    fn read_userd(&self, offset: usize) -> u32;
+    /// A failed GP_GET read must prevent slot reuse.
+    fn read_userd(&mut self, offset: usize) -> Result<u32, Error>;
     /// `VOLTA_USERMODE_A.NOTIFY_CHANNEL_PENDING = token`.
     fn doorbell(&mut self, token: u32);
-    /// Orders the entry writes before the GPPut write (SFENCE on x86 for WC mappings).
-    fn barrier(&mut self) {}
+    /// A failed notification may already be visible after USERD publication.
+    fn notify(&mut self, token: u32) -> bool { self.doorbell(token); true }
+    /// Order preceding device-visible writes before the next publication (SFENCE for x86 WC mappings).
+    fn barrier(&mut self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +31,9 @@ pub enum Error {
     /// The GPU has not consumed enough entries yet.
     Full,
     BadSize,
+    InvalidSegment,
+    ReadFailed,
+    NotificationUncertain,
 }
 
 pub struct Ring {
@@ -60,15 +66,27 @@ impl Ring {
     }
 
     /// Reads GPGet back from USERD.
-    pub fn refresh<C: Channel>(&mut self, c: &C) {
-        self.get = c.read_userd(USERD_GP_GET) % self.entries;
+    pub fn refresh<C: Channel>(&mut self, c: &mut C) -> Result<(), Error> {
+        let get = c.read_userd(USERD_GP_GET)?;
+        if get >= self.entries {
+            return Err(Error::ReadFailed);
+        }
+        self.get = get;
+        Ok(())
+    }
+
+    /// Submit one mapped push-buffer segment. Invalid inputs leave the ring and USERD
+    /// untouched. The caller retains ownership of all DMA mappings through completion.
+    pub fn submit_push<C: Channel>(&mut self, c: &mut C, addr: u64, words: u32) -> Result<u32, Error> {
+        let entry = crate::push::try_gp_entry(addr, words).ok_or(Error::InvalidSegment)?;
+        self.submit(c, &[entry])
     }
 
     /// Queues push-buffer segments (already encoded with [`crate::push::gp_entry`]) and
     /// kicks the GPU once for all of them.
     pub fn submit<C: Channel>(&mut self, c: &mut C, segments: &[u64]) -> Result<u32, Error> {
         if segments.len() as u32 > self.space() {
-            self.refresh(c);
+            self.refresh(c)?;
             if segments.len() as u32 > self.space() {
                 return Err(Error::Full);
             }
@@ -79,8 +97,8 @@ impl Ring {
         }
         c.barrier();
         c.write_userd(USERD_GP_PUT, self.put);
-        c.doorbell(self.token);
-        Ok(self.put)
+        c.barrier();
+        if c.notify(self.token) { Ok(self.put) } else { Err(Error::NotificationUncertain) }
     }
 }
 

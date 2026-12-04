@@ -23,6 +23,21 @@ pub const OP_INFO: u64 = 0;
 pub const OP_LEND: u64 = 1;
 /// rsi = device address a LEND returned. Reply rsi = pages returned.
 pub const OP_RETURN: u64 = 2;
+/// Files only. rsi = region slot shared with the driver (the block buffer), rdx = client
+/// domain, r10 = client heap address, r8 = bytes, within what the client offered
+/// (OP_OFFER, used up by this). Reply rsi = device address, rdx = pages.
+pub const OP_LEND_CLIENT: u64 = 3;
+/// rsi = region slot, rdx = device address an OP_LEND_CLIENT returned.
+pub const OP_RETURN_CLIENT: u64 = 4;
+/// Any program: rsi = page-aligned address of its own heap, rdx = bytes (0 withdraws).
+/// The next direct read may have the drive write there (Files lends it, once).
+pub const OP_OFFER: u64 = 5;
+/// Active VT-d domain only. Returns caller domain, drained faults, and blocked
+/// read-not-permitted records for IOVA page zero. Counts may omit overflow.
+pub const OP_VTD_FAULT_COUNTS: u64 = 6;
+/// For a caller with no outstanding loans, drain recorded faults and reject a
+/// snapshot if a unit is still reporting a pending record after the drain.
+pub const VTD_DRAIN_AND_CHECK: u64 = 1;
 
 /// The device may read the memory (the service sends it data).
 pub const DEVICE_READ: u64 = 1;
@@ -38,6 +53,10 @@ pub const EXHAUSTED: u64 = u64::MAX - 2;
 /// RETURN: the IOMMU did not confirm its flush. The device may still reach
 /// the memory; treat it as still lent (the device address is never reused).
 pub const UNCERTAIN: u64 = u64::MAX - 3;
+/// A fresh VT-d record was pending after the drain. Retry during preflight.
+pub const VTD_PENDING: u64 = u64::MAX - 4;
+/// An outstanding loan prevents a quiescence snapshot.
+pub const VTD_ACTIVE_LOANS: u64 = u64::MAX - 5;
 
 /// Most loans a service may hold at once.
 pub const MAX_LOANS: usize = 64;
@@ -46,6 +65,16 @@ pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Info { pub active: bool, pub domain: u64, pub faults: u64, pub pages_lent: u64 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VtdFaultCounts {
+    pub domain: u64,
+    pub drained: u64,
+    pub page_zero_reads: u64,
+    /// Overflow observations on units that translate the caller's devices.
+    /// The count includes an overflow that hardware is still reporting.
+    pub unit_overflows: Option<u64>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Loan { pub device_address: u64, pub pages: u64 }
@@ -66,6 +95,22 @@ pub fn info() -> Info {
     Info { active: r[1] == 1, domain: r[2], faults: r[3], pages_lent: r[4] }
 }
 
+pub fn vtd_fault_counts() -> Result<VtdFaultCounts, u64> {
+    vtd_counts(0)
+}
+
+/// Atomically check the loan state and sample a freshly drained VT-d domain.
+pub fn drained_vtd_fault_counts() -> Result<VtdFaultCounts, u64> {
+    vtd_counts(VTD_DRAIN_AND_CHECK)
+}
+
+fn vtd_counts(mode: u64) -> Result<VtdFaultCounts, u64> {
+    let [status, domain, drained, page_zero_reads, overflow_epoch] = call(OP_VTD_FAULT_COUNTS, mode, 0, 0, 0);
+    if status != 0 { return Err(status); }
+    Ok(VtdFaultCounts { domain, drained, page_zero_reads,
+        unit_overflows: overflow_epoch.checked_sub(1) })
+}
+
 /// Lend `bytes` at `offset` of the region held at `slot` to this service's devices.
 pub fn lend(slot: u64, offset: u64, bytes: u64, access: u64) -> Result<Loan, u64> {
     let r = call(OP_LEND, slot, offset, bytes, access);
@@ -76,6 +121,27 @@ pub fn lend(slot: u64, offset: u64, bytes: u64, access: u64) -> Result<Loan, u64
 /// End a loan. The device must be done with it: later DMA there faults.
 pub fn give_back(device_address: u64) -> Result<u64, u64> {
     let r = call(OP_RETURN, device_address, 0, 0, 0);
+    if r[0] != 0 { return Err(r[0]); }
+    Ok(r[1])
+}
+
+/// Files: lend a waiting client's heap pages to the driver behind region `slot`.
+pub fn lend_client(slot: u64, client: u32, va: u64, bytes: u64) -> Result<Loan, u64> {
+    let r = call(OP_LEND_CLIENT, slot, client as u64, va, bytes);
+    if r[0] != 0 { return Err(r[0]); }
+    Ok(Loan { device_address: r[1], pages: r[2] })
+}
+
+/// A program: let the next direct read fill `bytes` at `va` (its own heap).
+pub fn offer(va: u64, bytes: u64) -> Result<(), u64> {
+    let r = call(OP_OFFER, va, bytes, 0, 0);
+    if r[0] != 0 { return Err(r[0]); }
+    Ok(())
+}
+
+/// Files: end a client loan once the driver answered for every read into it.
+pub fn give_back_client(slot: u64, device_address: u64) -> Result<u64, u64> {
+    let r = call(OP_RETURN_CLIENT, slot, device_address, 0, 0);
     if r[0] != 0 { return Err(r[0]); }
     Ok(r[1])
 }

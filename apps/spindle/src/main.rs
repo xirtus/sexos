@@ -2956,7 +2956,7 @@ pub extern "C" fn _start() -> ! {
             unsafe{(*core::ptr::addr_of_mut!(autoconf::AUTOCONF)).step(files_free&&!fs_commands::FS.busy(),sb);}
             if unsafe{HELD_LEN==0&&!session_command::SESSION.io_busy()&&!autoconf::AUTOCONF.io_busy()}{
                 let mut remote=[0u8;tether_command::CMD_MAX];
-                if let Some(n)=unsafe{(*core::ptr::addr_of_mut!(tether_command::TETHER)).next_command(&mut remote)}{run_remote(&remote[..n],sb,hist,&mut ev);}
+                if let Some(n)=unsafe{(*core::ptr::addr_of_mut!(tether_command::TETHER)).next_command(&mut remote, files_free && !fs_commands::FS.busy())}{run_remote(&remote[..n],sb,hist,&mut ev);}
             }
             if sb.total_lines!=before{unsafe{content_render(&line,sb);}}
         }

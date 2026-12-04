@@ -34,20 +34,70 @@
 //! `sexgpu-nv` service and against a simulated GPU in the host tests. No heap.
 #![no_std]
 
+pub mod bar2;
 pub mod boot;
+pub mod wpr2_readback;
+pub mod flush_page;
+pub mod boot_console;
+pub mod channel;
+pub mod channel_lifecycle;
+pub mod ce_caps;
 pub mod chip;
+pub mod copy_dma;
+pub mod copy_probe;
+pub mod copy_userd;
+pub mod compute_probe;
+pub mod compute_owned;
+pub mod compute_channel;
+pub mod copy_vm;
+pub mod dcb;
+pub mod display;
+pub mod display_crc;
+pub mod display_lut;
+pub mod display_dma;
+pub mod display_notifier;
+pub mod display_ramht;
+pub mod display_vram;
 pub mod elf;
+pub mod external_vas;
 pub mod falcon;
+pub mod fifo;
 pub mod fw;
+pub mod gr_context;
+pub mod gr_channel_context;
+pub mod gr_child_dma;
+pub mod gr_compute_control;
+pub mod gr_golden;
+pub mod gr_vm;
+pub mod graphics_probe;
+pub mod graphics_clear_state;
+pub mod graphics_offscreen;
+pub mod head_state;
+pub mod hdmi;
+pub mod hdmi_diagnostic;
+pub mod interrupts;
 pub mod layout;
 pub mod libos;
 pub mod msgq;
+pub mod memory_list;
 pub mod pack;
+pub mod pde;
+pub mod pramin;
+pub mod pte;
 pub mod radix3;
 pub mod regs;
+pub mod retirement_gate;
 pub mod rm;
+pub mod rm_tree;
+pub mod reserved_pdes;
+pub mod r535_vas;
+pub mod rm_vram;
 pub mod rpc;
+pub mod scanout;
+pub mod scdc;
+pub mod sor;
 pub mod sequencer;
+pub mod tlb;
 pub mod vbios;
 
 /// 32-bit register access to BAR0 (the 16 MiB register window).
@@ -64,6 +114,12 @@ pub trait Mmio {
 /// Time, for the waits the hardware needs. Tests count instead of sleeping.
 pub trait Clock {
     fn delay_us(&mut self, us: u32);
+
+    /// Observe the start of a labeled boot wait without changing its result.
+    fn boot_wait(&mut self, _wait: boot::Wait) {}
+
+    /// Diagnostics can reject an RPC boundary even when no delay was needed.
+    fn checkpoint(&mut self) -> Result<(), Error> { Ok(()) }
 }
 
 /// A buffer the GPU can reach by DMA: the CPU's view and the bus address the
@@ -106,13 +162,14 @@ pub enum Error {
     Rm { what: u32, status: u32 },
 }
 
-/// Poll until `reg & mask == want`. `budget` counts reads, `step_us` is the
-/// pause between them, so a dead device can never hang the caller.
+/// Poll until a readable BAR0 sample satisfies `reg & mask == want`.
+/// An all-ones read can come from a missing function. Keep polling within
+/// the same read budget instead of treating set status bits as completion.
 pub fn wait_for(m: &mut impl Mmio, c: &mut impl Clock, reg: u32, mask: u32, want: u32, budget: u32, step_us: u32) -> Result<u32, Error> {
     let mut last = 0;
     for i in 0..budget.max(1) {
         last = m.read(reg);
-        if last & mask == want { return Ok(last); }
+        if last != u32::MAX && last & mask == want { return Ok(last); }
         if i + 1 < budget { c.delay_us(step_us); }
     }
     Err(Error::Timeout { reg, last })

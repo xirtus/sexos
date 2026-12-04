@@ -291,15 +291,38 @@ pub(crate) fn zero_frame(frame: u64) {
     unsafe { core::ptr::write_bytes((frame + hhdm) as *mut u8, 0, 4096); }
 }
 
-fn alias(pd: &ProtectionDomain, physical: u64, length: u64, writable: bool, mmio: bool) -> u64 {
-    require_boot();
-    // A row that takes turns on the shared key gets whole 2 MiB spans to itself, so
-    // one page-directory entry can open and close the region (`program_tenancy`).
-    let va = if crate::program_tenancy::shared(pd.id) {
+/// Address space for a region of `pd`. A row that takes turns on the shared key gets
+/// whole 2 MiB spans to itself, so one page-directory entry can open and close the
+/// region (`program_tenancy`).
+fn region_va(pd: &ProtectionDomain, length: u64) -> u64 {
+    if crate::program_tenancy::shared(pd.id) {
         let span = crate::program_tenancy::SPAN;
         let va = crate::memory::va_allocator::allocate_va((length.next_multiple_of(span) + span) as usize).expect("BOOT_REGION_NO_VA");
         va.next_multiple_of(span)
-    } else { crate::memory::va_allocator::allocate_va(length as usize).expect("BOOT_REGION_NO_VA") };
+    } else { crate::memory::va_allocator::allocate_va(length as usize).expect("BOOT_REGION_NO_VA") }
+}
+/// A region of `pd` with its page tables made and no page present (`pixel_pages`).
+fn empty_view(pd: &ProtectionDomain, length: u64) -> u64 {
+    let va = region_va(pd, length);
+    let span = crate::program_tenancy::SPAN;
+    for at in (va & !(span - 1)..va + length).step_by(span as usize) {
+        arena_leaf(at.max(va), pd.pku_key).expect("BOOT_REGION_NO_TABLE");
+    }
+    va
+}
+
+#[cfg(feature = "diagnostic-gpu-bar3-page")]
+pub(crate) fn reserve_gpu_bar3_leaf() -> Option<(u64, u64)> {
+    require_boot();
+    let span = crate::program_tenancy::SPAN;
+    let va = crate::memory::va_allocator::allocate_va((2 * span) as usize)?.next_multiple_of(span);
+    let leaf = arena_leaf(va, sex_pdx::organs::SHARED_PROGRAM_KEY)?;
+    Some((va, leaf))
+}
+
+fn alias(pd: &ProtectionDomain, physical: u64, length: u64, writable: bool, mmio: bool) -> u64 {
+    require_boot();
+    let va = region_va(pd, length);
     let mut flags = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
     if writable { flags |= PageTableFlags::WRITABLE; }
     if mmio { flags |= PageTableFlags::NO_CACHE | PageTableFlags::WRITE_THROUGH; }
@@ -320,6 +343,28 @@ pub fn kernel_mmio(physical: u64, length: u64) -> u64 {
         .map_physical_range(VirtAddr::new(va), physical, length, flags, 0)
         .expect("BOOT_KERNEL_MMIO_MAP_FAILED");
     va
+}
+
+/// Fallible read-only counterpart to [`kernel_mmio`] for opt-in BOOT
+/// diagnostics that must emit an explicit failure receipt instead of panicking
+/// on VA or map exhaustion and must never map a writable leaf PTE.
+/// Preserves existing [`kernel_mmio`] behavior for all other callers.
+#[allow(dead_code)]
+pub(crate) fn try_kernel_mmio_readonly(physical: u64, length: u64) -> Result<u64, &'static str> {
+    if crate::ipc::BOOT_PHASE.load(core::sync::atomic::Ordering::Acquire)
+        != BootPhase::RegistryBuild as u8
+    {
+        return Err("not_in_registry_build");
+    }
+    let va = crate::memory::va_allocator::allocate_va(length as usize)
+        .ok_or("boot_kernel_mmio_no_va")?;
+    let flags = PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE
+        | PageTableFlags::NO_CACHE | PageTableFlags::WRITE_THROUGH;
+    let mut vas = crate::memory::manager::GLOBAL_VAS.lock();
+    let mgr = vas.as_mut().ok_or("boot_kernel_mmio_no_vas")?;
+    mgr.map_physical_range(VirtAddr::new(va), physical, length, flags, 0)
+        .map_err(|_| "boot_kernel_mmio_map_failed")?;
+    Ok(va)
 }
 
 fn grant(pd: &ProtectionDomain, slot: u64, region: RegionGrant) {
@@ -492,28 +537,23 @@ pub fn init_pixel_regions(display: u32) {
     let second = DOMAIN_REGISTRY.get(display).expect("BOOT_PIXEL_DISPLAY_MISSING");
     let programs = || sex_pdx::app_catalog::INCARNATIONS.iter().filter(|r| r.app == sex_pdx::app_catalog::App::Program);
     let screen = SCREEN_PIXELS.load(core::sync::atomic::Ordering::Relaxed);
-    // Whole-screen pages when memory allows; half pages on a small machine.
-    let roomy = crate::memory::allocator::GLOBAL_ALLOCATOR.free_frames() * 4096 >= sex_pdx::pixel_region::ROOMY_BYTES;
-    let length = region_for_screen(screen >> 32, screen & 0xFFFF_FFFF, roomy);
-    let rows = programs().filter(|r| roomy || r.ordinal <= sex_pdx::pixel_region::SMALL_MACHINE_ROWS).count();
-    // One buddy reservation per few rows: per-row backing would spend a boot frame
-    // reservation each and run the table out. Double rows go four to a block, so
-    // each block is the size eight single ones were.
-    let group: usize = if roomy { 4 } else { 8 };
-    let mut base = 0u64;
-    for (k, row) in programs().enumerate().take(rows) {
-        if k % group == 0 { base = backing(length * group.min(rows - k) as u64); }
+    // Two whole-screen pages for every row, on any machine: no frame is spent until a
+    // page is first touched (`pixel_pages`), and every frame goes back when the run ends.
+    let length = region_for_screen(screen >> 32, screen & 0xFFFF_FFFF);
+    let mut rows = 0;
+    for (k, row) in programs().enumerate() {
+        rows += 1;
         if row.target == 0 { continue; }
-        let physical = base + (k % group) as u64 * length;
         let first = DOMAIN_REGISTRY.get(row.target).expect("BOOT_PIXEL_PROGRAM_MISSING");
-        let first_va = alias(first, physical, length, true, false);
-        let second_va = alias(second, physical, length, false, false);
+        let first_va = empty_view(first, length);
+        let second_va = empty_view(second, length);
+        crate::pixel_pages::add(row.target, display, first_va, second_va, length, first.pku_key, second.pku_key);
         grant(first, CLIENT_SLOT, RegionGrant { region_id: region_id(k), virtual_base: first_va, length,
             rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: Some(second.id) });
         grant(second, display_slot(k), RegionGrant { region_id: region_id(k), virtual_base: second_va, length,
             rights: QUERY_VIEW | READ, dma_base: None, peer_pd: Some(first.id) });
     }
-    crate::serial_println!("[boot.pixel.regions] display={} bytes={} whole_pages={} rows={} runtime_mint=0", display, length, roomy as u8, rows);
+    crate::serial_println!("[boot.pixel.regions] display={} bytes={} whole_pages=1 rows={} lazy=1 runtime_mint=0", display, length, rows);
 }
 
 /// One sound ring per program row: the program writes sound, Bell mixes and plays it
@@ -886,6 +926,14 @@ pub fn class_dma(pd_id:u32,kind:crate::device_lease::Kind){
     }
 }
 
+/// A second, non-aliasing HDA pool for the x17 GA104 function 01:00.1.
+pub fn display_hda_dma(pd_id: u32) {
+    require_boot();
+    dma_at(pd_id, sex_pdx::pci_command::SLOT_DISPLAY_HDA_DMA,
+        sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID,
+        sex_pdx::pci_command::DISPLAY_HDA_DMA_BYTES);
+}
+
 /// The firmware pack (a boot module) as a read-only region of a driver: the Wi-Fi
 /// service that holds the chip, and Cufflinks for the Bluetooth half. The kernel never
 /// looks inside; the driver checks each file.
@@ -968,6 +1016,21 @@ pub fn init_screen_share(display: u32) {
         if let Some(pd) = DOMAIN_REGISTRY.get(row.target) { bank(pd, s::CLIENT_SLOT, false, Some(display)); }
     }
     crate::serial_println!("[boot.screen.share] display={} slot={} client_slot={} bytes={} runtime_mint=0", display, s::WRITER_SLOT, s::CLIENT_SLOT, s::BYTES);
+}
+
+/// One immutable desktop snapshot per request. Neither BOOT grant carries DMA rights.
+#[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
+pub fn init_nvidia_desktop_strip(display: u32, gpu: u32) {
+    use sex_pdx::nvidia_desktop_strip as s;
+    require_boot();
+    if display == 0 || gpu == 0 { return; }
+    assert_eq!((display, gpu), (s::DISPLAY_PD, s::GPU_PD), "BOOT_NV_DESKTOP_DOMAINS");
+    paired_at(display, gpu, s::DISPLAY_DATA_SLOT, s::GPU_DATA_SLOT,
+        s::DATA_REGION_ID, s::DATA_BYTES, false);
+    paired_at(gpu, display, s::GPU_ACK_SLOT, s::DISPLAY_ACK_SLOT,
+        s::ACK_REGION_ID, s::ACK_BYTES, false);
+    crate::serial_println!("[boot.nvidia.desktop.frame] display={} gpu={} data_bytes={} ack_bytes={} dma=0",
+        display, gpu, s::DATA_BYTES, s::ACK_BYTES);
 }
 
 fn pci_view(pd:&ProtectionDomain,slot:u64,physical:u64,actual_length:u64,length:u64)->RegionGrant{

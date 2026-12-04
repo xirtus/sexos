@@ -109,6 +109,20 @@ impl Queues {
     /// Our read pointer of the message queue lives in the command queue's page.
     fn msgq_rptr(&self, s: &[u8]) -> u32 { rd32(s, self.l.cmdq_off + RX_READ_PTR).unwrap_or(0) }
 
+    /// Sample command PUT/GET and message PUT/GET, in that order. The
+    /// firmware may advance its indices between individual volatile reads.
+    pub fn indices(&self, s: &[u8]) -> Result<[u32; 4], Error> {
+        let l = shared_layout();
+        if self.l != l || s.len() < l.total {
+            return Err(Error::Gsp("invalid shared queue layout"));
+        }
+        let indices = [self.cmdq_wptr(s), self.cmdq_rptr(s), self.msgq_wptr(s), self.msgq_rptr(s)];
+        if indices.iter().any(|&index| index >= ENTRIES) {
+            return Err(Error::Gsp("shared queue index outside ring"));
+        }
+        Ok(indices)
+    }
+
     /// Free entries in the command queue.
     pub fn cmdq_free(&self, s: &[u8]) -> u32 {
         let (r, w) = (self.cmdq_rptr(s) % ENTRIES, self.cmdq_wptr(s) % ENTRIES);
@@ -177,5 +191,27 @@ impl Queues {
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         wr32v(s, self.l.cmdq_off + RX_READ_PTR, (r + pages) % ENTRIES);
         Ok(Some(msg))
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    extern crate std;
+    use super::*;
+
+    #[test]
+    fn diagnostic_indices_check_layout_and_preserve_cross_queue_order() {
+        let l = shared_layout();
+        let mut bytes = std::vec![0; l.total];
+        let q = Queues::new(l);
+        wr32(&mut bytes, l.cmdq_off + TX_WRITE_PTR, ENTRIES - 1);
+        wr32(&mut bytes, l.msgq_off + RX_READ_PTR, 0);
+        wr32(&mut bytes, l.msgq_off + TX_WRITE_PTR, 2);
+        wr32(&mut bytes, l.cmdq_off + RX_READ_PTR, 1);
+        assert_eq!(q.indices(&bytes), Ok([ENTRIES - 1, 0, 2, 1]));
+        assert!(q.indices(&bytes[..l.total - 1]).is_err());
+        assert!(Queues::new(SharedLayout { cmdq_off: usize::MAX, ..l }).indices(&bytes).is_err());
+        wr32(&mut bytes, l.msgq_off + RX_READ_PTR, ENTRIES);
+        assert!(q.indices(&bytes).is_err());
     }
 }

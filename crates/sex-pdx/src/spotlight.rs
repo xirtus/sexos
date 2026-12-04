@@ -146,7 +146,8 @@ pub enum LaunchTarget {
     Browser,
     /// Spindle terminal (`open_spindle_in_active_scene`).
     Spindle,
-    /// Quil document editor (`open_quil_in_active_scene`).
+    /// Quil, the text and code editor: the `quil` program, or the built-in editor
+    /// (`open_quil_in_active_scene`) when the program is missing.
     Quil,
     /// PD Graph / Mesh visualizer (`open_mesh_in_active_scene`).
     PdGraph,
@@ -237,10 +238,23 @@ const PROGRAM_ALIASES: &[(&str, &str)] = &[
     ("p2p", "swingers"),
     ("webcam", "flash"),
     ("camera", "flash"),
+    // Not "splicy": Spindle's `run splicy` resolves through these, and must keep
+    // starting the clip-first program (the tile itself opens Studio).
+    ("video-editor", "splicy-studio"),
 ];
 
 /// Zero-alloc lookup mapping human-friendly app aliases (case-insensitive) to
 /// canonical SexOS program names. Unrecognized names are returned trimmed as-is.
+/// The program to start when `name` is not on the disk: the studio editions of Moan and
+/// Splicy fall back to their smaller programs.
+pub fn program_fallback(name: &str) -> Option<&'static str> {
+    match name {
+        "moan-studio" => Some("moan"),
+        "splicy-studio" => Some("splicy"),
+        _ => None,
+    }
+}
+
 pub fn resolve_program_alias(name: &str) -> &str {
     let trimmed = name.trim();
     for &(alias, target) in PROGRAM_ALIASES {
@@ -270,7 +284,7 @@ pub struct SpotlightApp {
 /// Curated SexOS Spotlight catalog — every tile launches a real shipped SexOS program.
 /// First 20 entries populate the default 5x4 "All" grid; all entries are searchable and
 /// browsable via category pills.
-pub const CATALOG: [SpotlightApp; 59] = [
+pub const CATALOG: [SpotlightApp; 60] = [
     SpotlightApp {
         id: "tailor",
         name: "Tailor AI",
@@ -358,7 +372,7 @@ pub const CATALOG: [SpotlightApp; 59] = [
         monogram: "QL",
         category: Category::Apps,
         badge_rgb: 0x0063_66F1,
-        keywords: "quil editor text notes write document",
+        keywords: "quil editor text code notes write document kate",
         target: LaunchTarget::Quil,
     },
     SpotlightApp {
@@ -418,8 +432,8 @@ pub const CATALOG: [SpotlightApp; 59] = [
         monogram: "SP",
         category: Category::Media,
         badge_rgb: 0x00FF_2D7A,
-        keywords: "splicy video editor fcp premiere film cut timeline transcript nle",
-        target: LaunchTarget::Program("splicy"),
+        keywords: "splicy splicy-studio video editor fcp premiere film cut timeline transcript nle",
+        target: LaunchTarget::Program("splicy-studio"),
     },
     SpotlightApp {
         id: "cabaret",
@@ -700,6 +714,16 @@ pub const CATALOG: [SpotlightApp; 59] = [
         badge_rgb: 0x00F9_7316,
         keywords: "driftspark game arcade racing sdl2",
         target: LaunchTarget::Program("driftspark"),
+    },
+    SpotlightApp {
+        id: "streamtube",
+        name: "Stream Tube",
+        icon: "qupid",
+        monogram: "ST",
+        category: Category::Media,
+        badge_rgb: 0x00FF_0033,
+        keywords: "stream tube streamtube youtube video watch media",
+        target: LaunchTarget::Program("streamtube"),
     },
     // Command rows from the Shell palette (after the apps, so the default grid stays apps).
     SpotlightApp {
@@ -1860,11 +1884,12 @@ mod tests {
             ("brootlite", Category::Media, "brootlite", LaunchTarget::Program("brootlite")),
             ("qupid", Category::Media, "qupid", LaunchTarget::Audio),
             ("flash", Category::Media, "flash", LaunchTarget::Program("flash")),
-            ("splicy", Category::Media, "splicy", LaunchTarget::Program("splicy")),
+            ("splicy", Category::Media, "splicy", LaunchTarget::Program("splicy-studio")),
             ("tailor", Category::AiDev, "tailor", LaunchTarget::Program("tailor")),
             ("kaleidoscope", Category::Apps, "kaleidoscope", LaunchTarget::Browser),
             ("tatami", Category::System, "settings", LaunchTarget::Settings),
             ("swingers", Category::Media, "swingers", LaunchTarget::Program("swingers")),
+            ("stream tube", Category::Media, "streamtube", LaunchTarget::Program("streamtube")),
         ];
         for &(query, cat, expected_id, expected_target) in cases {
             let (order_all, n_all) = filter_catalog(Category::All, query);

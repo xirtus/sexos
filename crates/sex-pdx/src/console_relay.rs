@@ -108,6 +108,9 @@ pub const DESK_OUT: u64 = 26;
 /// Console: the line ended with exit code `length`.
 pub const DESK_DONE: u64 = 27;
 pub const DESK_LINE_BYTES: usize = 480;
+
+/// Lines a remote caller may not hand the console desk (see [`crate::console_remote`]).
+pub use crate::console_remote::remote_refused;
 pub const DESK_OUTPUT_BYTES: usize = 16 * 1024;
 pub const DESK_STATUS_BYTES: usize = 8;
 /// A line nobody finished in this long is dropped, so the desk cannot stay taken.
@@ -161,8 +164,10 @@ pub const NO_ECHO: u8 = 2;
 pub const NO_SIGNALS: u8 = 4;
 pub const MODES: u8 = RAW | NO_ECHO | NO_SIGNALS;
 
-/// Attached runs per terminal: one per tab or pane.
-pub const SLOTS: usize = 8;
+/// Attached runs per terminal: one per tab or pane. Also how many children with
+/// streams, an environment or a working folder one program has at once (pipe runs): a
+/// parallel build's worth, close to the number of program rows there are.
+pub const SLOTS: usize = 16;
 /// Where the slot sits in a terminal request's `offset` (and in its PREPARE's).
 pub const SLOT_SHIFT: u32 = 8;
 /// A terminal's request `op` for its run in `slot`. Slot 0 is `op` itself.
@@ -349,8 +354,15 @@ pub const CLOSE_READ: u64 = 17;
 /// is not an existing folder, or one with a space (grants are space-separated words).
 pub const SET_CWD: u64 = 18;
 
-/// The environment block's room per run, working folder included.
-pub const ENV_BYTES: usize = 4096;
+/// The environment block's room per run: a build tool hands its compiler some thirty
+/// variables, and an argument line too long for `fs::ARGS_MAX` travels here as well
+/// ([`ARGV_NAME`]).
+pub const ENV_BYTES: usize = 64 * 1024;
+/// The environment name under which a starter's library hands a run its whole argument
+/// line (quoted words, as `fs::ARGS` carries them) when that line is longer than
+/// `fs::ARGS_MAX`. The run's library takes it out of the environment before `main`.
+/// Grants still travel in the PREPARE line alone: Files checks them there.
+pub const ARGV_NAME: &[u8] = b"SEXOS_ARGV";
 /// The stderr ring per pipe run.
 pub const ERROR_BYTES: usize = 16 * 1024;
 
@@ -366,14 +378,20 @@ pub const fn stream(word: u8, n: u32) -> u8 { word >> (2 * n) & 3 }
 /// run answers 0.
 pub const PIPE_RUN: u32 = 1 << 8;
 
-/// `fs::PREPARE_PIPED` with the starter's slot and the stdio word, for PREPARE's `offset`.
-pub const fn pipe_prepare(slot: usize, word: u8) -> u64 { crate::fs::PREPARE_PIPED | (slot as u64) << SLOT_SHIFT | (word as u64 & 0x3F) << 16 }
+/// With a stdio word in [`pipe_prepare`]: the run shares its starter's folder. Its `/`
+/// is the starter's `/`, and it holds the paths the starter holds (no more), so a build
+/// tool, the compiler it starts and the linker that starts all name files the same way.
+/// It has no folder of its own, and nothing that Files grants a program by its name.
+pub const SHARE_FOLDER: u8 = 1 << 6;
+/// `fs::PREPARE_PIPED` with the starter's slot and the stdio word (with [`SHARE_FOLDER`]
+/// or without), for PREPARE's `offset`.
+pub const fn pipe_prepare(slot: usize, word: u8) -> u64 { crate::fs::PREPARE_PIPED | (slot as u64) << SLOT_SHIFT | (word as u64 & 0x7F) << 16 }
 /// The slot and stdio word of a PREPARE `offset` [`pipe_prepare`] made; None otherwise.
 pub const fn split_pipe_prepare(offset: u64) -> Option<(usize, u8)> {
-    if offset & 0xFF != crate::fs::PREPARE_PIPED || offset >> 22 != 0 { return None; }
+    if offset & 0xFF != crate::fs::PREPARE_PIPED || offset >> 23 != 0 { return None; }
     let slot = (offset >> SLOT_SHIFT & 0xFF) as usize;
     if slot >= SLOTS { return None; }
-    Some((slot, (offset >> 16 & 0x3F) as u8))
+    Some((slot, (offset >> 16 & 0x7F) as u8))
 }
 
 /// The bytes of the environment block from `at` on: `cwd`, a NUL, then `env`. Returns
