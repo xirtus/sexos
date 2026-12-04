@@ -36,6 +36,7 @@ pub mod render_dag;
 pub mod shorts;
 pub mod smart_ingest;
 pub mod stem_roundtrip;
+pub mod studio_color_ui;
 pub mod studio_pipeline;
 pub mod subtitles;
 pub mod timeline_edit;
@@ -170,6 +171,11 @@ pub use motion_import::{
     SxmgTextSlot, TextSlotOverride, ZDepthCompositeOp, ZDepthCompositeStats, ZDepthMode,
     SXMG_FLAG_HAS_Z_BUFFER, SXMG_FLAG_LOWER_THIRD_PRESET, SXMG_FLAG_PREMULTIPLIED_ALPHA,
     SXMG_MAGIC, SXMG_VERSION,
+};
+pub use studio_color_ui::{
+    ColorUiAction, ColorUiError, ColorUiResponse, GamutAlertBadge, GamutAlertSeverity,
+    GradeSnapshot, RenderedColorFrame, ScopeConfig, ScopeFrameData, ScopeViewMode, StudioColorUi,
+    DEFAULT_MAX_HISTORY, DEFAULT_MAX_SAFE_CHROMA,
 };
 pub use studio_pipeline::{
     ClipRetimeBinding, DeliveryRequest, DeliveryTarget, ExecutionBackend, ExportedStemBundle,
