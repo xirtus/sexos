@@ -1,0 +1,5 @@
+[0:00] Opening
+(01:30) Architecture - Deep Dive
+1:02:03 | Finale & Q&A
+Not a timestamp 99:99 Bad
+05:45: Benchmarks

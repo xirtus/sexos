@@ -1,0 +1,13 @@
+{
+  "videoDetails": {
+    "videoId": "abc123XYZ00",
+    "title": "Structured Chapters \uD83D\uDE80 {with braces}",
+    "author": "Channel",
+    "lengthSeconds": 120,
+    "isLiveContent": true
+  },
+  "chapters": [
+    { "chapterRenderer": { "title": { "simpleText": "Part 2" }, "timeRangeStartMillis": "60000" } },
+    { "chapterRenderer": { "title": { "runs": [{"text": "Part "}, {"text": "1"}] }, "timeRangeStartMillis": 0 } }
+  ]
+}

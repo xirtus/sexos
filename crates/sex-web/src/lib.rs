@@ -18,13 +18,148 @@ use sex_font::{Font, GlyphId};
 use sex_html::layout::{Bullet, FontKey, Host, Item, Page};
 pub use sex_html;
 
+pub mod accessibility_ime;
+pub mod autofill_passkey;
+pub mod blocker;
+pub mod bookmarks;
+pub mod cache;
 pub mod canvas;
 pub mod chrome;
+pub mod cinema_handoff;
+pub mod client_hints_shields;
+pub mod collar_web_permissions;
+pub mod devtools;
+pub mod devtools_profiler;
+pub mod downloads;
+pub mod fetch_streams;
+pub mod find_in_page;
+pub mod frame_scheduler;
+pub mod history_clipboard;
+pub mod media_session;
+pub mod memory_compactor;
+pub mod mv3_extensions;
+pub mod oauth_auth_flow;
+pub mod oopif_isolation;
+pub mod reader_mode;
+pub mod service_worker;
+pub mod smooth_scroll;
+pub mod spa_navigation;
 pub mod svg;
+pub mod tab_suspend;
 pub mod mse;
+pub mod mse_buffer;
+pub mod page_pipeline;
+pub mod pku_tab_sandbox;
+pub mod privacy_shields;
+pub mod pwa_manifest;
 pub mod reader;
 pub mod selftest;
 pub mod session;
+pub mod session_tabs;
+pub mod sxui_bridge;
+pub mod web_workers;
+pub mod webauthn;
+pub mod webrtc;
+pub mod webrtc_realtime;
+pub mod websocket_client;
+pub mod yt_compat;
+pub use page_pipeline::{
+    select_yt_format_for_rung, DocumentOutcome, PagePipeline, PipelineStats, PreparedPage,
+    RequestAction, DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_CACHE_MAX_AGE_MS,
+};
+pub use mse_buffer::{
+    coalesce_ranges, AbrConfig, AbrController, AbrDecision, AbrReason, AppendResult, MediaSegment,
+    QualityRung, SourceBuffer, SourceBufferError, TimeRange, DEFAULT_GAP_TOLERANCE_MS,
+};
+pub use yt_compat::{
+    extract_yt_player_metadata, parse_description_chapters, ConsentBypassHint, MediaHandoffTarget,
+    ResolvedSiteCompat, SiteCompatRule, SiteCompatRules, SpaRoutingMode, UserAgentProfile,
+    YtCaptionTrack, YtChapter, YtFormat, YtVideoInfo,
+};
+pub use session_tabs::{
+    decode_session, encode_session, ClosedTab, GroupColor, GroupId, SessionDecodeError,
+    SessionTab, SessionTabError, TabGroup as SessionTabGroup, TabId, TabSession, MAX_CLOSED,
+};
+pub use blocker::{
+    extract_host, fnv1a_domain, fnv1a_lower_bytes, BlockDecision, BlockStats, DomainBlocker,
+    DEFAULT_TRACKER_RULES,
+};
+pub use bookmarks::{
+    compute_frecency, normalize_url_key, recency_weight, Bookmark, BookmarkError, BookmarkFolder,
+    BookmarkId, BookmarkStore as BookmarkLibrary, FolderId, HistoryEntry, OmniboxIndex,
+    OmniboxSource, OmniboxSuggestion, ROOT_FOLDER_ID,
+};
+pub use downloads::{
+    sanitize_filename, DigestStatus, DownloadError, DownloadId, DownloadItem, DownloadManager,
+    DownloadState, ExpectedDigest, Fnv1a64Hasher, Sha256Hasher,
+};
+pub use find_in_page::{
+    paint_find_highlights, FindMatch, FindState, ACTIVE_MATCH_BORDER, ACTIVE_MATCH_COLOR,
+    MATCH_HIGHLIGHT_COLOR,
+};
+pub use reader_mode::{
+    extract_reader_article, extract_reader_article_from_dom, ReaderArticle, ReaderBlock,
+};
+pub use smooth_scroll::{SmoothScroll, SmoothScrollConfig};
+pub use tab_suspend::{
+    SuspendDecision, SuspendReason, TabRecord, TabState, TabSuspendConfig, TabSuspender,
+};
+pub use frame_scheduler::{
+    clamp_refresh_hz, frame_period_us_for_hz, FramePhase, FrameReport, FrameScheduler,
+    FrameTelemetry, IdleCallback, IdleCallbackId, IdleDeadline, IdleDispatchOutcome,
+    InputEventKind, PendingInput, PhaseBudgetWeights, PhaseBudgets, PhaseTimings, RafCallback,
+    RafId, DEFAULT_REFRESH_HZ, MAX_REFRESH_HZ, MIN_REFRESH_HZ,
+};
+pub use memory_compactor::{
+    CompactionReport, CompactorConfig, CompactorStats, EvictionAction, EvictionAuditEntry,
+    EvictionTier, MemoryPressure, TabLifecycle, TabMemoryCompactor, TabMemoryProfile,
+    DEFAULT_MAX_AUDIT_ENTRIES,
+};
+pub use pku_tab_sandbox::{
+    pkru_allows_read, pkru_allows_write, pkru_for_chrome, pkru_for_origin_key, pkru_with_key,
+    AccessKind, EvictedOrigin, PkuKeySlot, PkuTabSandbox, QuotaEnforcementReport, SandboxConfig,
+    SandboxError, SandboxStats, SiteOrigin, SwitchResult, DEFAULT_ORIGIN_QUOTA_BYTES,
+    DEFAULT_TOTAL_SANDBOX_QUOTA_BYTES, PKRU_AD_BIT, PKRU_DENY_ALL, PKRU_READ_ONLY,
+    PKRU_READ_WRITE, PKRU_WD_BIT, PKU_KEY_CHROME, PKU_KEY_FIRST_ORIGIN, PKU_KEY_LAST_ORIGIN,
+    PKU_KEY_SHARED_RO, PKU_ORIGIN_KEY_COUNT,
+};
+pub use devtools::{
+    BoxModel, BoxRect, ConsoleEntry, ConsoleLevel, ConsoleRing, DevTools, DomBoxInspector,
+    EdgeInsets, FlameProfiler, FlameSlice, Hotspot, NetworkEntry, NetworkSummary,
+    NetworkWaterfall, ResourceKind, DEFAULT_CONSOLE_CAPACITY, DEFAULT_FLAME_CAPACITY,
+    DEFAULT_NETWORK_CAPACITY, OVERLAY_BORDER_COLOR, OVERLAY_CONTENT_COLOR, OVERLAY_MARGIN_COLOR,
+    OVERLAY_PADDING_COLOR,
+};
+pub use service_worker::{
+    fetch_with_strategy, normalize_cache_key, normalize_scope, CacheBucket, CacheStorage,
+    CachedResponse, FetchError, FetchOutcome, FetchSource, FetchStrategy, RouteRule,
+    ServiceWorkerEngine, ServiceWorkerRegistration, ServiceWorkerRegistry, SwError, SwState,
+    SwStats, DEFAULT_SW_CACHE_NAME,
+};
+pub use pwa_manifest::{
+    evaluate_installability, evaluate_installability_with_registry, extract_origin, is_in_scope,
+    is_secure_context, parse_css_color, resolve_scope, resolve_start_url, resolve_url,
+    select_best_icon, DisplayMode, DisplayOverride, IconPurpose, IconSize, InstallabilityIssue,
+    InstallabilityReport, ManifestError, ManifestIcon, ManifestShortcut, WebAppManifest,
+    MIN_INSTALLABLE_ICON_PX,
+};
+pub use sxui_bridge::{
+    contrasting_foreground, derive_pwa_app_id, BridgeError, CollarCapabilityProfile,
+    LauncherDesktopEntry, LauncherShortcut, NotificationPermission, PwaNotification,
+    PwaWindowDescriptor, SxuiAppBridge, SxuiChromeStyle, DEFAULT_MAX_NOTIFICATION_QUEUE,
+    DEFAULT_TITLEBAR_ACCENT_COLOR, DEFAULT_WINDOW_BACKGROUND_COLOR,
+};
+pub use media_session::{
+    ActionDispatchResult, ActionHandlerId, ArtworkSize, MediaArtwork, MediaMetadata,
+    MediaPositionState, MediaSession, MediaSessionAction, MediaSessionActionDetails,
+    MediaSessionError, MediaSessionHub, PlaybackState, DEFAULT_SEEK_OFFSET_MS, LIVE_DURATION_MS,
+    NORMAL_PLAYBACK_RATE_MILLI,
+};
+pub use cinema_handoff::{
+    decode_cinema_handoff, encode_cinema_handoff, AbrVariant, CinemaChapter, CinemaHandoffPayload,
+    HandoffError, HandoffSecurityScope, StreamFormat, MAX_HANDOFF_CHAPTERS, MAX_SXCH_PACKET_BYTES,
+    SXCH_MAGIC, SXCH_VERSION_V1,
+};
 pub use chrome::{
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
     context_menu_hit_at, context_menu_rect, default_bookmarks, encode_query, frame_with,
@@ -35,6 +170,59 @@ pub use chrome::{
     BAR, BOOKMARKS_H, CONTEXT_MENU_ROW, CONTEXT_MENU_SEP, CONTEXT_MENU_W, GROUP_COLOURS, SIDE,
     SIDE_ROW, SUGGESTION_ROW, TOP_BAR_H,
 };
+pub use autofill_passkey::{
+    has_non_ascii_host, has_punycode_label, AutofillCandidate, AutofillController, AutofillError,
+    AutofillFillOutcome, AutofillFillRequest, AutofillPolicy, AutofillStats, CandidateKind,
+    CandidateQueryResult, FormFieldDescriptor, FormFieldKind, PasswordCredential, PhishingWarning,
+};
+pub use privacy_shields::{
+    etld_plus_one, BouncePurgeEntry, FingerprintGuard, FingerprintSurface, PrivacyShields,
+    RedirectHop, ShieldConfig, ShieldLevel, ShieldRequestDecision, ShieldStats,
+    DEFAULT_BOUNCE_GRACE_MS, DEFAULT_CNAME_TRACKER_RULES, SEC_GPC_HEADER_NAME,
+    SEC_GPC_HEADER_VALUE,
+};
+pub use fetch_streams::{
+    is_cors_safelisted_method, is_cors_safelisted_request_header, is_forbidden_method,
+    is_forbidden_request_header, is_forbidden_response_header, parse_url_origin, AbortController,
+    AbortListenerId, AbortSignal, CorsMode, CredentialsMode, FetchApiError, FetchRequest,
+    FetchResponse, HeaderGuard, Headers, HeadersError, ReadableStream, ReadableStreamController,
+    RedirectAction, RedirectMode, ResponseType, StreamError, StreamQueue, StreamState,
+    WritableStream, DEFAULT_HIGH_WATER_MARK, DEFAULT_MAX_REDIRECTS,
+};
+pub use websocket_client::{
+    apply_xor_mask, base64_encode, compute_sec_websocket_accept, is_valid_wire_close_code,
+    sha1_digest, verify_sec_websocket_accept, WsClient, WsError, WsEvent, WsFrame, WsOpcode,
+    WsState, CLOSE_GOING_AWAY, CLOSE_INTERNAL_ERROR, CLOSE_INVALID_PAYLOAD,
+    CLOSE_MANDATORY_EXTENSION, CLOSE_MESSAGE_TOO_BIG, CLOSE_NORMAL, CLOSE_POLICY_VIOLATION,
+    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_DATA, DEFAULT_MAX_MESSAGE_BYTES,
+    MAX_CONTROL_PAYLOAD_BYTES, WS_GUID,
+};
+pub use mv3_extensions::{
+    is_privileged_scheme, is_privileged_url, CollarExtensionGrant, ContentScriptSpec, DnrAction,
+    DnrEvaluation, DnrRequest, DnrResourceType, DnrRule, ExtensionError, ExtensionManifest,
+    ExtensionRegistry, ExtensionStats, HeaderModification, HeaderOperation, HostPermission,
+    PatternHost, PatternScheme, RunAt, ScheduledContentScript, PRIVILEGED_SCHEMES,
+};
+pub use history_clipboard::{
+    percent_decode_form, percent_encode_form, ClipboardAccessKind, ClipboardApi, ClipboardContext,
+    ClipboardError, ClipboardLease, ClipboardStats, HistoryError, HistoryStack, PopStateEvent,
+    ScrollRestoration, SessionHistoryEntry, UrlSearchParams, DEFAULT_MAX_CLIPBOARD_BYTES,
+    DEFAULT_MAX_HISTORY_ENTRIES,
+};
+pub use web_workers::{
+    resolve_same_origin_script_url, BroadcastChannelId, BroadcastHub, BroadcastMessage,
+    MessageChannel, MessagePayload, MessagePort, PortId, SharedWorkerId, SharedWorkerKey,
+    SharedWorkerRegistry, TransferableBuffer, WebWorker, WorkerError, WorkerId, WorkerMessage,
+    WorkerPool, WorkerState, MAX_WORKERS_PER_ORIGIN,
+};
+pub use accessibility_ime::{
+    AnnounceOutcome, Announcement, AriaLive, CandidateList, CandidatePopupRect, CaretAnchorRect,
+    ElementKind, FocusError, FocusManager, FocusModality, FocusRingState, FocusableNode,
+    ImeBridgeEvent, ImeCandidate, ImeCandidateBridge, ImeCompositionState, LiveRegionAnnouncer,
+    LiveRegionConfig, LiveRegionId, LiveRegionStats, NodeId, PopupPlacement, PopupSize,
+    ViewportSize, DEFAULT_DEDUP_WINDOW_MS, DEFAULT_IME_PAGE_SIZE, DEFAULT_IME_POPUP_GAP_PX,
+    DEFAULT_IME_VIEWPORT_MARGIN_PX, DEFAULT_MAX_ANNOUNCEMENT_QUEUE,
+};
 pub use sex_image::Image;
 
 /// Glyph bitmaps kept between paints.
@@ -44,6 +232,22 @@ const MONO: u8 = 1;
 /// Largest text drawn at its own size; bigger text is drawn at this size.
 const MAX_SIZE: i32 = 96;
 
+/// Direct-mapped text width cache slots inside [`Fonts`].
+const TEXT_WIDTH_SLOTS: usize = 512;
+const TEXT_WIDTH_MAX_LEN: usize = 64;
+
+#[inline]
+fn hash_font_text(text: &str, font: FontKey) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    for b in font.size.to_le_bytes() { h = mix(h, b); }
+    let flags = (font.bold as u8) | ((font.italic as u8) << 1) | ((font.mono as u8) << 2);
+    h = mix(h, flags);
+    h = mix(h, font.face);
+    for &b in text.as_bytes() { h = mix(h, b); }
+    h
+}
+
 pub struct Fonts {
     sans: Font<'static>,
     mono: Font<'static>,
@@ -52,6 +256,10 @@ pub struct Fonts {
     web: Vec<Font<'static>>,
     cache: Box<Cache>,
     acc: Vec<i32>,
+    /// Reusable scratch buffer for `text_run` so painting avoids per-run Vec allocations.
+    glyph_scratch: Vec<(u8, GlyphId, char, i32)>,
+    /// Direct-mapped cache for `Host::text_width`.
+    width_cache: core::cell::RefCell<Vec<Option<(u64, FontKey, String, i32)>>>,
     /// Decoded pictures by address, for layout sizes and painting.
     /// Decoded pictures by `src` (`canvas:<node>` for canvases), shared with scripts.
     pub images: Vec<(String, alloc::rc::Rc<Image>)>,
@@ -87,7 +295,19 @@ impl Fonts {
             if ptr.is_null() { return None; }
             Box::from_raw(ptr)
         };
-        Some(Fonts { sans, mono, web: Vec::new(), cache, acc: alloc::vec![0; sex_font::raster::scratch_len(256, 256)], images: Vec::new(), svgs: Vec::new(), moving: Vec::new(), frames_shown: 0 })
+        Some(Fonts {
+            sans,
+            mono,
+            web: Vec::new(),
+            cache,
+            acc: alloc::vec![0; sex_font::raster::scratch_len(256, 256)],
+            glyph_scratch: Vec::with_capacity(64),
+            width_cache: core::cell::RefCell::new(alloc::vec![None; TEXT_WIDTH_SLOTS]),
+            images: Vec::new(),
+            svgs: Vec::new(),
+            moving: Vec::new(),
+            frames_shown: 0,
+        })
     }
 
     fn faces(&self) -> Faces<'_> { Faces { sans: &self.sans, mono: &self.mono, web: &self.web } }
@@ -183,6 +403,25 @@ impl<'a> Faces<'a> {
 
 impl Host for Fonts {
     fn text_width(&self, text: &str, font: FontKey) -> i32 {
+        if text.is_empty() { return 0; }
+        if text.len() <= TEXT_WIDTH_MAX_LEN {
+            let hash = hash_font_text(text, font);
+            let slot = (hash as usize) & (TEXT_WIDTH_SLOTS - 1);
+            {
+                let cache = self.width_cache.borrow();
+                if let Some((h, f, ref s, w)) = cache[slot] {
+                    if h == hash && f == font && s == text {
+                        return w;
+                    }
+                }
+            }
+            let mut any = false;
+            let pen = self.advances(text, font, |_, _, _| any = true);
+            let bold = if font.bold && any { font.size * 256 / 24 } else { 0 };
+            let w = (pen - bold + 255) / 256;
+            self.width_cache.borrow_mut()[slot] = Some((hash, font, String::from(text), w));
+            return w;
+        }
         // Synthetic bold widens each glyph's advance; the last one needs no room after it.
         let mut any = false;
         let pen = self.advances(text, font, |_, _, _| any = true);
@@ -256,15 +495,78 @@ impl Target<'_> {
         let (x1, y1) = ((x + w).min(bx1), (y + h).min(by1));
         if x0 >= x1 || y0 >= y1 { return; }
         let r = radius.min(w / 2).min(h / 2).max(0);
+        let opaque_rgb = color & 0x00FF_FFFF;
+        let premul = self.premul;
+        if r == 0 {
+            if a == 255 && !premul {
+                let (ux0, ux1) = (x0 as usize, x1 as usize);
+                for py in y0..y1 {
+                    let row = (py * self.stride) as usize;
+                    self.pixels[row + ux0..row + ux1].fill(opaque_rgb);
+                }
+            } else if !premul {
+                let (ux0, ux1) = (x0 as usize, x1 as usize);
+                for py in y0..y1 {
+                    let row = (py * self.stride) as usize;
+                    for p in &mut self.pixels[row + ux0..row + ux1] {
+                        *p = blend(*p, color, a);
+                    }
+                }
+            } else {
+                let (ux0, ux1) = (x0 as usize, x1 as usize);
+                for py in y0..y1 {
+                    let row = (py * self.stride) as usize;
+                    for p in &mut self.pixels[row + ux0..row + ux1] {
+                        *p = blend_premul(*p, color, a);
+                    }
+                }
+            }
+            return;
+        }
+        let mid_y0 = (y + r).clamp(y0, y1);
+        let mid_y1 = (y + h - r).clamp(mid_y0, y1);
+        let left_x1 = (x + r).clamp(x0, x1);
+        let right_x0 = (x + w - r).clamp(left_x1, x1);
         for py in y0..y1 {
             let row = (py * self.stride) as usize;
-            let dy = if py < y + r { y + r - py } else if py >= y + h - r { py - (y + h - r) + 1 } else { 0 };
-            for px in x0..x1 {
-                let dx = if px < x + r { x + r - px } else if px >= x + w - r { px - (x + w - r) + 1 } else { 0 };
-                let cover = if dx > 0 && dy > 0 { corner_cover(dx, dy, r) } else { 16 };
+            if py >= mid_y0 && py < mid_y1 {
+                let (ux0, ux1) = (x0 as usize, x1 as usize);
+                if a == 255 && !premul {
+                    self.pixels[row + ux0..row + ux1].fill(opaque_rgb);
+                } else if !premul {
+                    for p in &mut self.pixels[row + ux0..row + ux1] { *p = blend(*p, color, a); }
+                } else {
+                    for p in &mut self.pixels[row + ux0..row + ux1] { *p = blend_premul(*p, color, a); }
+                }
+                continue;
+            }
+            let dy = if py < y + r { y + r - py } else { py - (y + h - r) + 1 };
+            // Left corner arc.
+            for px in x0..left_x1 {
+                let dx = x + r - px;
+                let cover = corner_cover(dx, dy, r);
                 if cover == 0 { continue; }
                 let p = &mut self.pixels[row + px as usize];
-                *p = if self.premul { blend_premul(*p, color, a * cover / 16) } else { blend(*p, color, a * cover / 16) };
+                *p = if premul { blend_premul(*p, color, a * cover / 16) } else { blend(*p, color, a * cover / 16) };
+            }
+            // Flat middle span between corners.
+            if left_x1 < right_x0 {
+                let (ux0, ux1) = (left_x1 as usize, right_x0 as usize);
+                if a == 255 && !premul {
+                    self.pixels[row + ux0..row + ux1].fill(opaque_rgb);
+                } else if !premul {
+                    for p in &mut self.pixels[row + ux0..row + ux1] { *p = blend(*p, color, a); }
+                } else {
+                    for p in &mut self.pixels[row + ux0..row + ux1] { *p = blend_premul(*p, color, a); }
+                }
+            }
+            // Right corner arc.
+            for px in right_x0..x1 {
+                let dx = px - (x + w - r) + 1;
+                let cover = corner_cover(dx, dy, r);
+                if cover == 0 { continue; }
+                let p = &mut self.pixels[row + px as usize];
+                *p = if premul { blend_premul(*p, color, a * cover / 16) } else { blend(*p, color, a * cover / 16) };
             }
         }
     }
@@ -273,23 +575,57 @@ impl Target<'_> {
     /// is the bitmap row of the baseline when rows above it lean right (synthetic italic).
     fn coverage(&mut self, x: i32, y: i32, w: usize, h: usize, bits: &[u8], color: u32, smear: i32, slant: Option<i32>) {
         let a = color >> 24;
+        if a == 0 || w == 0 || h == 0 { return; }
         let (bx0, by0, bx1, by1) = self.bounds();
-        for gy in 0..h as i32 {
+        let gy0 = (by0 - y).max(0);
+        let gy1 = (by1 - y).min(h as i32);
+        if gy0 >= gy1 { return; }
+        let premul = self.premul;
+        if smear == 0 {
+            for gy in gy0..gy1 {
+                let py = y + gy;
+                let rx = x + slant.map_or(0, |base| (((base - gy) * 13) >> 6) - ((base * 13) >> 7));
+                let gx0 = (bx0 - rx).max(0);
+                let gx1 = (bx1 - rx).min(w as i32);
+                if gx0 >= gx1 { continue; }
+                let row = (py * self.stride) as usize;
+                let brow = gy as usize * w;
+                if !premul {
+                    for gx in gx0..gx1 {
+                        let c = bits[brow + gx as usize] as u32;
+                        if c == 0 { continue; }
+                        let p = &mut self.pixels[row + (rx + gx) as usize];
+                        *p = blend(*p, color, c * a / 255);
+                    }
+                } else {
+                    for gx in gx0..gx1 {
+                        let c = bits[brow + gx as usize] as u32;
+                        if c == 0 { continue; }
+                        let p = &mut self.pixels[row + (rx + gx) as usize];
+                        *p = blend_premul(*p, color, c * a / 255);
+                    }
+                }
+            }
+            return;
+        }
+        for gy in gy0..gy1 {
             let py = y + gy;
-            let x = x + slant.map_or(0, |base| (((base - gy) * 13) >> 6) - ((base * 13) >> 7));
-            if py < by0 || py >= by1 { continue; }
+            let rx = x + slant.map_or(0, |base| (((base - gy) * 13) >> 6) - ((base * 13) >> 7));
+            let gx0 = (bx0 - rx).max(0);
+            let gx1 = (bx1 - rx).min(w as i32 + smear);
+            if gx0 >= gx1 { continue; }
             let row = (py * self.stride) as usize;
-            for gx in 0..w as i32 + smear {
-                let px = x + gx;
-                if px < bx0 || px >= bx1 { continue; }
+            let brow = gy as usize * w;
+            for gx in gx0..gx1 {
                 let mut c = 0u32;
-                for s in 0..=smear {
-                    let sx = gx - s;
-                    if sx >= 0 && sx < w as i32 { c = c.max(bits[gy as usize * w + sx as usize] as u32); }
+                let s0 = (gx - (w as i32 - 1)).max(0);
+                let s1 = smear.min(gx);
+                for s in s0..=s1 {
+                    c = c.max(bits[brow + (gx - s) as usize] as u32);
                 }
                 if c == 0 { continue; }
-                let p = &mut self.pixels[row + px as usize];
-                *p = if self.premul { blend_premul(*p, color, c * a / 255) } else { blend(*p, color, c * a / 255) };
+                let p = &mut self.pixels[row + (rx + gx) as usize];
+                *p = if premul { blend_premul(*p, color, c * a / 255) } else { blend(*p, color, c * a / 255) };
             }
         }
     }
@@ -311,15 +647,68 @@ fn corner_cover(dx: i32, dy: i32, r: i32) -> u32 {
     n
 }
 
+/// Counters from a [`paint_stats`] pass, for telemetry and culling tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaintStats {
+    pub total: usize,
+    pub drawn: usize,
+    pub culled_vertical: usize,
+    pub culled_horizontal: usize,
+    pub culled_clip: usize,
+}
+
+#[inline]
+fn intersect_rect(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    (x0 < x1 && y0 < y1).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
 /// Paints `page` into `target`. `focus` outlines that link.
 pub fn paint(page: &Page, fonts: &mut Fonts, target: &mut Target, focus: Option<usize>) {
-    let bg = page.background;
-    for y in target.top.max(0)..target.height {
-        let row = (y * target.stride) as usize;
-        target.pixels[row..row + target.width as usize].fill(bg & 0x00FF_FFFF);
+    let _ = paint_stats(page, fonts, target, focus);
+}
+
+/// Paints `page` into `target` and overlays any Find-in-Page match highlights.
+pub fn paint_with_find(
+    page: &Page,
+    fonts: &mut Fonts,
+    target: &mut Target,
+    focus: Option<usize>,
+    find: Option<&FindState>,
+) -> PaintStats {
+    let stats = paint_stats(page, fonts, target, focus);
+    if let Some(state) = find {
+        paint_find_highlights(state, target);
     }
-    let top = target.scroll;
-    let bottom = target.scroll + target.height - target.top;
+    stats
+}
+
+/// Paints `page` into `target`, culling off-screen and outside-dirty-rect items, and
+/// returns culling statistics. Respects `target.clip` as a dirty rect when set.
+pub fn paint_stats(page: &Page, fonts: &mut Fonts, target: &mut Target, focus: Option<usize>) -> PaintStats {
+    let mut stats = PaintStats { total: page.items.len(), ..PaintStats::default() };
+    let bg = page.background;
+    let (bx0, by0, bx1, by1) = target.bounds();
+    let (cx0, cy0) = (bx0.max(0), by0.max(0));
+    let (cx1, cy1) = (bx1.min(target.width), by1.min(target.height));
+    if cx0 >= cx1 || cy0 >= cy1 {
+        stats.culled_clip = page.items.len();
+        return stats;
+    }
+    let bg_rgb = bg & 0x00FF_FFFF;
+    let (ux0, ux1) = (cx0 as usize, cx1 as usize);
+    for y in cy0..cy1 {
+        let row = (y * target.stride) as usize;
+        target.pixels[row + ux0..row + ux1].fill(bg_rgb);
+    }
+    let page_x0 = cx0;
+    let page_x1 = cx1;
+    let page_y0 = cy0 + target.scroll - target.top;
+    let page_y1 = cy1 + target.scroll - target.top;
+    let view_page = [page_x0, page_y0, page_x1 - page_x0, page_y1 - page_y0];
     let outer = target.clip;
     let sticky = !page.item_sticky.is_empty();
     let turned = !page.item_transform.is_empty();
@@ -331,18 +720,44 @@ pub fn paint(page: &Page, fonts: &mut Fonts, target: &mut Target, focus: Option<
             let k = page.item_transform[i];
             let end = (i..page.items.len()).find(|&j| page.item_transform[j] != k).unwrap_or(page.items.len());
             paint_turned(page, fonts, target, i..end, page.transforms[k as usize], outer);
+            stats.drawn += end - i;
             i = end;
             continue;
         }
-        let item = &page.items[i];
+        let idx = i;
+        let item = &page.items[idx];
         i += 1;
         // A sticky box's items follow the scroll.
-        let dy = if sticky { page.sticky_shift(i - 1, target.scroll) } else { 0 };
+        let dy = if sticky { page.sticky_shift(idx, target.scroll) } else { 0 };
         let item = if dy != 0 { moved = item.clone(); moved.offset(0, dy); &moved } else { item };
         let (a, b) = item.vertical_span();
-        if b <= top || a >= bottom { continue; }
-        target.clip = page.clip_of(i - 1).or(outer);
+        if b <= page_y0 || a >= page_y1 {
+            stats.culled_vertical += 1;
+            continue;
+        }
+        let horiz_off = match item {
+            Item::Rect { x, w, .. } | Item::Image { x, w, .. } => *w <= 0 || *x + *w <= page_x0 || *x >= page_x1,
+            Item::Bullet { x, size, .. } => *size <= 0 || *x + *size <= page_x0 || *x >= page_x1,
+            Item::Text { x, .. } => *x >= page_x1,
+        };
+        if horiz_off {
+            stats.culled_horizontal += 1;
+            continue;
+        }
+        let item_clip = match (page.clip_of(idx), outer) {
+            (Some(ic), Some(oc)) => match intersect_rect(ic, oc) {
+                Some(r) => Some(r),
+                None => { stats.culled_clip += 1; continue; }
+            },
+            (Some(ic), None) => {
+                if intersect_rect(ic, view_page).is_none() { stats.culled_clip += 1; continue; }
+                Some(ic)
+            }
+            (None, oc) => oc,
+        };
+        target.clip = item_clip;
         draw_item(target, fonts, item, bg);
+        stats.drawn += 1;
     }
     target.clip = outer;
     if let Some(l) = focus.and_then(|f| page.links.get(f)) {
@@ -352,6 +767,7 @@ pub fn paint(page: &Page, fonts: &mut Fonts, target: &mut Target, focus: Option<
         target.fill(l.x - 2, l.y - 1, 2, l.h + 2, ring, 0);
         target.fill(l.x + l.w, l.y - 1, 2, l.h + 2, ring, 0);
     }
+    stats
 }
 
 /// The page rectangle an item covers: x0, y0, x1, y1.
@@ -451,11 +867,12 @@ fn draw_item(target: &mut Target, fonts: &mut Fonts, item: &Item, bg: u32) {
             },
             Item::Image { x, y, w, h, src, alt } => image(target, fonts, *x, *y, *w, *h, src, alt),
             Item::Text { x, baseline, font, color, text, underline, strike } => {
-                text_run(target, fonts, *x, *baseline, *font, *color, text);
-                let width = fonts.text_width(text, *font);
-                let thick = (font.size / 14).max(1);
-                if *underline { target.fill(*x, *baseline + (font.size / 8).max(1), width, thick, *color, 0); }
-                if *strike { target.fill(*x, *baseline - font.size * 3 / 10, width, thick, *color, 0); }
+                let width = text_run_measured(target, fonts, *x, *baseline, *font, *color, text);
+                if *underline || *strike {
+                    let thick = (font.size / 14).max(1);
+                    if *underline { target.fill(*x, *baseline + (font.size / 8).max(1), width, thick, *color, 0); }
+                    if *strike { target.fill(*x, *baseline - font.size * 3 / 10, width, thick, *color, 0); }
+                }
             }
         }
 }
@@ -528,36 +945,112 @@ fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32,
     if iw == 0 || ih == 0 || w <= 0 || h <= 0 { return; }
     let sy0 = y - target.scroll + target.top;
     let (bx0, by0, bx1, by1) = target.bounds();
-    for ty in sy0.max(by0)..(sy0 + h).min(by1) {
+    let ty0 = sy0.max(by0);
+    let ty1 = (sy0 + h).min(by1);
+    let tx0 = x.max(bx0);
+    let tx1 = (x + w).min(bx1);
+    if tx0 >= tx1 || ty0 >= ty1 { return; }
+    let premul = target.premul;
+    let w64 = w as i64;
+    if w64 == iw {
+        let sx_off = (tx0 - x) as usize;
+        let span = (tx1 - tx0) as usize;
+        for ty in ty0..ty1 {
+            let srow = ((ty - sy0) as i64 * ih / h as i64) as usize * img.width + sx_off;
+            let row = (ty * target.stride) as usize + tx0 as usize;
+            let src_slice = &img.pixels[srow..srow + span];
+            let dst_slice = &mut target.pixels[row..row + span];
+            if !premul {
+                for (dst, &s) in dst_slice.iter_mut().zip(src_slice.iter()) {
+                    let a = s >> 24;
+                    if a == 255 { *dst = s & 0x00FF_FFFF; }
+                    else if a != 0 { *dst = blend(*dst, s, a); }
+                }
+            } else {
+                for (dst, &s) in dst_slice.iter_mut().zip(src_slice.iter()) {
+                    *dst = blend_premul(*dst, s, s >> 24);
+                }
+            }
+        }
+        return;
+    }
+    let start_num = (tx0 - x) as i64 * iw;
+    let sx_start = (start_num / w64) as usize;
+    let rem_start = start_num % w64;
+    let step_q = (iw / w64) as usize;
+    let step_r = iw % w64;
+    for ty in ty0..ty1 {
         let srow = ((ty - sy0) as i64 * ih / h as i64) as usize * img.width;
         let row = (ty * target.stride) as usize;
-        for tx in x.max(bx0)..(x + w).min(bx1) {
-            let s = img.pixels[srow + ((tx - x) as i64 * iw / w as i64) as usize];
-            let p = &mut target.pixels[row + tx as usize];
-            *p = if target.premul { blend_premul(*p, s, s >> 24) } else { blend(*p, s, s >> 24) };
+        let mut sx = sx_start;
+        let mut rem = rem_start;
+        if !premul {
+            for tx in tx0..tx1 {
+                let s = img.pixels[srow + sx];
+                let a = s >> 24;
+                if a == 255 {
+                    target.pixels[row + tx as usize] = s & 0x00FF_FFFF;
+                } else if a != 0 {
+                    let p = &mut target.pixels[row + tx as usize];
+                    *p = blend(*p, s, a);
+                }
+                sx += step_q;
+                rem += step_r;
+                if rem >= w64 { rem -= w64; sx += 1; }
+            }
+        } else {
+            for tx in tx0..tx1 {
+                let s = img.pixels[srow + sx];
+                let p = &mut target.pixels[row + tx as usize];
+                *p = blend_premul(*p, s, s >> 24);
+                sx += step_q;
+                rem += step_r;
+                if rem >= w64 { rem -= w64; sx += 1; }
+            }
         }
     }
 }
 
 /// Draws `text` with its pen starting at page (`x`, `baseline`).
 pub fn text_run(target: &mut Target, fonts: &mut Fonts, x: i32, baseline: i32, font: FontKey, color: u32, text: &str) {
+    let _ = text_run_measured(target, fonts, x, baseline, font, color, text);
+}
+
+/// Draws `text` with its pen starting at page (`x`, `baseline`) and returns its advance width.
+fn text_run_measured(target: &mut Target, fonts: &mut Fonts, x: i32, baseline: i32, font: FontKey, color: u32, text: &str) -> i32 {
     let screen_base = baseline - target.scroll + target.top;
     let size = Fonts::draw_size(font.size);
-    if screen_base + font.size < target.top || screen_base - font.size * 2 > target.height { return; }
+    let (bx0, by0, bx1, by1) = target.bounds();
+    if screen_base + font.size < by0 || screen_base - font.size * 2 > by1 || x >= bx1 {
+        return fonts.text_width(text, font);
+    }
     let pad = 2 + size / 6;
     let (asc, desc) = fonts.metrics(FontKey { size, ..font });
     let h = (asc + desc + 2 * pad).min(255) as usize;
     let smear = if font.bold { if font.size >= 28 { 2 } else { 1 } } else { 0 };
-    let mut glyphs: Vec<(u8, GlyphId, char, i32)> = Vec::new();
-    fonts.advances(text, font, |c, g, pen| if let Some((f, id)) = g { if !c.is_whitespace() { glyphs.push((f, id, c, pen)); } });
+    let mut glyphs = core::mem::take(&mut fonts.glyph_scratch);
+    glyphs.clear();
+    let mut any = false;
+    let pen = fonts.advances(text, font, |c, g, pen| {
+        any = true;
+        if let Some((f, id)) = g {
+            if !c.is_whitespace() { glyphs.push((f, id, c, pen)); }
+        }
+    });
+    let bold_extra = if font.bold && any { font.size * 256 / 24 } else { 0 };
+    let width = (pen - bold_extra + 255) / 256;
     let x256 = x * 256;
-    for (f, id, c, pen) in glyphs {
-        let at = x256 + pen;
-        let phase = ((at & 255) / 64) as u8;
+    let size64 = (size * 64) as u32;
+    let slant = font.italic.then_some(asc + pad);
+    let italic_pad = if font.italic { ((asc + pad) * 13) >> 6 } else { 0 };
+    for &(f, id, c, gpen) in &glyphs {
+        let at = x256 + gpen;
+        let gx = (at >> 8) - pad;
         let face = fonts.faces().face(f);
-        let size64 = (size * 64) as u32;
         let adv = (face.advance(id, size64) + 255) / 256;
         let w = (adv + 2 * pad).clamp(1, 255) as usize;
+        if gx + w as i32 + smear + italic_pad <= bx0 || gx - italic_pad >= bx1 { continue; }
+        let phase = ((at & 255) / 64) as u8;
         let key = Key { font: f, scalar: c as u32, size: size as u16, phase, w: w as u8, h: h as u8 };
         let (sans, mono, web, acc) = (&fonts.sans, &fonts.mono, &fonts.web, &mut fonts.acc);
         let face = Faces { sans, mono, web }.face(f);
@@ -565,8 +1058,10 @@ pub fn text_run(target: &mut Target, fonts: &mut Fonts, x: i32, baseline: i32, f
             face.draw(id, size64, pad * 256 + phase as i32 * 64, (pad + asc) * 256, w, h, acc, out)
         });
         let Some(bits) = bits else { continue };
-        target.coverage((at >> 8) - pad, screen_base - asc - pad, w, h, bits, color, smear, font.italic.then_some(asc + pad));
+        target.coverage(gx, screen_base - asc - pad, w, h, bits, color, smear, slant);
     }
+    fonts.glyph_scratch = glyphs;
+    width
 }
 
 impl Fonts {
