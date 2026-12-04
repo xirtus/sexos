@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Caller-facing gate for the private, fixed Mesa add-one diagnostic.
+use super::nvk_inbox;
 use sex_pdx::{nvidia_gpu::submit as s, PdxMessage};
 
 pub(super) struct Queue {
     context: s::Context,
     caller_pd: u32,
+}
+
+pub(super) enum Response {
+    Reply(u64),
+    Dispatch,
 }
 
 fn reply(m: PdxMessage, value: u64) {
@@ -16,44 +22,41 @@ fn sender(m: &PdxMessage) -> (u32, u32) {
 }
 
 impl Queue {
+    pub(super) fn accept(epoch: u64, m: PdxMessage) -> Result<Self, u64> {
+        if m.arg0 != s::CREATE {
+            return Err(s::INVALID);
+        }
+        Ok(Self {
+            context: s::Context::create(epoch, sender(&m), m.arg1, m.arg2)?,
+            caller_pd: m.caller_pd,
+        })
+    }
+
+    pub(super) fn handle(&self) -> u64 {
+        self.context.handle()
+    }
+
     pub(super) fn await_context(epoch: u64) -> Self {
         loop {
-            while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-                if m.type_id != s::OP {
-                    super::reply_or_reject(m);
-                } else if m.arg0 != s::CREATE {
-                    reply(m, s::INVALID);
-                } else {
-                    match s::Context::create(epoch, sender(&m), m.arg1, m.arg2) {
-                        Ok(context) => {
-                            if sex_pdx::pdx_reply(m.caller_pd, context.handle()) == 0 {
-                                return Self {
-                                    context,
-                                    caller_pd: m.caller_pd,
-                                };
-                            }
-                        }
-                        Err(error) => reply(m, error),
+            let m = nvk_inbox::wait_for(s::OP);
+            match Self::accept(epoch, m) {
+                Ok(queue) => {
+                    if sex_pdx::pdx_reply(m.caller_pd, queue.handle()) == 0 {
+                        return queue;
                     }
                 }
+                Err(error) => reply(m, error),
             }
-            sex_pdx::sys_wait_self();
         }
     }
 
     pub(super) fn await_submit(&mut self) {
         loop {
-            while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-                if m.type_id == s::OP && m.arg0 == s::DISPATCH {
-                    match self.context.begin(sender(&m), m.arg1, m.arg2) {
-                        Ok(()) => return,
-                        Err(error) => reply(m, error),
-                    }
-                } else {
-                    self.respond(m);
-                }
+            let m = nvk_inbox::wait_for(s::OP);
+            match self.request(m) {
+                Response::Dispatch => return,
+                Response::Reply(value) => reply(m, value),
             }
-            sex_pdx::sys_wait_self();
         }
     }
 
@@ -64,8 +67,8 @@ impl Queue {
     }
 
     pub(super) fn service_one(&mut self) {
-        if let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-            self.respond(m);
+        if let Some(m) = nvk_inbox::poll_for(s::OP) {
+            self.respond_after_dispatch(m);
         }
     }
 
@@ -75,30 +78,38 @@ impl Queue {
 
     pub(super) fn serve_terminal(&mut self) -> ! {
         loop {
-            while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-                self.respond(m);
-            }
-            sex_pdx::sys_wait_self();
+            let m = nvk_inbox::wait_for(s::OP);
+            self.respond_after_dispatch(m);
         }
     }
 
-    fn respond(&mut self, m: PdxMessage) {
-        if m.type_id != s::OP {
-            super::reply_or_reject(m);
-            return;
-        }
+    /// Handle one request without receiving or replying. Dispatch consumes
+    /// the only submission opportunity and transfers control to the caller.
+    pub(super) fn request(&mut self, m: PdxMessage) -> Response {
         let value = match m.arg0 {
             s::CREATE if (m.arg1, m.arg2) == (s::VERSION, 0) => s::BUSY,
             s::POLL => self
                 .context
                 .poll(sender(&m), m.arg1, m.arg2)
                 .unwrap_or_else(|e| e),
-            s::DISPATCH => self
-                .context
-                .begin(sender(&m), m.arg1, m.arg2)
-                .err()
-                .expect("submission already consumed"),
+            s::DISPATCH => match self.context.begin(sender(&m), m.arg1, m.arg2) {
+                Ok(()) => return Response::Dispatch,
+                Err(error) => error,
+            },
             _ => s::INVALID,
+        };
+        Response::Reply(value)
+    }
+
+    fn respond_after_dispatch(&mut self, m: PdxMessage) {
+        let value = match self.request(m) {
+            Response::Reply(value) => value,
+            Response::Dispatch => {
+                // This path cannot launch work. Fail closed if called before
+                // the one submission opportunity has been consumed.
+                self.finish(false);
+                s::LOST
+            }
         };
         reply(m, value);
     }
