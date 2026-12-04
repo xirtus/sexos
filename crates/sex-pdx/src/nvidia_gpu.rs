@@ -24,6 +24,16 @@ pub const SLOT_FIRMWARE: u64 = 24;
 /// BOOT grants Spindle the control route when the NVIDIA service is present.
 pub const SWEEP_SLOT: u64 = 265;
 pub const SWEEP_OP: u64 = 0x4e56_5301;
+/// Version-one observed PCI/BOOT0 identity query. Arguments are (1, 0, 0).
+pub const NVK_IDENTITY_OP: u64 = 0x4e56_4901;
+
+/// Tag distinguishes identity from legacy refusal and unobserved (zero).
+pub fn nvk_identity_word(vendor: u16, product: u16, bus: u8, devfn: u8, chipset: u16) -> u64 {
+    if chipset > 0x1ff { return 0; }
+    (0x4eu64 << 57) | (u64::from(chipset) << 48) | (u64::from(bus) << 40)
+        | (u64::from(devfn) << 32) | (u64::from(vendor) << 16) | u64::from(product)
+}
+
 pub const SWEEP_STATUS_OP: u64 = 0x4e56_5302;
 /// PD53 -> Bell: RM has published ELD for this display/head; Bell must verify
 /// the routed HDA pin before display audio may be enabled.

@@ -190,7 +190,19 @@ fn observe_sor_bank(bar: &mut Bar0, phase: &str) {
         phase, intr_before, bar.read(0x120058));
 }
 
+// Snapshot of PCI lease and BOOT0 observations made in this service lifetime.
+static NVK_IDENTITY: AtomicU64 = AtomicU64::new(0);
+
 fn reply_or_reject(message: sex_pdx::PdxMessage) {
+    if message.type_id == n::NVK_IDENTITY_OP {
+        let reply = if (message.arg0, message.arg1, message.arg2) == (1, 0, 0) {
+            NVK_IDENTITY.load(Ordering::Relaxed)
+        } else {
+            u64::MAX
+        };
+        let _ = sex_pdx::pdx_reply(message.caller_pd, reply);
+        return;
+    }
     #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
     if copy_status::reply(message) { return; }
     if message.type_id > 1 {
@@ -564,6 +576,7 @@ pub extern "C" fn _start() -> ! {
     let Some(chip) = Chip::decode(boot0).filter(|c| c.gsp_boot_supported()) else {
         log!("[nvidia.gsp.failed] step=chip reason=unsupported boot0={:#010x}", boot0); park()
     };
+    NVK_IDENTITY.store(n::nvk_identity_word(id.vendor, id.product, bars.bus, bars.devfn, chip.chipset), Ordering::Relaxed);
     #[cfg(feature = "diagnostic-copy-elf-swap")]
     if chip.chipset == 0x174 {
         // The x17's FB-size register returned 0xbadf5108 for roughly one
