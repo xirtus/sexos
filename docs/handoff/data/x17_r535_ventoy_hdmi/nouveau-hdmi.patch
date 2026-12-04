@@ -362,10 +362,10 @@ diff --git a/drivers/gpu/drm/nouveau/dispnv50/corec37d.c b/drivers/gpu/drm/nouve
  	s64 time = nvif_msec(device, 2000ULL,
 +		if (nouveau_r535_hdmi_capture_enabled()) {
 +			u32 fe = nvif_rd32(&device->object, 0x610630);
-+			if (samples < 4096)
++			if (samples < 16384)
 +				nouveau_r535_hdmi_record(R535_HDMI_FE, 0xc67d, 0,
 +					fe, samples, 0, 0, NULL, 0);
-+			else if (samples == 4096)
++			else if (samples == 16384)
 +				nouveau_r535_hdmi_record(R535_HDMI_FE, 0xc67d, 0,
 +					0, 0, 0, 0, NULL, 1);
 +			samples++;

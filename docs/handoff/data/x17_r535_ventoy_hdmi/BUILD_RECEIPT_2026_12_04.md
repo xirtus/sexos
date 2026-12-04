@@ -1,5 +1,7 @@
 # x17 R535 powered HDMI Ventoy build/stage receipt — 2026-12-04
 
+Historical receipt for the first HDMI ISO. The tracked patch now includes the v3 notifier-wait sample correction; its current hashes are in [v3 receipt](V3_BUILD_RECEIPT_2026_12_04.md).
+
 ## Frozen inputs and source
 
 - Accepted v8 ISO: `x17-nouveau-r535-v8-AUTO-golden-promotion-6.13.8.iso`, SHA-256 `0e2d3c41110ab995a8416ef4ea521023d92d3741444f6f0d4a1a90f40e247f46`. A Btrfs reflink copy of its Artix 6.13.8 Nouveau tree, livefs, early initramfs and ISO tree was used. None of those accepted inputs was edited.

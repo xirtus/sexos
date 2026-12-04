@@ -1,5 +1,7 @@
 # Pinned Nouveau R535 powered-HDMI kernel capture build
 
+This is the initial module receipt for the first two HDMI ISOs. The later v3 source raises the notifier-wait sample ceiling; see [v3 receipt](V3_BUILD_RECEIPT_2026_12_04.md) for its patch, source, module and ISO hashes. The recorder binary layout remains the same.
+
 The isolated source is a Btrfs reflink copy of the accepted v8 Artix
 6.13.8 source. The original v5-v8 inputs were not edited.
 

@@ -9,7 +9,7 @@ job=$(cd -- "$here/.." && pwd)
 work=$(cd -- "$job/.." && pwd)
 v8="$work/v8-agent"
 release=6.13.8-artix1-1-x17-r535-v5
-iso="$job/x17-nouveau-r535-hdmi-kms-AUTO-6.13.8.iso"
+iso="$job/x17-nouveau-r535-hdmi-v3-AUTO-6.13.8.iso"
 mapfile -t module < <(find "$job/module-root" -type f -name nouveau.ko.zst -print 2>/dev/null)
 worker="$job/livefs/opt/x17/hdmi/auto-hdmi.sh"
 early="$job/initramfs-early-hdmi.cpio"
@@ -74,9 +74,9 @@ if 'x17.r535.v8.auto=1' in s:
                   'nouveau.r535_hdmi_capture=1 x17.r535.hdmi.auto=1')
     s = s.replace('x17 v8 AUTO: golden GR promotion and VAS roots, export, reboot',
                   'x17 HDMI AUTO: powered sink, first modeset, two patterns, export, reboot')
-assert s.count('nouveau.modeset=2 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 nouveau.r535_hdmi_capture=1') == 1
-s = s.replace('nouveau.modeset=2 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 nouveau.r535_hdmi_capture=1',
-              'nouveau.modeset=1 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 nouveau.r535_hdmi_capture=1', 1)
+if 'nouveau.modeset=2 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 nouveau.r535_hdmi_capture=1' in s:
+    s = s.replace('nouveau.modeset=2 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 nouveau.r535_hdmi_capture=1',
+                  'nouveau.modeset=1 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 nouveau.r535_hdmi_capture=1', 1)
 assert 'x17.r535.hdmi.auto=1' in s and 'x17.r535.v8.auto=1' not in s
 assert 'nouveau.modeset=1 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 nouveau.r535_hdmi_capture=1' in s
 cfg.write_text(s)
