@@ -63,6 +63,14 @@ fn grow_in(arena: &mut Arena, want: u64) -> Result<[u64; 3], u64> {
     Ok([m::OK, arena.base, arena.grown as u64])
 }
 
+/// The frame behind page `va` of `pd`'s own arena, when it holds one (`app_resources::lend`).
+pub fn frame(pd_id: u32, va: u64) -> Option<u64> {
+    let a = ARENAS.lock().iter().flatten().find(|a| a.pd == pd_id).copied()?;
+    if va & 0xFFF != 0 || va < a.base || va >= a.base + a.grown as u64 * 4096 { return None; }
+    let entry = unsafe { core::ptr::read_volatile(crate::boot_memory::existing_leaf_address(va)? as *const u64) };
+    (entry & 1 != 0).then_some(entry & crate::app_resource_state::PHYSICAL_MASK)
+}
+
 /// A page of `pd`'s arena below its mark: its frame goes back (`fill` false), or a hole
 /// gets a fresh zeroed frame (`fill` true). The pages stay the service's to refill.
 pub fn hole(pd_id: u32, va: u64, fill: bool) -> u64 {
@@ -73,6 +81,8 @@ pub fn hole(pd_id: u32, va: u64, fill: bool) -> u64 {
     let Some(leaf) = crate::boot_memory::existing_leaf_address(va) else { return m::INVALID };
     let old = unsafe { core::ptr::read_volatile(leaf as *const u64) };
     if fill != (old == 0) { return m::DENIED; }
+    // A page a program still sees keeps its frame: the service takes it back first.
+    if !fill && crate::app_resources::lent(pd_id, old & crate::app_resource_state::PHYSICAL_MASK) != Some(false) { return m::DENIED; }
     if fill {
         let Some(frame) = crate::program_frames::take() else { return m::FULL };
         unsafe { core::ptr::write_volatile(leaf as *mut u64, frame | 7 | ((a.key as u64) << 59) | (1 << 63)); }

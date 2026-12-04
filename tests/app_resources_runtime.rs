@@ -46,7 +46,8 @@ pub mod endpoint{pub const E_CLOSED:u64=0xFFFF_FFFF_FFFF_FFF3;}
 mod core_local{pub static INITIALIZED_CORES:crate::AtomicU32=crate::AtomicU32::new(1);pub struct CoreLocal{pub core_id:u32}impl CoreLocal{pub fn get()->Self{Self{core_id:0}}}}
 mod interrupts{pub static TICKS:crate::AtomicU64=crate::AtomicU64::new(0);}
 // The one service the kernel has given up on (0: none).
-mod service_restart{pub static GONE:crate::AtomicU32=crate::AtomicU32::new(0);pub fn gone(pd:u32)->bool{pd!=0&&GONE.load(crate::Ordering::Acquire)==pd}}
+mod service_restart{pub static GONE:crate::AtomicU32=crate::AtomicU32::new(0);pub fn gone(pd:u32)->bool{pd!=0&&GONE.load(crate::Ordering::Acquire)==pd}
+ pub static RESTARTS:crate::AtomicU32=crate::AtomicU32::new(0);pub fn restarts_of(_:u32)->u32{RESTARTS.load(crate::Ordering::Acquire)}}
 mod capability{
  use crate::*;
  #[derive(Clone,Copy)]pub enum CapabilityData{AppLifecycle(app_resource_state::LifecycleGrant),AppActivation(app_resource_state::ActivationGrant),Domain(u32),Other}
@@ -95,13 +96,16 @@ mod program_tenancy{pub fn read(_:u32,leaf:u64)->u64{unsafe{core::ptr::read_vola
 mod smp{pub fn shootdown_covers_all()->bool{crate::core_local::INITIALIZED_CORES.load(crate::Ordering::Acquire)==1}pub mod tlb{pub fn service(){}pub fn flush(va:u64){crate::x86_64::instructions::tlb::flush(crate::VirtAddr::new(va))}pub fn flush_pages(_:usize,pages:impl Iterator<Item=u64>){for va in pages{flush(va)}}}}
 mod program_frames{pub static FRAMES:crate::Mutex<Vec<u64>>=crate::Mutex::new(Vec::new());pub fn take()->Option<u64>{FRAMES.lock().pop()}pub fn take_unzeroed()->Option<u64>{take()}pub fn give(frame:u64){FRAMES.lock().push(frame)}pub fn available()->u64{FRAMES.lock().len() as u64}}
 mod crash_log{pub fn fault(_:u32,_:u64,_:u64,_:u64,_:u64,_:&str){}}
-mod service_memory{pub fn present(_:u32)->u64{0}}
+mod service_memory{pub fn present(_:u32)->u64{0}
+ /// Services' own pages in this double: (service, its address) to frame.
+ pub static PAGES:crate::Mutex<Vec<(u32,u64,u64)>>=crate::Mutex::new(Vec::new());
+ pub fn frame(pd:u32,va:u64)->Option<u64>{PAGES.lock().iter().find(|p|p.0==pd&&p.1==va).map(|p|p.2)}}
 mod pixel_pages{pub fn release(_:u32){}}
 pub static ALLOCATOR:HeapLock=HeapLock;pub struct HeapLock;impl HeapLock{pub fn lock(&self)->Heap{Heap}}pub struct Heap;impl Heap{pub fn used(&self)->usize{0}}
 mod boot_memory{
  pub type ImageCopy=Vec<u8>;
  pub static CANDIDATE:crate::Mutex<Option<Vec<u8>>>=crate::Mutex::new(None);
- pub fn program_image(length:usize)->Option<ImageCopy>{CANDIDATE.lock().as_ref().filter(|b|b.len()==length).cloned()}pub fn reserve_arena(_:u8)->(u64,usize){(0,0)}pub fn write_frames(address:u64,bytes:&[u8]){unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),address as *mut u8,bytes.len())}}
+ pub fn program_image(length:usize)->Option<ImageCopy>{CANDIDATE.lock().as_ref().filter(|b|b.len()==length).cloned()}pub fn reserve_arena(_:u8)->(u64,usize){static NEXT:crate::AtomicU32=crate::AtomicU32::new(0);(0x7000_0000_0000+((NEXT.fetch_add(1,crate::Ordering::Relaxed) as u64)<<32),4096)}pub fn write_frames(address:u64,bytes:&[u8]){unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),address as *mut u8,bytes.len())}}
  pub fn existing_leaf_address(va:u64)->Option<u64>{crate::LEAVES.lock().get(&va).map(|p|*p as u64)}
  pub fn arena_leaf(va:u64,_:u8)->Option<u64>{existing_leaf_address(va)}
  pub fn backing(_:u64)->u64{0}pub fn copy_frame(_:u64,_:u64){}pub fn zero_frame(_:u64){}}
@@ -144,15 +148,24 @@ fn fixture_elf()->Vec<u8>{
  }
  let third=ProtectionDomain::new_key(18,15);let mut third_leaves=Box::new([0u64;17]);
  for i in 0..17{let va=if i==0{0x6200_0000}else{0x7401_0000-65536+(i as u64-1)*4096};third_leaves[i]=(0x80000+i as u64*4096)|5|(15u64<<59);LEAVES.lock().insert(va,&mut third_leaves[i]as *mut u64 as usize);}
- app_resources::plan_boot_apps(&[15,16,12,17,18]);app_resources::capture_boot_image(15,15,&fixture_elf(),base,top).unwrap();
+ // Two program rows (catalog targets 41 and 42): 42 is a row that runs again, so it has an arena.
+ let _row=ProtectionDomain::new_key(41,10);let program=ProtectionDomain::new_key(42,11);
+ let mut row_leaves=Box::new([0u64;34]);
+ for (k,(base,top,pa,key)) in [(0x6300_0000u64,0x7501_0000u64,0xA0000u64,10u64),(0x6400_0000,0x7601_0000,0xC0000,11)].into_iter().enumerate(){
+  for i in 0..17{let va=if i==0{base}else{top-65536+(i as u64-1)*4096};row_leaves[k*17+i]=(pa+i as u64*4096)|5|(key<<59);LEAVES.lock().insert(va,&mut row_leaves[k*17+i]as *mut u64 as usize);}
+ }
+ app_resources::plan_boot_apps(&[15,16,12,17,18,41,42]);app_resources::capture_boot_image(15,15,&fixture_elf(),base,top).unwrap();
  app_resources::capture_boot_image(16,15,&fixture_elf(),0x5000_0000,0x7101_0000).unwrap();
  app_resources::capture_boot_image(12,12,&fixture_elf(),0x6000_0000,0x7201_0000).unwrap();
  app_resources::capture_boot_image(17,12,&fixture_elf(),0x6100_0000,0x7301_0000).unwrap();
  app_resources::capture_boot_image(18,15,&fixture_elf(),0x6200_0000,0x7401_0000).unwrap();
- app_resources::init(14,3,&[(15,300),(16,301),(12,154),(17,302),(18,307)],services);
+ app_resources::capture_boot_image(41,10,&fixture_elf(),0x6300_0000,0x7501_0000).unwrap();
+ app_resources::capture_boot_image(42,11,&fixture_elf(),0x6400_0000,0x7601_0000).unwrap();
+ app_resources::init(14,3,&[(15,300),(16,301),(12,154),(17,302),(18,307),(41,358),(42,359)],services);
  app_resources::reserve_successor(15,16,3,44);
  app_resources::reserve_successor(16,18,3,55);
  app_resources::reserve_successor(12,17,3,49);
+ app_resources::reserve_successor(41,42,3,246);
  let reserved=*next_leaves;assert_eq!(reserved,[0;17]);assert!(!app_resources::activation_permitted(16));assert!(!app_resources::accepts_ipc(16));
  FLUSHES.lock().clear();
  let shell=ipc::DOMAIN_REGISTRY.get(3).unwrap();
@@ -229,6 +242,34 @@ fn fixture_elf()->Vec<u8>{
  assert!(next_leaves.iter().all(|p|*p!=0));assert!(app_resources::accepts_ipc(16));assert!(!app_resources::accepts_ipc(15));
  assert_eq!(unsafe{(*next_task).state.snapshot().phase},Phase::Detached);
  let before=FLUSHES.lock().len();assert_eq!(app_resources::activation(shell,44,1,0),[0,16,16,301,2]);assert_eq!(FLUSHES.lock().len(),before);
+ // A watcher lends the live run a page of its own memory; only the lender takes it back.
+ let mut lent_leaf=Box::new(0u64);let lent_va=0x7000_0000_0000u64+(4096-16)*4096;LEAVES.lock().insert(lent_va,&mut *lent_leaf as *mut u64 as usize);
+ service_memory::PAGES.lock().push((53,0xA000,0x55000));let seen=|write:u64|0x55000|5|(write<<1)|(11u64<<59)|(1<<63);
+ for holder in [gpu,other]{assert!(holder.inbox.post([9,42,0,0,0,1],42,||true));}
+ assert_eq!(app_resources::lend(gpu,42,0xA000,true),[DENIED,0],"only a watcher lends");
+ assert_eq!(app_resources::watch(gpu,42),[0,42]);assert_eq!(app_resources::watch(other,42),[0,42]);
+ assert_eq!(app_resources::lend(gpu,42,0xB000,true),[INVALID,0],"only a page of its own");
+ assert_eq!(app_resources::lend(other,42,0xA000,true),[INVALID,0],"not another service's page");
+ assert_eq!(app_resources::lend(gpu,42,0xA000,true),[0,lent_va]);assert_eq!(*lent_leaf,seen(1));
+ let flushed=FLUSHES.lock().len();assert_eq!(app_resources::take_back(other,42,lent_va),DENIED);assert_eq!(*lent_leaf,seen(1));
+ assert_eq!(app_resources::take_back(gpu,42,lent_va+1),INVALID);assert_eq!(app_resources::take_back(gpu,42,lent_va-4096),INVALID);
+ assert_eq!(app_resources::take_back(gpu,42,lent_va),0);assert_eq!(*lent_leaf,0);assert_eq!(FLUSHES.lock().len(),flushed+1,"gone from every core");
+ assert_eq!(app_resources::take_back(gpu,42,lent_va),0,"twice is once");assert_eq!(FLUSHES.lock().len(),flushed+1);
+ // A lender that started again lent nothing: its last run's loan ends at the next scan.
+ assert_eq!(app_resources::lend(gpu,42,0xA000,false),[0,lent_va]);assert_eq!(*lent_leaf,seen(0));
+ service_restart::RESTARTS.store(1,Ordering::Release);app_resources::poll_exit_notifications();assert_eq!(*lent_leaf,0);
+ assert_eq!(app_resources::lend(gpu,42,0xA000,false),[0,lent_va]);assert_eq!(*lent_leaf,seen(0));
+ for holder in [gpu,other]{holder.inbox.clear();}
+ // The run is dead: what it was lent is out of its sight before anyone is told, and the frame is still the lender's.
+ let lent_task=unsafe{&*program.main_task.load(Ordering::Acquire)};
+ assert!(lent_task.state.activate());assert_eq!(lent_task.state.try_admit(||Ok::<(),()>(())),Admission::Published);assert!(lent_task.state.begin_dispatch(0));assert!(lent_task.state.attach(0));
+ lent_task.state.exit();app_resources::poll_exit_notifications();assert_eq!(*lent_leaf,seen(0),"still on a core: nothing changes yet");
+ assert!(lent_task.state.begin_switch_out(0));unsafe{assert!(lent_task.state.release_after_stack_switch(0));}
+ let flushed=FLUSHES.lock().len();app_resources::poll_exit_notifications();assert_eq!(*lent_leaf,0);assert_eq!(FLUSHES.lock().len(),flushed+1);
+ assert_eq!(gpu.inbox.take(),Some([0x107,0,42,42,1,0]));assert!(gpu.inbox.post([9,42,0,0,0,1],42,||true));
+ assert_eq!(app_resources::lend(gpu,42,0xA000,false),[DENIED,0],"a dead run is lent nothing");
+ assert_eq!(service_memory::frame(53,0xA000),Some(0x55000));assert!(program_frames::FRAMES.lock().iter().all(|f|*f!=0x55000));
+ for holder in [gpu,other]{holder.inbox.clear();}
  // Old task custody is still permanently dead; receipt replay after successor
  // death reports exhaustion and cannot resurrect either identity.
  unsafe{(*next_task).state.exit();}app_resources::poll_exit_notifications();
