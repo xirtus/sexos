@@ -60,8 +60,16 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
         // The no-op case is still a readback proof. Avoid an unnecessary
         // sink write when a prior owner already configured high TMDS.
         if plan.requested != plan.previous {
-            session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
-                monitor.edid_bytes, monitor.edid_fingerprint)?;
+            // HdmiInventory::probe closes DISPLAY_COMMON before returning.
+            // Reopen it for this final RM connection/EDID comparison, then
+            // release it before the first sink write. A failed comparison
+            // leaves TMDS_CONFIG untouched.
+            session.open_display_common(bar0, &mut clock)?;
+            let same_sink = session.verify_tmds_snapshot(bar0, &mut clock,
+                monitor.display_id, monitor.edid_bytes, monitor.edid_fingerprint);
+            let closed = session.close_display_common(bar0, &mut clock);
+            same_sink?;
+            closed?;
             if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
                 return Err(Error::Gsp("HDMI HPD lost before SCDC write"));
             }
