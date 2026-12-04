@@ -1,0 +1,11 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1543,6 +1543,6 @@
+-# check for dl support
++# The direct-linked SexOS program uses u_dl.c's no-loader path.
+ dep_dl = null_dep
+-if host_machine.system() != 'windows'
++if host_machine.system() not in ['windows', 'sexos']
+   if not cc.has_function('dlopen')
+     dep_dl = cc.find_library('dl', required : true)
+   endif
