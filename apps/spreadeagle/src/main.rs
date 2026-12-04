@@ -19,6 +19,7 @@
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod book;
 pub mod chart_renderer;
+pub mod charts_audit_ui;
 pub mod formula_audit;
 mod ods;
 mod pivot_table;
