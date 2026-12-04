@@ -18,6 +18,9 @@ pub(super) fn staged(
         // The R535 second-stage parity packet is shorter than the initial
         // raw-push capture. Keep the logger read-only for both fixed layouts.
         (44, 100, 37, 114) => Some((456, 148)),
+        // Packed owner cursor keeps the same second-stage window packet but
+        // removes the initial core padding. v264 reached this valid layout.
+        (42, 96, 37, 110) => Some((440, 148)),
         _ => None,
     };
     if expected != Some((core.len(), window.len())) {
@@ -84,5 +87,13 @@ mod tests {
         staged(puts, &[0; 456], &[0; 148], |args| lines.push(args.to_string())).unwrap();
         assert!(lines[0].contains("puts=44,100,37,114"));
         assert!(lines.iter().any(|line| line.contains("side=window at=0090 data=")));
+    }
+
+    #[test]
+    fn accepts_r535_packed_owner_second_stage_lengths() {
+        let puts = ScanoutPuts { core_init: 42, owner_update: 96, window_update: 37, core_update: 110 };
+        let mut lines = Vec::new();
+        staged(puts, &[0; 440], &[0; 148], |args| lines.push(args.to_string())).unwrap();
+        assert!(lines[0].contains("puts=42,96,37,110"));
     }
 }
