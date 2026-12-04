@@ -94,6 +94,14 @@ const WIDGET_SELECTOR: u32 = 3;
 const WIDGET_PIN: u32 = 4;
 const AUDIO_FUNCTION: u32 = 1;
 
+// Immediate-command interface (HDA 1.0a section 3.3.40-42). It permits bounded
+// codec discovery without allocating CORB/RIRB DMA or enabling PCI bus mastering.
+const ICOI: u32 = 0x60;
+const ICII: u32 = 0x64;
+const ICIS: u32 = 0x68;
+const ICIS_BUSY: u16 = 1;
+const ICIS_VALID: u16 = 2;
+
 // ── Ring of periods ───────────────────────────────────────────────────
 pub const PERIOD_BYTES: usize = 8192;
 /// 16 periods of 8 KiB is 683 ms around the ring; Bell keeps at most 12 queued.
@@ -114,6 +122,84 @@ const POOL_NEEDS: usize = MIC_RING_AT + MIC_RING_BYTES;
 
 /// How long one controller or codec step may take before it counts as broken.
 const SPIN: u32 = 200_000;
+
+/// Reset and inspect a display-only HDA controller through immediate commands.
+/// The controller is returned to reset on every exit; no stream or DMA register is
+/// touched. This diagnostic deliberately reports evidence rather than opening audio.
+pub fn probe_display_codec(view: m::RegionView) -> Result<(), &'static str> {
+    if view.virtual_address == 0 || view.length < 0x6c { return Err("short_view"); }
+    let base = view.virtual_address as usize;
+    let r16 = |at: u32| unsafe { ((base + at as usize) as *const u16).read_volatile() };
+    let r32 = |at: u32| unsafe { ((base + at as usize) as *const u32).read_volatile() };
+    let w16 = |at: u32, v: u16| unsafe { ((base + at as usize) as *mut u16).write_volatile(v) };
+    let w32 = |at: u32, v: u32| unsafe { ((base + at as usize) as *mut u32).write_volatile(v) };
+    let wait = |done: &dyn Fn() -> bool| {
+        for i in 0..SPIN {
+            if done() { return true; }
+            if i & 63 == 63 { sex_pdx::sys_yield(); }
+            core::hint::spin_loop();
+        }
+        false
+    };
+    let original = r32(GCTL);
+    w32(GCTL, original & !1);
+    if !wait(&|| r32(GCTL) & 1 == 0) { return Err("reset_enter"); }
+    w32(GCTL, r32(GCTL) | 1);
+    if !wait(&|| r32(GCTL) & 1 != 0) { return Err("reset_leave"); }
+    let start = sex_pdx::get_ticks();
+    let _ = wait(&|| r16(STATESTS) != 0 && sex_pdx::get_ticks() > start + 2);
+    let codecs = r16(STATESTS) & 0x7fff;
+    sex_pdx::serial_record!("[bell.hdmi.ga104.reset] codecs={:#06x} gctl={:#010x} wallclk={:#010x} dma=0 bus_master=0", codecs, r32(GCTL), r32(0x30));
+    let verb = |cad: u32, nid: u32, command: u32, payload: u32| -> Option<u32> {
+        if !wait(&|| r16(ICIS) & ICIS_BUSY == 0) { return None; }
+        let word = if command <= 0xf { cad << 28 | nid << 20 | command << 16 | (payload & 0xffff) }
+            else { cad << 28 | nid << 20 | command << 8 | (payload & 0xff) };
+        w32(ICOI, word);
+        w16(ICIS, ICIS_BUSY);
+        if !wait(&|| r16(ICIS) & ICIS_BUSY == 0 && r16(ICIS) & ICIS_VALID != 0) { return None; }
+        let answer = r32(ICII);
+        w16(ICIS, ICIS_VALID);
+        Some(answer)
+    };
+    let discovery = (|| -> Result<u32, &'static str> {
+      let mut found = 0u32;
+      for cad in 0..15u32 {
+        if codecs & 1 << cad == 0 { continue; }
+        let vendor = verb(cad, 0, GET_PARAMETER, P_VENDOR).ok_or("root_vendor")?;
+        let root = verb(cad, 0, GET_PARAMETER, P_NODES).ok_or("root_nodes")?;
+        sex_pdx::serial_record!("[bell.hdmi.ga104.codec] cad={} vendor={:#010x} nodes={:#010x}", cad, vendor, root);
+        for afg in (root >> 16 & 0xff)..(root >> 16 & 0xff) + (root & 0xff) {
+            if verb(cad, afg, GET_PARAMETER, P_FUNCTION).unwrap_or(0) & 0xff != AUDIO_FUNCTION { continue; }
+            let nodes = verb(cad, afg, GET_PARAMETER, P_NODES).ok_or("afg_nodes")?;
+            for nid in (nodes >> 16 & 0xff)..(nodes >> 16 & 0xff) + (nodes & 0xff) {
+                if verb(cad, nid, GET_PARAMETER, P_WIDGET).unwrap_or(0) >> 20 & 0xf != WIDGET_PIN { continue; }
+                let caps = verb(cad, nid, GET_PARAMETER, P_PIN).unwrap_or(0);
+                let config = verb(cad, nid, GET_CONFIG_DEFAULT, 0).unwrap_or(0);
+                let Some(kind) = crate::hdmi::display_pin(caps, config) else { continue };
+                let sense = verb(cad, nid, GET_PIN_SENSE, 0).unwrap_or(0);
+                let size = (verb(cad, nid, crate::hdmi::GET_HDMI_DIP_SIZE, 0x08).unwrap_or(0) & 0xff) as usize;
+                let mut eld = [0u8; 32];
+                let take = size.min(eld.len());
+                for (i, byte) in eld[..take].iter_mut().enumerate() {
+                    *byte = verb(cad, nid, crate::hdmi::GET_HDMI_ELDD, i as u32).unwrap_or(0) as u8;
+                }
+                let parsed = crate::hdmi::parse_eld(&eld[..take]);
+                sex_pdx::serial_record!("[bell.hdmi.ga104.pin] cad={} nid={} kind={:?} caps={:#010x} config={:#010x} sense={:#010x} present={} eld_valid={} eld_bytes={} eld_parse={} pcm_channels={} pcm_48k={}",
+                    cad, nid, kind, caps, config, sense, (sense & crate::hdmi::SENSE_PRESENT != 0) as u8,
+                    (sense & crate::hdmi::SENSE_ELD_VALID != 0) as u8, size, parsed.is_some() as u8,
+                    parsed.map_or(0, |e| e.pcm_channels), parsed.is_some_and(|e| e.plays_48k()) as u8);
+                found += 1;
+            }
+        }
+      }
+      Ok(found)
+    })();
+    w32(GCTL, original & !1);
+    if !wait(&|| r32(GCTL) & 1 == 0) { return Err("restore_reset"); }
+    let found = discovery?;
+    sex_pdx::serial_record!("[bell.hdmi.ga104.done] display_pins={} restored_reset=1 dma=0 bus_master=0", found);
+    if codecs == 0 { Err("no_codec") } else if found == 0 { Err("no_display_pin") } else { Ok(()) }
+}
 
 pub struct Hda {
     mmio: usize,
