@@ -6,7 +6,7 @@
 use core::{ops::Range, sync::atomic::{fence, Ordering}};
 use crate::{
     compute_owned::{PreparedPlan, ScratchPages},
-    display_vram::GrVramReservation,
+    display_vram::{CopyVramReservation, GrVramReservation},
     gr_channel_context::ChannelPlan,
     pde, pte::{self, Access, Aperture},
     reserved_pdes::Level,
@@ -182,6 +182,24 @@ impl<'a> ExecutionResource<'a> {
 
     pub fn vram(
         lease: &'a GrVramReservation, bytes: Range<u64>, gpu_va: u64, access: Access,
+    ) -> Result<Self, Error> {
+        let extent = lease.extent();
+        Self::from_lease(extent.addr, extent.size, bytes, gpu_va, access, Aperture::LocalVideo)
+    }
+
+    /// Map a linear slice from the resource service's copy-batch reservation.
+    /// The offset is relative to the full batch. The server must check the
+    /// slice against the live resource binding before calling this method.
+    /// Use the same retained host VRAM epoch as the GR context and directories.
+    ///
+    /// ```compile_fail
+    /// use sex_gpu_nv::{display_vram::CopyVramReservation, gr_vm::ExecutionResource, pte::Access};
+    /// fn detached(lease: CopyVramReservation) -> ExecutionResource<'static> {
+    ///     ExecutionResource::copy_vram(&lease, 0..4096, 0x200000, Access::ReadOnly).unwrap()
+    /// }
+    /// ```
+    pub fn copy_vram(
+        lease: &'a CopyVramReservation, bytes: Range<u64>, gpu_va: u64, access: Access,
     ) -> Result<Self, Error> {
         let extent = lease.extent();
         Self::from_lease(extent.addr, extent.size, bytes, gpu_va, access, Aperture::LocalVideo)
@@ -459,6 +477,30 @@ mod tests {
     }
 
     #[test]
+    fn copy_vram_resource_checks_batch_bounds_and_placement() {
+        let batch = CopyVramReservation::modeled(0x0500_0000, 8 * PAGE);
+        let last_page = ExecutionResource::copy_vram(
+            &batch, 7 * PAGE..8 * PAGE, 0x00e0_0000, Access::ReadOnly,
+        ).unwrap();
+        let extent = &last_page.extent;
+        assert_eq!(extent.backing, 0x0500_7000..0x0500_8000);
+        assert_eq!(extent.gpu_va, 0x00e0_0000);
+        assert_eq!(extent.aperture, Aperture::LocalVideo);
+        assert_eq!(extent.access, Access::ReadOnly);
+        assert!(!extent.privileged);
+
+        for (bytes, gpu_va) in [
+            (8 * PAGE..9 * PAGE, 0x00e0_0000),
+            (PAGE..PAGE, 0x00e0_0000),
+            (1..PAGE, 0x00e0_0000),
+            (0..PAGE - 1, 0x00e0_0000),
+            (0..PAGE, 0x00e0_0001),
+        ] {
+            assert!(ExecutionResource::copy_vram(&batch, bytes, gpu_va, Access::ReadWrite).is_err());
+        }
+    }
+
+    #[test]
     fn execution_vas_stages_commands_scratch_context_and_owned_resource_subranges() {
         use crate::{compute_owned::{COMMAND_BYTES, SLM_TPC_STRIDE}, native_compute::AddOneBuffer};
         #[repr(align(8))]
@@ -471,11 +513,13 @@ mod tests {
         let issued = buffer.stage(&[0xc56f, 0xc7c0], 1).unwrap();
         // Identical numeric addresses in different apertures are distinct.
         let coherent = Dma::new(&mut mapped, 0x0500_0000);
-        let vram = GrVramReservation::modeled(0x0500_0000, 3 * PAGE);
+        let batch = CopyVramReservation::modeled(0x0500_0000, 8 * PAGE);
+        let vram = GrVramReservation::modeled(0x0600_0000, PAGE);
         let tables = GrVramReservation::modeled(0x0400_0000, TABLE_PAGES as u64 * PAGE);
         let resources = [
             ExecutionResource::coherent(&coherent, PAGE..3 * PAGE, 0x00c0_0000, Access::ReadOnly).unwrap(),
-            ExecutionResource::vram(&vram, PAGE..2 * PAGE, 0x00e0_0000, Access::ReadWrite).unwrap(),
+            ExecutionResource::copy_vram(&batch, PAGE..2 * PAGE, 0x00e0_0000, Access::ReadWrite).unwrap(),
+            ExecutionResource::vram(&vram, 0..PAGE, 0x00e0_1000, Access::ReadOnly).unwrap(),
         ];
         let context = modeled_context();
         let mappings = ExecutionMappings::build(&issued.plan, &issued.command, &issued.scratch, &context, &resources)
@@ -488,6 +532,7 @@ mod tests {
             (0x00c0_0000, Aperture::CoherentSystem, 0x0500_1000, Access::ReadOnly),
             (0x00c0_1000, Aperture::CoherentSystem, 0x0500_2000, Access::ReadOnly),
             (0x00e0_0000, Aperture::LocalVideo, 0x0500_1000, Access::ReadWrite),
+            (0x00e0_1000, Aperture::LocalVideo, 0x0600_0000, Access::ReadOnly),
         ] {
             let offset = (gpu_va / WINDOW * PAGE + (gpu_va % WINDOW) / PAGE * 8) as usize;
             assert_eq!(
