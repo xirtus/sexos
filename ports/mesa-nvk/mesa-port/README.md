@@ -38,7 +38,9 @@ The time patch selects SexOS only inside Mesa’s `os_time.c`. Its monotonic rea
 
 Mesa’s `os_misc.c` uses the target’s `sysconf`. SexOS implements `_SC_PAGE_SIZE` as 4096. It returns -1 and sets `EINVAL` for `_SC_PHYS_PAGES`, so Mesa returns false for total physical memory and leaves the output untouched. The generic available-memory path also returns false. The PDX overview reports free program pages and kernel statistics report free frames. Neither represents installed physical memory or the memory budget of a consuming GPU context. In NVK 25.0.3, `nvk_get_sysmem_heap_size` and `nvk_get_sysmem_heap_available` consequently report zero. The target link smoke encodes all three query results for subsequent on-device verification.
 
-Ninja next reaches `src/util/u_process.c:104`, where `program_invocation_short_name` is undeclared. The Meson header probe uses `program_invocation_name` with GNU feature visibility. The C++ utility `u_qsort.cpp` also exposes an SDK search-order problem: libc++ expects its wrapper headers before the C headers. The pilot currently supplies those paths in the opposite order.
+The SexOS C runtime supplies neither GNU invocation-name global. Its startup also initializes `argv[0]` to the literal `program`. The pilot skips Mesa’s header-only GNU name probe for SexOS so `util_get_process_name` honors an explicit `MESA_PROCESS_NAME` or returns Mesa’s empty default. Automatic per-application matching is unavailable. The C++ profile places libc++ wrappers before musl’s C headers and enables the GNU declarations required by this SDK’s libc++ locale headers. The C profile retains its existing BSD/POSIX visibility.
+
+Fresh offline Ninja produced x86-64 objects for both `u_process.c` and `u_qsort.cpp`. Its next failure is `src/util/u_dl.c:51` and `:65`: Mesa’s unsupported-platform dynamic-loader branch returns `NULL` without including a header defining it. The configured build still uses the direct-linked profile.
 
 Replay the focused checks in the output directory:
 
