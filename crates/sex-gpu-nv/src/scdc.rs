@@ -10,6 +10,8 @@ pub const RM_I2C_RW_REG_BYTES: usize = 276;
 pub const RM_I2C_READ_REG: u32 = 0x2080_0603;
 /// `NV2080_CTRL_I2C_MAX_REG_LEN` in R535.113.01 ctrl2080i2c.h.
 pub const RM_I2C_MAX_REG_LEN: u8 = 8;
+const RM_I2C_READ_SENTINEL: [u8; RM_I2C_MAX_REG_LEN as usize] =
+    [0x5a, 0xa5, 0x3c, 0xc3, 0x69, 0x96, 0x0f, 0xf0];
 /// Public R535 I2C port namespace. Port zero is the dynamic selector and is
 /// deliberately excluded from discovery because it cannot identify a bus.
 pub const RM_I2C_FIRST_PORT: u32 = 1;
@@ -26,6 +28,7 @@ pub struct RmI2cReadTelemetry {
     pub reply_len: u16,
     pub reply_control_bytes: u8,
     pub reply_prefix_bytes: u8,
+    pub reply_payload_changed: bool,
 }
 
 impl RmI2cReadTelemetry {
@@ -60,6 +63,8 @@ pub fn rm_i2c_read_params(port: u32, address: u32, register: u8, bytes: u8)
     params[12..16].copy_from_slice(&address.to_le_bytes());
     params[16] = register;
     params[17] = bytes;
+    params[18..18 + usize::from(bytes)]
+        .copy_from_slice(&RM_I2C_READ_SENTINEL[..usize::from(bytes)]);
     Ok(params)
 }
 
@@ -111,11 +116,15 @@ pub fn rm_i2c_read_reply<'a>(request: &[u8; RM_I2C_RW_REG_BYTES], reply: &'a [u8
     if reply.len() != request.len() || reply[4..17] != request[4..17] {
         return Err(Error::Gsp("uncorrelated R535 I2C read reply"));
     }
-    let size = usize::from(reply[17]);
-    if size > usize::from(request[17]) {
-        return Err(Error::Gsp("oversized R535 I2C register reply"));
+    if reply[17] != request[17] {
+        return Err(Error::Gsp("changed R535 I2C register request size"));
     }
-    reply.get(18..18 + size).ok_or(Error::Gsp("short R535 I2C register reply"))
+    let size = usize::from(request[17]);
+    let data = reply.get(18..18 + size).ok_or(Error::Gsp("short R535 I2C register reply"))?;
+    if data == &request[18..18 + size] {
+        return Err(Error::Gsp("R535 I2C read returned untouched buffer"));
+    }
+    Ok(data)
 }
 
 /// Linux DRM's SCDC I2C slave and TMDS_CONFIG register.
@@ -187,6 +196,7 @@ mod tests {
         assert_eq!(&request[16..18], &[0, 8]);
         let mut reply = request;
         reply[0..4].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(&request[18..26], &RM_I2C_READ_SENTINEL);
         reply[18..26].copy_from_slice(b"01234567");
         assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"01234567");
         reply[4] ^= 1;
@@ -196,15 +206,16 @@ mod tests {
     }
 
     #[test]
-    fn accepts_bounded_zero_short_and_full_returned_counts() {
+    fn rejects_changed_size_and_untouched_read_buffer() {
         let request = rm_i2c_read_params(5, 0x50, 0, 8).unwrap();
         let mut reply = request;
-        reply[18..26].copy_from_slice(b"01234567");
+        assert!(rm_i2c_read_reply(&request, &reply).is_err());
         reply[17] = 0;
-        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"");
+        assert!(rm_i2c_read_reply(&request, &reply).is_err());
         reply[17] = 4;
-        assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"0123");
+        assert!(rm_i2c_read_reply(&request, &reply).is_err());
         reply[17] = 8;
+        reply[18..26].copy_from_slice(b"01234567");
         assert_eq!(rm_i2c_read_reply(&request, &reply).unwrap(), b"01234567");
         reply[17] = 9;
         assert!(rm_i2c_read_reply(&request, &reply).is_err());
@@ -238,7 +249,7 @@ mod tests {
         telemetry.request_prefix[17] = 16;
         telemetry.reply_prefix[17] = 8;
         assert_eq!(telemetry.structural_change_mask(), (1 << 0) | (1 << 13));
-        assert_eq!(core::mem::size_of::<RmI2cReadTelemetry>(), 88);
+        assert_eq!(core::mem::size_of::<RmI2cReadTelemetry>(), 90);
     }
 
     fn sink() -> Edid {

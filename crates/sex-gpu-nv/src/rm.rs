@@ -612,6 +612,8 @@ impl<'m, 'a> Session<'m, 'a> {
         let prefix_bytes = prefix.len().min(18);
         telemetry.reply_prefix[..prefix_bytes].copy_from_slice(&prefix[..prefix_bytes]);
         telemetry.reply_prefix_bytes = prefix_bytes as u8;
+        telemetry.reply_payload_changed = reply.get(CONTROL_HDR + 18..CONTROL_HDR + 18 + usize::from(size))
+            .is_some_and(|data| data != &request[18..18 + usize::from(size)]);
         if reply.get(..12) != Some(&frame[..12]) {
             return Err(Error::Gsp("uncorrelated R535 I2C control envelope"));
         }

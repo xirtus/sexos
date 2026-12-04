@@ -67,7 +67,7 @@ fn run(session: &mut Session<'_, '_>, bar0: &mut Bar0, chip: Chip, rom: &[u8])
                 }
                 Some(identity) => {
                     let summary = scdc::edid_identity_summary(&identity);
-                    log!("{} candidate_miss port={:#x} address={:?} returned_count=8+8 fnv64={:016x} first_fnv64={:016x} second_fnv64={:016x} header={} all_zero={} repeated_chunk={}",
+                    log!("{} candidate_miss port={:#x} address={:?} size=8+8 fnv64={:016x} first_fnv64={:016x} second_fnv64={:016x} header={} all_zero={} repeated_chunk={}",
                         LABEL, port, address, summary.fnv64, summary.first_fnv64,
                         summary.second_fnv64, summary.header, summary.all_zero,
                         summary.repeated_chunk);
