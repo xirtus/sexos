@@ -265,3 +265,178 @@ pub fn personas() -> Vec<vegavis_core::persona::Persona> {
 pub fn save_personas(list: &[vegavis_core::persona::Persona]) -> Result<(), String> {
     std::fs::write(PERSONAS, Value::Array(list.iter().map(|p| p.to_value()).collect()).to_json()).map_err(|e| e.to_string())
 }
+
+// ---------------------------------------------------------------------------
+// Conversation full-text search
+// ---------------------------------------------------------------------------
+
+/// One full-text search hit inside a saved Vegavis conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub entry_id: u64,
+    pub title: String,
+    pub message_index: Option<usize>,
+    pub role: &'static str,
+    pub snippet: String,
+    pub score: i32,
+}
+
+fn role_label(role: vegavis_core::chat::Role) -> &'static str {
+    use vegavis_core::chat::Role;
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    }
+}
+
+fn make_snippet(text: &str, needle_lower: &str, max_chars: usize) -> String {
+    let lower = text.to_lowercase();
+    let hit_byte = lower.find(needle_lower).unwrap_or(0);
+    // Walk back a small window along UTF-8 char boundaries.
+    let mut start = hit_byte.saturating_sub(24);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let slice = &text[start..];
+    let mut out = String::new();
+    if start > 0 {
+        out.push_str("...");
+    }
+    let mut count = 0usize;
+    for ch in slice.chars() {
+        if count >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(if ch == '\n' || ch == '\r' { ' ' } else { ch });
+        count += 1;
+    }
+    out
+}
+
+/// Full-text search across conversation titles and message bodies (case-insensitive multi-term AND).
+/// Returns hits sorted by relevance score descending, then most recently touched descending.
+pub fn search_conversations(entries: &[Entry], query: &str, limit: usize) -> Vec<SearchHit> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if terms.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+
+    let mut hits: Vec<(u64, SearchHit)> = Vec::new();
+    for entry in entries {
+        let title_lower = entry.chat.title.to_lowercase();
+        let title_all = terms.iter().all(|t| title_lower.contains(t.as_str()));
+
+        let mut best: Option<SearchHit> = None;
+        if title_all {
+            best = Some(SearchHit {
+                entry_id: entry.id,
+                title: entry.chat.title.clone(),
+                message_index: None,
+                role: "title",
+                snippet: make_snippet(&entry.chat.title, &terms[0], 96),
+                score: 100 + (terms.len() as i32) * 10,
+            });
+        }
+
+        for (idx, msg) in entry.chat.messages.iter().enumerate() {
+            let body_lower = msg.content.to_lowercase();
+            let combined_all = terms
+                .iter()
+                .all(|t| body_lower.contains(t.as_str()) || title_lower.contains(t.as_str()));
+            if !combined_all {
+                continue;
+            }
+            let body_hits = terms.iter().filter(|t| body_lower.contains(t.as_str())).count() as i32;
+            if body_hits == 0 {
+                continue;
+            }
+            let score = 40 + body_hits * 15 + if title_all { 30 } else { 0 };
+            let candidate = SearchHit {
+                entry_id: entry.id,
+                title: entry.chat.title.clone(),
+                message_index: Some(idx),
+                role: role_label(msg.role),
+                snippet: make_snippet(&msg.content, &terms[0], 96),
+                score,
+            };
+            if best.as_ref().is_none_or(|b| candidate.score > b.score) {
+                best = Some(candidate);
+            }
+        }
+
+        if let Some(hit) = best {
+            hits.push((entry.touched, hit));
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        b.1.score
+            .cmp(&a.1.score)
+            .then_with(|| b.0.cmp(&a.0))
+            .then_with(|| a.1.entry_id.cmp(&b.1.entry_id))
+    });
+    hits.into_iter().take(limit).map(|(_, h)| h).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vegavis_core::chat::{Message, Role};
+
+    fn sample_entry(id: u64, title: &str, touched: u64, msgs: &[(Role, &str)]) -> Entry {
+        let mut chat = Chat::new();
+        chat.title = title.into();
+        for (role, text) in msgs {
+            chat.messages.push(Message::new(*role, *text));
+        }
+        Entry {
+            chat,
+            id,
+            path: None,
+            unsaved: false,
+            touched,
+        }
+    }
+
+    #[test]
+    fn searches_conversations_by_title_and_body_with_ranking() {
+        let entries = vec![
+            sample_entry(1, "Loom Quick Look", 100, &[
+                (Role::User, "How does PNG header inspection work?"),
+                (Role::Assistant, "Read the IHDR chunk at byte offset 16."),
+            ]),
+            sample_entry(2, "Tatami Settings", 200, &[
+                (Role::User, "Add Tokyo Night and Rose Pine themes."),
+                (Role::Assistant, "Updated noir_ui.rs with five system themes."),
+            ]),
+            sample_entry(3, "General Notes", 150, &[
+                (Role::User, "Remember to test quick look on large files."),
+            ]),
+        ];
+
+        // Multi-term match ranks title+body higher than body-only.
+        let hits = search_conversations(&entries, "quick look", 10);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].entry_id, 1);
+        assert_eq!(hits[1].entry_id, 3);
+        assert!(hits[1].snippet.contains("quick look"));
+
+        // Case-insensitive body search.
+        let ihdr = search_conversations(&entries, "ihdr chunk", 10);
+        assert_eq!(ihdr.len(), 1);
+        assert_eq!(ihdr[0].entry_id, 1);
+        assert_eq!(ihdr[0].role, "assistant");
+        assert_eq!(ihdr[0].message_index, Some(1));
+
+        // Empty query or zero limit returns empty.
+        assert!(search_conversations(&entries, "   ", 10).is_empty());
+        assert!(search_conversations(&entries, "look", 0).is_empty());
+    }
+}
