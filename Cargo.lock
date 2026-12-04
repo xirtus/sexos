@@ -6020,6 +6020,7 @@ dependencies = [
  "hayro",
  "sex-font",
  "sex-image",
+ "sex-office",
  "sex-std",
  "vellum-edit",
 ]

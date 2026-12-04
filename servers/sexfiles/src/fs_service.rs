@@ -751,6 +751,16 @@ pub fn bind(target: u32, task: u32) {
     unsafe { (*core::ptr::addr_of_mut!(OFFERS))[index] = None; }
     let system = unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(LOADED_SYSTEM)) };
     bindings[index] = Some(Binding { task, root, len, system, args: args.0, args_len: core::mem::take(&mut args.1), picked: [0; PICKED_MAX], picked_len: 0 });
+    // Loom started by Shell (the launcher, the bar, a program's Save or Open) is the
+    // person's file manager and Save/Open dialog: it looks after everything, as Spindle's
+    // `files` gives it. Started with a folder, it keeps just that folder.
+    if system && &root[..len] == b"/data/loom" {
+        if let Some(b) = bindings[index].as_mut().filter(|b| b.args_len == 0) {
+            b.args[..2].copy_from_slice(b"@/");
+            b.args_len = 2;
+            sex_pdx::serial_record!("[files.loom.whole] row={}", index);
+        }
+    }
     if system && &root[..len] == b"/data/tailor" {
         if let Some(b) = bindings[index].as_mut() {
             let _ = grant_picked(b, b"/");
