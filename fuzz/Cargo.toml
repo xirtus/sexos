@@ -51,6 +51,8 @@ sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
 splicy = { path = "../apps/splicy", default-features = false }
+sex-ssh = { path = "../crates/sex-ssh" }
+sex-pkg = { path = "../crates/sex-pkg" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -259,5 +261,17 @@ doc = false
 [[bin]]
 name = "fuzz_splicy_track_dub"
 path = "fuzz_targets/fuzz_splicy_track_dub.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ssh"
+path = "fuzz_targets/fuzz_ssh.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_pkg_ssh_archive"
+path = "fuzz_targets/fuzz_pkg_ssh_archive.rs"
 test = false
 doc = false
