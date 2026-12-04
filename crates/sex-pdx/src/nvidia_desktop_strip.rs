@@ -49,7 +49,8 @@ struct Header {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub generation: u64,
-    pub hash: u64,
+    /// Independent A/B qualification hash, cleared for steady-state frames.
+    pub qualification_hash: u64,
     pub capture_ticks: u64,
     pub published_ticks: u64,
 }
@@ -227,7 +228,7 @@ mod tests {
         let mut consumer = unsafe { Consumer::at(data.as_ptr().cast(), ack.as_mut_ptr().cast()) };
         let frame = Frame {
             generation: 7,
-            hash: 99,
+            qualification_hash: 99,
             capture_ticks: 42,
             published_ticks: 43,
         };

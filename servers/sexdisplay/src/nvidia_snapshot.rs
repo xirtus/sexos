@@ -16,27 +16,58 @@ pub struct PlaneCursor {
     pub color: u32,
 }
 
-impl PlaneCursor {
-    fn draw(self, front: &mut [u32], width: usize, height: usize) {
-        if !(1..=4).contains(&self.scale) {
-            return;
-        }
-        let rows = height.saturating_sub(self.y).min(16 * self.scale);
-        let cols = width.saturating_sub(self.x).min(8 * self.scale);
-        for row in 0..rows {
-            let bits = self.bitmap[row / self.scale];
-            for col in 0..cols {
-                if bits & (0x80 >> (col / self.scale)) != 0 {
-                    front[(self.y + row) * width + self.x + col] = self.color | 0xff00_0000;
-                }
-            }
+const OPAQUE: u32 = 0xff00_0000;
+
+fn copy_opaque(dst: &mut [u32], src: &[u32]) -> u32 {
+    let mut changes = 0;
+    for (dst, &src) in dst.iter_mut().zip(src) {
+        let pixel = src | OPAQUE;
+        changes |= *dst ^ pixel;
+        *dst = pixel;
+    }
+    changes
+}
+
+/// The mailbox holds the previous acknowledged image. Compare while replacing
+/// it, using the exact opaque ARGB words PD53 will upload. Only cursor rows
+/// need the sprite test, including when a move exposes old cursor pixels.
+fn copy_changed(dst: &mut [u32], src: &[u32], cursor: Option<PlaneCursor>) -> bool {
+    let Some(cursor) =
+        cursor.filter(|c| (1..=4).contains(&c.scale) && c.x < MAX_WIDTH && c.y < MAX_HEIGHT)
+    else {
+        return copy_opaque(dst, src) != 0;
+    };
+    let cols = (MAX_WIDTH - cursor.x).min(8 * cursor.scale);
+    let rows = (MAX_HEIGHT - cursor.y).min(16 * cursor.scale);
+    let top = cursor.y * MAX_WIDTH;
+    let bottom = top + rows * MAX_WIDTH;
+    let mut changes = copy_opaque(&mut dst[..top], &src[..top]);
+    changes |= copy_opaque(&mut dst[bottom..], &src[bottom..]);
+    for y in 0..rows {
+        let row = top + y * MAX_WIDTH;
+        let left = row + cursor.x;
+        let right = left + cols;
+        changes |= copy_opaque(&mut dst[row..left], &src[row..left]);
+        changes |= copy_opaque(
+            &mut dst[right..row + MAX_WIDTH],
+            &src[right..row + MAX_WIDTH],
+        );
+        let bits = cursor.bitmap[y / cursor.scale];
+        for col in 0..cols {
+            let pixel = if bits & (0x80 >> (col / cursor.scale)) != 0 {
+                cursor.color
+            } else {
+                src[left + col]
+            } | OPAQUE;
+            changes |= dst[left + col] ^ pixel;
+            dst[left + col] = pixel;
         }
     }
+    changes != 0
 }
 
 pub struct SnapshotPublisher {
     bank: Producer,
-    last_hash: Option<u64>,
     last_candidate: Option<(u64, Option<PlaneCursor>)>,
 }
 
@@ -51,7 +82,6 @@ impl SnapshotPublisher {
     fn new(bank: Producer) -> Self {
         Self {
             bank,
-            last_hash: None,
             last_candidate: None,
         }
     }
@@ -84,26 +114,25 @@ impl SnapshotPublisher {
             return None;
         }
         self.last_candidate = Some(candidate);
-        let last_hash = self.last_hash;
         let frame = self.bank.publish(request, |snapshot| {
             let capture_ticks = ticks();
-            snapshot.copy_from_slice(pixels);
-            if let Some(plane) = cursor {
-                plane.draw(snapshot, width, height);
-            }
-            let hash = hash_opaque_pixels(HASH_SEED, snapshot);
-            if last_hash == Some(hash) {
-                // A forced repaint may reproduce the current HDMI pixels.
+            let changed = copy_changed(snapshot, pixels, cursor);
+            if request != 1 && !changed {
+                // Exact equality leaves the previous image and request intact.
                 return None;
             }
+            let qualification_hash = if request <= 2 {
+                hash_opaque_pixels(HASH_SEED, snapshot)
+            } else {
+                0
+            };
             Some(Frame {
                 generation,
-                hash,
+                qualification_hash,
                 capture_ticks,
                 published_ticks: ticks(),
             })
         })?;
-        self.last_hash = Some(frame.hash);
         Some((request, frame))
     }
 }
@@ -114,6 +143,26 @@ mod tests {
     extern crate std;
     use sex_pdx::nvidia_desktop_strip::{Consumer, ACK_BYTES, DATA_BYTES};
     use std::vec;
+
+    #[test]
+    fn exact_comparison_ignores_alpha_and_pixels_hidden_by_cursor() {
+        let mut src = vec![0xff12_3456; FRAME_PIXELS];
+        let mut dst = src.clone();
+        let cursor = PlaneCursor {
+            x: 0,
+            y: 0,
+            scale: 1,
+            bitmap: &[0x80; 16],
+            color: 0x00ff_ffff,
+        };
+        assert!(copy_changed(&mut dst, &src, Some(cursor)));
+        src[0] = 0x87dc_ba12;
+        src[1] = 0x0012_3456;
+        assert!(!copy_changed(&mut dst, &src, Some(cursor)));
+        assert_eq!(&dst[..2], &[0xffff_ffff, 0xff12_3456]);
+        assert!(copy_changed(&mut dst, &src, None));
+        assert_eq!(&dst[..2], &[0xffdc_ba12, 0xff12_3456]);
+    }
 
     #[test]
     fn refresh_freezes_plane_motion_at_same_generation_and_clips_at_edges() {
@@ -156,8 +205,12 @@ mod tests {
                     assert_eq!(consumer.consume(request, |_, _| Ok::<_, ()>(())), Ok(None));
                 }
             }
-            let mut expected = front.clone();
-            cursor.draw(&mut expected, MAX_WIDTH, MAX_HEIGHT);
+            let mut expected: std::vec::Vec<_> = front.iter().map(|p| p | OPAQUE).collect();
+            for y in cursor.y..MAX_HEIGHT.min(cursor.y + 16 * cursor.scale) {
+                for x in cursor.x..MAX_WIDTH.min(cursor.x + cursor.scale) {
+                    expected[y * MAX_WIDTH + x] = 0xffff_ffff;
+                }
+            }
             hashes[index] = hash_opaque_pixels(HASH_SEED, &expected);
             let (_, frame) = publisher
                 .step(5, 5, MAX_WIDTH, MAX_HEIGHT, &front, Some(cursor), || 11)
@@ -165,11 +218,11 @@ mod tests {
             assert_eq!(
                 (
                     frame.generation,
-                    frame.hash,
+                    frame.qualification_hash,
                     frame.capture_ticks,
                     frame.published_ticks
                 ),
-                (5, hashes[index], 11, 11)
+                (5, if index < 2 { hashes[index] } else { 0 }, 11, 11)
             );
             assert_eq!(
                 publisher.captured_plane(),

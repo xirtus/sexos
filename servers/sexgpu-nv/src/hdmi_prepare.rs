@@ -462,7 +462,7 @@ fn run_once(
                     prepared.channels.check_window_exception(bar0)?;
                     check_events(session, bar0, clock)
                 })?;
-            if first_snapshot.as_ref().is_none_or(|first| first.frame.hash == fresh.frame.hash) {
+            if first_snapshot.as_ref().is_none_or(|first| first.frame.qualification_hash == fresh.frame.qualification_hash) {
                 return Err(Error::Gsp("desktop refresh pixels unchanged"));
             }
             check_events(session, bar0, &mut clock)?;
@@ -509,7 +509,7 @@ fn run_once(
         {
             let (image, _, _, generation) = owner.staged_desktop_layout()
                 .ok_or(Error::Gsp("committed desktop backing missing"))?;
-            let hash = first_snapshot.ok_or(Error::Gsp("missing first desktop receipt"))?.frame.hash;
+            let hash = first_snapshot.ok_or(Error::Gsp("missing first desktop receipt"))?.frame.qualification_hash;
             log!("{} phase=desktop_committed generation={} image={:#x} crc_records={} crc={:08x?} argb_fnv64={:016x}",
                 LABEL, generation, image.addr, crc_progress.next, crc_progress.latest, hash);
         }
@@ -539,7 +539,7 @@ fn run_once(
                 return Err(Error::Gsp("second desktop missing fresh changed output CRC"));
             }
             log!("{} phase=desktop_refresh generation={} argb_fnv64={:016x} image={:#x} put={} crc_first={:08x?} crc_second={:08x?}",
-                LABEL, second_snapshot.frame.generation, second_snapshot.frame.hash, address, put, baseline, post.latest);
+                LABEL, second_snapshot.frame.generation, second_snapshot.frame.qualification_hash, address, put, baseline, post.latest);
             #[cfg(feature = "diagnostic-hdmi-desktop-continuous")]
             {
                 let stop_put = unsafe { prepared.channels.stop_crc_probe(bar0, &mut clock, crc, source.head) }?;
@@ -594,8 +594,10 @@ fn run_once(
                     let staged = stage_desktop_snapshot(owner, bar0, &mut clock,
                         &mut scratch, source.mode, completed, ce2.as_mut(), &mut health)?;
                     health(bar0, &mut clock)?;
+                    let sink_start = sex_pdx::get_ticks();
                     session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
                         monitor.edid_bytes, monitor.edid_fingerprint)?;
+                    let sink_done = sex_pdx::get_ticks();
                     let next = owner.require_complete_second_scanout()?.addr;
                     let sync = owner.sync_page().ok_or(Error::Gsp("desktop lost sync page"))?;
                     let put = unsafe { prepared.channels.flip_desktop(bar0, &mut clock,
@@ -604,9 +606,10 @@ fn run_once(
                     check_events(session, bar0, &mut clock)?;
                     completed = completed.checked_add(1).ok_or(Error::Gsp("desktop request exhausted"))?;
                     if desktop_receipt_due(completed) {
-                        log!("{} phase=desktop_flip request={} generation={} argb_fnv64={:016x} image={:#x} retired={:#x} put={} begun=true capture_to_begun_ticks={} ready_to_begun_ticks={} inter_flip_ticks={} sample_frames={} sample_ticks={}",
-                            LABEL, completed, staged.frame.generation, staged.frame.hash, next, front, put,
+                        log!("{} phase=desktop_flip request={} generation={} image={:#x} retired={:#x} put={} begun=true capture_to_begun_ticks={} ready_to_begun_ticks={} sink_check_ticks={} flip_wait_ticks={} inter_flip_ticks={} sample_frames={} sample_ticks={}",
+                            LABEL, completed, staged.frame.generation, next, front, put,
                             begun.wrapping_sub(staged.frame.capture_ticks), begun.wrapping_sub(staged.ready_at),
+                            sink_done.wrapping_sub(sink_start), begun.wrapping_sub(sink_done),
                             begun.wrapping_sub(last_begun), completed - sample_request, begun.wrapping_sub(sample_at));
                         sample_at = begun;
                         sample_request = completed;
@@ -932,7 +935,7 @@ fn stage_desktop_snapshot(
             let start = sex_pdx::get_ticks();
             // Keep independent hash verification for the initial A/B qualification.
             // The release/acquire handoff keeps later captures immutable through upload.
-            if completed < 2 && hash_opaque_pixels(HASH_SEED, pixels) != frame.hash {
+            if completed < 2 && hash_opaque_pixels(HASH_SEED, pixels) != frame.qualification_hash {
                 return Err(Error::Gsp("desktop snapshot hash mismatch"));
             }
             for first_row in (0..MAX_HEIGHT).step_by(MAX_ROWS) {
@@ -971,9 +974,9 @@ fn stage_desktop_snapshot(
                         frame.capture_ticks.wrapping_sub(requested_at),
                         frame.published_ticks.wrapping_sub(frame.capture_ticks),
                         start.wrapping_sub(frame.published_ticks));
-                } else {
+                } else if completed < 2 {
                     log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified refresh={}",
-                        LABEL, frame.generation, MAX_HEIGHT, frame.hash, refresh);
+                        LABEL, frame.generation, MAX_HEIGHT, frame.qualification_hash, refresh);
                 }
             }
             Ok(StagedDesktop { frame, ready_at })
