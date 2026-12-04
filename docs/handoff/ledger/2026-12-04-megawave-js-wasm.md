@@ -51,3 +51,16 @@ Checks: `cargo test -p sex-js`, `cargo test -p sex-wasm` (host); release builds
 of `apps/web` and `apps/wasm` for `x86_64-sex-app.json`; the two fuzz targets
 built without sanitizer (debug assertions on) and run over their seeds plus
 60-90 s of fuzzing each, clean after the fixes above.
+
+Review fixes (Codex review on the PR):
+- `typed_array_fast`: `TypedElement` is now sealed (private supertrait on `f32`,
+  `u16`, `u32`, `u8`), so outside code cannot implement it for a type that would
+  make `from_bytes` produce invalid values or misaligned slices.
+- `regexp_engine::find_all`: after an empty match the search restarted from the
+  old position instead of from the match, so `/$/g` on `"abc"` matched four times
+  (`replace_all` gave `abcXXXX`). It now restarts one character after the match
+  and stops after an empty match at the end; tests added.
+- `generational_gc::add_root`: a root added during an incremental major cycle was
+  not shaded and could be collected. Marking now shades it Gray (traced by
+  `step_mark`); during sweeping, everything it reaches that is unswept and White
+  is turned Black. Test covers both phases.

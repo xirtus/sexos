@@ -900,10 +900,13 @@ impl RegExp {
         while pos <= input.len() {
             match self.find_at(input, pos) {
                 Some(m) => {
+                    // An empty match restarts one character after where it matched
+                    // (not after `pos`, which can lie before an empty match found
+                    // further on); an empty match at the end of the input is the last.
                     let next_pos = if m.end > m.start {
                         m.end
-                    } else if pos < input.len() {
-                        pos + input[pos..].chars().next().map_or(1, char::len_utf8)
+                    } else if m.end < input.len() {
+                        m.end + input[m.end..].chars().next().map_or(1, char::len_utf8)
                     } else {
                         out.push(m);
                         break;
@@ -1358,5 +1361,25 @@ mod tests {
             RegExp::new("a{100000}", "").unwrap_err(),
             RegExpError::PatternTooLarge
         );
+    }
+
+    #[test]
+    fn empty_matches_do_not_repeat_after_a_later_empty_match() {
+        // `$` matches once, at the end; it used to be found again from every position.
+        let re = RegExp::new("$", "g").unwrap();
+        let all = re.find_all("abc");
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].start, all[0].end), (3, 3));
+        assert_eq!(re.replace_all("abc", "X"), "abcX");
+
+        // Empty matches between characters still occur once per position.
+        let empty = RegExp::new("", "g").unwrap();
+        assert_eq!(empty.find_all("ab").len(), 3);
+        assert_eq!(empty.replace_all("ab", "-"), "-a-b-");
+
+        // Mixed: `b*` on "abc" matches "" at 0, "b" at 1, "" at 2 and "" at 3.
+        let bs = RegExp::new("b*", "g").unwrap();
+        assert_eq!(bs.replace_all("abc", "X"), "XaXXcX");
+        assert_eq!(RegExp::new("$", "g").unwrap().replace_all("", "X"), "X");
     }
 }

@@ -502,6 +502,36 @@ impl GenGcHeap {
     pub fn add_root(&mut self, r: GcRef) {
         if self.is_alive(r) && !self.roots.contains(&r) {
             self.roots.push(r);
+            self.root_insertion_barrier(r);
+        }
+    }
+
+    /// Keeps a root added in the middle of a major cycle (and what it reaches) alive.
+    ///
+    /// While marking, the root is shaded Gray so `step_mark` traces it. While sweeping,
+    /// every object it reaches that the sweeper has not visited yet and that is still
+    /// White is turned Black, so this sweep keeps it (the sweeper resets it to White).
+    fn root_insertion_barrier(&mut self, r: GcRef) {
+        match self.major_phase {
+            MajorPhase::Idle => {}
+            MajorPhase::Marking => self.shade_gray(r),
+            MajorPhase::Sweeping => {
+                let mut stack = vec![r];
+                while let Some(cur) = stack.pop() {
+                    if (cur.index as usize) < self.sweep_cursor {
+                        // Already swept: it survived (or its handle is stale).
+                        continue;
+                    }
+                    let children = match self.get_object_mut(cur) {
+                        Some(obj) if obj.color == GcColor::White => {
+                            obj.color = GcColor::Black;
+                            obj.children.clone()
+                        }
+                        _ => continue,
+                    };
+                    stack.extend(children);
+                }
+            }
         }
     }
 
@@ -1296,5 +1326,43 @@ mod tests {
         assert!(heap.is_alive(mid));
         assert!(heap.is_alive(leaf));
         assert_eq!(heap.payload(leaf), Some(b"leaf".as_slice()));
+    }
+
+    #[test]
+    fn root_added_during_incremental_major_gc_survives_with_its_children() {
+        // Added while marking: shaded and traced.
+        let mut heap = GenGcHeap::new();
+        let anchor = heap.alloc(b"anchor");
+        heap.add_root(anchor);
+        let parent = heap.alloc(b"parent");
+        let child = heap.alloc(b"child");
+        assert!(heap.add_edge(parent, child));
+        let garbage = heap.alloc(b"garbage");
+        heap.start_major_gc();
+        assert_eq!(heap.major_phase(), MajorPhase::Marking);
+        heap.add_root(parent);
+        while !heap.step_mark(1) {}
+        while !heap.step_sweep(1) {}
+        assert!(heap.is_alive(parent));
+        assert!(heap.is_alive(child));
+        assert!(!heap.is_alive(garbage));
+
+        // Added after marking finished, before the sweeper reaches it.
+        let mut heap = GenGcHeap::new();
+        let parent = heap.alloc(b"parent");
+        let child = heap.alloc(b"child");
+        assert!(heap.add_edge(parent, child));
+        let garbage = heap.alloc(b"garbage");
+        heap.start_major_gc();
+        while !heap.step_mark(16) {}
+        assert_eq!(heap.major_phase(), MajorPhase::Sweeping);
+        heap.add_root(parent);
+        while !heap.step_sweep(1) {}
+        assert!(heap.is_alive(parent));
+        assert!(heap.is_alive(child));
+        assert!(!heap.is_alive(garbage));
+        // The next cycle keeps them through the root as usual.
+        heap.run_major_gc();
+        assert!(heap.is_alive(parent) && heap.is_alive(child));
     }
 }

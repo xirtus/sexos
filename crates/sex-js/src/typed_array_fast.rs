@@ -34,8 +34,19 @@ pub enum TypedArrayKind {
     Uint8Clamped,
 }
 
-/// Sealed trait for supported typed-array scalar elements.
-pub trait TypedElement: Copy + 'static {
+mod sealed {
+    /// Private supertrait: only the primitive element types below implement it, so
+    /// code outside this module cannot add a `TypedElement` whose bit patterns,
+    /// size or alignment would make `from_bytes` unsound.
+    pub trait Sealed {}
+    impl Sealed for f32 {}
+    impl Sealed for u16 {}
+    impl Sealed for u32 {}
+    impl Sealed for u8 {}
+}
+
+/// Sealed trait for supported typed-array scalar elements (`f32`, `u16`, `u32`, `u8`).
+pub trait TypedElement: sealed::Sealed + Copy + 'static {
     const KIND: TypedArrayKind;
     const BYTE_SIZE: usize = core::mem::size_of::<Self>();
     const ALIGN: usize = core::mem::align_of::<Self>();
