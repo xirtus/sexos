@@ -3,12 +3,13 @@
 The source integration branch `codex/image66-ui-gpu-integration` starts at
 Claude's UI commit `596c28737`, merges the GA104 compute/NVK work, and adds
 the HDMI/primary HDA ring-silence fixes. It is a merge target, not a signed
-or accepted x17 release. The installed x17 image was v320 when this receipt
-was written. The separate UI v321 and Bell v322 image builds own their
+or accepted x17 release. The separate UI v321 and Bell v322 image builds own their
 release numbers; the add-one hardware diagnostic must use v323 or later on
 an exact accepted base.
-The v321 signed image was produced from `596c28737` and reported ready on
-PR #1024; its x17 acceptance and `/bin` refresh need separate receipts.
+The v321 signed image was produced from `596c28737` and installed on the
+x17 according to the OTA thread on PR #1024; its acceptance checks and
+`/bin` refresh still need separate receipts. The canonical repository is
+`Xaebia/sexos`, with PR numbers retained after the transfer.
 
 The UI base already contains Qupid's fullscreen/scaling source
 (`5136e1f2e`) and Stream Tube's standalone playback, network launch grant,
@@ -48,14 +49,20 @@ that same build, because installed copies override the program store.
   now uses SexOS `sysconf` for the 4096-byte page size and reports unknown
   total/available memory through Mesa's documented failure value. The next
   process-name handling, libc++ header order, and the no-loader fallback now
-  compile. The next observed stop is the test-only DRM include in NAK binding
-  generation. See
+  compile. Production NAK binding generation now omits the test-only DRM
+  hardware runner and produces `libnak_bindings.rlib`. The next observed
+  blockers are `sys/ioccom.h` in headless WSI and target rustc rejecting
+  macOS `.dylib` host proc-macro filenames during `libnak_rs.a`. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
   resources and a versioned resource-bound launch/poll wire. Its fake service
   proves the current contract (10 codec and 4 client tests), including exact
   duplicate acknowledgement without republishing. Real server submission,
   hardware completion, and CUDA binary compatibility remain open.
+* PR #1081's driver fuzz workflow initially stopped before fuzzing because
+  `fuzz/drivers/Cargo.lock` lacked the new GPU dependencies. The lockfile now
+  records only those dependencies; offline locked metadata and x86-64 musl
+  release checks pass locally. The new CI run remains the release gate.
 
 ## Kernel separation
 
