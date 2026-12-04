@@ -41,6 +41,7 @@ int sexos_opaque_source_seen;
 int sexos_job_muted = -1;
 extern int sexos_promise_flags(JSValueConst promise);
 static void report(void);
+static int world_of(JSContext *c);
 
 
 static int64_t now_ns(void) {
@@ -84,7 +85,15 @@ static JSValue js_host(JSContext *c, JSValueConst this_val, int argc, JSValueCon
     }
     // Bit 16 of the op asks for the result as an ArrayBuffer.
     int binary = op & 0x10000;
-    int r = host_call(op & 0xFFFF, buf, (int)total);
+    // Page Wasm handles belong to the currently executing context. Jobs and
+    // cross-world dispatch can run in a different context from sx_world.
+    int operation = op & 0xffff;
+    if ((operation & 255) == 94) {
+        int world = world_of(c);
+        if (world < 0) { free(buf); return JS_NULL; }
+        operation = 94 | (world << 8);
+    }
+    int r = host_call(operation, buf, (int)total);
     free(buf);
     if (r < 0) return JS_NULL;
     char *out = malloc((size_t)r + 1);

@@ -356,7 +356,7 @@ impl Page for Document {
     fn call_bytes(&mut self, operation: u32, a: &[&[u8]]) -> Option<Vec<u8>> {
         let text = |i: usize| a.get(i).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
         match operation {
-            op::WASM => return self.wasm.call(a),
+            op if op & !0xf00 == op::WASM => return self.wasm.call((op >> 8) as u8, a),
             op::MSE_TRACE => {
                 if self.mse_trace.len() < 32 {
                     let stage = text(0);

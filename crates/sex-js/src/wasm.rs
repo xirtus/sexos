@@ -21,8 +21,8 @@ const MAX_NESTING: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Hub {
-    modules: Vec<Module>,
-    instances: Vec<Live>,
+    modules: Vec<(u8, Module)>,
+    instances: Vec<(u8, Live)>,
 }
 
 struct State {
@@ -107,7 +107,7 @@ fn val_text(v: &Val) -> Option<String> {
 }
 
 impl Hub {
-    pub(crate) fn call(&mut self, args: &[&[u8]]) -> Option<Vec<u8>> {
+    pub(crate) fn call(&mut self, world: u8, args: &[&[u8]]) -> Option<Vec<u8>> {
         let verb = *args.first()?;
         let arg = *args.get(1)?;
         match verb {
@@ -131,11 +131,14 @@ impl Hub {
                 if module.imports().count() > 256 || module.exports().count() > 512 {
                     return None;
                 }
-                self.modules.push(module);
+                self.modules.push((world, module));
                 Some(decimal(self.modules.len()))
             }
             b"imports" | b"exports" => {
-                let m = self.modules.get(index(arg)?)?;
+                let (_, m) = self
+                    .modules
+                    .get(index(arg)?)
+                    .filter(|(owner, _)| *owner == world)?;
                 let list: Vec<Value> = if verb == b"imports" {
                     m.imports()
                         .map(|i| {
@@ -153,13 +156,18 @@ impl Hub {
                 if self.instances.len() >= INSTANCES {
                     return None;
                 }
-                self.instances
-                    .push(Live::new(self.modules.get(index(arg)?)?)?);
+                let (_, m) = self
+                    .modules
+                    .get(index(arg)?)
+                    .filter(|(owner, _)| *owner == world)?;
+                self.instances.push((world, Live::new(m)?));
                 Some(decimal(self.instances.len()))
             }
             _ => self
                 .instances
-                .get_mut(index(arg)?)?
+                .get_mut(index(arg)?)
+                .filter(|(owner, _)| *owner == world)?
+                .1
                 .operation(verb, &args[2..]),
         }
     }
@@ -338,42 +346,49 @@ mod tests {
     #[test]
     fn imports_memory_and_fuel_are_instance_local() {
         let mut h = Hub::default();
-        assert!(h.call(&[b"validate", b"invalid"]).is_none());
-        assert_eq!(h.call(&[b"validate", MODULE]).unwrap(), b"1");
-        assert_eq!(h.call(&[b"compile", MODULE]).unwrap(), b"1");
-        let imports: Value = serde_json::from_slice(&h.call(&[b"imports", b"1"]).unwrap()).unwrap();
+        assert!(h.call(0, &[b"validate", b"invalid"]).is_none());
+        assert_eq!(h.call(0, &[b"validate", MODULE]).unwrap(), b"1");
+        assert_eq!(h.call(0, &[b"compile", MODULE]).unwrap(), b"1");
+        let imports: Value =
+            serde_json::from_slice(&h.call(0, &[b"imports", b"1"]).unwrap()).unwrap();
         assert_eq!(
             imports[0],
             json!({"name":"offset","module":"bridge","kind":"function","params":["i32"],"results":["i32"]})
         );
-        assert_eq!(h.call(&[b"instance", b"1"]).unwrap(), b"1");
+        assert_eq!(h.call(0, &[b"instance", b"1"]).unwrap(), b"1");
+        assert!(h.call(1, &[b"instance", b"1"]).is_none());
+        assert!(h.call(1, &[b"read", b"1", b"memory", b"0", b"1"]).is_none());
+
         let callback: Value =
-            serde_json::from_slice(&h.call(&[b"call", b"1", b"adjust", b"42"]).unwrap()).unwrap();
+            serde_json::from_slice(&h.call(0, &[b"call", b"1", b"adjust", b"42"]).unwrap())
+                .unwrap();
         assert_eq!(
             callback,
             json!({"import":["bridge","offset"],"args":["42"]})
         );
         assert_eq!(
-            h.call(&[b"resume", b"1", b"100"]).unwrap(),
+            h.call(0, &[b"resume", b"1", b"100"]).unwrap(),
             br#"{"value":"101"}"#
         );
-        assert!(h.call(&[b"call", b"1", b"spin", b""]).is_none());
-        assert_eq!(h.call(&[b"size", b"1", b"memory"]).unwrap(), b"65536");
+        assert!(h.call(0, &[b"call", b"1", b"spin", b""]).is_none());
+        assert_eq!(h.call(0, &[b"size", b"1", b"memory"]).unwrap(), b"65536");
         assert!(h
-            .call(&[b"write", b"1", b"memory", b"65535", b"ab"])
+            .call(0, &[b"write", b"1", b"memory", b"65535", b"ab"])
             .is_none());
-        assert_eq!(h.call(&[b"grow", b"1", b"memory", b"1"]).unwrap(), b"1");
-        assert!(h.call(&[b"grow", b"1", b"memory", b"1"]).is_none());
+        assert_eq!(h.call(0, &[b"grow", b"1", b"memory", b"1"]).unwrap(), b"1");
+        assert!(h.call(0, &[b"grow", b"1", b"memory", b"1"]).is_none());
         assert!(h
-            .call(&[b"write", b"1", b"memory", b"65535", b"ab"])
+            .call(0, &[b"write", b"1", b"memory", b"65535", b"ab"])
             .is_some());
         assert_eq!(
-            h.call(&[b"read", b"1", b"memory", b"65535", b"2"]).unwrap(),
+            h.call(0, &[b"read", b"1", b"memory", b"65535", b"2"])
+                .unwrap(),
             b"ab"
         );
-        assert_eq!(h.call(&[b"instance", b"1"]).unwrap(), b"2");
+        assert_eq!(h.call(0, &[b"instance", b"1"]).unwrap(), b"2");
         assert_eq!(
-            h.call(&[b"read", b"2", b"memory", b"65535", b"1"]).unwrap(),
+            h.call(0, &[b"read", b"2", b"memory", b"65535", b"1"])
+                .unwrap(),
             [0]
         );
     }
