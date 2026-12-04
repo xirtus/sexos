@@ -398,7 +398,8 @@ mod tests {
         use core::cell::Cell;
         // These are the fallible checks after stage_acquired and before the
         // first owner UPDATE in hdmi_prepare.
-        for stage in ["events_after_stage", "raw_push", "edid_snapshot", "events_before_publish"] {
+        for stage in ["events_after_stage", "raw_push", "edid_snapshot",
+            "events_before_publish", "scdc_pre_publish_read", "scdc_pre_publish_mismatch"] {
             let restores = Cell::new(0);
             let original = Error::Gsp(stage);
             let result = pre_publish_or_restore::<()>(Err(original), || {

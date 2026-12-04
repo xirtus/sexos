@@ -451,6 +451,15 @@ fn run_once(
             session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
                 monitor.edid_bytes, monitor.edid_fingerprint)?;
             check_events(session, bar0, &mut clock)?;
+            #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+            {
+                let plan = scdc::plan_lg_4k60(&monitor.edid, scdc_restore.1)?;
+                let observed = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+                    scdc_restore.0, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
+                scdc::verify_high_tmds_readback(plan, observed)?;
+                log!("{} phase=scdc_pre_publish_verified port={} requested={:#04x} observed={:#04x}",
+                    LABEL, scdc_restore.0, plan.requested, observed);
+            }
             Ok::<(), Error>(())
         })();
         #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
