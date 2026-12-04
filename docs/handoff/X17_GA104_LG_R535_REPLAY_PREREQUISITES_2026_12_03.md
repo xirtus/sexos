@@ -181,7 +181,18 @@ pitch=15360 clock_khz=297000` with `bytes=33226752 readback=verified`.
 Require the publish and GCP receipts, a matching active RM route and
 advancing scanlines in `phase=source complete`, an LG input status of
 3840×2160 at 30 Hz, and all eight visible color bars. The current
-stable 1080p build is the rollback. Hardware acceptance is pending.
+stable 1080p build is the rollback.
+
+Signed v271 (`sha256:9c7ee4044c9e7e11fb4a1341b5021eaba956008a9404dc1ed1a94d9ca684c7d9`)
+was accepted in slot A and booted the one-time NVIDIA profile. PD53 verified
+all 33,226,752 bytes of its 3840×2160 pattern readback, completed the
+`P2160p30` display publication, sent GCP unmute, and read advancing scanlines.
+The user independently saw rainbow stripes on the LG. The monitor's own mode
+readout was not captured, so exact sink-side 4K30 timing remains unconfirmed.
+The publish log included FE exception `0x83` with event error zero despite
+completing; investigate that before treating this as a fully clean modeset.
+Raw serial logs and SHA-256 manifest are in private `sexosdotfiles` commit
+`3ba78b5`. This test does not establish 4K60, a 4K desktop, or video playback.
 
 ### Native 4K playback budget
 
