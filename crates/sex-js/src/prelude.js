@@ -6111,8 +6111,8 @@
         mouse.count = mouse.lastAt === target && now - mouse.last < 500 ? mouse.count + 1 : 1;
         mouse.last = now; mouse.lastAt = target;
         const click = fireMouse(target, 'click', MouseEvent, Object.assign({}, init, { detail: mouse.count }));
-        if (mouse.count === 2) fireMouse(target, 'dblclick', MouseEvent, Object.assign({}, init, { detail: 2 }));
-        return click.defaultPrevented || kept ? 1 : 0;
+        const double = mouse.count === 2 && fireMouse(target, 'dblclick', MouseEvent, Object.assign({}, init, { detail: 2 })).defaultPrevented;
+        return click.defaultPrevented || double || kept ? 1 : 0;
       }
       case 'wheel': {
         const w = fireMouse(el, 'wheel', WheelEvent, Object.assign({}, init, { button: 0, deltaY: -steps * 100, deltaMode: 0 }));

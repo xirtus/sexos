@@ -499,6 +499,14 @@ fn publish(fonts: &mut Fonts, name: &str, p: &mut Player, controls: bool, audio:
     });
 }
 
+/// Hit test the same source-pixel rectangle the video bar paints.
+pub fn fullscreen_button(source: (usize, usize), local: (i32, i32), display: (i32, i32)) -> bool {
+    let ((w, h), (x, y), (dw, dh)) = (source, local, display);
+    w >= 64 && h > BAR_H * 2 && x >= 0 && x < dw && y >= 0 && y < dh
+        && x as i64 * w as i64 / dw as i64 >= (w - 28) as i64
+        && y as i64 * h as i64 / dh as i64 >= (h - BAR_H) as i64
+}
+
 /// A control bar `rows` high at row `top`: the play or pause sign, then the progress.
 /// Over a picture it darkens what is under it.
 #[allow(clippy::too_many_arguments)]
@@ -523,8 +531,23 @@ fn bar(px: &mut [u32], w: usize, h: usize, top: usize, rows: usize, playing: boo
             for x in 8..(9 + half * 2).min(w) { row[x] = ink; }
         }
     }
+    let button = over && w >= 64;
+    if button {
+        // Four corners distinguish fullscreen from progress and play.
+        let left = w - 21;
+        for dy in 0..12 {
+            let row = &mut px[(mid - 6 + dy) * w..(mid - 5 + dy) * w];
+            if dy == 0 || dy == 11 {
+                row[left..left + 4].fill(ink);
+                row[left + 8..left + 12].fill(ink);
+            } else if !(4..8).contains(&dy) {
+                row[left] = ink;
+                row[left + 11] = ink;
+            }
+        }
+    }
     // Progress: a track and how far along it is.
-    let (x0, x1) = (24usize, w.saturating_sub(8));
+    let (x0, x1) = (24usize, w.saturating_sub(if button { 30 } else { 8 }));
     if x1 <= x0 { return; }
     let done = if d > 0 { x0 + ((x1 - x0) as u64 * t.min(d) / d) as usize } else { x0 };
     for y in mid - 1..=mid + 1 {
