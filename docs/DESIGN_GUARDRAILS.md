@@ -178,7 +178,20 @@ The name table for apps without a canon name, and the state of each rename, is k
 `docs/handoff/APP_NAMES_2026_11_14.md`.
 
 Exempt: developer fixtures and tests (`hello`, `fortune`, `bench`, `heaptest`, `fputest`,
-`fuzz`, `threads`, `stdhello`, `stdnet`, `chello`, `cpp`, `jit`, `wasm`, `hum` and its
+`fuzz`, `threads`, `stdhello`, `stdnet`, `chello`, `cpp`, `cxxhello`, `jit`, `wasm`, `hum` and its
 `snoop`/`spin`/`doze`), and ports that keep their upstream names (`lua`, `python`, `rg`,
 `fd`, `bat`, `ssh`, SDL2). Crate and directory names may lag a rename while other work is
 in flight; what the person sees (window titles, launcher rows, commands) changes first.
+
+## 7. Languages: the core is Rust; C++ is allowed in sandboxed programs outside it
+
+Rule set by Andreas on 2026-12-04 (it widens the earlier browser-only allowance). The
+kernel, the servers, the system libraries, the SDK (Leather) and our own apps stay Rust.
+C++ (and C) is allowed in programs outside the core system, each running sandboxed as
+its own program with only the grants of its row: games (Steam and Epic titles,
+recompiled ports), DXVK, vkd3d-proton, Mesa/NVK, and ported engines such as V8. We do
+not rewrite third-party games in Rust. Such a program reaches SexOS only through its C
+library (`crates/sex-libc`) and our Rust interfaces, never through new kernel calls made
+for it. Toolchain: `scripts/build_libcxx.sh` (libc++, libc++abi, libunwind, with
+exceptions and RTTI) and `sdk/cmake/sexos-toolchain.cmake`; `apps/cxxhello` is the
+pattern and its test.

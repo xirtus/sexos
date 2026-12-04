@@ -425,7 +425,7 @@ pub unsafe extern "C" fn pthread_setspecific(key: pthread_key_t, value: *const c
 /// `sysconf(_SC_NPROCESSORS_ONLN)` and friends: the cores this program's threads use.
 pub fn cores() -> usize { thread::cores() }
 
-mod spin_lock {
+pub(crate) mod spin_lock {
     use core::sync::atomic::{AtomicBool, Ordering};
     pub struct Lock(AtomicBool);
     pub struct Held<'a>(&'a Lock);

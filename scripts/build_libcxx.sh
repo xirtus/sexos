@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Builds LLVM's C++ standard library (libc++ and libc++abi, Apache-2.0 with LLVM
-# exception) as static archives for SexOS programs on x86_64-sex-app.json, over
-# musl's headers and crates/sex-libc. No exceptions (V8 and Chromium build without
-# them), no filesystem or random device: a program reaches files and entropy through
-# its own grants, not through the C++ library.
+# Builds LLVM's C++ runtime (libc++, libc++abi and libunwind, Apache-2.0 with LLVM
+# exception) as static archives for SexOS programs, over musl's headers and
+# crates/sex-libc. The same archives serve both program targets: x86_64-sex-app.json
+# (no_std windows such as apps/cpp) and x86_64-sex-std.json (ordinary programs such
+# as apps/cxxhello and CMake builds through cmake/sexos-toolchain.cmake).
 #
-# C++ is for ported engines (V8 first), each kept in its own organ. SexOS itself, its
-# servers and its SDK stay Rust.
+# Exceptions and RTTI are on: games, DXVK and most C++ libraries throw. Code built
+# with -fno-exceptions (V8, Chromium) still links against these archives. libunwind
+# is folded into libc++abi.a, so a program links `-lc++ -lc++abi` and nothing else;
+# it finds each program's .eh_frame through sex-libc's dl_iterate_phdr. fstream and
+# std::filesystem are built and work in ordinary programs (x86_64-sex-std.json), whose
+# POSIX layer in sex-libc reaches the files of the program's own grants; a no_std
+# window program simply never links them. No random device: entropy comes from grants.
 #
-# Output: target/libcxx/lib/libc++.a, libc++abi.a and target/libcxx/include/c++/v1.
-# Programs find them through SEXOS_LIBCXX (default: that directory).
+# C++ is for programs outside the core system, each sandboxed in its own run: ported
+# engines (V8), games, DXVK, Mesa (docs/DESIGN_GUARDRAILS.md section 7). SexOS itself,
+# its servers and its SDK stay Rust.
+#
+# Output: target/libcxx/lib/libc++.a, libc++abi.a (with libunwind) and
+# target/libcxx/include/c++/v1. Programs find them through SEXOS_LIBCXX (default:
+# that directory).
 #
 #   MUSL_INCLUDE   musl's include directory (default: found below)
 #   LLVM_SRC       an llvm-project checkout (default: cloned at LLVM_TAG, runtimes only)
@@ -48,16 +58,20 @@ FLAGS="--target=x86_64-unknown-none-elf -nostdinc -isystem $RES -isystem $INC \
 BUILD=$WORK/build
 rm -rf "$BUILD"
 cmake -G Ninja -S "$LLVM_SRC/runtimes" -B "$BUILD" \
-  -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" -DCMAKE_BUILD_TYPE=Release \
+  -DLLVM_ENABLE_RUNTIMES="libunwind;libcxx;libcxxabi" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
   -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" -DCMAKE_INSTALL_PREFIX="$OUT" \
   -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXX_HAS_MUSL_LIBC=ON \
-  -DLIBCXX_ENABLE_EXCEPTIONS=OFF -DLIBCXXABI_ENABLE_EXCEPTIONS=OFF \
-  -DLIBCXX_ENABLE_FILESYSTEM=OFF -DLIBCXX_ENABLE_RANDOM_DEVICE=OFF \
+  -DLIBCXX_ENABLE_EXCEPTIONS=ON -DLIBCXXABI_ENABLE_EXCEPTIONS=ON -DLIBCXX_ENABLE_RTTI=ON \
+  -DLIBCXX_ENABLE_FILESYSTEM=ON -DLIBCXX_ENABLE_RANDOM_DEVICE=OFF \
   -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
   -DLIBCXX_HAS_PTHREAD_API=ON -DLIBCXXABI_HAS_PTHREAD_API=ON \
   -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
-  -DLIBCXXABI_USE_LLVM_UNWINDER=OFF -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
-ninja -C "$BUILD" install-cxx install-cxxabi
+  -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_THREADS=ON -DLIBUNWIND_INCLUDE_TESTS=OFF \
+  -DLIBUNWIND_IS_BAREMETAL=OFF -DLIBUNWIND_USE_COMPILER_RT=OFF \
+  -DLIBCXXABI_USE_LLVM_UNWINDER=ON -DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON \
+  -DLIBCXXABI_STATICALLY_LINK_UNWINDER_IN_STATIC_LIBRARY=ON \
+  -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
+ninja -C "$BUILD" install-unwind install-cxx install-cxxabi
 echo "libc++ for SexOS programs: $OUT/lib"
