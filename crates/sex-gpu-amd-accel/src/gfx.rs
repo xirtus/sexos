@@ -68,7 +68,7 @@ pub fn load_firmware(psp: &mut Psp, m: &mut impl Mmio, mem: &mut impl GpuMem, d:
 pub fn power_up(psp: &mut Psp, smu: &mut Smu, m: &mut impl Mmio, mem: &mut impl GpuMem, d: &mut impl Delay, gc: Segments, staging: u64, staging_len: u32, list: &LoadList) -> Result<Placed, Error> {
     let placed = load_firmware(psp, m, mem, d, staging, staging_len, list)?;
     smu.power_up_gfx_by_imu(m, d)?;
-    // ~2 s, as long as PSP gets per command.
-    wait_autoload(m, gc, d, 200_000, 10)?;
+    // Linux: usec_timeout (100 ms) polls, 1 us apart.
+    wait_autoload(m, gc, d, 100_000, 1)?;
     Ok(placed)
 }

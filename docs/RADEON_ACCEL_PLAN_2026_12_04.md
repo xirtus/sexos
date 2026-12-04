@@ -27,3 +27,26 @@ Strix Halo's GC 11.5.1 command processors are F32 (v1 firmware headers), not the
 What has to be learned on the hardware (H1): the IP discovery segment bases
 for MP0/MP1/GC, whether Strix Halo's sOS leaves the response status clean
 (`Psp::strict`), and how long PSP and PMFW take to answer.
+
+## Where every value comes from (Andreas, 2026-12-04: proven data first, guess last)
+
+Register offsets, command ids, structure layouts and firmware types come from
+AMD's MIT headers. Behaviour, order and timing come from reading the Linux
+amdgpu driver (master, 2026-12-04); our Rust is written from that study, not
+copied. Firmware layouts were checked against the real linux-firmware files.
+
+| Behaviour | Linux source | Ours |
+|---|---|---|
+| Strix Halo PSP (MP0 14.0.1) uses the 13.0 APU code path, sOS started by the platform, no bootloader, TOC + TA, no RLC autoload | `amdgpu_psp.c` `psp_early_init`, `psp_v13_0.c` | `psp.rs` |
+| Ring create: wait C2PMSG_64 & 0x8000FFFF == 0x80000000, write 69/70/71, write 2<<16, 20 ms, wait again | `psp_v13_0_ring_create`, `psp_wait_for` | `Psp::ring_create` |
+| Mailbox waits 100 000 x 1 us; fences 20 000 polls 150-300 us apart | `AMDGPU_MAX_USEC_TIMEOUT`, `psp_timeout = 20000`, `psp_cmd_submit_buf` | `Budget::default` |
+| Non-zero command status only warns (some sOS builds leave it dirty) | `psp_cmd_submit_buf` | `Psp::strict = false` |
+| TMR: size from LOAD_TOC, 1 MiB aligned | `psp_tmr_init`, `PSP_TMR_ALIGNMENT` | `tmr_aligned` |
+| Frame/write pointer: wptr in dwords, frame = 16 dwords, wraps at ring size | `psp_ring_cmd_submit` | `Psp::submit` |
+| PMFW: pre-poll (skipped for the first message), clear resp, write arg, write msg, poll; 2 s at 1 us; BUSY not retried; an unknown answer marks PMFW hung | `smu_msg_v1_send_msg`, `default_timeout = usec_timeout * 20` | `Smu::send` |
+| APU: PMFW EnableGfxImu(1) after PSP has loaded firmware | `smu_set_gfx_imu_enable`, `smu_v14_0_set_gfx_power_up_by_imu` | `Smu::power_up_gfx_by_imu` |
+| Firmware load order = `AMDGPU_UCODE_ID` order; F32 MEC split into image + jump table; IMU from IFWI when the file is missing (address 0, 66304 bytes) | `psp_load_non_psp_fw`, `amdgpu_ucode_init_single_fw`, `imu_v11_0_init_microcode` | `firmware::gfx11_apu` |
+| RLC bootload done: CP_STAT == 0 and RLC_RLCS_BOOTLOAD_STATUS (GC seg 1, 0x4e7e) bit 31, polled 100 000 x 1 us | `gfx_v11_0_wait_for_rlc_autoload_complete` | `gfx::wait_autoload` |
+
+Still unknown until the A14 boots (cannot be learned from code): the IP
+discovery segment bases on this exact part, and real PSP/PMFW answer times.

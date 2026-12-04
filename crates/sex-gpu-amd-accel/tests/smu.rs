@@ -101,9 +101,13 @@ fn busy_is_retried_errors_are_not() {
     let mut p = Pmfw::new();
     let mut c = Clock(0);
     let mut s = Smu::new(MP1);
+    // Like Linux: BUSY is an error unless retries are asked for.
+    p.busy = 1;
+    assert_eq!(s.gfx_off(&mut p, &mut c, true), Err(Error::Smu { msg: Msg::AllowGfxOff as u32, resp: smu::resp::BUSY }));
+    s.busy_retries = 8;
     p.busy = 3;
     s.gfx_off(&mut p, &mut c, true).unwrap();
-    assert_eq!(p.log.len(), 4, "three BUSY answers, then OK");
+    assert_eq!(p.log.len(), 5, "one refused, then three BUSY answers and OK");
 
     p.busy = 20;
     assert_eq!(s.gfx_off(&mut p, &mut c, true), Err(Error::Smu { msg: Msg::AllowGfxOff as u32, resp: smu::resp::BUSY }));
@@ -138,13 +142,30 @@ fn a_dead_mailbox_times_out() {
     let mut c = Clock(0);
     let mut s = Smu::new(MP1);
     s.polls = 40;
-    // The previous message never got an answer: nothing new is written.
+    // Right after driver load the response may read 0: the first message
+    // goes without the pre-poll (as Linux does).
+    p.regs.insert(at(reg::RESP), 0);
+    s.test(&mut p, &mut c).unwrap();
+    assert_eq!(p.log.len(), 1);
+    // Later, a previous message without an answer stops the next one.
     p.regs.insert(at(reg::RESP), 0);
     assert_eq!(s.test(&mut p, &mut c), Err(Error::Timeout(at(reg::RESP))));
-    assert!(p.log.is_empty());
+    assert_eq!(p.log.len(), 1);
     // PMFW takes the message but never answers.
     p.regs.insert(at(reg::RESP), smu::resp::OK);
     p.latency = 1000;
     assert_eq!(s.test(&mut p, &mut c), Err(Error::Timeout(at(reg::RESP))));
-    assert_eq!(p.log.len(), 1);
+    assert_eq!(p.log.len(), 2);
+}
+
+#[test]
+fn an_answer_outside_the_protocol_marks_pmfw_hung() {
+    let mut p = Pmfw::new();
+    let mut c = Clock(0);
+    let mut s = Smu::new(MP1);
+    p.script.push_back((0xFB, 0)); // debug-end, not a message answer
+    assert_eq!(s.test(&mut p, &mut c), Err(Error::Smu { msg: 1, resp: 0xFB }));
+    assert!(s.is_hung());
+    assert!(s.test(&mut p, &mut c).is_err());
+    assert_eq!(p.log.len(), 1, "nothing more is sent to a hung PMFW");
 }

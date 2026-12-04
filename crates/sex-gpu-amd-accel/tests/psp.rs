@@ -61,8 +61,7 @@ fn apu_firmware_load_sequence() {
         mem.write(TOC_AT, toc.bytes);
         let tmr_size = p.load_toc(m, mem, &mut d, TOC_AT, toc.bytes.len() as u32).unwrap();
         assert_eq!(tmr_size, 0x60_0000);
-        // 6 MiB rounds to an 8 MiB natural alignment.
-        assert_eq!(p.setup_tmr(m, mem, &mut d, 0x0040_0000, tmr_size, 0x8_0040_0000), Err(Error::Align));
+        assert_eq!(p.setup_tmr(m, mem, &mut d, 0x0048_0000, tmr_size, 0x8_0048_0000), Err(Error::Align));
         p.setup_tmr(m, mem, &mut d, 0x0080_0000, tmr_size, 0x8_0080_0000).unwrap();
         let mut at_tmr = Vec::new();
         for (i, (kind, len)) in [(fw::RS64_PFP, 0x9000), (fw::RS64_ME, 0x7000), (fw::RS64_MEC, 0xA000), (fw::SDMA_UCODE_TH0, 0x3000)].iter().enumerate() {
@@ -119,11 +118,13 @@ fn refusals_and_hangs() {
     chip.mailbox_stuck = true;
     chip.regs.insert(at(reg::C2PMSG_64), psp::RESP_FLAG | 0x5);
     let mut p = Psp::new(MP0, MEM).unwrap();
+    p.budget.mailbox = 50;
     assert_eq!(run(&mut chip, |m, mem| p.ring_create(m, mem, &mut d)), Err(Error::Psp { cmd: psp::ctrl::INIT_GPCOM_RING, status: 5 }));
 
     // Firmware before the TMR: refused; unknown firmware type: refused.
     let mut chip = Chip::alive();
     let mut p = Psp::new(MP0, MEM).unwrap();
+    p.strict = true;
     run(&mut chip, |m, mem| {
         p.ring_create(m, mem, &mut d).unwrap();
         assert_eq!(p.load_ip_fw(m, mem, &mut d, FW_AT, 64, fw::RS64_PFP), Err(Error::Psp { cmd: cmd::LOAD_IP_FW, status: 7 }));
@@ -146,12 +147,13 @@ fn refusals_and_hangs() {
     });
 
     // A firmware that leaves the status dirty on success: strict refuses,
-    // relaxed carries on and still gets the TMR address.
+    // the default (as in Linux) carries on and still gets the TMR address.
     let mut chip = Chip::alive();
     chip.dirty_status = 0xFFFF_0000;
     let mut p = Psp::new(MP0, MEM).unwrap();
     run(&mut chip, |m, mem| {
         p.ring_create(m, mem, &mut d).unwrap();
+        p.strict = true;
         assert!(p.setup_tmr(m, mem, &mut d, 0x0100_0000, 0x0100_0000, 0x0100_0000).is_err());
         p.strict = false;
         p.setup_tmr(m, mem, &mut d, 0x0100_0000, 0x0100_0000, 0x0100_0000).unwrap();
@@ -168,11 +170,11 @@ fn refusals_and_hangs() {
 fn tmr_alignment_rule() {
     assert!(psp::tmr_aligned(0x10_0000, 0x1000));
     assert!(!psp::tmr_aligned(0x10_0000, 0x800));
-    assert!(psp::tmr_aligned(0x40_0000, 0x40_0000));
-    assert!(!psp::tmr_aligned(0x20_0000, 0x40_0000));
-    assert!(psp::tmr_aligned(0x80_0000, 0x60_0000));
-    assert!(!psp::tmr_aligned(0x40_0000, 0x60_0000));
+    assert!(!psp::tmr_aligned(0x18_0000, 0x40_0000));
+    assert!(psp::tmr_aligned(0x40_0000, 0x60_0000));
     assert!(!psp::tmr_aligned(0, 0));
+    assert!(psp::tmr_naturally_aligned(0x80_0000, 0x60_0000));
+    assert!(!psp::tmr_naturally_aligned(0x40_0000, 0x60_0000));
 }
 
 #[test]

@@ -141,7 +141,7 @@ pub const CMD_BUF_SIZE: u32 = 1024;
 pub const PAGE: u64 = 0x1000;
 /// TMR size when there is no TOC to ask (`PSP_TMR_SIZE`, non-Aldebaran).
 pub const DEFAULT_TMR_SIZE: u32 = 0x40_0000;
-/// AMD's engineers want the TMR naturally aligned; at least 1 MiB.
+/// TMR alignment the Linux driver uses (`PSP_TMR_ALIGNMENT`).
 pub const TMR_ALIGN: u64 = 0x10_0000;
 
 /// Offsets inside the 1 KiB `psp_gfx_cmd_resp`.
@@ -258,8 +258,11 @@ pub struct Budget {
 }
 
 impl Default for Budget {
-    /// About 2 s per mailbox step and per command, as the Linux driver allows.
-    fn default() -> Budget { Budget { mailbox: 20_000, fence: 10_000, poll_us: 200 } }
+    /// The Linux driver's values: mailbox waits are `usec_timeout` (100 000)
+    /// polls 1 us apart (100 ms); command fences `psp_timeout` (20 000) polls
+    /// 150-300 us apart (3-6 s). `poll_us` is the fence spacing; mailbox polls
+    /// wait 1 us.
+    fn default() -> Budget { Budget { mailbox: 100_000, fence: 20_000, poll_us: 150 } }
 }
 
 /// One PSP's kernel-mode ring.
@@ -270,7 +273,8 @@ pub struct Psp {
     pub budget: Budget,
     /// Commands sent so far (for the census / receipts).
     pub sent: u32,
-    /// Fail on a non-zero response status (see [`Response::ok`]).
+    /// Fail on a non-zero response status (see [`Response::ok`]). Off by
+    /// default, as in the Linux driver.
     pub strict: bool,
 }
 
@@ -279,7 +283,7 @@ impl Psp {
         if mem.ring % PAGE != 0 || mem.cmd_buf % PAGE != 0 || mem.fence % PAGE != 0 {
             return Err(Error::Align);
         }
-        Ok(Psp { mp0, mem, fence_value: 0, budget: Budget::default(), sent: 0, strict: true })
+        Ok(Psp { mp0, mem, fence_value: 0, budget: Budget::default(), sent: 0, strict: false })
     }
 
     fn r(&self, dword: u32) -> u32 { self.mp0.reg(0, dword) }
@@ -292,19 +296,23 @@ impl Psp {
         }
     }
 
+    /// Wait, as Linux's `psp_wait_for` does, until C2PMSG_64 shows the
+    /// response flag with status 0. A non-zero status keeps it waiting; if it
+    /// never clears, the error carries the last status seen.
     fn wait_mailbox(&self, m: &mut impl Mmio, d: &mut impl Delay, what: u32) -> Result<(), Error> {
         let at = self.r(reg::C2PMSG_64);
+        let mut last = 0;
         for _ in 0..self.budget.mailbox.max(1) {
-            let v = m.read(at);
-            if v & RESP_FLAG != 0 {
-                return match v & 0xFFFF {
-                    0 => Ok(()),
-                    status => Err(Error::Psp { cmd: what, status }),
-                };
+            last = m.read(at);
+            if last & RESP_MASK == RESP_FLAG {
+                return Ok(());
             }
-            d.delay_us(self.budget.poll_us);
+            d.delay_us(1);
         }
-        Err(Error::Timeout(at))
+        match last & 0xFFFF {
+            status if last & RESP_FLAG != 0 && status != 0 => Err(Error::Psp { cmd: what, status }),
+            _ => Err(Error::Timeout(at)),
+        }
     }
 
     /// Hand sOS the kernel-mode ring. Fails with [`Error::SosNotAlive`] when
@@ -382,9 +390,9 @@ impl Psp {
         Ok(if r.tmr_size == 0 { DEFAULT_TMR_SIZE } else { r.tmr_size })
     }
 
-    /// SETUP_TMR: the region must be 4 KiB granular and naturally aligned
-    /// (start a multiple of the size rounded up to a power of two, at least
-    /// [`TMR_ALIGN`]).
+    /// SETUP_TMR: the region must be 4 KiB granular and 1 MiB aligned (what
+    /// the Linux driver allocates; AMD's engineers say they prefer natural
+    /// alignment, see [`tmr_naturally_aligned`]).
     pub fn setup_tmr(&mut self, m: &mut impl Mmio, mem: &mut impl GpuMem, d: &mut impl Delay, mc: u64, size: u32, system_pa: u64) -> Result<(), Error> {
         if !tmr_aligned(mc, size) || system_pa % PAGE != 0 {
             return Err(Error::Align);
@@ -419,10 +427,10 @@ impl Psp {
 }
 
 impl Response {
-    /// Treat a non-zero status as failure. The Linux driver only warns, because
-    /// some sOS builds leave the field dirty on success; SexOS starts strict and
-    /// relaxes per firmware version once the first census shows what Strix Halo's
-    /// sOS writes.
+    /// Treat a non-zero status as failure. The Linux driver (outside SR-IOV)
+    /// only warns and carries on, because some sOS builds leave the field dirty
+    /// on success, so [`Psp`] does the same by default (`strict = false`); the
+    /// status still comes back for the census.
     pub fn ok(self, cmd: u32) -> Result<Response, Error> {
         match self.status {
             0 => Ok(self),
@@ -431,14 +439,16 @@ impl Response {
     }
 }
 
-/// Is `[mc, mc + size)` a valid TMR: 4 KiB granular and aligned to its own
-/// size rounded to a power of two (at least 1 MiB)?
+/// Is `[mc, mc + size)` a valid TMR: 4 KiB granular and [`TMR_ALIGN`] (1 MiB)
+/// aligned, as the Linux driver allocates it (`PSP_TMR_ALIGNMENT`)?
 pub fn tmr_aligned(mc: u64, size: u32) -> bool {
-    if size == 0 || size as u64 % PAGE != 0 {
-        return false;
-    }
-    let align = (size as u64).next_power_of_two().max(TMR_ALIGN);
-    mc % align == 0
+    size != 0 && size as u64 % PAGE == 0 && mc % TMR_ALIGN == 0
+}
+
+/// The alignment AMD's hardware engineers prefer (a start that divides by the
+/// size, rounded to a power of two). Allocators should aim for it.
+pub fn tmr_naturally_aligned(mc: u64, size: u32) -> bool {
+    tmr_aligned(mc, size) && mc % (size as u64).next_power_of_two().max(TMR_ALIGN) == 0
 }
 
 /// Wait for the bootloader mailbox to be ready (dGPU path, kept for parts

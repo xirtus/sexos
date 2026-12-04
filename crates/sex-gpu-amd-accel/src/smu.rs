@@ -114,50 +114,84 @@ impl Version {
     }
 }
 
-/// The PMFW mailbox.
+/// The PMFW mailbox, following the Linux driver's v1 message protocol
+/// (`smu_msg_v1_send_msg` in `smu_cmn.c`) step for step.
 pub struct Smu {
     mp1: Segments,
-    /// Response polls per message, and the wait between polls.
+    /// Response polls per wait, `poll_us` apart. Linux: `usec_timeout * 20`
+    /// polls of 1 us (100 ms * 20 = 2 s) for SMU 14.0.0-family APUs.
     pub polls: u32,
     pub poll_us: u32,
-    /// How often a BUSY answer is retried before giving up.
+    /// BUSY retries. Linux does not retry (it returns -EBUSY); AMD's header
+    /// says the client may retry after 10 us. Default 0, like Linux.
     pub busy_retries: u32,
+    /// No message sent yet: Linux skips the pre-poll for the first message
+    /// after driver load, because the response register may still read 0.
+    first: bool,
+    /// PMFW answered with a code outside the protocol: like Linux, refuse
+    /// every later message.
+    hung: bool,
+}
+
+fn known(code: u32) -> bool {
+    matches!(code, resp::OK | resp::FAILED | resp::UNKNOWN_CMD | resp::REJECTED_PREREQ | resp::BUSY)
 }
 
 impl Smu {
     pub fn new(mp1: Segments) -> Smu {
-        // ~2 s per message, like the Linux driver's default.
-        Smu { mp1, polls: 200_000, poll_us: 10, busy_retries: 8 }
+        Smu { mp1, polls: 2_000_000, poll_us: 1, busy_retries: 0, first: true, hung: false }
     }
 
     fn r(&self, dword: u32) -> u32 { self.mp1.reg(0, dword) }
 
-    fn wait_resp(&self, m: &mut impl Mmio, d: &mut impl Delay) -> Result<u32, Error> {
+    /// Poll the response register until non-zero; 0 if it never is.
+    fn poll(&self, m: &mut impl Mmio, d: &mut impl Delay) -> u32 {
         let at = self.r(reg::RESP);
         for _ in 0..self.polls.max(1) {
             let v = m.read(at);
             if v != 0 {
-                return Ok(v);
+                return v;
             }
             d.delay_us(self.poll_us);
         }
-        Err(Error::Timeout(at))
+        0
     }
+
+    pub fn is_hung(&self) -> bool { self.hung }
 
     /// Send `msg` with `arg`; returns what PMFW left in the argument register.
     pub fn send(&mut self, m: &mut impl Mmio, d: &mut impl Delay, msg: Msg, arg: u32) -> Result<u32, Error> {
+        let at = self.r(reg::RESP);
+        if self.hung {
+            return Err(Error::Smu { msg: msg as u32, resp: m.read(at) });
+        }
         let mut tries = 0;
         loop {
-            // The previous message (ours or firmware's own boot handshake)
-            // must have an answer before the mailbox takes a new one.
-            self.wait_resp(m, d)?;
-            m.write(self.r(reg::RESP), 0);
+            // Pre-poll: the previous message must have an answer. Skipped for
+            // the very first message.
+            if !core::mem::take(&mut self.first) {
+                match self.poll(m, d) {
+                    0 => return Err(Error::Timeout(at)),
+                    c if !known(c) => return Err(Error::Smu { msg: msg as u32, resp: c }),
+                    _ => {}
+                }
+            }
+            m.write(at, 0);
             m.write(self.r(reg::ARG), arg);
             m.write(self.r(reg::MSG), msg as u32);
-            match self.wait_resp(m, d)? {
+            match self.poll(m, d) {
+                0 => return Err(Error::Timeout(at)),
                 resp::OK => return Ok(m.read(self.r(reg::ARG))),
-                resp::BUSY if tries < self.busy_retries => tries += 1,
-                code => return Err(Error::Smu { msg: msg as u32, resp: code }),
+                resp::BUSY if tries < self.busy_retries => {
+                    tries += 1;
+                    d.delay_us(10);
+                }
+                c => {
+                    if !known(c) {
+                        self.hung = true;
+                    }
+                    return Err(Error::Smu { msg: msg as u32, resp: c });
+                }
             }
         }
     }
