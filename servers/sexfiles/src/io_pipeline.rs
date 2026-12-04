@@ -44,6 +44,9 @@ pub mod quota_guard;
 #[path = "readahead.rs"]
 pub mod readahead;
 
+#[path = "web_storage_store.rs"]
+pub mod web_storage_store;
+
 use compress::{BlockMode, CompressConfig, CompressError};
 use crypto_extent::{CryptoError, ExtentContext, KEY_LEN, TAG_LEN};
 use extent_btree::{
