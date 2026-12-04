@@ -145,7 +145,7 @@ fn esp_name(head: &[u8]) -> Option<&'static str> {
 
 fn esp_firmware(fs: &mut Fs<'static, crate::fs_service::Disk>, path: &[u8]) -> (u8, String) {
     let Some((mut disk, sys, _, _)) = installed() else {
-        return (w::DENIED, String::from("Not copied: this system was not started from an installed slot.\n"));
+        return (w::DENIED, String::from("Not copied: this system was not started from a grafted slot.\n"));
     };
     let st = match fs.open(path) { Ok(s) if s.kind != Kind::Dir => s, _ => return (w::DENIED, String::from("Not copied: the firmware file is not in the store (fetch it first).\n")) };
     let mut head = [0u8; 16];

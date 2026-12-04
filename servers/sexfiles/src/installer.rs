@@ -294,7 +294,7 @@ pub fn run(fs: Option<&mut Fs<'static, crate::fs_service::Disk>>, image: &[u8], 
             if let Some((count, bytes)) = seed_store_programs(&mut disk, plan.store.first, plan.store.sectors) {
                 text.push_str(&format!("Seeded {} programs ({} MiB) into /bin for offline boot.\n", count, bytes >> 20));
             }
-            text.push_str("Installed. Reboot and pick SexOS in the boot menu.\n");
+            text.push_str("Grafted. Reboot and pick SexOS in the boot menu.\n");
             if !plan.fallback_free {
                 text.push_str("This PC's firmware starts the other system by default: choose \\EFI\\SEXOS\\BOOTX64.EFI once in its boot menu or setup (often F12, F8 or Esc at power on) and make it first.\n");
             }
