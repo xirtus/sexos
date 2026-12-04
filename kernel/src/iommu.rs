@@ -1084,6 +1084,44 @@ pub fn observe_gpu_dma_custody(bdf: Bdf) -> Result<GpuDmaCustodyReceipt, &'stati
     })
 }
 
+/// Confirm that the live VT-d requester still reaches the original GPU pool.
+#[cfg(feature = "diagnostic-gpu-bar3-page")]
+pub(crate) fn gpu_bar3_vtd_ready() -> Option<()> {
+    use sex_pdx::nvidia_gpu as gpu;
+    let bdf = Bdf::new(1, 0, 0);
+    let pd = crate::ipc::DOMAIN_REGISTRY.get(gpu::GPU_PD)?;
+    let CapabilityData::Region(pool) = pd.find_capability(gpu::SLOT_DMA as u32)?.data else { return None; };
+    let base = pool.dma_base?;
+    if pool.region_id != gpu::DMA_REGION_ID || pool.length != gpu::DMA_BYTES || pool.peer_pd.is_some() {
+        return None;
+    }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut()?;
+    let mut requesters = s.devices.iter().filter(|d| d.pd == gpu::GPU_PD || d.bdf == bdf);
+    let requester = requesters.next()?;
+    if requester.bdf != bdf || requester.pd != gpu::GPU_PD || requesters.next().is_some() {
+        return None;
+    }
+    let domain = s.domains.iter().find(|d| d.pd == gpu::GPU_PD)?;
+    let unit = s.units.get(requester.unit)?;
+    let Hw::Vtd { contexts, .. } = &unit.hw else { return None; };
+    if !unit.enabled || unit.r32(vtd::GSTS) & vtd::TE == 0
+        || unit.vtd_fault_overflows != 0 || unit.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0
+        || !domain.active || domain.faults != 0 || domain.page_zero_reads != 0 || domain.stuck != 0
+    {
+        return None;
+    }
+    let context = contexts[bdf.bus as usize];
+    let at = bdf.devfn() as usize * 2;
+    let aw = if s.levels == 4 { 2 } else { 1 };
+    let expected = vtd::context_entry(domain.table.root, aw, domain.did);
+    if context == 0 || (s.frames.read(context, at), s.frames.read(context, at + 1)) != expected {
+        return None;
+    }
+    crate::gpu_dma_custody::pool_identity_mapped(base, pool.length, READ | WRITE,
+        |at| domain.table.translate(&mut s.frames, at)).then_some(())
+}
+
 /// After a separately proven GA104 FLR and BAR0 postflight, invalidate the
 /// GPU requester's VT-d context and IOTLB. The BOOT DMA pool and its page
 /// tables stay allocated: no new driver generation is admitted here.

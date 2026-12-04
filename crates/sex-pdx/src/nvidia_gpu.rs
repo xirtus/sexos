@@ -283,6 +283,13 @@ pub const QUERY_FRESH_EPOCH: u64 = 12;
 /// Read the current admitted firmware generation for distinct copy fences.
 /// A reset in progress has no active generation and returns an error.
 pub const QUERY_CURRENT_EPOCH: u64 = 13;
+/// Opt-in BAR3 diagnostic ABI. MAP takes the firmware epoch and one verified
+/// BAR2 VMA offset, then returns [VA, bytes, epoch, offset]. RELEASE takes
+/// the same epoch and zero for the offset. Both require the GPU's PCI slot.
+pub const QUERY_BAR3_PAGE_MAP: u64 = 14;
+pub const QUERY_BAR3_PAGE_RELEASE: u64 = 15;
+/// Report the BOOT-measured BAR3 extent after a live decode check.
+pub const QUERY_BAR3_RESOURCE_BYTES: u64 = 16;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.

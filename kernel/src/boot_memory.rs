@@ -311,6 +311,15 @@ fn empty_view(pd: &ProtectionDomain, length: u64) -> u64 {
     va
 }
 
+#[cfg(feature = "diagnostic-gpu-bar3-page")]
+pub(crate) fn reserve_gpu_bar3_leaf() -> Option<(u64, u64)> {
+    require_boot();
+    let span = crate::program_tenancy::SPAN;
+    let va = crate::memory::va_allocator::allocate_va((2 * span) as usize)?.next_multiple_of(span);
+    let leaf = arena_leaf(va, sex_pdx::organs::SHARED_PROGRAM_KEY)?;
+    Some((va, leaf))
+}
+
 fn alias(pd: &ProtectionDomain, physical: u64, length: u64, writable: bool, mmio: bool) -> u64 {
     require_boot();
     let va = region_va(pd, length);

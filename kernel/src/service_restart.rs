@@ -474,6 +474,8 @@ fn poll_one(index: usize) -> bool {
             close_run(s.pd, if staged { sex_pdx::endpoint::E_RESTARTED } else { sex_pdx::endpoint::E_CLOSED });
         }
         if !crate::program_workers::all_dead(s.pd) { return true; }
+        #[cfg(feature = "diagnostic-gpu-bar3-page")]
+        if !crate::gpu_bar3_page::release(None) { return true; }
         if staged {
             let Some(mut swap) = PENDING.try_lock() else { return true };
             if swap.pd == GPU_PD && swap.gpu_epoch != 0 {

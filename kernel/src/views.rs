@@ -17,7 +17,10 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
 
-pub const COUNT: usize = 1 + crate::program_tenancy::ROWS;
+pub const COUNT: usize = 1 + crate::program_tenancy::ROWS
+    + cfg!(feature = "diagnostic-gpu-bar3-page") as usize;
+#[cfg(feature = "diagnostic-gpu-bar3-page")]
+pub const GPU_BAR3_VIEW: usize = COUNT - 1;
 const _: () = assert!(COUNT <= 64);
 const CORES: usize = 256;
 const WRITABLE: u64 = 1 << 1;

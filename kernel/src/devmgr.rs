@@ -331,6 +331,10 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
         bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
         bar0_view: Some(view), command: Some(command), virtio: None, class: kind.class(dev), window,
     }));
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    if kind == crate::device_lease::Kind::NvidiaGpu {
+        crate::gpu_bar3_page::reserve(pd, slot, dev);
+    }
     if first { crate::boot_memory::class_dma(pd.id, kind); }
     serial_println!("[kernel.cap.class.grant] pd={} slot={} kind={:?} bytes={}", pd.id, slot, kind, view.length);
     true

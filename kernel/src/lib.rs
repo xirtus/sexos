@@ -93,6 +93,8 @@ mod gpu_bar0_window;
 mod gpu_bar0_boot_adapter;
 mod gpu_sibling_receipt;
 pub(crate) mod nic_boot;
+#[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar3-page"))]
+mod gpu_bar3_page;
 pub(crate) mod device_lease;
 pub mod device_irq;
 #[cfg(target_arch = "x86_64")]

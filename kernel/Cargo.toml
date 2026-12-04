@@ -21,6 +21,9 @@ diagnostic-gpu-vtd-reattach = ["diagnostic-gpu-vtd-detach"]
 diagnostic-gpu-fresh-epoch = ["diagnostic-gpu-vtd-reattach"]
 diagnostic-gpu-elf-swap = ["diagnostic-gpu-fresh-epoch"]
 
+# Opt-in, one revocable read-only page of the leased GA104 instance aperture.
+diagnostic-gpu-bar3-page = ["diagnostic-gpu-bar0-boot-window"]
+
 # ── x86_64 reference binary (src/main.rs, auto-discovered) ─────────────────
 # ── AArch64 Phase-2 image (entry + PL011 serial only) ──────────────────────
 [[bin]]

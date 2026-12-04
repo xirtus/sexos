@@ -97,9 +97,46 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     if a == sex_pdx::nvidia_gpu::QUERY_CURRENT_EPOCH && b | c | d == 0 {
         return nvidia_current_epoch(pd, slot);
     }
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    if matches!(a, sex_pdx::nvidia_gpu::QUERY_BAR3_PAGE_MAP
+        | sex_pdx::nvidia_gpu::QUERY_BAR3_PAGE_RELEASE | sex_pdx::nvidia_gpu::QUERY_BAR3_RESOURCE_BYTES)
+    {
+        return nvidia_bar3_page(pd, slot, a, b, c, d);
+    }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
     crate::serial_println!("[pci.device.identity] pd={} slot={} vendor={} product={} runtime_mint=0",pd.id,slot,vendor,product);[0,vendor as u64,product as u64,0,0]
+}
+
+#[cfg(feature = "diagnostic-gpu-bar3-page")]
+fn nvidia_bar3_page(pd: &ProtectionDomain, slot: u64, op: u64, epoch: u64, offset: u64, reserved: u64) -> [u64; 5] {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT, QUERY_BAR3_PAGE_RELEASE, QUERY_BAR3_RESOURCE_BYTES};
+
+    let denied = [w::DENIED, 0, 0, 0, 0];
+    if pd.id != GPU_PD || slot != SLOT || reserved != 0 || epoch == 0 {
+        return denied;
+    }
+    let Some((_, _, device)) = held_device(pd, slot, 0, 0) else { return denied; };
+    if !crate::gpu_bar3_page::is_target(
+        device.bus, device.dev, device.func, device.vendor_id, device.device_id,
+    ) {
+        return denied;
+    }
+    if op == QUERY_BAR3_PAGE_RELEASE {
+        if offset != 0 || !crate::gpu_bar3_page::release(Some(epoch)) { return denied; }
+        return [0; 5];
+    }
+    let attempt = NVIDIA_FLR_ATTEMPT.lock();
+    if firmware_epoch(*attempt) != Some(epoch) || crate::service_restart::down(pd.id) {
+        return denied;
+    }
+    if op == QUERY_BAR3_RESOURCE_BYTES {
+        if offset != 0 { return denied; }
+        let Some(bytes) = crate::gpu_bar3_page::resource_bytes() else { return denied; };
+        return [0, bytes, epoch, 0, 0];
+    }
+    let Some(va) = crate::gpu_bar3_page::map(epoch, offset) else { return denied; };
+    [0, va, 4096, epoch, offset]
 }
 
 fn nvidia_pcie_status(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
@@ -206,6 +243,8 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     if (device.bus, device.dev, device.func, device.vendor_id, device.device_id)
         != (1, 0, 0, 0x10de, 0x24dd) { return deny; }
     let mut attempt = NVIDIA_FLR_ATTEMPT.lock();
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    if crate::gpu_bar3_page::active() { return deny; }
     let prior = attempt.as_ref().map(|a| (a.epoch, a.fresh_epoch_granted));
     if prior.is_some() && !cfg!(feature = "diagnostic-gpu-elf-swap") {
         return deny;
@@ -479,14 +518,30 @@ fn nvidia_fresh_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
 
 fn nvidia_current_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
-    if !cfg!(feature = "diagnostic-gpu-elf-swap") || pd.id != GPU_PD || slot != SLOT
-        || held_device(pd, slot, 0, 0).is_none() {
-        return [w::DENIED, 0, 0, 0, 0];
+    let deny = [w::DENIED, 0, 0, 0, 0];
+    if !cfg!(any(feature = "diagnostic-gpu-elf-swap", feature = "diagnostic-gpu-bar3-page"))
+        || pd.id != GPU_PD || slot != SLOT
+    {
+        return deny;
     }
-    match *NVIDIA_FLR_ATTEMPT.lock() {
-        None => [0, 1, 0, 0, 0],
-        Some(a) if a.fresh_epoch_granted => [0, a.epoch, 0, 0, 0],
-        Some(_) => [w::IO, 0, 0, 0, 0],
+    let Some((_, _, _device)) = held_device(pd, slot, 0, 0) else { return deny; };
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    if !cfg!(feature = "diagnostic-gpu-elf-swap") && !crate::gpu_bar3_page::is_target(
+        _device.bus, _device.dev, _device.func, _device.vendor_id, _device.device_id,
+    ) {
+        return deny;
+    }
+    match firmware_epoch(*NVIDIA_FLR_ATTEMPT.lock()) {
+        Some(epoch) => [0, epoch, 0, 0, 0],
+        None => [w::IO, 0, 0, 0, 0],
+    }
+}
+
+fn firmware_epoch(attempt: Option<NvidiaFlrAttempt>) -> Option<u64> {
+    match attempt {
+        None => Some(1),
+        Some(a) if a.fresh_epoch_granted => Some(a.epoch),
+        Some(_) => None,
     }
 }
 
@@ -696,6 +751,18 @@ pub fn invoke(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64,reserved0:u64,rese
             || m::resolve_view(Some(&dma),m::ViewRequest {offset:0,length:dma.length,
                 rights:m::QUERY_VIEW|m::READ|m::WRITE|m::DMA_ADDRESS}).is_err() {return fail;}
     }
+    // Serialize Memory Decode changes against publication and require a
+    // completed CPU unmap before the lease holder can turn decoding off.
+    #[cfg(feature = "diagnostic-gpu-bar3-page")]
+    let _epoch_guard = if pd.id == sex_pdx::nvidia_gpu::GPU_PD
+        && u64::from(slot) == sex_pdx::nvidia_gpu::SLOT && clear & u64::from(w::MEMORY) != 0
+    {
+        let guard = NVIDIA_FLR_ATTEMPT.lock();
+        if crate::gpu_bar3_page::active() { return fail; }
+        Some(guard)
+    } else {
+        None
+    };
     match crate::hal::pci::apply_command(update) {
         Ok(r)=>{
             crate::serial_println!("[pci.command.apply] pd={} slot={} before={} after={} set={} clear={} changed={}",pd.id,slot,r.before,r.after,set,clear,r.changed as u8);
