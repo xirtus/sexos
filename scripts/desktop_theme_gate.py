@@ -9,8 +9,10 @@ Settings (installed on the disk) finds Theme by search and steps it to Dark;
 the Shell sends the look again with the new theme and Display repaints
 (`[display.theme] mode=dark accent=d6336c`), and the bar on screen turns
 darker. Stepping back to Light brings `[display.theme] mode=light` and a
-lighter bar again."""
-import argparse,json,re,shutil,time
+lighter bar again. A physical-machine boot with Dark saved publishes its
+first desktop frame in Dark."""
+import argparse,json,os,re,shutil,time
+from unittest.mock import patch
 from pathlib import Path
 from install_program import install
 from quil_autosave_gate import boot
@@ -63,7 +65,21 @@ def main():
   if not bar_light(back)>lo+20:raise RuntimeError(f'the bar stayed dark: {bar_light(back):.0f}')
   for bad in('KERNEL PANIC','panicked'):
    if bad in t():raise RuntimeError('guest reported '+bad)
-  result=dict(ok=True,bar_light=round(hi),bar_dark=round(lo),bar_light_again=round(bar_light(back)),steps=steps)
+  s=len(t());q.key('right')
+  step(r'\[files.config.set\] caller=\d+ key=24 value=1 status=0',s,30)
+ except Exception as e:
+  (a.out/'result.json').write_text(json.dumps(dict(ok=False,error=str(e),steps=steps))+'\n');evidence(t());raise
+ finally:g['stop']()
+ cpu=os.environ.get('SEXOS_GATE_CPU','max,+pku,+rdseed')+',hypervisor=off'
+ with patch.dict(os.environ,{'SEXOS_GATE_CPU':cpu}):
+  g=boot(a.iso,disk,a.out,'theme-reboot',a.resolution,ready_pattern=r'\[silkshell.ready\]')
+ t=g['text'];q=g['q']
+ try:
+  first=step(r'\[boot.firstpaint.display_surface\][^\n]*',0,120)
+  assert first[0]=='[boot.firstpaint.display_surface] ok=1 settings=current mode=dark',first[0]
+  reboot=bar_light(shot('03-boot-dark'))
+  if not reboot+20<hi:raise RuntimeError(f'the boot bar stayed light: {reboot:.0f}')
+  result=dict(ok=True,bar_light=round(hi),bar_dark=round(lo),bar_light_again=round(bar_light(back)),boot_dark=round(reboot),steps=steps)
   (a.out/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))
  except Exception as e:
   (a.out/'result.json').write_text(json.dumps(dict(ok=False,error=str(e),steps=steps))+'\n');evidence(t());raise
