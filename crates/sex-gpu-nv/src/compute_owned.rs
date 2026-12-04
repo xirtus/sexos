@@ -24,6 +24,8 @@ use sex_satin::root::Root;
 
 pub(crate) const PAGE: usize = 4096;
 pub const COMMAND_BYTES: usize = 8 * PAGE;
+pub const SLM_TPC_STRIDE: usize = 0x8000;
+pub const MAX_DIAGNOSTIC_SLM_BYTES: usize = 16 * 1024 * 1024;
 const INPUT_OFFSET: usize = PAGE + 0x300;
 const OUTPUT_OFFSET: usize = 4 * PAGE;
 pub(crate) const PUSH_OFFSET: usize = 5 * PAGE;
@@ -48,6 +50,7 @@ pub struct ComputePages<'a> {
     base_va: u64,
     phase: Phase,
     token: u32,
+    scratch_window: Option<Range<u64>>,
 }
 
 impl<'a> ComputePages<'a> {
@@ -71,6 +74,7 @@ impl<'a> ComputePages<'a> {
             base_va,
             phase: Phase::New,
             token: 0,
+            scratch_window: None,
         })
     }
 
@@ -140,6 +144,7 @@ impl<'a> ComputePages<'a> {
             input,
             expected: input.wrapping_add(1),
             token,
+            scratch: None,
         })
     }
 
@@ -147,6 +152,22 @@ impl<'a> ComputePages<'a> {
     /// Linux R535 no-dispatch/dispatch pair. This does not install a shader.
     pub fn prepare_r535_oracle(&mut self, token: u32) -> Result<PreparedPlan, Error> {
         self.prepare(R535_ORACLE_INPUT, token)
+    }
+
+    /// Prepare the scalar witness with a separately owned NVK local-memory
+    /// allocation. Mesa 25.0.3 accounts one 32 KiB-aligned stride per TPC;
+    /// the caller keeps `scratch` alive beside the command DMA until reset or
+    /// verified teardown.
+    pub fn prepare_r535_oracle_with_scratch(
+        &mut self,
+        token: u32,
+        scratch: &ScratchPages<'_>,
+    ) -> Result<PreparedPlan, Error> {
+        let mut plan = self.prepare_r535_oracle(token)?;
+        plan.windows.scratch = scratch.window.clone();
+        plan.scratch = Some(scratch.identity());
+        self.scratch_window = Some(scratch.window.clone());
+        Ok(plan)
     }
 
     /// Stage a source-produced program together with the already independently
@@ -163,6 +184,7 @@ impl<'a> ComputePages<'a> {
             || draft.root_va() != self.base_va + PAGE as u64
             || draft.qmd_va() != self.base_va + (2 * PAGE) as u64
             || draft.push_va() != self.base_va + PUSH_OFFSET as u64
+            || self.scratch_window.as_ref() != Some(draft.scratch())
             || draft.fence_token() != self.token
             || draft.packet().len() * 4 > PAGE
         {
@@ -202,6 +224,7 @@ pub struct PreparedPlan {
     input: u32,
     expected: u32,
     token: u32,
+    scratch: Option<ScratchIdentity>,
 }
 
 impl PreparedPlan {
@@ -225,6 +248,9 @@ impl PreparedPlan {
     }
     pub fn fence_token(&self) -> u32 {
         self.token
+    }
+    pub fn retains_scratch(&self, scratch: &ScratchPages<'_>) -> bool {
+        self.scratch == Some(scratch.identity())
     }
 
     /// Observe a coherent DMA lease with the same bus identity. A matching
@@ -259,6 +285,53 @@ impl PreparedPlan {
             Observation::Mismatch
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScratchIdentity {
+    bus: u64,
+    cpu_address: usize,
+    bytes: usize,
+    gpu_va: u64,
+    tpc_count: u32,
+}
+
+/// Separately owned local-memory backing for the NVK queue setup. This owner
+/// contains no publication primitive; moving out its DMA is explicit.
+pub struct ScratchPages<'a> {
+    dma: Dma<'a>,
+    window: Range<u64>,
+    tpc_count: u32,
+}
+
+impl<'a> ScratchPages<'a> {
+    pub fn new(dma: Dma<'a>, gpu_va: u64, tpc_count: u32) -> Result<Self, Error> {
+        let bytes = (tpc_count as usize).checked_mul(SLM_TPC_STRIDE)
+            .ok_or(Error::Gsp("compute SLM accounting overflow"))?;
+        if tpc_count == 0 || bytes > MAX_DIAGNOSTIC_SLM_BYTES || dma.len() != bytes
+            || dma.bus == 0 || dma.bus % PAGE as u64 != 0 || gpu_va == 0
+            || gpu_va % SLM_TPC_STRIDE as u64 != 0
+            || dma.bus.checked_add(bytes as u64).is_none_or(|end| end > 1 << 47)
+            || gpu_va.checked_add(bytes as u64).is_none_or(|end| end > 1 << 40) {
+            return Err(Error::Gsp("invalid owned compute SLM pages"));
+        }
+        Ok(Self { dma, window: gpu_va..gpu_va + bytes as u64, tpc_count })
+    }
+
+    fn identity(&self) -> ScratchIdentity {
+        ScratchIdentity { bus: self.dma.bus, cpu_address: self.dma.cpu.as_ptr() as usize,
+            bytes: self.dma.len(), gpu_va: self.window.start, tpc_count: self.tpc_count }
+    }
+
+    pub fn extent(&self) -> MappedExtent {
+        MappedExtent { gpu_va: self.window.start,
+            backing: self.dma.bus..self.dma.bus + self.dma.len() as u64,
+            aperture: Aperture::CoherentSystem, access: Access::ReadWrite, privileged: false }
+    }
+
+    pub fn tpc_count(&self) -> u32 { self.tpc_count }
+    pub fn bytes(&self) -> usize { self.dma.len() }
+    pub fn into_dma(self) -> Dma<'a> { self.dma }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,14 +459,14 @@ mod tests {
     #[test]
     fn stages_bounded_unpublished_program_qmd_and_push_without_ring_publication() {
         let mut bytes = [0xa5u8; COMMAND_BYTES];
+        let mut scratch_bytes = [0u8; SLM_TPC_STRIDE];
+        let scratch = ScratchPages::new(
+            Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1,
+        ).unwrap();
         let dma = Dma::new(&mut bytes, 0x5100_0000);
         let mut owner = ComputePages::new(dma, 0x0060_0000).unwrap();
-        let plan = owner.prepare_r535_oracle(0xc7c0_0001).unwrap();
-        let mut windows = plan.windows().clone();
-        // NVK 25.0.3 reserves at least one 32 KiB SLM stride. The current
-        // eight-page owner cannot supply that mapping, so the host fixture
-        // names a distinct future mapping and remains deliberately unpublished.
-        windows.scratch = 0x0080_0000..0x0080_8000;
+        let plan = owner.prepare_r535_oracle_with_scratch(0xc7c0_0001, &scratch).unwrap();
+        let windows = plan.windows().clone();
         let draft = compute_probe::draft(
             &[0xc56f, 0xc7c0],
             &windows,
@@ -430,16 +503,21 @@ mod tests {
         assert_eq!(draft.gp_fifo_entry() as u32, windows.push.start as u32);
         assert_eq!((draft.gp_fifo_entry() >> 42) as usize, draft.packet().len());
         assert_eq!(plan.observe(&dma), Ok(Observation::Pending));
+        assert!(plan.retains_scratch(&scratch));
+        assert_eq!(scratch.extent().backing, 0x5200_0000..0x5200_8000);
     }
 
     #[test]
     fn unpublished_fixture_rejects_oversize_or_unaligned_programs() {
         let mut bytes = [0u8; COMMAND_BYTES];
+        let mut scratch_bytes = [0u8; SLM_TPC_STRIDE];
+        let scratch = ScratchPages::new(
+            Dma::new(&mut scratch_bytes, 0x5200_0000), 0x0080_0000, 1,
+        ).unwrap();
         let dma = Dma::new(&mut bytes, 0x5100_0000);
         let mut owner = ComputePages::new(dma, 0x0060_0000).unwrap();
-        let plan = owner.prepare_r535_oracle(7).unwrap();
-        let mut windows = plan.windows().clone();
-        windows.scratch = 0x0080_0000..0x0080_8000;
+        let plan = owner.prepare_r535_oracle_with_scratch(7, &scratch).unwrap();
+        let windows = plan.windows().clone();
         let draft = compute_probe::draft(
             &[0xc56f, 0xc7c0],
             &windows,
@@ -461,5 +539,26 @@ mod tests {
         assert_eq!(word(owner.dma.cpu, 0), 0);
         assert_eq!(word(owner.dma.cpu, 2 * PAGE), 0);
         assert_eq!(word(owner.dma.cpu, PUSH_OFFSET), 0);
+    }
+
+    #[test]
+    fn scratch_owner_accounts_exact_nvk_stride_per_tpc_and_bounds_budget() {
+        let mut bytes = [0u8; 2 * SLM_TPC_STRIDE];
+        let scratch = ScratchPages::new(
+            Dma::new(&mut bytes, 0x5200_0000), 0x0080_0000, 2,
+        ).unwrap();
+        assert_eq!(scratch.bytes(), 0x1_0000);
+        assert_eq!(scratch.tpc_count(), 2);
+        assert_eq!(scratch.extent().backing, 0x5200_0000..0x5201_0000);
+        assert_eq!(scratch.extent().gpu_va, 0x0080_0000);
+
+        let mut short = [0u8; SLM_TPC_STRIDE - PAGE];
+        assert!(ScratchPages::new(
+            Dma::new(&mut short, 0x5200_0000), 0x0080_0000, 1,
+        ).is_err());
+        let mut empty = [];
+        assert!(ScratchPages::new(
+            Dma::new(&mut empty, 0x5200_0000), 0x0080_0000, 0,
+        ).is_err());
     }
 }

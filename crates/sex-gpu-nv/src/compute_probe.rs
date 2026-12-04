@@ -76,6 +76,7 @@ pub struct Draft {
     root_va: u64,
     qmd_va: u64,
     push_va: u64,
+    scratch: Range<u64>,
 }
 
 impl Draft {
@@ -102,6 +103,9 @@ impl Draft {
     }
     pub fn push_va(&self) -> u64 {
         self.push_va
+    }
+    pub fn scratch(&self) -> &Range<u64> {
+        &self.scratch
     }
 }
 
@@ -242,5 +246,6 @@ pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
         root_va: w.root.start,
         qmd_va: w.qmd.start,
         push_va: w.push.start,
+        scratch: w.scratch.clone(),
     })
 }
