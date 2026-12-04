@@ -227,13 +227,11 @@ pub(super) fn probe(
         #[cfg(feature = "diagnostic-gr-golden-fresh-c56f")]
         log!("{} complete channel={:#x} c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none", LABEL, channel);
         core::hint::black_box((&tables, &golden, &image, &tree, &vas, &golden_reservation));
-        // The future combined dispatcher must take these arenas into its
-        // lifetime. Neither reservation is linked into the GR execution VAS.
-        #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
-        core::hint::black_box((&resource_vram, &resource_dma));
         #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
         probe_compute_child(session, bar0, chip, info, &mut golden, &tree, runtime_dma, &mut channels,
-            &_route, channel, &vas);
+            &_route, channel, &vas,
+            #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+            super::nvk_dispatch::Dispatcher::new(1, resource_dma, resource_vram));
         #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
         {
             core::hint::black_box(&channels);
@@ -355,6 +353,8 @@ fn probe_compute_child(
     _golden_route: &GrRoute,
     _golden_channel: u32,
     _golden_vas: &R535Vas<'_>,
+    #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+    mut dispatcher: super::nvk_dispatch::Dispatcher<'static>,
 ) -> ! {
     use super::{
         compute_child::{command_spans, log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
@@ -1094,7 +1094,7 @@ fn probe_compute_child(
                             #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
                             {
                                 const SHADER: &str = "[nvidia.compute.mesa_add_one]";
-                                #[cfg(feature = "nvk-submit-service")]
+                                #[cfg(all(feature = "nvk-submit-service", not(feature = "nvk-resource-service")))]
                                 let mut queue = {
                                     let epoch = sex_pdx::crash_log::self_epoch().ok();
                                     if epoch != Some(1) {
@@ -1104,6 +1104,13 @@ fn probe_compute_child(
                                     let mut queue = super::nvk_submit::Queue::await_context(1);
                                     queue.await_submit();
                                     queue
+                                };
+                                #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+                                let mut queue = {
+                                    dispatcher.await_submit(session, bar0, &mut clock)
+                                        .unwrap_or_else(|error| stop_mesa_shader(
+                                            SHADER, "shared_dispatch", error, "none"));
+                                    dispatcher
                                 };
                                 // The fresh VAS, promoted object, token, and host
                                 // reservation still identify this private child.
@@ -1426,6 +1433,8 @@ fn wait_mesa_shader(
 
     let mut quiet_since = None;
     loop {
+        #[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+        super::nvk_resource::first_epoch().map_err(|error| ("dispatch_epoch", error))?;
         check_events(session, bar0, clock).map_err(|error| ("dispatch_events", error))?;
         let sample = launch.sample(bar0).map_err(|error| ("dispatch_readback", error))?;
         let chram = route.ga104_channel_state(bar0, chip, CHID)
@@ -1456,7 +1465,11 @@ fn wait_mesa_shader(
             quiet_since = None;
         }
         #[cfg(feature = "nvk-submit-service")]
-        service_request();
+        {
+            service_request();
+            clock.wait().map_err(|error| ("dispatch_wait", error))?;
+        }
+        #[cfg(not(feature = "nvk-submit-service"))]
         clock.pause().map_err(|error| ("dispatch_wait", error))?;
     }
 }
