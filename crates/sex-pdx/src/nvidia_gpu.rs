@@ -31,6 +31,11 @@ pub const HDA_ELD_VERIFY_OP: u64 = 0x4e56_4844;
 pub const HDA_ELD_VERIFY_VERSION: u64 = 1;
 pub const HDA_ELD_VERIFIED: u64 = 0x4844_4100_0000_0000;
 pub const HDA_ELD_REPLY_MASK: u64 = 0xffff_ff00_0000_0000;
+/// PD53 -> Bell after R535 audio enable: run a bounded standard-HDA stream test.
+pub const HDA_PCM_QUALIFY_OP: u64 = 0x4e56_5043;
+pub const HDA_PCM_SILENT: u64 = 0;
+pub const HDA_PCM_TONE: u64 = 1;
+pub const HDA_PCM_QUALIFIED: u64 = 0x5043_4d00_0000_0000;
 /// A sequence occupies 47 bits of a status receipt, below the reply tag.
 pub const SWEEP_MAX_SEQUENCE: u64 = (1 << 47) - 1;
 const SWEEP_STATUS_TAG: u64 = 1 << 63;

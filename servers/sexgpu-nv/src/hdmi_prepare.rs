@@ -506,6 +506,25 @@ fn run_once(
                 session.set_audio_enable(bar0, &mut clock, source.display_id, true)?;
                 log!("{} phase=hda_audio_enable complete display={:#x} command={:#010x} enable=1 dma=0 bus_master=0",
                     LABEL, source.display_id, sex_gpu_nv::hdmi::SET_AUDIO_ENABLE);
+                #[cfg(feature = "diagnostic-hdmi-hda-silent")]
+                {
+                    let mode = if cfg!(feature = "diagnostic-hdmi-hda-tone") {
+                        sex_pdx::nvidia_gpu::HDA_PCM_TONE
+                    } else { sex_pdx::nvidia_gpu::HDA_PCM_SILENT };
+                    let (status, _) = sex_pdx::pdx_call_wait(sex_pdx::SLOT_BELL,
+                        sex_pdx::nvidia_gpu::HDA_PCM_QUALIFY_OP,
+                        sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION, mode, 0);
+                    let pcm = (status == 0).then(|| sex_pdx::pdx_listen_raw(0));
+                    session.set_audio_enable(bar0, &mut clock, source.display_id, false)?;
+                    log!("{} phase=hda_audio_disable complete display={:#x} command={:#010x} enable=0",
+                        LABEL, source.display_id, sex_gpu_nv::hdmi::SET_AUDIO_ENABLE);
+                    let Some(pcm) = pcm else { return Err(Error::Gsp("Bell GA104 PCM qualification call failed")); };
+                    if pcm.type_id != 1 || pcm.arg0 & 0xffff_ff00_0000_0000
+                        != sex_pdx::nvidia_gpu::HDA_PCM_QUALIFIED
+                    { return Err(Error::Gsp("Bell GA104 PCM qualification failed")); }
+                    log!("{} phase=hda_pcm complete mode={} reply={:#018x} teardown=1 bus_master=0",
+                        LABEL, mode, pcm.arg0);
+                }
             }
         }
         #[cfg(feature = "diagnostic-hdmi-post-commit-health")]

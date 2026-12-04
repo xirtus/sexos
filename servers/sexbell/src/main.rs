@@ -668,6 +668,20 @@ pub extern "C" fn _start() -> ! {
             pdx_reply(msg.caller_pd, reply);
             continue;
         }
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_PCM_QUALIFY_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1 <= sex_pdx::nvidia_gpu::HDA_PCM_TONE && msg.arg2 == 0;
+            let result = if valid { sound::qualify_ga104_pcm(msg.arg1 == sex_pdx::nvidia_gpu::HDA_PCM_TONE) }
+                else { Err("invalid_request") };
+            let reply = result.map_or(0, |(first, last, completions, audible)|
+                sex_pdx::nvidia_gpu::HDA_PCM_QUALIFIED | u64::from(audible) << 31
+                | (completions.min(0x7fff) << 16) | u64::from(last.wrapping_sub(first) & 0xffff));
+            sex_pdx::serial_record!("[bell.hdmi.ga104.pcm] mode={} valid={} result={:?} reply={:#018x} teardown=1 bus_master=0",
+                msg.arg1, valid as u8, result, reply);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
 
         if msg.type_id == OP_BELL_SUBSCRIBE && msg.caller_pd == 15 {
             static mut PAGING_CHECKS: u8 = 0;

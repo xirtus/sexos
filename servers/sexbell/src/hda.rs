@@ -129,6 +129,28 @@ const SPIN: u32 = 200_000;
 #[derive(Clone, Copy)]
 pub struct DisplayProbe { pub pins: u8, pub routed: u8, pub nid: u8 }
 
+/// Force every standard HDA DMA engine idle after a bounded display-audio test,
+/// including partial initialization failures where no `Hda` value was returned.
+pub fn quiesce_display_controller(view: m::RegionView) -> bool {
+    if view.virtual_address == 0 || view.length < 0x180 { return false; }
+    let base = view.virtual_address as usize;
+    let r16 = |at: u32| unsafe { ((base + at as usize) as *const u16).read_volatile() };
+    let r32 = |at: u32| unsafe { ((base + at as usize) as *const u32).read_volatile() };
+    let w8 = |at: u32, v: u8| unsafe { ((base + at as usize) as *mut u8).write_volatile(v) };
+    let w32 = |at: u32, v: u32| unsafe { ((base + at as usize) as *mut u32).write_volatile(v) };
+    let streams = u32::from((r16(GCAP) >> 8 & 0xf) + (r16(GCAP) >> 12 & 0xf));
+    w32(INTCTL, 0);
+    for index in 0..streams {
+        let sd = SD_BASE + index * SD_STRIDE;
+        w32(sd + SD_CTL, r32(sd + SD_CTL) & !(SD_CTL_RUN | SD_CTL_IOCE));
+        w8(sd + SD_STS, SD_STS_ALL);
+    }
+    w8(CORBCTL, 0); w8(RIRBCTL, 0);
+    w32(GCTL, r32(GCTL) & !1);
+    for _ in 0..SPIN { if r32(GCTL) & 1 == 0 { return true; } core::hint::spin_loop(); }
+    false
+}
+
 pub fn probe_display_codec(view: m::RegionView) -> Result<DisplayProbe, &'static str> {
     if view.virtual_address == 0 || view.length < 0x6c { return Err("short_view"); }
     let base = view.virtual_address as usize;
@@ -779,6 +801,41 @@ impl Hda {
         }
         self.completions += n as u64;
         n
+    }
+
+    /// Prove that the zero-filled 48-kHz ring advances, bounded in milliseconds.
+    pub fn qualify_silence(&mut self, milliseconds: u64) -> (bool, u32, u32, u64) {
+        let first = self.r32(self.sd + SD_LPIB);
+        let deadline = sex_pdx::get_ticks().saturating_add(milliseconds);
+        self.arm(true);
+        let mut last = first;
+        while sex_pdx::get_ticks() < deadline && last == first {
+            let _ = sex_pdx::sys_wait_self_ticks(1);
+            let _ = sex_pdx::device::irq_take();
+            self.ack();
+            last = self.r32(self.sd + SD_LPIB);
+        }
+        (last != first, first, last, self.completions)
+    }
+
+    /// Stop every DMA producer before Bell clears PCI bus mastering.
+    pub fn shutdown(&mut self) -> bool {
+        self.arm(false);
+        let sd = self.sd;
+        self.w32(sd + SD_CTL, self.r32(sd + SD_CTL) & !(SD_CTL_RUN | SD_CTL_IOCE));
+        let stopped = self.wait(|h| h.r32(sd + SD_CTL) & SD_CTL_RUN == 0);
+        self.w8(sd + SD_STS, SD_STS_ALL);
+        let routes = self.routes;
+        for route in routes[..self.outputs].iter().flatten() {
+            self.codec = route.codec;
+            let _ = self.verb(route.dac, SET_STREAM, 0);
+            let _ = self.verb(route.pin, SET_PIN_CONTROL, 0);
+        }
+        self.w8(CORBCTL, 0);
+        self.w8(RIRBCTL, 0);
+        self.w32(INTCTL, 0);
+        self.w32(GCTL, self.r32(GCTL) & !1);
+        stopped && self.wait(|h| h.r32(GCTL) & 1 == 0)
     }
 
     /// True when there is an input to record from and a stream to record with.

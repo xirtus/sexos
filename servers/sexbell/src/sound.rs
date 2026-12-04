@@ -670,6 +670,8 @@ impl Player {
 /// paired it with Cufflinks.
 static mut BT: Option<sex_pdx::bt_audio::Shared> = None;
 static mut BT_ON: bool = false;
+static mut GA104_ELD_VERIFIED: bool = false;
+static mut GA104_TEST_PERIOD: [u8; crate::hda::PERIOD_BYTES] = [0; crate::hda::PERIOD_BYTES];
 fn bt_ring() -> Option<sex_pdx::bt_audio::Shared> { unsafe { *core::ptr::addr_of!(BT) } }
 fn bt_was_on() -> bool { unsafe { *core::ptr::addr_of!(BT_ON) } }
 
@@ -748,7 +750,60 @@ fn probe_ga104_display_audio(verify: bool) -> Option<crate::hda::DisplayProbe> {
 
 /// Called only after PD53 reports successful RM ELD publication.
 pub fn verify_ga104_display_audio() -> Option<crate::hda::DisplayProbe> {
-    probe_ga104_display_audio(true)
+    let probe = probe_ga104_display_audio(true);
+    unsafe { GA104_ELD_VERIFIED = probe.is_some(); }
+    probe
+}
+
+/// Run the GA104 on its dedicated DMA pool. The laptop HDA card and pool remain
+/// live and untouched. Every exit masks IRQ, stops/reset the controller, and clears BM.
+pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static str> {
+    if !unsafe { GA104_ELD_VERIFIED } { return Err("eld_not_verified"); }
+    let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
+        .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
+        .ok_or("no_ga104_hda")?;
+    let view = sex_pdx::memory_region_full_view(slot, m::QUERY_VIEW | m::READ | m::WRITE).map_err(|_| "no_view")?;
+    let info = sex_pdx::memory_region_info(c::SLOT_DISPLAY_HDA_DMA).map_err(|_| "no_display_dma")?;
+    if info.region_id != c::DISPLAY_HDA_DMA_REGION_ID || info.length != c::DISPLAY_HDA_DMA_BYTES
+        || info.peer_pd.is_some() || info.rights != m::QUERY_VIEW | m::READ | m::WRITE | m::DMA_ADDRESS
+    { return Err("display_dma_ownership"); }
+    let dma = sex_pdx::memory_region_full_view(c::SLOT_DISPLAY_HDA_DMA, info.rights).map_err(|_| "no_display_dma_view")?;
+    if dma.dma_address.is_none() { return Err("display_dma_address"); }
+    let command = sex_pdx::device_command(slot, c::NIC_BITS as u64, 0).map_err(|_| "bus_master_enable")?;
+    if command.after & c::NIC_BITS != c::NIC_BITS { return Err("bus_master_bits"); }
+    let irq = sex_pdx::device::at_slot(slot).is_some_and(|l| l.vectors > 0)
+        && sex_pdx::device::irq_unmask(slot, 0).is_ok();
+    let result = (|| {
+        let mut h = crate::hda::Hda::open(view, dma, irq)?;
+        let (advanced, first, last, completions) = h.qualify_silence(120);
+        if !advanced { let _ = h.shutdown(); return Err("silent_lpib_stalled"); }
+        let mut audible = false;
+        if tone {
+            let period = unsafe { &mut *core::ptr::addr_of_mut!(GA104_TEST_PERIOD) };
+            for (frame, sample) in period.chunks_exact_mut(4).enumerate() {
+                let value: i16 = if frame % 109 < 54 { 2048 } else { -2048 };
+                sample[..2].copy_from_slice(&value.to_le_bytes());
+                sample[2..].copy_from_slice(&value.to_le_bytes());
+            }
+            let mut token = None;
+            for _ in 0..6 { token = h.submit(period); if token.is_none() { break; } }
+            let deadline = sex_pdx::get_ticks().saturating_add(400);
+            while token.is_some_and(|t| !h.done(t)) && sex_pdx::get_ticks() < deadline {
+                let _ = sex_pdx::sys_wait_self_ticks(1); let _ = sex_pdx::device::irq_take(); h.ack();
+            }
+            audible = token.is_some_and(|t| h.done(t));
+        }
+        let stopped = h.shutdown();
+        if !stopped { return Err("stream_teardown"); }
+        Ok((first, last, completions, audible))
+    })();
+    let _ = sex_pdx::device::irq_mask(slot, 0);
+    let quiesced = crate::hda::quiesce_display_controller(view);
+    let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64).map_err(|_| "bus_master_clear")?;
+    unsafe { GA104_ELD_VERIFIED = false; }
+    if cleared.after & c::BUS_MASTER != 0 { return Err("bus_master_stuck"); }
+    if !quiesced { return Err("controller_quiesce"); }
+    result
 }
 
 fn player_with(card: Card) -> Player {
