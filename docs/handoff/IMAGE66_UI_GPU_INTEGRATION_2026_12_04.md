@@ -109,6 +109,12 @@ that same build, because installed copies override the program store.
   No x17 probe has run. Publishing a device still needs PCI segment/type,
   authoritative engine class and GPC/TPC/SM data, VRAM/BAR layout and
   limits, same-VAS execution, native timeline sync, and honest queue flags.
+  A versioned 13-selector device-info v2 codec now validates a complete
+  ordered, owner/epoch-matched snapshot and fails closed on unknown fields.
+  PD53's matching read-only opcode serves only epoch, GA104 identity, and
+  total VRAM when BOOT0 and R535 agree; all other selectors remain
+  unavailable. Host codec and server tests pass; no complete device is
+  reported.
   See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
 * `ports/sexos-compute` adds a host-tested native compute client for bounded
@@ -142,6 +148,11 @@ QEMU reached shell first paint, input acceptance, reference window layout,
 and three Silkbar clock ticks. QEMU cannot execute the GA104 shader. This
 rehearsal must be regenerated from the first accepted post-v322 image before
 any signed x17 shader test.
+The [post-v322 overlay runbook](X17_GA104_ADD_ONE_POST_V322.md) now has a
+reproducible unsigned one-module tool requiring the exact accepted base SHA,
+validating the replacement ELF and all FAT files, and emitting the two-boot
+receipt fields. It was rehearsed on archived v320 only; it has not produced
+an image from v322 or run on the x17.
 
 ## Hardware gates still open
 
