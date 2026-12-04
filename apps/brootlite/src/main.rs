@@ -17,11 +17,17 @@
 
 extern crate alloc;
 
+mod addon_sandbox;
+mod catalog_rank;
+mod cinema_pipeline;
 mod draw;
 mod poster_cache;
 mod provider;
+mod smart_subs;
 mod stremio;
 mod swarm;
+mod swarm_sched;
+mod watchlist;
 
 use alloc::format;
 use alloc::string::{String, ToString};

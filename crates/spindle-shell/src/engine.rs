@@ -10,10 +10,13 @@ use alloc::vec::Vec;
 
 use crate::ast::{Arg, Block, Element, Statement};
 use crate::builtins;
+use crate::complete::{self, HelpFlag};
+use crate::editor::EditMode;
 use crate::ergonomics;
 use crate::error::{ShellError, Span};
 use crate::eval::{self, Ctx};
 use crate::host::{Host, JobId};
+use crate::jobs::DirStack;
 use crate::parser;
 use crate::path;
 use crate::render;
@@ -83,12 +86,29 @@ struct Exec {
     last_value: Value,
 }
 
-/// Spindle's shell. Keeps variables and aliases between lines.
+/// Summary returned by [`Engine::load_rc`] when loading `spindle.rc` (S13).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RcReport {
+    /// Number of startup statements applied cleanly.
+    pub applied: usize,
+    /// `(line_number_1_based, message)` for any malformed or failing lines.
+    pub errors: Vec<(usize, String)>,
+}
+
+/// Spindle's shell. Keeps variables, aliases, abbreviations, and editor settings between lines.
 pub struct Engine {
     vars: BTreeMap<String, Value>,
     aliases: BTreeMap<String, String>,
+    abbrs: BTreeMap<String, String>,
+    help_cache: BTreeMap<String, Vec<HelpFlag>>,
+    ai_skills: crate::ai_skills::SkillRegistry,
+    dir_stack: DirStack,
     pending: Option<Box<Exec>>,
     last_exit: i32,
+    /// Active line-editing mode (`emacs` or `vi`, S9/S13).
+    pub edit_mode: EditMode,
+    /// Collapse submitted prompts into a transient `> ` line (S11/S13).
+    pub transient_prompt: bool,
     /// Active terminal visual theme & font metadata (for `fetch`).
     pub theme_name: String,
     pub font_name: String,
@@ -105,8 +125,14 @@ impl Engine {
         Engine {
             vars: BTreeMap::new(),
             aliases: ergonomics::default_aliases(),
+            abbrs: BTreeMap::new(),
+            help_cache: BTreeMap::new(),
+            ai_skills: crate::ai_skills::SkillRegistry::with_builtins(),
+            dir_stack: DirStack::new(),
             pending: None,
             last_exit: 0,
+            edit_mode: EditMode::Emacs,
+            transient_prompt: false,
             theme_name: String::from("noir"),
             font_name: String::from("geist-mono"),
             color: true,
@@ -118,12 +144,102 @@ impl Engine {
     pub fn set_var(&mut self, name: &str, value: Value) { self.vars.insert(name.to_string(), value); }
     pub fn var_names(&self) -> impl Iterator<Item = &str> { self.vars.keys().map(|k| k.as_str()) }
     pub(crate) fn vars(&self) -> &BTreeMap<String, Value> { &self.vars }
+    pub(crate) fn help_cache(&self) -> &BTreeMap<String, Vec<HelpFlag>> { &self.help_cache }
+    /// Parses `--help` output for `program` and caches its flags for Tab completion (S12).
+    pub fn register_help_flags(&mut self, program: &str, help_text: &str) -> usize {
+        let flags = complete::parse_help_flags(help_text);
+        let n = flags.len();
+        if n > 0 {
+            self.help_cache.insert(program.to_string(), flags);
+        }
+        n
+    }
     pub fn aliases(&self) -> &BTreeMap<String, String> { &self.aliases }
     pub fn set_alias(&mut self, name: &str, target: &str) { self.aliases.insert(name.to_string(), target.to_string()); }
     pub fn remove_alias(&mut self, name: &str) -> bool { self.aliases.remove(name).is_some() }
+    pub fn abbrs(&self) -> &BTreeMap<String, String> { &self.abbrs }
+    pub fn set_abbr(&mut self, name: &str, expansion: &str) { self.abbrs.insert(name.to_string(), expansion.to_string()); }
+    pub fn remove_abbr(&mut self, name: &str) -> bool { self.abbrs.remove(name).is_some() }
+    pub fn expand_abbr_at_cursor(&self, line: &str, cursor: usize) -> Option<(String, usize)> {
+        crate::editor::expand_abbr_at_cursor(line, cursor, &self.abbrs)
+    }
     pub fn last_exit(&self) -> i32 { self.last_exit }
     pub fn set_last_exit(&mut self, code: i32) { self.last_exit = code; }
+    pub fn dir_stack(&self) -> &DirStack { &self.dir_stack }
+    pub fn dir_stack_mut(&mut self) -> &mut DirStack { &mut self.dir_stack }
+    pub fn ai_skills(&self) -> &crate::ai_skills::SkillRegistry { &self.ai_skills }
+    pub fn ai_skills_mut(&mut self) -> &mut crate::ai_skills::SkillRegistry { &mut self.ai_skills }
+    /// Resolves a `/skill-name [args]` (or `/skill <name> [args]`) line against the engine's
+    /// registered Markdown AI skills, interpolating `{{args}}`, `{{cwd}}`, and `{{last_output}}`.
+    pub fn invoke_skill(
+        &self,
+        line: &str,
+        host: &dyn Host,
+        last_output: &str,
+    ) -> Option<crate::ai_skills::SkillInvocation> {
+        self.ai_skills.invoke(line, &host.cwd(), last_output)
+    }
     pub fn expand_aliases(&self, line: &str) -> String { ergonomics::expand_aliases(line, &self.aliases) }
+
+    /// Loads `spindle.rc` startup configuration lines (`alias`, `abbr`, `let`, `export`,
+    /// `set edit-mode = vi`, `set transient-prompt = true`, etc.) into this [`Engine`] (S13).
+    /// Blank lines and `#` comments are skipped; errors on individual lines are recorded in
+    /// [`RcReport::errors`] without aborting subsequent lines.
+    pub fn load_rc(&mut self, src: &str, host: &mut dyn Host) -> RcReport {
+        let mut report = RcReport::default();
+        let saved_exit = self.last_exit;
+        for (idx, raw) in src.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let head = trimmed
+                .split(|c: char| c.is_whitespace() || c == '=')
+                .next()
+                .unwrap_or("");
+            if !matches!(
+                head,
+                "alias" | "unalias" | "abbr" | "unabbr" | "let" | "export" | "set"
+            ) {
+                report.errors.push((
+                    line_no,
+                    format!("unsupported spindle.rc directive `{}`", head),
+                ));
+                continue;
+            }
+            match self.run(trimmed, host, 80) {
+                Step::Done(out) => {
+                    if let Some(err) = out.error {
+                        report.errors.push((line_no, err.message));
+                    } else if out.exit_code != 0 {
+                        report.errors.push((
+                            line_no,
+                            format!("directive exited with status {}", out.exit_code),
+                        ));
+                    } else {
+                        report.applied += 1;
+                    }
+                }
+                Step::RunExternal { request, .. } => {
+                    self.cancel();
+                    report.errors.push((
+                        line_no,
+                        format!("external command `{}` is not allowed in spindle.rc", request.name),
+                    ));
+                }
+                Step::WaitJob { .. } => {
+                    self.cancel();
+                    report.errors.push((
+                        line_no,
+                        String::from("job control is not allowed in spindle.rc"),
+                    ));
+                }
+            }
+        }
+        self.last_exit = saved_exit;
+        report
+    }
 
     /// Whether a line is waiting on [`Engine::resume`].
     pub fn is_waiting(&self) -> bool { self.pending.is_some() }
@@ -218,7 +334,7 @@ impl Engine {
             return None;
         }
         let name = c.name.as_str();
-        if !matches!(name, "alias" | "unalias" | "export" | "which") {
+        if !matches!(name, "alias" | "unalias" | "abbr" | "unabbr" | "export" | "which" | "set") {
             return None;
         }
         let mut raw_args: Vec<String> = Vec::new();
@@ -226,6 +342,7 @@ impl Engine {
             let mut ctx = Ctx {
                 vars: &self.vars,
                 host,
+                dir_stack: &mut self.dir_stack,
                 cols,
                 color: self.color,
                 theme: &self.theme_name,
@@ -282,6 +399,60 @@ impl Engine {
                 self.last_exit = 0;
                 Some(Ok(Value::Nothing))
             }
+            "abbr" => {
+                if raw_args.is_empty() {
+                    let mut text = String::new();
+                    for (k, v) in &self.abbrs {
+                        if self.color {
+                            text.push_str(&format!("\x1b[1;38;2;34;211;238m{}\x1b[0m = \x1b[38;2;245;158;11m'{}'\x1b[0m\n", k, v));
+                        } else {
+                            text.push_str(&format!("{} = '{}'\n", k, v));
+                        }
+                    }
+                    self.last_exit = 0;
+                    Some(Ok(Value::String(text)))
+                } else if matches!(raw_args[0].as_str(), "--erase" | "-e" | "--e") {
+                    if raw_args.len() < 2 {
+                        return Some(Err(ShellError::at("`abbr --erase` needs a name", c.head_span, "usage: abbr -e NAME...")));
+                    }
+                    for key in &raw_args[1..] {
+                        self.abbrs.remove(key.as_str());
+                    }
+                    self.last_exit = 0;
+                    Some(Ok(Value::Nothing))
+                } else if let Some((k, v)) = split_kv_args(&raw_args) {
+                    if k.is_empty() {
+                        return Some(Err(ShellError::at("abbreviation name can't be empty", c.span, "expected NAME = EXPANSION")));
+                    }
+                    self.abbrs.insert(k, v);
+                    self.last_exit = 0;
+                    Some(Ok(Value::Nothing))
+                } else if raw_args.len() >= 2 {
+                    let k = raw_args[0].clone();
+                    let v = raw_args[1..].join(" ");
+                    self.abbrs.insert(k, v);
+                    self.last_exit = 0;
+                    Some(Ok(Value::Nothing))
+                } else {
+                    let key = &raw_args[0];
+                    if let Some(v) = self.abbrs.get(key) {
+                        self.last_exit = 0;
+                        Some(Ok(Value::String(format!("{} = '{}'", key, v))))
+                    } else {
+                        Some(Err(ShellError::at(format!("no abbreviation named `{}`", key), c.span, "not defined")))
+                    }
+                }
+            }
+            "unabbr" => {
+                if raw_args.is_empty() {
+                    return Some(Err(ShellError::at("`unabbr` needs a name", c.head_span, "usage: unabbr NAME")));
+                }
+                for key in &raw_args {
+                    self.abbrs.remove(key.as_str());
+                }
+                self.last_exit = 0;
+                Some(Ok(Value::Nothing))
+            }
             "export" => {
                 if raw_args.is_empty() {
                     let mut text = String::new();
@@ -321,6 +492,89 @@ impl Engine {
                 self.last_exit = if missing { 1 } else { 0 };
                 Some(Ok(Value::String(text)))
             }
+            "set" => {
+                if raw_args.is_empty() {
+                    let text = format!(
+                        "edit-mode = {}\ntransient-prompt = {}\ncolor = {}\ntheme = {}\nfont = {}\n",
+                        self.edit_mode.as_str(),
+                        self.transient_prompt,
+                        self.color,
+                        self.theme_name,
+                        self.font_name,
+                    );
+                    self.last_exit = 0;
+                    return Some(Ok(Value::String(text)));
+                }
+                let kv = split_kv_args(&raw_args).or_else(|| {
+                    if raw_args.len() >= 2 {
+                        Some((raw_args[0].clone(), raw_args[1..].join(" ")))
+                    } else {
+                        None
+                    }
+                });
+                let Some((key, val)) = kv else {
+                    return Some(Err(ShellError::at(
+                        "`set` expects `KEY = VALUE`",
+                        c.span,
+                        "for example `set edit-mode = vi`",
+                    )));
+                };
+                let k_norm = key.trim().to_ascii_lowercase();
+                let v_trim = val.trim();
+                match k_norm.as_str() {
+                    "edit-mode" | "edit_mode" | "editmode" => match EditMode::from_name(v_trim) {
+                        Some(mode) => {
+                            self.edit_mode = mode;
+                            self.last_exit = 0;
+                            Some(Ok(Value::Nothing))
+                        }
+                        None => Some(Err(ShellError::at(
+                            format!("unknown edit-mode `{}`", v_trim),
+                            c.span,
+                            "expected `emacs` or `vi`",
+                        ))),
+                    },
+                    "transient-prompt" | "transient_prompt" => match parse_bool_setting(v_trim) {
+                        Some(b) => {
+                            self.transient_prompt = b;
+                            self.last_exit = 0;
+                            Some(Ok(Value::Nothing))
+                        }
+                        None => Some(Err(ShellError::at(
+                            format!("invalid boolean `{}` for transient-prompt", v_trim),
+                            c.span,
+                            "expected `true` or `false`",
+                        ))),
+                    },
+                    "color" | "colour" => match parse_bool_setting(v_trim) {
+                        Some(b) => {
+                            self.color = b;
+                            self.last_exit = 0;
+                            Some(Ok(Value::Nothing))
+                        }
+                        None => Some(Err(ShellError::at(
+                            format!("invalid boolean `{}` for color", v_trim),
+                            c.span,
+                            "expected `true` or `false`",
+                        ))),
+                    },
+                    "theme" => {
+                        self.theme_name = String::from(v_trim);
+                        self.last_exit = 0;
+                        Some(Ok(Value::Nothing))
+                    }
+                    "font" => {
+                        self.font_name = String::from(v_trim);
+                        self.last_exit = 0;
+                        Some(Ok(Value::Nothing))
+                    }
+                    _ => Some(Err(ShellError::at(
+                        format!("unknown setting `{}`", key),
+                        c.span,
+                        "known settings: edit-mode, transient-prompt, color, theme, font",
+                    ))),
+                }
+            }
             _ => None,
         }
     }
@@ -341,14 +595,14 @@ impl Engine {
                 let el = &pipeline.elements[exec.elem];
                 let result = match el {
                     Element::Expr(e) => {
-                        let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                        let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                         let r = eval::eval(&mut ctx, e, &input, None);
                         if r.is_ok() { self.last_exit = 0; }
                         r
                     }
                     Element::Call(c) if c.builtin.is_some() && !c.forced_external && c.name == "fg" => {
                         let id = {
-                            let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                            let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                             match c.args.first() {
                                 Some(crate::ast::Arg::Positional(e)) => match eval::eval(&mut ctx, e, &input, None) {
                                     Ok(Value::Int(i)) if i >= 0 => Ok(i as JobId),
@@ -374,7 +628,7 @@ impl Engine {
                         return Step::WaitJob { print, job: id, capture };
                     }
                     Element::Call(c) if c.builtin.is_some() && !c.forced_external => {
-                        let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                        let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                         let r = builtins::run(&mut ctx, c, input);
                         if r.is_ok() { self.last_exit = 0; }
                         r
@@ -387,7 +641,7 @@ impl Engine {
                                 let err = unknown_command(&c.name, c.head_span, host);
                                 return self.fail(exec, err);
                             }
-                            let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                            let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                             let mut args = Vec::new();
                             for a in &c.args {
                                 match a {
@@ -443,7 +697,7 @@ impl Engine {
                 exec.out.push_str(&format!("[{}] {}\n", id, name));
                 exec.last_value = value;
             } else if let Some(r) = &pipeline.redirect {
-                let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                 let target = match eval::eval(&mut ctx, &r.path, &Value::Nothing, None) {
                     Ok(Value::String(s)) => s,
                     Ok(v @ (Value::Int(_) | Value::Float(_))) => v.to_text(),
@@ -515,5 +769,13 @@ fn unknown_command(name: &str, span: Span, host: &dyn Host) -> ShellError {
     match crate::suggest::closest(name, candidates) {
         Some(best) => err.help(format!("did you mean `{}`?", best)),
         None => err.help("`help` lists the built-in commands"),
+    }
+}
+
+fn parse_bool_setting(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Some(true),
+        "false" | "off" | "no" | "0" => Some(false),
+        _ => None,
     }
 }

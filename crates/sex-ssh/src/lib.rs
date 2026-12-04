@@ -13,6 +13,8 @@ extern crate std;
 
 pub mod wire;
 pub mod keys;
+pub mod ssh_agent;
+pub mod control_mux;
 
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes128Gcm, Aes256Gcm};
