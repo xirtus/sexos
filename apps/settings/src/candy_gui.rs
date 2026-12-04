@@ -938,7 +938,7 @@ pub struct PrefSnapshot {
     pub keybinds: KeybindProfile,
 }
 
-pub const SYSTEM_REPO: &str = "xirtus/sexos";
+pub const SYSTEM_REPO: &str = "Xaebia/sexos";
 pub const DOTFILES_REPO: &str = "xirtus/sexosdotfiles";
 /// Editable text fields in the Tatami Updates & Private Dotfiles panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1001,7 +1001,7 @@ impl UpdatesState {
         if self.system_status_len > 0 {
             &self.system_status[..self.system_status_len]
         } else {
-            b"Click 'Check for Updates' to query github.com/xirtus/sexos releases."
+            b"Click 'Check for Updates' to query github.com/Xaebia/sexos releases."
         }
     }
 
@@ -2387,7 +2387,7 @@ fn render_updates(
     let start_y = y;
     let info = &m.info[..m.info_len];
 
-    // 1. SexOS System Update Card (public github.com/xirtus/sexos Releases).
+    // 1. SexOS System Update Card (public github.com/Xaebia/sexos Releases).
     let sys_h = 186;
     draw_candy_panel(buf, w, h, x, y, cw, sys_h, 10, pal);
     let update_avail = matches!(gui.updates.update_result, UpdateCheckResult::Available { .. });
@@ -2398,7 +2398,7 @@ fn render_updates(
         UpdateCheckResult::None => pal.accent,
     };
     fill_rounded_rect(buf, w, h, x + 2, y + 6, 4, sys_h - 12, 2, sys_bar_col);
-    draw_sans(buf, w, h, g, x + 14, y + 8, cw - 120, b"SexOS System Updates (xirtus/sexos)", pal.text);
+    draw_sans(buf, w, h, g, x + 14, y + 8, cw - 120, b"SexOS System Updates (Xaebia/sexos)", pal.text);
 
     let (slot_badge, slot_col): (&[u8], u32) = if contains_bytes(info, b"slot A") {
         (b"SLOT A", pal.mint)
@@ -2434,7 +2434,7 @@ fn render_updates(
             x + 14,
             ly,
             cw - 28,
-            b"Atomic A/B system updates from github.com/xirtus/sexos Releases.",
+            b"Atomic A/B system updates from github.com/Xaebia/sexos Releases.",
             pal.text_dim,
         );
     }
@@ -4247,7 +4247,7 @@ mod tests {
         assert!(has(UiAction::SaveDotfilesConfig), "missing Save Config hitbox");
         assert!(has(UiAction::SyncDotfiles), "missing Sync Dotfiles Now hitbox");
         assert!(has(UiAction::ToggleDotfilesAutoSync), "missing Auto-sync toggle hitbox");
-        assert_eq!(updates::SYSTEM_REPO, "xirtus/sexos");
+        assert_eq!(updates::SYSTEM_REPO, "Xaebia/sexos");
         assert_eq!(DOTFILES_PLACEHOLDER, "owner/sexosdotfiles");
     }
 

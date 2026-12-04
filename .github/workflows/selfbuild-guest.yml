@@ -32,7 +32,7 @@ jobs:
     - name: Guest compiles the program
       run: python3 scripts/selfbuild/qemu_check.py --guest "$RUNNER_TEMP/selfbuild" --timeout 3600
     - name: Guest files for the x17
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: selfbuild-guest
