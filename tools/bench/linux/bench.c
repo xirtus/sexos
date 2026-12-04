@@ -222,6 +222,9 @@ int main(int argc, char **argv) {
 
     // Cycles from power-on to the first instruction of the first program.
     unsigned long boot = __rdtsc();
+    // Wall-clock marker for run_kvm.py, written before any setup work (mounts, NVMe modules).
+    static const char entry[] = "[bench.init_entry]\n";
+    (void)!write(1, entry, sizeof(entry) - 1);
     mount("devtmpfs", "/dev", "devtmpfs", 0, 0);
     mount("tmpfs", "/tmp", "tmpfs", 0, 0);
     mount("proc", "/proc", "proc", 0, 0);

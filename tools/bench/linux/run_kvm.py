@@ -10,8 +10,10 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -124,23 +126,47 @@ def run_once(kernel, initrd, disk, cores, accel, timeout_s=300):
     ]
     t0 = time.monotonic()
     boot_ms = None
+    entry_ms = None
     lines = []
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    deadline = t0 + timeout_s
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True
+    )
+
+    def kill_guest():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    # The watchdog runs on its own thread, so a guest that hangs without printing is still killed.
+    timed_out = threading.Event()
+
+    def on_timeout():
+        timed_out.set()
+        kill_guest()
+
+    watchdog = threading.Timer(timeout_s, on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
-            if time.monotonic() > deadline:
-                proc.kill()
-                raise TimeoutError("Linux bench guest timed out")
             lines.append(line)
+            now_ms = (time.monotonic() - t0) * 1000.0
+            if entry_ms is None and "[bench.init_entry]" in line:
+                entry_ms = now_ms
             if boot_ms is None and "[bench] name=boot_to_init" in line:
-                boot_ms = (time.monotonic() - t0) * 1000.0
+                boot_ms = now_ms
         proc.wait(timeout=30)
     finally:
+        watchdog.cancel()
         if proc.poll() is None:
-            proc.kill()
+            kill_guest()
             proc.wait()
+    if timed_out.is_set():
+        raise TimeoutError("Linux bench guest timed out")
+    if entry_ms is not None:
+        boot_ms = entry_ms
     text = "".join(lines)
     if "[bench.done]" not in text:
         raise RuntimeError(f"Linux bench did not finish cleanly:\n{text[-2000:]}")
