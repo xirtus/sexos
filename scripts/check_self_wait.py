@@ -233,7 +233,9 @@ ACPI_AUX_COHORTS=(
  # noir x17 WMI hotkeys merged with power::RESTART_ONLY (wait loop unchanged), 2026-11-28
  ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','c9ad1784233989efcdcb7d5a84cc174d155850fda2659f1c4bd0bb35acbe2ec5'),
  # noir x17 WMI hotkeys merged with power::OP_DISPLAY_BACKLIGHT (wait loop unchanged), 2026-11-28
- ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'))
+ ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
+ # x17 brightness hotkeys from Dell WMI / ACPI video forwarded to Input (touchpad::OP_HOTKEY; wait loop unchanged), 2026-11-29
+ ('67a8de668922f5fbed17255d2ac13c1b1a5b24367722615c81a7a2b9f912ea40','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')

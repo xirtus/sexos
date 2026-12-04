@@ -772,6 +772,21 @@ pub extern "C" fn _start() -> ! {
                 else { sex_pdx::serial_record!("[sexinput.touchpad.reject] caller={} reason=sender", req.caller_pd); }
                 break 'input_message;
             }
+            if req.type_id == sex_pdx::touchpad::OP_HOTKEY {
+                // A firmware hotkey from the ACPI service: pressed and released, as a keyboard sends it.
+                let usage = req.arg0 & 0xff;
+                if req.caller_pd == sex_pdx::power::ACPI_SERVICE_PD && matches!(usage, 0xED | 0xEE) {
+                    sex_pdx::serial_record!("[sexinput.hotkey] usage={:#x}", usage);
+                    unsafe {
+                        static mut ACPI_KEYS: u64 = 0;
+                        static mut ACPI_MODIFIERS: u8 = 0;
+                        let (keys, mods) = (&mut *core::ptr::addr_of_mut!(ACPI_KEYS), &mut *core::ptr::addr_of_mut!(ACPI_MODIFIERS));
+                        let _ = input_arrival.usb(&mut keyboard_outbox, usage, 0, keys, mods)
+                            && input_arrival.usb(&mut keyboard_outbox, 0, 0, keys, mods);
+                    }
+                } else { sex_pdx::serial_record!("[sexinput.hotkey.reject] caller={} usage={:#x}", req.caller_pd, usage); }
+                break 'input_message;
+            }
             MOUSE_REPORTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             if mouse_verbose() { serial_println!("[sexinput.usb_mouse.recv] type={:#x}", req.type_id); }
             if (req.type_id == OP_USB_MOUSE_REPORT || req.type_id == OP_USB_KEYBOARD_REPORT)
