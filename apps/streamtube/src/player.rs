@@ -273,12 +273,12 @@ impl Remote {
             return self.retry(
                 &mut cache,
                 request.at,
-                "The media bridge stopped sending bytes.",
+                "The media server stopped sending bytes.",
             );
         }
         if response.head.status != 206 {
             return Err(format!(
-                "Media bridge returned HTTP {}.",
+                "Media server returned HTTP {}.",
                 response.head.status
             ));
         }
@@ -286,9 +286,9 @@ impl Remote {
             .head
             .get("content-range")
             .and_then(sex_fetch::pieces::content_range)
-            .ok_or_else(|| "The media bridge returned an invalid range.".to_string())?;
+            .ok_or_else(|| "The media server returned an invalid range.".to_string())?;
         if start != request.at || end - start + 1 != response.body.len() as u64 {
-            return Err("The media bridge returned the wrong bytes.".into());
+            return Err("The media server returned the wrong bytes.".into());
         }
         if let Some(total) = total {
             if cache.total.is_some_and(|old| old != total) {
@@ -307,44 +307,25 @@ enum Input {
     File(Vec<u8>),
 }
 
-pub struct Playback {
+struct Track {
     input: Input,
     cache: Rc<RefCell<Cache>>,
-    player: Option<Player>,
-    position: u64,
-    shown: bool,
-    pause: bool,
-    volume: u8,
-    muted: bool,
-    speed: u32,
     open_at: u64,
     open_wait: Option<u64>,
-    source_quality: Option<(u32, u32)>,
-    queued_seek: Option<u64>,
-    high_resolution: bool,
+    decoder: Option<Decoder>,
 }
 
-impl Playback {
+impl Track {
     fn new(input: Input, live: bool, total: Option<u64>) -> Self {
         Self {
             input,
             cache: Rc::new(RefCell::new(Cache::new(live, total))),
-            player: None,
-            position: 0,
-            shown: false,
-            pause: false,
-            volume: 100,
-            muted: false,
-            speed: 100,
             open_at: if live { LIVE_START } else { VIDEO_START },
             open_wait: None,
-            source_quality: None,
-            queued_seek: None,
-            high_resolution: false,
+            decoder: None,
         }
     }
-
-    pub fn open(window: &mut Window, url: &str, live: bool) -> Result<Self, String> {
+    fn remote(window: &mut Window, url: &str, live: bool) -> Result<Self, String> {
         let mut remote = Remote {
             url: url.into(),
             request: None,
@@ -359,25 +340,6 @@ impl Playback {
         let playback = Self::new(Input::Remote(remote), live, None);
         playback.cache.borrow_mut().wanted = None;
         Ok(playback)
-    }
-
-    pub fn open_file(window: &mut Window, path: &[u8]) -> Result<Self, String> {
-        let size = files::size(window, path).map_err(|error| {
-            core::str::from_utf8(files::message(error))
-                .unwrap_or("Could not open saved media.")
-                .to_string()
-        })?;
-        if size == 0 {
-            return Err("Saved media is empty.".into());
-        }
-        Ok(Self::new(Input::File(path.to_vec()), false, Some(size)))
-    }
-
-    pub fn cancel(&mut self, window: &mut Window) {
-        if let Input::Remote(remote) = &mut self.input {
-            remote.cancel(window);
-        }
-        self.player = None;
     }
 
     fn pump(&mut self, window: &mut Window) -> Result<(), String> {
@@ -401,15 +363,14 @@ impl Playback {
         }
     }
 
-    fn start_decoder(&mut self, viewport: (usize, usize)) -> Result<bool, String> {
-        let (header, ready, live) = {
+    fn start_decoder(&mut self) -> Result<bool, String> {
+        let (header, ready) = {
             let cache = self.cache.borrow();
             let n = cache.reach(0);
             let waiting = self.open_wait.is_some_and(|at| cache.find(at).is_none());
             (
                 n,
                 !waiting && (n >= self.open_at || cache.total.is_some_and(|size| n >= size)),
-                cache.live,
             )
         };
         if !ready {
@@ -417,41 +378,7 @@ impl Playback {
         }
         match Decoder::open(Box::new(BufferedSource(self.cache.clone()))) {
             Ok(decoder) => {
-                let info = &decoder.info;
-                let (width, height) = if info.width > 0 && info.height > 0 {
-                    let (numerator, denominator) = info.fps;
-                    let fps = numerator
-                        .saturating_add(denominator / 2)
-                        .checked_div(denominator)
-                        .unwrap_or(0);
-                    self.source_quality = Some((info.height, fps));
-                    let (max_w, max_h) = if self.high_resolution {
-                        (viewport.0.clamp(960, 1920), viewport.1.clamp(540, 1080))
-                    } else {
-                        (960, 540)
-                    };
-                    sex_media::fit(info.width as usize, info.height as usize, max_w, max_h)
-                } else {
-                    (0, 0)
-                };
-                sex_pdx::serial_record!(
-                    "[streamtube.player.opened] format={} video={} w={} h={} audio={} hz={} live={}",
-                    info.format,
-                    info.video_codec,
-                    width,
-                    height,
-                    info.audio_codec,
-                    info.sample_rate,
-                    live as u8
-                );
-                let mut player = Player::new(decoder, width, height, true, self.pause);
-                player.set_volume(self.volume);
-                player.set_muted(self.muted);
-                player.set_speed(self.speed);
-                if let Some(ms) = self.queued_seek.take().filter(|ms| *ms != 0) {
-                    player.seek(ms);
-                }
-                self.player = Some(player);
+                self.decoder = Some(decoder);
                 Ok(true)
             }
             Err(error) => {
@@ -476,18 +403,152 @@ impl Playback {
             }
         }
     }
+}
+pub struct Playback {
+    primary: Track,
+    audio: Option<Track>,
+    player: Option<Player>,
+    position: u64,
+    shown: bool,
+    pause: bool,
+    volume: u8,
+    muted: bool,
+    speed: u32,
+
+    source_quality: Option<(u32, u32)>,
+    queued_seek: Option<u64>,
+    high_resolution: bool,
+}
+
+impl Playback {
+    fn new(primary: Track, audio: Option<Track>) -> Self {
+        Self {
+            primary,
+            audio,
+            player: None,
+            position: 0,
+            shown: false,
+            pause: false,
+            volume: 100,
+            muted: false,
+            speed: 100,
+
+            source_quality: None,
+            queued_seek: None,
+            high_resolution: false,
+        }
+    }
+
+    pub fn open(
+        window: &mut Window,
+        url: &str,
+        audio_url: Option<&str>,
+        live: bool,
+    ) -> Result<Self, String> {
+        let mut primary = Track::remote(window, url, live)?;
+        let audio = match audio_url
+            .map(|url| Track::remote(window, url, false))
+            .transpose()
+        {
+            Ok(audio) => audio,
+            Err(error) => {
+                if let Input::Remote(remote) = &mut primary.input {
+                    remote.cancel(window);
+                }
+                return Err(error);
+            }
+        };
+        Ok(Self::new(primary, audio))
+    }
+
+    pub fn open_file(window: &mut Window, path: &[u8]) -> Result<Self, String> {
+        let size = files::size(window, path).map_err(|error| {
+            core::str::from_utf8(files::message(error))
+                .unwrap_or("Could not open saved media.")
+                .to_string()
+        })?;
+        if size == 0 {
+            return Err("Saved media is empty.".into());
+        }
+        Ok(Self::new(
+            Track::new(Input::File(path.to_vec()), false, Some(size)),
+            None,
+        ))
+    }
+
+    pub fn cancel(&mut self, window: &mut Window) {
+        for track in core::iter::once(&mut self.primary).chain(self.audio.iter_mut()) {
+            if let Input::Remote(remote) = &mut track.input {
+                remote.cancel(window);
+            }
+        }
+        self.player = None;
+    }
 
     pub fn step(&mut self, window: &mut Window) -> Update {
-        if let Err(error) = self.pump(window) {
-            self.cancel(window);
-            return Update::Failed(error);
+        let mut ready = true;
+        for track in core::iter::once(&mut self.primary).chain(self.audio.iter_mut()) {
+            if let Err(error) = track.pump(window) {
+                return Update::Failed(error);
+            }
+            if self.player.is_none() && track.decoder.is_none() {
+                match track.start_decoder() {
+                    Ok(opened) => ready &= opened,
+                    Err(error) => return Update::Failed(error),
+                }
+            }
+        }
+        if !ready {
+            return Update::Buffering;
         }
         if self.player.is_none() {
-            match self.start_decoder(window.size()) {
-                Ok(true) => {}
-                Ok(false) => return Update::Buffering,
-                Err(error) => return Update::Failed(error),
+            let decoder = self.primary.decoder.take().unwrap();
+            let viewport = window.size();
+            let info = &decoder.info;
+            let (width, height) = if info.width > 0 && info.height > 0 {
+                let (numerator, denominator) = info.fps;
+                let fps = numerator
+                    .saturating_add(denominator / 2)
+                    .checked_div(denominator)
+                    .unwrap_or(0);
+                self.source_quality = Some((info.height, fps));
+                let (max_w, max_h) = if self.high_resolution {
+                    (viewport.0.clamp(960, 1920), viewport.1.clamp(540, 1080))
+                } else {
+                    (960, 540)
+                };
+                sex_media::fit(info.width as usize, info.height as usize, max_w, max_h)
+            } else {
+                (0, 0)
+            };
+            sex_pdx::serial_record!(
+                "[streamtube.player.opened] format={} video={} w={} h={} audio={} hz={} live={}",
+                info.format,
+                info.video_codec,
+                width,
+                height,
+                info.audio_codec,
+                info.sample_rate,
+                self.primary.cache.borrow().live as u8
+            );
+            let mut player = if let Some(audio) = &mut self.audio {
+                let audio = audio.decoder.take().unwrap();
+                sex_pdx::serial_record!(
+                    "[streamtube.native.pair] audio={} hz={}",
+                    audio.info.audio_codec,
+                    audio.info.sample_rate
+                );
+                Player::pair(decoder, audio, width, height, true, self.pause)
+            } else {
+                Player::new(decoder, width, height, true, self.pause)
+            };
+            player.set_volume(self.volume);
+            player.set_muted(self.muted);
+            player.set_speed(self.speed);
+            if let Some(ms) = self.queued_seek.take().filter(|ms| *ms != 0) {
+                player.seek(ms);
             }
+            self.player = Some(player);
         }
         let player = self.player.as_mut().unwrap();
         let step = player.step();
@@ -548,7 +609,7 @@ impl Playback {
     }
 
     pub fn seek(&mut self, ms: u64) {
-        if !self.cache.borrow().live {
+        if !self.primary.cache.borrow().live {
             if let Some(player) = self.player.as_mut() {
                 player.seek(ms);
             } else {

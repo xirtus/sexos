@@ -560,7 +560,7 @@ impl App {
             .into_iter()
             .find(|path| files::size(window, path.as_bytes()).is_ok())
             {
-                self.open_player(window, pending.video, local, false);
+                self.open_player(window, pending.video, local, false, None);
                 return true;
             }
         }
@@ -568,8 +568,7 @@ impl App {
             if pending.download || pending.video.live {
                 self.status = "Native playback currently supports on-demand video.".into();
             } else {
-                let url = format!("https://www.youtube.com/watch?v={}", pending.video.id);
-                self.start_native(window, &url, Some(pending.video));
+                self.start_native(window, native::PLAYER_URL, Some(pending.video));
             }
             return true;
         }
@@ -629,7 +628,7 @@ impl App {
                         media_path(&pending.video.id, self.audio_only && stream.is_none())
                     )
                 };
-                self.open_player(window, pending.video, &media, true);
+                self.open_player(window, pending.video, &media, true, None);
                 if let (Some(engine), Some(state), Some(stream)) =
                     (&mut self.engine, &mut self.inline_playback, stream)
                 {
@@ -665,12 +664,19 @@ impl App {
         true
     }
 
-    fn open_player(&mut self, window: &mut Window, video: Video, source: &str, network: bool) {
+    fn open_player(
+        &mut self,
+        window: &mut Window,
+        video: Video,
+        source: &str,
+        network: bool,
+        audio: Option<&str>,
+    ) {
         self.stop_engine(window);
         self.editing = false;
         self.detail_tab = DetailTab::Video;
         let result = if network {
-            player::Playback::open(window, source, video.live)
+            player::Playback::open(window, source, audio, video.live)
         } else {
             player::Playback::open_file(window, source.as_bytes())
         };
@@ -711,11 +717,21 @@ impl App {
         if let Some((mut exchange, _)) = self.native_request.take() {
             exchange.cancel(window);
         }
+        let body = video.as_ref().map(|v| native::player_body(&v.id));
+        let player_headers = [
+            ("Content-Type", "application/json"),
+            ("X-Youtube-Client-Name", "3"),
+            ("X-Youtube-Client-Version", native::CLIENT_VERSION),
+        ];
         let request = sex_fetch::Request {
-            method: "GET",
+            method: if body.is_some() { "POST" } else { "GET" },
             url,
-            headers: &[("Accept-Language", "en-US")],
-            body: &[],
+            headers: if body.is_some() {
+                &player_headers
+            } else {
+                &[("Accept-Language", "en-US")]
+            },
+            body: body.as_deref().unwrap_or("").as_bytes(),
             trusted_origin: false,
             referrer: None,
         };
@@ -741,11 +757,17 @@ impl App {
             Ok(reply) if reply.head.status == 200 => {
                 let html = String::from_utf8_lossy(&reply.body);
                 if let Some(mut video) = video {
-                    match native::source(&html, &video.id, self.quality) {
-                        Ok((url, title)) => {
-                            video.title = title;
+                    match native::source(&html, &video.id, self.quality, self.audio_only) {
+                        Ok(media) => {
+                            video.title = media.title;
                             sex_pdx::serial_record!("[streamtube.native.source] id={}", video.id);
-                            self.open_player(window, video, &url, true);
+                            self.open_player(
+                                window,
+                                video,
+                                &media.video,
+                                true,
+                                media.audio.as_deref(),
+                            );
                         }
                         Err(e) => self.status = e.into(),
                     }

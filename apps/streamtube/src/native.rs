@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use alloc::{format, string::String, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use serde_json::Value;
 
 pub const MAX_WATCH_DATA: usize = 4 * 1024 * 1024;
@@ -52,42 +56,81 @@ fn page_data<'a>(html: &'a str, variable: &'a str) -> impl Iterator<Item = Value
         })
 }
 
-pub fn source(html: &str, id: &str, limit: u16) -> Result<(String, String), &'static str> {
-    let player = page_data(html, "ytInitialPlayerResponse")
-        .find(|p| p["videoDetails"]["videoId"].as_str() == Some(id))
-        .ok_or("YouTube did not return the requested player.")?;
-    let formats = player["streamingData"]["formats"]
-        .as_array()
-        .ok_or("YouTube did not offer a direct muxed stream.")?;
-    let (_, url) = formats
-        .iter()
+pub const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+pub const CLIENT_VERSION: &str = "20.10.38";
+
+pub fn player_body(id: &str) -> String {
+    serde_json::json!({"context":{"client":{"clientName":"ANDROID","clientVersion":CLIENT_VERSION,"androidSdkVersion":35}},"videoId":id}).to_string()
+}
+
+pub struct Media {
+    pub video: String,
+    pub audio: Option<String>,
+    pub title: String,
+}
+
+fn media_url(entry: &Value) -> Option<&str> {
+    let url = entry["url"].as_str()?;
+    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    (host.ends_with(".googlevideo.com")
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        && path.starts_with("videoplayback?")
+        && !url.bytes().any(|b| b <= 32 || b == 127))
+    .then_some(url)
+}
+
+pub fn source(json: &str, id: &str, limit: u16, audio_only: bool) -> Result<Media, &'static str> {
+    let p: Value = serde_json::from_str(json).map_err(|_| "Invalid YouTube player response.")?;
+    if p["playabilityStatus"]["status"] != "OK" || p["videoDetails"]["videoId"] != id {
+        return Err("YouTube did not return a playable public video.");
+    }
+    let data = &p["streamingData"];
+    let formats = |name: &str| data[name].as_array().into_iter().flatten();
+    let video = |name: &str, muxed: bool| {
+        formats(name)
+            .filter_map(|entry| {
+                let mime = entry["mimeType"].as_str()?;
+                let h = entry["height"].as_u64()?;
+                (h > 0
+                    && h <= u64::from(limit)
+                    && mime.starts_with("video/mp4;")
+                    && mime.contains("avc1.")
+                    && (!muxed || mime.contains("mp4a.")))
+                .then_some((h, media_url(entry)?))
+            })
+            .max_by_key(|(h, _)| *h)
+    };
+    let audio = formats("adaptiveFormats")
         .filter_map(|entry| {
             let mime = entry["mimeType"].as_str()?;
-            let height = entry["height"].as_u64()?;
-            let url = entry["url"].as_str()?;
-            let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
-            (height > 0
-                && height <= u64::from(limit)
-                && mime.starts_with("video/mp4;")
-                && mime.contains("avc1.")
-                && mime.contains("mp4a.")
-                && host.ends_with(".googlevideo.com")
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
-                && path.starts_with("videoplayback?")
-                && !url.bytes().any(|b| b <= 32 || b == 127))
-            .then_some((height, url))
+            (mime.starts_with("audio/mp4;") && mime.contains("mp4a."))
+                .then_some((entry["bitrate"].as_u64().unwrap_or(0), media_url(entry)?))
         })
-        .max_by_key(|(height, _)| *height)
-        .ok_or("No direct H.264/AAC stream within the quality limit.")?;
-    Ok((
-        url.into(),
-        player["videoDetails"]["title"]
-            .as_str()
-            .unwrap_or(id)
-            .into(),
-    ))
+        .max_by_key(|(rate, _)| *rate)
+        .map(|(_, url)| url);
+    let (video, audio) = if audio_only {
+        (audio.ok_or("No direct AAC track.")?, None)
+    } else {
+        let muxed = video("formats", true);
+        match (video("adaptiveFormats", false), audio) {
+            (Some((h, url)), Some(sound)) if muxed.is_none_or(|(mh, _)| h > mh) => {
+                (url, Some(sound))
+            }
+            _ => (
+                muxed
+                    .ok_or("No compatible signed H.264/AAC sources within the quality limit.")?
+                    .1,
+                None,
+            ),
+        }
+    };
+    Ok(Media {
+        video: video.into(),
+        audio: audio.map(String::from),
+        title: p["videoDetails"]["title"].as_str().unwrap_or(id).into(),
+    })
 }
 
 pub fn search(html: &str) -> Vec<(String, String, String)> {
