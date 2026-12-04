@@ -270,7 +270,7 @@ jobs:
             -max_total_time="$MAX_TIME" -rss_limit_mb=2048 -timeout=10
         done
     - name: Preserve crashes
-      if: always()
+      if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
       with:
         name: net-parser-fuzz-artifacts-${{ github.run_id }}
