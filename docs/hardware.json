@@ -92,6 +92,15 @@
   },
   {
    "class": "0x04",
+   "name": "audio device",
+   "only": "Intel",
+   "prog_if": "_",
+   "service": "Bell",
+   "subclass": "0x01",
+   "support": "Driven"
+  },
+  {
+   "class": "0x04",
    "name": "multimedia controller",
    "only": "",
    "prog_if": "_",
@@ -302,6 +311,16 @@
    "vendor_name": "Intel"
   },
   {
+   "device": "43a4",
+   "group": "Intel Tiger Lake-H platform (x17 R1, XPS 17 9710)",
+   "model": "Tiger Lake-H SPI Flash",
+   "seen": [],
+   "service": "Kernel",
+   "support": "Platform",
+   "vendor": "8086",
+   "vendor_name": "Intel"
+  },
+  {
    "device": "a0ed",
    "group": "Intel Tiger Lake-H platform (x17 R1, XPS 17 9710)",
    "model": "Tiger Lake-LP USB 3.2 xHCI",
@@ -327,7 +346,7 @@
    "model": "Tiger Lake Thunderbolt 4 NHI",
    "seen": [],
    "service": "Usb",
-   "support": "Planned",
+   "support": "InProgress",
    "vendor": "8086",
    "vendor_name": "Intel"
   },
@@ -337,7 +356,27 @@
    "model": "Tiger Lake Thunderbolt 4 NHI",
    "seen": [],
    "service": "Usb",
-   "support": "Planned",
+   "support": "InProgress",
+   "vendor": "8086",
+   "vendor_name": "Intel"
+  },
+  {
+   "device": "9a1f",
+   "group": "Intel Tiger Lake-H platform (x17 R1, XPS 17 9710)",
+   "model": "Tiger Lake-H Thunderbolt 4 NHI",
+   "seen": [],
+   "service": "Usb",
+   "support": "InProgress",
+   "vendor": "8086",
+   "vendor_name": "Intel"
+  },
+  {
+   "device": "9a21",
+   "group": "Intel Tiger Lake-H platform (x17 R1, XPS 17 9710)",
+   "model": "Tiger Lake-H Thunderbolt 4 NHI",
+   "seen": [],
+   "service": "Usb",
+   "support": "InProgress",
    "vendor": "8086",
    "vendor_name": "Intel"
   },
@@ -350,6 +389,86 @@
    "support": "Planned",
    "vendor": "8086",
    "vendor_name": "Intel"
+  },
+  {
+   "device": "1586",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "Radeon 8060S / 8050S (Strix Halo, RDNA 3.5)",
+   "seen": [],
+   "service": "Display",
+   "support": "Firmware",
+   "vendor": "1002",
+   "vendor_name": "AMD/ATI"
+  },
+  {
+   "device": "1640",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "Radeon HD Audio (HDMI/DP, Strix Halo)",
+   "seen": [],
+   "service": "Bell",
+   "support": "Planned",
+   "vendor": "1002",
+   "vendor_name": "AMD/ATI"
+  },
+  {
+   "device": "15e2",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "AMD Audio Coprocessor (ACP, built-in mics)",
+   "seen": [],
+   "service": "Bell",
+   "support": "Planned",
+   "vendor": "1022",
+   "vendor_name": "AMD"
+  },
+  {
+   "device": "17e0",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "AMD Platform Security Processor (CCP/ASP)",
+   "seen": [],
+   "service": "Kernel",
+   "support": "Platform",
+   "vendor": "1022",
+   "vendor_name": "AMD"
+  },
+  {
+   "device": "17f0",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "AMD XDNA 2 NPU",
+   "seen": [],
+   "service": "Nothing",
+   "support": "Planned",
+   "vendor": "1022",
+   "vendor_name": "AMD"
+  },
+  {
+   "device": "1587",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "AMD USB 3.x xHCI (Strix Halo)",
+   "seen": [],
+   "service": "Usb",
+   "support": "Driven",
+   "vendor": "1022",
+   "vendor_name": "AMD"
+  },
+  {
+   "device": "c852",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "Realtek RTL8852CE Wi-Fi 6E",
+   "seen": [],
+   "service": "Net",
+   "support": "Planned",
+   "vendor": "10ec",
+   "vendor_name": "Realtek"
+  },
+  {
+   "device": "a80d",
+   "group": "Linux `lspci -nn` reports of Strix Halo machines; a SexOS census on the A14 confirms them",
+   "model": "NVMe SSD (Samsung PM9C1a)",
+   "seen": [],
+   "service": "Drive",
+   "support": "Driven",
+   "vendor": "144d",
+   "vendor_name": "Samsung"
   },
   {
    "device": "2725",
@@ -847,14 +966,14 @@
    "model": "network device",
    "seen": [],
    "service": "Net",
-   "support": "Planned",
+   "support": "Driven",
    "vendor": "1af4",
    "vendor_name": "virtio"
   },
   {
    "device": "1000",
    "group": "virtio",
-   "model": "network device",
+   "model": "network device (legacy)",
    "seen": [],
    "service": "Net",
    "support": "Planned",

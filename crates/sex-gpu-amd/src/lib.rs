@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Native AMD Radeon display engine (DCN) driver logic, for Ryzen APUs (Renoir,
-//! Cezanne, Rembrandt, Phoenix, Hawk Point, Strix) and RDNA dGPUs (Navi 1x-3x).
+//! Cezanne, Rembrandt, Phoenix, Hawk Point, Strix Point, Strix Halo) and RDNA dGPUs (Navi 1x-3x).
 //!
 //! Written for SexOS from AMD's MIT-licensed register headers
 //! (`drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_*_offset.h` and `_sh_mask.h`)
@@ -20,11 +20,13 @@ extern crate alloc;
 
 pub mod asic;
 pub mod aux;
+pub mod discovery;
 pub mod plane;
 pub mod readout;
 pub mod regs;
 
-pub use asic::{identify, Asic, Layout};
+pub use asic::{from_discovery, identify, Asic, Layout};
+pub use discovery::{Discovery, DiscoveryError, Ip};
 
 /// 32-bit register access to the MMIO BAR. Offsets are bytes.
 pub trait Mmio {
