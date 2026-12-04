@@ -73,5 +73,5 @@ Fuchsia and WASI do.
   `handle_table.rs` (a closed number names nothing, numbers from before a restart name
   nothing, revoke) and `crates/sex-pdx/tests/fs_handles.rs` (request form).
 - QEMU (`scripts/program_std_gate.py`): `stdhello` 28 checks (was 22), `chello` 40 (was 32)
-  and 43 with the network (was 35), `cxxhello` 30 on the real handles.
+  and 43 with the network (was 35), `cxxhello` 32 on the real handles.
 - x17: owed before merge (the file service is x17-facing).
