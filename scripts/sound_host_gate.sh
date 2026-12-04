@@ -14,3 +14,8 @@ rustc --edition=2021 --test tests/usb_audio.rs -o "$TEST_DIR/usb-audio"
 "$TEST_DIR/usb-audio"
 rustc --edition=2021 --test tests/bell_mic.rs -o "$TEST_DIR/bell-mic"
 "$TEST_DIR/bell-mic"
+# Bell's DSP blocks (megawave port): not in the live mix yet, tested on the host.
+for m in dsp eq convolver compressor_bus routing audio_pipeline; do
+  rustc --edition=2021 --test -D warnings "servers/sexbell/src/$m.rs" -o "$TEST_DIR/bell-$m"
+  "$TEST_DIR/bell-$m"
+done
