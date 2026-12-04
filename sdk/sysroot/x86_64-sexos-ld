@@ -28,6 +28,9 @@ DEFAULTS = ['-pie', '--eh-frame-hdr', '-z', 'noexecstack', '-z', 'stack-size=838
 RUNTIME = ['--start-group', '-lc++', '-lc++abi', '-lc', '--end-group']
 # Driver flags that mean nothing for this link (compile options gcc drivers also pass).
 IGNORED_PREFIXES = ('-f', '-O', '-g', '-m', '-std=', '-W', '-D', '-U', '-I', '-isystem', '--sysroot', '-B', '--ld-path', '-fuse-ld', '--target')
+# Runtime libraries a host compiler driver may add on its own (clang versions differ):
+# the runtime group below provides all of it.
+HOST_RUNTIME = {'-lstdc++', '-lsupc++', '-lgcc', '-lgcc_s', '-lgcc_eh', '-lunwind', '-lc++', '-lc++abi', '-lc'}
 IGNORED = {'-nostdlib', '-nostartfiles', '-nodefaultlibs', '-static', '-static-pie', '-pie', '-no-pie',
            '-rdynamic', '-pthread', '-pipe', '-v', '-s', '-static-libgcc', '-static-libstdc++'}
 
@@ -71,6 +74,8 @@ def translate(args):
             rel = True; res.append(a); i += 1; continue
         if a in IGNORED:
             i += 1; continue
+        if a in HOST_RUNTIME:
+            i += 1; continue  # the sysroot's own runtime group stands in for these
         if a[:2] in ('-L', '-l', '-T', '-u', '-z') and len(a) > 2:
             res.append(a); i += 1; continue
         if a in ('-target', '-arch', '-isysroot'):
