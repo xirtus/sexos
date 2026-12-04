@@ -556,7 +556,10 @@ impl Browser {
             current == Some(video)
         };
         if !valid || !allowed || self.fullscreen_pending.is_some() || !self.window.request_fullscreen(entering) {
-            if id != 0 { self.report_video_fullscreen(id, current, false); }
+            if id != 0 {
+                let same_document = current.filter(|shown| shown.owner == doc.owner());
+                self.report_video_fullscreen(id, same_document, false);
+            }
             return;
         }
         self.fullscreen_video = Some(video);
@@ -2817,7 +2820,7 @@ impl Browser {
         let Some(script) = self.doc.script() else { return false };
         let kept = script.dispatch(&alloc::format!("key\tkeydown\t{}\t\t{}", name, control)).map_or(false, |r| r == 1);
         let _ = script.dispatch(&alloc::format!("key\tkeyup\t{}\t\t{}", name, control));
-        self.fullscreen_gesture = true;
+        self.fullscreen_gesture = key.code != 0x01;
         self.media_requests();
         self.fullscreen_gesture = false;
         self.after_script(true);
@@ -3085,6 +3088,7 @@ impl Browser {
         let hover_changed = self.hover_css && self.doc.get().dom.hover != hovered;
         self.doc.get().dom.hover = hovered;
         let mut kept = false;
+        let mut video_kept = false;
         if let Doc::Scripted(_) = self.doc {
             self.sync_scroll();
             let node = if y >= 0 { self.doc.get().node_at(px, py).map_or(String::new(), |n| alloc::format!("{n}")) } else { String::new() };
@@ -3096,7 +3100,9 @@ impl Browser {
                 Kind::Leave => ("leave", 0, 0),
             };
             let script = self.doc.script().unwrap();
-            kept = script.dispatch(&alloc::format!("mouse\t{kind}\t{node}\t{x}\t{y}\t{button}\t{}\t{steps}", p.buttons)).map_or(false, |r| r == 1);
+            let result = script.dispatch(&alloc::format!("mouse\t{kind}\t{node}\t{x}\t{y}\t{button}\t{}\t{steps}", p.buttons)).unwrap_or(0);
+            kept = result == 1;
+            video_kept = result != 0;
             self.fullscreen_gesture = p.mods == 0 && matches!(p.kind, Kind::Down { button: 0 } | Kind::Up { button: 0 });
             self.media_requests();
             self.fullscreen_gesture = false;
@@ -3105,7 +3111,7 @@ impl Browser {
             self.timers_changed();
         }
         if hover_changed { self.relayout(); self.draw(); }
-        if self.video_fullscreen_pointer(p, px, py, kept, false) { return; }
+        if self.video_fullscreen_pointer(p, px, py, video_kept, false) { return; }
         match p.kind {
             Kind::Wheel { steps } if !kept => self.scroll_by(-steps as i32 * 40),
             Kind::Up { button: 2 } if !kept && y >= 0 && self.in_frame.is_none() => {

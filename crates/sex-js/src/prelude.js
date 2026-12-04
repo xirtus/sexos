@@ -6077,7 +6077,8 @@
   }, configurable: false, writable: false, enumerable: false });
   // Mouse input: `mouse\tKIND\tNODE\tX\tY\tBUTTON\tBUTTONS\tSTEPS`, X and Y in
   // viewport pixels, NODE the element under the pointer (empty for none). Answers 1
-  // when the page cancelled the default action (a click's link, a wheel's scroll).
+  // when the page cancelled a click or wheel default, and 2 for a cancelled
+  // double-click when the click itself was not cancelled.
   const mouse = { over: null, down: null, capture: null, lock: null, x: 0, y: 0, last: 0, lastAt: null, count: 0 };
   function fireMouse(el, type, Kind, init, bubbles) {
     const ev = new Kind(type, Object.assign({}, init, { bubbles: bubbles !== false, cancelable: bubbles !== false }));
@@ -6132,7 +6133,8 @@
         mouse.last = now; mouse.lastAt = target;
         const click = fireMouse(target, 'click', MouseEvent, Object.assign({}, init, { detail: mouse.count }));
         const double = mouse.count === 2 && fireMouse(target, 'dblclick', MouseEvent, Object.assign({}, init, { detail: 2 })).defaultPrevented;
-        return click.defaultPrevented || double || kept ? 1 : 0;
+        if (click.defaultPrevented || kept) return 1;
+        return double ? 2 : 0;
       }
       case 'wheel': {
         const w = fireMouse(el, 'wheel', WheelEvent, Object.assign({}, init, { button: 0, deltaY: -steps * 100, deltaMode: 0 }));
