@@ -5144,8 +5144,8 @@ pub extern "C" fn _start() -> ! {
     };
     #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
     let mut nvidia_snapshot = {
-        // This main loop is the sole user of the PD1-private BOOT frame.
-        let publisher = unsafe { nvidia_snapshot::SnapshotPublisher::open() };
+        // This main loop is the sole writer of the BOOT mirror frame.
+        let publisher = nvidia_snapshot::SnapshotPublisher::open();
         sex_pdx::serial_record!("[display.nvidia.snapshot] cpu_handoff={}", publisher.is_some() as u8);
         publisher
     };
@@ -6949,16 +6949,21 @@ pub extern "C" fn _start() -> ! {
         unsafe { BITMAP_STORES.poll_reply(sex_pdx::pdx_reply); }
         pixel_shown_flush();
 
-        // At most one CPU-only strip per loop, after the Intel publication
-        // commits. The mirror cannot delay or modify the primary display.
+        // Freeze the latest Intel publication without blocking on the HDMI
+        // consumer. It requests another frame only after staging and flipping.
         #[cfg(all(feature = "diagnostic-nvidia-desktop-snapshot", target_os = "none"))]
         if let (Some(mirror), Some(store)) = (nvidia_snapshot.as_mut(), unsafe { FRAME_OUTPUT.as_ref() }) {
             if let Some(front) = store.front_pixels() {
                 let layout = store.layout();
                 let cursor = unsafe { (*core::ptr::addr_of!(INTEL)).as_ref() }.and_then(intel::Intel::snapshot_cursor);
-                if let Some((generation, hash)) = mirror.step(store.generation(), store.last_damage(), layout.width(), layout.height(), front, cursor) {
-                    sex_pdx::serial_record!("[display.nvidia.snapshot] generation={} rows=1080 argb_fnv64={:016x} intel_cursor={:?}",
-                        generation, hash, mirror.captured_plane());
+                if let Some((request, frame)) = mirror.step(store.generation(), store.last_damage(),
+                    layout.width(), layout.height(), front, cursor, sex_pdx::get_ticks)
+                {
+                    if request <= 4 {
+                        sex_pdx::serial_record!("[display.nvidia.snapshot] request={} generation={} rows=1080 argb_fnv64={:016x} capture_ticks={} intel_cursor={:?}",
+                            request, frame.generation, frame.hash, frame.published_ticks.wrapping_sub(frame.capture_ticks),
+                            mirror.captured_plane());
+                    }
                 }
             }
         }

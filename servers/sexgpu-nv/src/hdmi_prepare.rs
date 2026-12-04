@@ -462,7 +462,7 @@ fn run_once(
                     prepared.channels.check_window_exception(bar0)?;
                     check_events(session, bar0, clock)
                 })?;
-            if first_snapshot.is_none_or(|(_, hash)| hash == fresh.1) {
+            if first_snapshot.as_ref().is_none_or(|first| first.frame.hash == fresh.frame.hash) {
                 return Err(Error::Gsp("desktop refresh pixels unchanged"));
             }
             check_events(session, bar0, &mut clock)?;
@@ -509,7 +509,7 @@ fn run_once(
         {
             let (image, _, _, generation) = owner.staged_desktop_layout()
                 .ok_or(Error::Gsp("committed desktop backing missing"))?;
-            let (_, hash) = first_snapshot.ok_or(Error::Gsp("missing first desktop receipt"))?;
+            let hash = first_snapshot.ok_or(Error::Gsp("missing first desktop receipt"))?.frame.hash;
             log!("{} phase=desktop_committed generation={} image={:#x} crc_records={} crc={:08x?} argb_fnv64={:016x}",
                 LABEL, generation, image.addr, crc_progress.next, crc_progress.latest, hash);
         }
@@ -539,7 +539,7 @@ fn run_once(
                 return Err(Error::Gsp("second desktop missing fresh changed output CRC"));
             }
             log!("{} phase=desktop_refresh generation={} argb_fnv64={:016x} image={:#x} put={} crc_first={:08x?} crc_second={:08x?}",
-                LABEL, second_snapshot.0, second_snapshot.1, address, put, baseline, post.latest);
+                LABEL, second_snapshot.frame.generation, second_snapshot.frame.hash, address, put, baseline, post.latest);
             #[cfg(feature = "diagnostic-hdmi-desktop-continuous")]
             {
                 let stop_put = unsafe { prepared.channels.stop_crc_probe(bar0, &mut clock, crc, source.head) }?;
@@ -579,6 +579,9 @@ fn run_once(
                 let mut ce2 = None;
                 let mut front = address;
                 let mut completed = 2u64;
+                let mut last_begun = sex_pdx::get_ticks();
+                let mut sample_at = last_begun;
+                let mut sample_request = completed;
                 loop {
                     unsafe { owner.retire_desktop_front(front) }?;
                     let mut health = |bar0: &mut Bar0, clock: &mut GuardClock| {
@@ -588,7 +591,7 @@ fn run_once(
                         prepared.channels.check_window_exception(bar0)?;
                         check_events(session, bar0, clock)
                     };
-                    let (generation, hash) = stage_desktop_snapshot(owner, bar0, &mut clock,
+                    let staged = stage_desktop_snapshot(owner, bar0, &mut clock,
                         &mut scratch, source.mode, completed, ce2.as_mut(), &mut health)?;
                     health(bar0, &mut clock)?;
                     session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
@@ -597,10 +600,18 @@ fn run_once(
                     let sync = owner.sync_page().ok_or(Error::Gsp("desktop lost sync page"))?;
                     let put = unsafe { prepared.channels.flip_desktop(bar0, &mut clock,
                         sync, &prepared.plan, request.sync_handle, next) }?;
+                    let begun = sex_pdx::get_ticks();
                     check_events(session, bar0, &mut clock)?;
                     completed = completed.checked_add(1).ok_or(Error::Gsp("desktop request exhausted"))?;
-                    log!("{} phase=desktop_flip request={} generation={} argb_fnv64={:016x} image={:#x} retired={:#x} put={} begun=true",
-                        LABEL, completed, generation, hash, next, front, put);
+                    if desktop_receipt_due(completed) {
+                        log!("{} phase=desktop_flip request={} generation={} argb_fnv64={:016x} image={:#x} retired={:#x} put={} begun=true capture_to_begun_ticks={} ready_to_begun_ticks={} inter_flip_ticks={} sample_frames={} sample_ticks={}",
+                            LABEL, completed, staged.frame.generation, staged.frame.hash, next, front, put,
+                            begun.wrapping_sub(staged.frame.capture_ticks), begun.wrapping_sub(staged.ready_at),
+                            begun.wrapping_sub(last_begun), completed - sample_request, begun.wrapping_sub(sample_at));
+                        sample_at = begun;
+                        sample_request = completed;
+                    }
+                    last_begun = begun;
                     front = next;
                 }
             }
@@ -881,91 +892,106 @@ fn log_crc_ramht_readback(owner: &DisplayVram, bar0: &mut Bar0,
 
 /// Collect a single PD1 generation before publishing an image context.
 #[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+struct StagedDesktop {
+    frame: sex_pdx::nvidia_desktop_strip::Frame,
+    ready_at: u64,
+}
+
+#[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
+fn desktop_receipt_due(request: u64) -> bool {
+    // Include the initial CE2 sanity flips and first CE ring wrap.
+    request <= 4 || request == 18 || request % 60 == 0
+}
+
+#[cfg(feature = "diagnostic-hdmi-desktop-snapshot")]
 fn stage_desktop_snapshot(
     owner: &mut DisplayVram, bar0: &mut Bar0, clock: &mut GuardClock,
     scratch: &mut [u8; 4096], mode: sex_gpu_nv::scanout::HdmiMode, completed: u64,
     mut ce2: Option<&mut sex_gpu_nv::copy_probe::desktop::Upload<'_>>,
     mut health: impl FnMut(&mut Bar0, &mut GuardClock) -> Result<(), Error>,
-) -> Result<(u64, u64), Error> {
+) -> Result<StagedDesktop, Error> {
     use sex_pdx::nvidia_desktop_strip::{hash_opaque_pixels, Consumer, HASH_SEED,
-        MAX_HEIGHT, MAX_PIXELS, MAX_ROWS, MAX_WIDTH};
+        MAX_HEIGHT, MAX_ROWS, MAX_WIDTH};
     if mode != sex_gpu_nv::scanout::HdmiMode::P1080p60 {
         return Err(Error::Gsp("desktop snapshot requires 1080p60"));
     }
-    let bank = Consumer::open().ok_or(Error::Gsp("desktop snapshot CPU grants unavailable"))?;
-    // One-shot path on the exclusive service thread. A strip exceeds PD53's
-    // 64 KiB heap. The ELF loader backs this .bss independently of that heap.
-    static mut PIXELS: [u32; MAX_PIXELS] = [0; MAX_PIXELS];
-    let pixels = unsafe { &mut *core::ptr::addr_of_mut!(PIXELS) };
-    let mut hash = HASH_SEED;
-    let mut generation = None;
-    let mut next_row = 0usize;
+    let mut bank = Consumer::open().ok_or(Error::Gsp("desktop snapshot CPU grants unavailable"))?;
     let refresh = completed != 0;
-    if refresh {
-        if !bank.request_after(completed) { return Err(Error::Gsp("desktop refresh already requested")); }
-    } else if !bank.request_snapshot() {
-        return Err(Error::Gsp("desktop snapshot already requested"));
-    }
-    let mut progress_at = sex_pdx::get_ticks();
-    let mut last_health = progress_at;
-    let mut first_row_at = None;
-    let mut upload_ticks = 0;
-    while next_row < MAX_HEIGHT {
+    let requested_at = sex_pdx::get_ticks();
+    let request = bank.request_after(completed).ok_or(Error::Gsp("desktop request unavailable"))?;
+    let mut last_health = requested_at;
+    loop {
         let now = sex_pdx::get_ticks();
         if now.wrapping_sub(last_health) >= 250 {
             health(bar0, clock)?;
             last_health = now;
         }
-        let Some(strip) = bank.take(pixels) else {
-            let idle_desktop = cfg!(feature = "diagnostic-hdmi-desktop-continuous")
-                && refresh && next_row == 0;
-            if !idle_desktop && now.wrapping_sub(progress_at) >= 5000 {
-                log!("{} phase=desktop_snapshot timeout rows={}", LABEL, next_row);
-                return Err(Error::Gsp("desktop snapshot producer timed out"));
+        let staged = bank.consume(request, |frame, pixels| {
+            let start = sex_pdx::get_ticks();
+            // Keep independent hash verification for the initial A/B qualification.
+            // The release/acquire handoff keeps later captures immutable through upload.
+            if completed < 2 && hash_opaque_pixels(HASH_SEED, pixels) != frame.hash {
+                return Err(Error::Gsp("desktop snapshot hash mismatch"));
             }
-            clock.pause()?;
-            continue;
-        };
-        if strip.width != MAX_WIDTH || strip.height != MAX_HEIGHT || strip.first_row != next_row
-            || strip.rows != (MAX_HEIGHT - next_row).min(MAX_ROWS)
-            || *generation.get_or_insert(strip.generation) != strip.generation {
-            return Err(Error::Gsp("desktop snapshot strip discontinuity"));
+            for first_row in (0..MAX_HEIGHT).step_by(MAX_ROWS) {
+                let now = sex_pdx::get_ticks();
+                if now.wrapping_sub(last_health) >= 250 {
+                    health(bar0, clock)?;
+                    last_health = now;
+                }
+                let rows = (MAX_HEIGHT - first_row).min(MAX_ROWS);
+                let copied = &pixels[first_row * MAX_WIDTH..(first_row + rows) * MAX_WIDTH];
+                let complete = if let Some(upload) = ce2.as_deref_mut() {
+                    unsafe { owner.stage_retired_desktop_ce2(upload, bar0, clock,
+                        (completed == 2).then_some(&mut *scratch), frame.generation,
+                        first_row as u16, rows as u16, copied) }?
+                } else if refresh {
+                    unsafe { owner.stage_unpublished_second_desktop_strip(bar0, scratch,
+                        frame.generation, first_row as u16, rows as u16, copied) }?
+                } else {
+                    unsafe { owner.stage_scanout_desktop_strip(bar0, scratch, frame.generation,
+                        first_row as u16, rows as u16, copied) }?
+                };
+                if complete != (first_row + rows == MAX_HEIGHT) {
+                    return Err(Error::Gsp("desktop snapshot completion mismatch"));
+                }
+                clock.check()?;
+            }
+            if !refresh && owner.staged_desktop_layout().map(|(_, _, _, generation)| generation) != Some(frame.generation) {
+                return Err(Error::Gsp("desktop snapshot generation mismatch"));
+            }
+            let ready_at = sex_pdx::get_ticks();
+            if desktop_receipt_due(request) {
+                if let Some(upload) = ce2.as_deref() {
+                    log!("{} phase=desktop_ce2_upload request={} bytes=8294400 chunks=34 fence={} full_readback={} upload_ticks={} first_strip_to_ready_ticks={} request_to_capture_ticks={} capture_ticks={} ready_wait_ticks={}",
+                        LABEL, request, upload.terminal_token(), completed == 2,
+                        ready_at.wrapping_sub(start), ready_at.wrapping_sub(start),
+                        frame.capture_ticks.wrapping_sub(requested_at),
+                        frame.published_ticks.wrapping_sub(frame.capture_ticks),
+                        start.wrapping_sub(frame.published_ticks));
+                } else {
+                    log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified refresh={}",
+                        LABEL, frame.generation, MAX_HEIGHT, frame.hash, refresh);
+                }
+            }
+            Ok(StagedDesktop { frame, ready_at })
+        })?;
+        if let Some(staged) = staged {
+            return Ok(staged);
         }
-        let copied = &pixels[..strip.width * strip.rows];
-        let start = sex_pdx::get_ticks();
-        first_row_at.get_or_insert(start);
-        let complete = if let Some(upload) = ce2.as_deref_mut() {
-            unsafe { owner.stage_retired_desktop_ce2(upload, bar0, clock,
-                (completed == 2).then_some(&mut *scratch), strip.generation,
-                strip.first_row as u16, strip.rows as u16, copied) }?
-        } else if refresh {
-            unsafe { owner.stage_unpublished_second_desktop_strip(bar0, scratch, strip.generation,
-                strip.first_row as u16, strip.rows as u16, copied) }?
+        let elapsed = now.wrapping_sub(requested_at);
+        let idle_desktop = cfg!(feature = "diagnostic-hdmi-desktop-continuous") && refresh;
+        if !idle_desktop && elapsed >= 5000 {
+            return Err(Error::Gsp("desktop snapshot producer timed out"));
+        }
+        if ce2.is_some() && elapsed < 20 {
+            // A fresh request often finds active rendering. Poll quickly during
+            // that window, then fall back to the idle diagnostic cadence.
+            clock.pause_for(1)?;
         } else {
-            unsafe { owner.stage_scanout_desktop_strip(bar0, scratch, strip.generation,
-                strip.first_row as u16, strip.rows as u16, copied) }?
-        };
-        upload_ticks += sex_pdx::get_ticks().wrapping_sub(start);
-        hash = hash_opaque_pixels(hash, copied);
-        next_row += strip.rows;
-        clock.check()?;
-        progress_at = sex_pdx::get_ticks();
-        if complete {
-            if next_row != MAX_HEIGHT || (!refresh && owner.staged_desktop_layout().map(|(_, _, _, g)| g) != generation) {
-                return Err(Error::Gsp("desktop snapshot completion mismatch"));
-            }
-            if let Some(upload) = ce2.as_deref() {
-                log!("{} phase=desktop_ce2_upload request={} bytes=8294400 chunks=34 fence={} full_readback={} upload_ticks={} first_strip_to_ready_ticks={}",
-                    LABEL, completed + 1, upload.terminal_token(), completed == 2, upload_ticks,
-                    progress_at.wrapping_sub(first_row_at.unwrap_or(progress_at)));
-            } else {
-                log!("{} phase=desktop_snapshot generation={} rows={} argb_fnv64={:016x} vram=verified refresh={}",
-                    LABEL, strip.generation, next_row, hash, refresh);
-            }
-            return Ok((strip.generation, hash));
+            clock.pause()?;
         }
     }
-    Err(Error::Gsp("desktop scanout incomplete"))
 }
 
 /// Optional observation after source qualification. Failures are logged rather

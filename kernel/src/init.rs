@@ -892,6 +892,7 @@ pub fn init() {
     crate::boot_memory::init_pixel_regions(sexdisp_id);
     crate::boot_memory::init_screen_capture(sexdisp_id);
     crate::boot_memory::init_screen_share(sexdisp_id);
+    #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
     crate::boot_memory::init_nvidia_desktop_strip(sexdisp_id, sexgpu_id);
     // Recorder authority exists only in the explicit profile with a retained,
     // exact image source and a uniquely private reusable key.

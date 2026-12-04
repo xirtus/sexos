@@ -15,3 +15,32 @@ Each frame transfers 33 strips of 32 rows and one strip of 24 rows. Every submis
 5. On a fault, preserve the error and last complete frame receipt. Return to the v267 build for the PRAMIN path. A live failed submission keeps its DMA resources pinned.
 
 PD1 still snapshots, hashes and hands off the whole frame one strip at a time, including for a cursor-only change. PD53 converts every pixel and fences 34 sequential copies. The upload timing covers conversion and CE completion. First-strip-to-ready timing includes producer waits between strips and hashing. Neither measures time from user input to physical scanout. For damage-based uploads, each inactive image needs a record of which frame and cursor it already contains so both old cursor footprints and intervening desktop changes can be repaired.
+
+## Frame publication latency
+
+On v268, x17 reported 0–2 ticks of CE2 upload time after the first, fully
+read-back transfer. The same frames took 321–422 ticks from first strip to
+ready. The producer published one of 34 strips per Display loop and the
+consumer waited up to 10 ticks between observations. Display can sleep
+8 ticks per idle iteration. The per-strip waits dominated this sample.
+
+The full-frame handoff replaces both the private producer frame and the
+256 KiB strip grant with one immutable 1080p snapshot. Update the kernel,
+PD1 and PD53 together. The kernel maps it CPU-only, with write access in
+PD1 and read access in PD53. The reverse acknowledgement page prevents
+overwrites while PD53 stages the frame. PD53 acknowledges only after all
+34 bounded uploads succeed. An unsuccessful transfer keeps its frame
+pinned. The display channel still waits for a fresh begun notifier before
+retiring the previous front. A/B qualification retains independent FNV
+verification in PD53. PD1 computes the hash once per candidate and
+suppresses identical images.
+
+For an x17 comparison, record a motion-heavy 1080p60 interval covering
+request 18 and at least two 60-frame sample points. On
+`phase=desktop_ce2_upload`, compare `request_to_capture_ticks`,
+`capture_ticks`, `ready_wait_ticks` and `upload_ticks`. On
+`phase=desktop_flip`, compare `capture_to_begun_ticks` and
+`ready_to_begun_ticks`. Derive observed flips per second from
+`1000 * sample_frames / sample_ticks` during continuous motion. Capture
+begins when PD1 samples the committed primary front. The begun notifier
+does not measure input delivery or the LG panel's physical response.

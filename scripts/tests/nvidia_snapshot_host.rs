@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! Standalone host harness for the two CPU-only strip modules. It excludes
+//! Standalone host harness for the CPU-only desktop frame handoff. It excludes
 //! unrelated SexOS syscall modules that cannot execute on the host.
 
 extern crate self as sex_pdx;

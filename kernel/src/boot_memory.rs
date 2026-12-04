@@ -1010,9 +1010,8 @@ pub fn init_screen_share(display: u32) {
     crate::serial_println!("[boot.screen.share] display={} slot={} client_slot={} bytes={} runtime_mint=0", display, s::WRITER_SLOT, s::CLIENT_SLOT, s::BYTES);
 }
 
-/// CPU-only desktop mirror handoff. The data grant is Display-write/GPU-read;
-/// the distinct acknowledgment page is GPU-write/Display-read. No DMA grant.
-/// PD53 copies each strip into private CPU memory before staging it in VRAM.
+/// One immutable desktop snapshot per request. Neither BOOT grant carries DMA rights.
+#[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
 pub fn init_nvidia_desktop_strip(display: u32, gpu: u32) {
     use sex_pdx::nvidia_desktop_strip as s;
     require_boot();
@@ -1022,18 +1021,7 @@ pub fn init_nvidia_desktop_strip(display: u32, gpu: u32) {
         s::DATA_REGION_ID, s::DATA_BYTES, false);
     paired_at(gpu, display, s::GPU_ACK_SLOT, s::DISPLAY_ACK_SLOT,
         s::ACK_REGION_ID, s::ACK_BYTES, false);
-    #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
-    {
-        // A private BOOT mapping remains outside the restartable service ELF.
-        // PD1's ordinary writable image is already close to its restart limit.
-        let pd = DOMAIN_REGISTRY.get(display).expect("BOOT_NV_DESKTOP_DISPLAY");
-        let physical = backing(s::FRAME_BYTES);
-        let virtual_base = alias(pd, physical, s::FRAME_BYTES, true, false);
-        grant(pd, s::DISPLAY_FRAME_SLOT, RegionGrant { region_id: s::DISPLAY_FRAME_REGION_ID,
-            virtual_base, length: s::FRAME_BYTES, rights: QUERY_VIEW | READ | WRITE,
-            dma_base: None, peer_pd: None });
-    }
-    crate::serial_println!("[boot.nvidia.desktop.strip] display={} gpu={} data_bytes={} ack_bytes={} dma=0",
+    crate::serial_println!("[boot.nvidia.desktop.frame] display={} gpu={} data_bytes={} ack_bytes={} dma=0",
         display, gpu, s::DATA_BYTES, s::ACK_BYTES);
 }
 
