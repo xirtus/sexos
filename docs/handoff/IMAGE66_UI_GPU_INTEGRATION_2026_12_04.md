@@ -70,7 +70,10 @@ any signed x17 shader test.
    [the add-one runbook](X17_GA104_ADD_ONE_V320_OVERLAY_2026_12_04.md).
    A separate `diagnostic-compute-gr-vram-add-one` now has a source/target
    build receipt for the stronger owned slot-15 VRAM page test; it retains
-   backing on any uncertain result. Neither shader variant has run on x17.
+   backing on any uncertain result. The latest static PIE GPU ELF SHA-256 is
+   `26d1b38d1ba33b8624568ffe97262efa1f0aeba4d163d1b0106c5ff11df8d418`;
+   `scripts/check_image66_rtx.py::verify_elf` accepted its ET_DYN load/entry
+   layout. Neither shader variant has run on x17.
 2. Qualify the Bell ring-silence fix on HDMI after v322: playback, mute,
    output switching, and no repeated stale tone.
 3. Bind client resource mappings into the GR channel's **same** VAS, prove
