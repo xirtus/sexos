@@ -72,5 +72,6 @@ sex-iommu = { path = "../crates/sex-iommu" }
 sex-vmd = { path = "../crates/sex-vmd" }
 sex-pcipm = { path = "../crates/sex-pcipm" }
 sex-idle = { path = "../crates/sex-idle" }
+sex-gpu-recovery = { path = "../crates/sex-gpu-recovery" }
 sex-hwdb = { path = "../crates/sex-hwdb" }
 sex-hotplug = { path = "../crates/sex-hotplug" }

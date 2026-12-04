@@ -6,7 +6,7 @@
 //! classifier never grants FLR, a new GPU epoch, or old-DMA retirement.
 
 #[derive(Clone, Copy)]
-pub(crate) struct Bar0 {
+pub struct Bar0 {
     pub boot0: u32,
     pub wpr2_hi: u32,
     pub riscv_cpuctl: u32,
@@ -15,7 +15,7 @@ pub(crate) struct Bar0 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Dma {
+pub struct Dma {
     pub did: u16,
     pub requester_count: usize,
     pub pool_base: u64,
@@ -40,7 +40,7 @@ impl Dma {
 
 /// Bracket the volatile snapshot with the same qualified PCI/DMA custody.
 /// A failed preflight never invokes the BAR0 reader.
-pub(crate) fn measure<S: Eq, B>(
+pub fn measure<S: Eq, B>(
     mut custody: impl FnMut() -> Result<(S, Dma), &'static str>,
     bar0: impl FnOnce() -> Result<B, &'static str>,
 ) -> Result<(B, Dma), &'static str> {
@@ -57,7 +57,7 @@ pub(crate) fn measure<S: Eq, B>(
 }
 
 /// Every outcome retains quarantine. `observed_clear` is only a firmware observation.
-pub(crate) fn classify(bar0: Bar0) -> &'static str {
+pub fn classify(bar0: Bar0) -> &'static str {
     if (bar0.boot0 >> 20) & 0x1ff != 0x174 { return "bar0_identity_unqualified"; }
     if bar0.wpr2_hi != 0 { return "wpr2_still_armed"; }
     if bar0.riscv_cpuctl & (1 << 7) != 0 { return "gsp_riscv_active"; }

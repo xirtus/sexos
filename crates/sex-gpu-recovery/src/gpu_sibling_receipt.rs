@@ -8,17 +8,17 @@
 //! PCIe Transactions Pending, Command (Memory decode / Bus Master), and
 //! stable 32-bit BAR0 across two consecutive reads.
 
-pub(crate) const X17_GPU_BUS: u8 = 1;
-pub(crate) const X17_GPU_DEV: u8 = 0;
-pub(crate) const X17_GPU_ID: u32 = 0x24dd_10de;
-pub(crate) const X17_HDA_ID: u32 = 0x228b_10de;
-pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
-pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
-pub(crate) const PCIE_DEVSTA_TRPND: u16 = 1 << 5;
-pub(crate) const PCI_PMCSR_STATE_MASK: u16 = 0x0003;
+pub const X17_GPU_BUS: u8 = 1;
+pub const X17_GPU_DEV: u8 = 0;
+pub const X17_GPU_ID: u32 = 0x24dd_10de;
+pub const X17_HDA_ID: u32 = 0x228b_10de;
+pub const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
+pub const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
+pub const PCIE_DEVSTA_TRPND: u16 = 1 << 5;
+pub const PCI_PMCSR_STATE_MASK: u16 = 0x0003;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PmState {
+pub enum PmState {
     /// PM capability present and PMCSR readable (`pm_cap`, raw `pmcsr`, `d_state = pmcsr & 3`).
     Present { cap: u8, pmcsr: u16, d_state: u8 },
     /// PCI PM capability (ID `0x01`) not found in capability list.
@@ -28,7 +28,7 @@ pub(crate) enum PmState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SiblingError {
+pub enum SiblingError {
     WrongGpuFunction { bus: u8, dev: u8, func0_id: u32 },
     Identity(u32),
     ConfigRead,
@@ -38,7 +38,7 @@ pub(crate) enum SiblingError {
 }
 
 impl SiblingError {
-    pub(crate) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         match self {
             Self::WrongGpuFunction { .. } => "wrong_x17_gpu_function",
             Self::Identity(u32::MAX) => "sibling_identity_unreadable",
@@ -53,19 +53,19 @@ impl SiblingError {
 
 /// Read-only PCI state snapshot for the GPU sibling function (`01:00.1`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SiblingPciReceipt {
-    pub(crate) pci_id: u32,
-    pub(crate) command: u16,
-    pub(crate) mem_decode: bool,
-    pub(crate) bus_master: bool,
-    pub(crate) pm: PmState,
-    pub(crate) pcie_cap: Option<u8>,
-    pub(crate) transactions_pending: Option<bool>,
-    pub(crate) bar0: u64,
+pub struct SiblingPciReceipt {
+    pub pci_id: u32,
+    pub command: u16,
+    pub mem_decode: bool,
+    pub bus_master: bool,
+    pub pm: PmState,
+    pub pcie_cap: Option<u8>,
+    pub transactions_pending: Option<bool>,
+    pub bar0: u64,
 }
 
 impl SiblingPciReceipt {
-    pub(crate) fn quiet_in_d0(&self) -> bool {
+    pub fn quiet_in_d0(&self) -> bool {
         !self.bus_master && self.transactions_pending == Some(false)
             && matches!(self.pm, PmState::Present { d_state: 0, .. })
     }
@@ -173,7 +173,7 @@ fn sample_once(
 }
 
 /// Read the sibling function's PCI state twice and require stability across both samples.
-pub(crate) fn read_sibling_pci(
+pub fn read_sibling_pci(
     expected_id: u32,
     mut read: impl FnMut(u8) -> u32,
 ) -> Result<SiblingPciReceipt, SiblingError> {
@@ -190,7 +190,7 @@ pub(crate) fn read_sibling_pci(
 
 /// Strictly bound x17 GA104 diagnostic: requires `01:00.0 == 10de:24dd` and
 /// `01:00.1 == 10de:228b` before returning a read-only sibling receipt.
-pub(crate) fn read_x17_ga104_sibling(
+pub fn read_x17_ga104_sibling(
     bus: u8,
     dev: u8,
     func0_id: u32,

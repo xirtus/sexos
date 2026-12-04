@@ -124,6 +124,7 @@ members = [
     "crates/sex-i2c-dw",
     "crates/sex-pcipm",
     "crates/sex-idle",
+    "crates/sex-gpu-recovery",
     "crates/sex-net",
     "crates/sex-net-config",
     "crates/sex-tls",

@@ -28,28 +28,28 @@
 //! never triggers FLR, never maps BAR0 (`boot_memory::kernel_mmio()` is
 //! BOOT-only via `require_boot()`), and never clears `GPU_QUARANTINED`.
 
-pub(crate) const GPU_PD: u32 = 53;
-pub(crate) const X17_GPU_BDF: u16 = 0x0100; // 01:00.0
-pub(crate) const X17_HDA_BDF: u16 = 0x0101; // 01:00.1
-pub(crate) const X17_GPU_PCI_ID: u32 = 0x24dd_10de;
-pub(crate) const X17_HDA_PCI_ID: u32 = 0x228b_10de;
+pub const GPU_PD: u32 = 53;
+pub const X17_GPU_BDF: u16 = 0x0100; // 01:00.0
+pub const X17_HDA_BDF: u16 = 0x0101; // 01:00.1
+pub const X17_GPU_PCI_ID: u32 = 0x24dd_10de;
+pub const X17_HDA_PCI_ID: u32 = 0x228b_10de;
 
-pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
-pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
-pub(crate) const PCIE_DEVCAP_FLR: u32 = 1 << 28;
-pub(crate) const PCI_PMCSR_STATE_MASK: u16 = 0x0003; // 0 = D0
+pub const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
+pub const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
+pub const PCIE_DEVCAP_FLR: u32 = 1 << 28;
+pub const PCI_PMCSR_STATE_MASK: u16 = 0x0003; // 0 = D0
 
 /// Linux v6.13 `pcie_flr` waits 100 ms after the reset write before
 /// accessing the function. The first tick after the sample can arrive
 /// immediately, so only the intervals between subsequent ticks count.
-pub(crate) fn flr_settled(elapsed_ticks: u64, tick_us: u32) -> bool {
+pub fn flr_settled(elapsed_ticks: u64, tick_us: u32) -> bool {
     tick_us != 0 && elapsed_ticks.saturating_sub(1) >= 100_000_u64.div_ceil(u64::from(tick_us))
 }
 
 /// The first qualified reset creates firmware epoch 2. A subsequent reset may
 /// start only after the preceding epoch was admitted; an incomplete attempt
 /// remains quarantined. Never wrap an epoch counter into an older receipt.
-pub(crate) fn next_firmware_epoch(previous: Option<(u64, bool)>) -> Option<u64> {
+pub fn next_firmware_epoch(previous: Option<(u64, bool)>) -> Option<u64> {
     match previous {
         None => Some(2),
         Some((epoch, true)) => epoch.checked_add(1),
@@ -58,7 +58,7 @@ pub(crate) fn next_firmware_epoch(previous: Option<(u64, bool)>) -> Option<u64> 
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SiblingOwner {
+pub enum SiblingOwner {
     /// Unleased (current x17 state: skipped by `devmgr.rs:80-83` `display_audio`).
     Unleased,
     /// Explicitly quiesced and owned by `GPU_PD`.
@@ -68,46 +68,46 @@ pub(crate) enum SiblingOwner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GpuFunctionState {
-    pub(crate) bdf: u16,
-    pub(crate) pci_id: u32,
-    pub(crate) owner_pd: u32,
-    pub(crate) config_command: u16,
-    pub(crate) devcap: u32,
-    pub(crate) transactions_pending: bool,
+pub struct GpuFunctionState {
+    pub bdf: u16,
+    pub pci_id: u32,
+    pub owner_pd: u32,
+    pub config_command: u16,
+    pub devcap: u32,
+    pub transactions_pending: bool,
     /// `None` if PCI PM capability is missing or unreadable (never defaulted to D0).
-    pub(crate) pmcsr: Option<u16>,
-    pub(crate) bars: [u64; 3],
+    pub pmcsr: Option<u16>,
+    pub bars: [u64; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SiblingAudioState {
-    pub(crate) bdf: u16,
-    pub(crate) pci_id: u32,
-    pub(crate) owner: SiblingOwner,
-    pub(crate) config_command: u16,
-    pub(crate) transactions_pending: bool,
+pub struct SiblingAudioState {
+    pub bdf: u16,
+    pub pci_id: u32,
+    pub owner: SiblingOwner,
+    pub config_command: u16,
+    pub transactions_pending: bool,
     /// `None` if PCI PM capability is missing or unreadable (never defaulted to D0).
-    pub(crate) pmcsr: Option<u16>,
-    pub(crate) bar0: u64,
+    pub pmcsr: Option<u16>,
+    pub bar0: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PreFlrSnapshot {
-    pub(crate) gsp_unloaded: bool,
-    pub(crate) gpu: GpuFunctionState,
-    pub(crate) sibling: SiblingAudioState,
+pub struct PreFlrSnapshot {
+    pub gsp_unloaded: bool,
+    pub gpu: GpuFunctionState,
+    pub sibling: SiblingAudioState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PostFlrSnapshot {
-    pub(crate) timed_out: bool,
-    pub(crate) gpu: GpuFunctionState,
-    pub(crate) sibling: SiblingAudioState,
+pub struct PostFlrSnapshot {
+    pub timed_out: bool,
+    pub gpu: GpuFunctionState,
+    pub sibling: SiblingAudioState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BarRestoreStatus {
+pub enum BarRestoreStatus {
     /// Post-FLR BARs already match pre-FLR values and Memory decode is ON.
     ReadyForBar0Postflight,
     /// FLR cleared BARs or Memory decode; kernel must restore BARs & decode
@@ -116,22 +116,22 @@ pub(crate) enum BarRestoreStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct QualifiedFlrPlan {
-    pub(crate) gpu_bdf: u16,
-    pub(crate) sibling_bdf: u16,
-    pub(crate) pre_gpu_bars: [u64; 3],
-    pub(crate) pre_sibling_bar0: u64,
+pub struct QualifiedFlrPlan {
+    pub gpu_bdf: u16,
+    pub sibling_bdf: u16,
+    pub pre_gpu_bars: [u64; 3],
+    pub pre_sibling_bar0: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PostFlrReceipt {
-    pub(crate) gpu_bdf: u16,
-    pub(crate) sibling_bdf: u16,
-    pub(crate) bar_status: BarRestoreStatus,
+pub struct PostFlrReceipt {
+    pub gpu_bdf: u16,
+    pub sibling_bdf: u16,
+    pub bar_status: BarRestoreStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FlrPolicyError {
+pub enum FlrPolicyError {
     GspNotUnloadedBeforeFlr,
     WrongGpuIdentity { bdf: u16, pci_id: u32, owner_pd: u32 },
     WrongSiblingIdentity { bdf: u16, pci_id: u32 },
@@ -149,7 +149,7 @@ pub(crate) enum FlrPolicyError {
 }
 
 impl FlrPolicyError {
-    pub(crate) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         match self {
             Self::GspNotUnloadedBeforeFlr => "gsp_not_unloaded_before_flr",
             Self::WrongGpuIdentity { .. } => "wrong_gpu_identity",
@@ -201,7 +201,7 @@ fn valid_hda_bar(bar0: u64) -> bool {
 
 /// Qualify pre-FLR preconditions across `01:00.0` (GPU) and `01:00.1` (sibling HDA).
 /// Produces a pure plan only; never triggers hardware FLR.
-pub(crate) fn qualify_pre_flr(pre: PreFlrSnapshot) -> Result<QualifiedFlrPlan, FlrPolicyError> {
+pub fn qualify_pre_flr(pre: PreFlrSnapshot) -> Result<QualifiedFlrPlan, FlrPolicyError> {
     if !pre.gsp_unloaded {
         return Err(FlrPolicyError::GspNotUnloadedBeforeFlr);
     }
@@ -250,7 +250,7 @@ pub(crate) fn qualify_pre_flr(pre: PreFlrSnapshot) -> Result<QualifiedFlrPlan, F
 }
 
 /// Validate post-FLR config state across both `01:00.0` and `01:00.1`.
-pub(crate) fn validate_post_flr(
+pub fn validate_post_flr(
     plan: QualifiedFlrPlan,
     post: PostFlrSnapshot,
 ) -> Result<PostFlrReceipt, FlrPolicyError> {

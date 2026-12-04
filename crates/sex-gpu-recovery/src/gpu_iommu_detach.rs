@@ -23,47 +23,47 @@
 //! the device is unreset and break `observe_gpu_dma_custody`'s live snapshot.
 
 /// Matches `sex_pdx::nvidia_gpu::GPU_PD` and `kernel/src/service_restart.rs`.
-pub(crate) const GPU_PD: u32 = 53;
-pub(crate) const MAX_GPU_REQUESTERS: usize = 8;
+pub const GPU_PD: u32 = 53;
+pub const MAX_GPU_REQUESTERS: usize = 8;
 
 /// Mirrors `kernel/src/iommu.rs::Domain` identity fields `(pd, did)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DomainEntry {
-    pub(crate) pd: u32,
-    pub(crate) did: u16,
+pub struct DomainEntry {
+    pub pd: u32,
+    pub did: u16,
 }
 
 /// Mirrors `kernel/src/iommu.rs::Device` fields `(bdf, pd, unit)` (no per-device DID).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RequesterEntry {
+pub struct RequesterEntry {
     /// Packed PCI BDF: `(bus << 8) | (dev << 3) | func`.
-    pub(crate) bdf: u16,
-    pub(crate) pd: u32,
-    pub(crate) unit: usize,
+    pub bdf: u16,
+    pub pd: u32,
+    pub unit: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UnitStatus {
-    pub(crate) unit: usize,
-    pub(crate) enabled: bool,
-    pub(crate) faults: u64,
-    pub(crate) overflows: u64,
-    pub(crate) pending_fault: bool,
+pub struct UnitStatus {
+    pub unit: usize,
+    pub enabled: bool,
+    pub faults: u64,
+    pub overflows: u64,
+    pub pending_fault: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DetachOutcome {
+pub enum DetachOutcome {
     Confirmed,
     TimedOut,
     Rejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RequesterDetachRecord {
-    pub(crate) bdf: u16,
-    pub(crate) unit: usize,
-    pub(crate) did: u16,
-    pub(crate) outcome: DetachOutcome,
+pub struct RequesterDetachRecord {
+    pub bdf: u16,
+    pub unit: usize,
+    pub did: u16,
+    pub outcome: DetachOutcome,
 }
 
 const EMPTY_RECORD: RequesterDetachRecord = RequesterDetachRecord {
@@ -74,18 +74,18 @@ const EMPTY_RECORD: RequesterDetachRecord = RequesterDetachRecord {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GpuDetachReceipt {
-    pub(crate) pd: u32,
-    pub(crate) did: u16,
-    pub(crate) expected_gpu_bdf: u16,
-    pub(crate) pool_preserved: bool,
-    pub(crate) count: usize,
-    pub(crate) records: [RequesterDetachRecord; MAX_GPU_REQUESTERS],
+pub struct GpuDetachReceipt {
+    pub pd: u32,
+    pub did: u16,
+    pub expected_gpu_bdf: u16,
+    pub pool_preserved: bool,
+    pub count: usize,
+    pub records: [RequesterDetachRecord; MAX_GPU_REQUESTERS],
 }
 
 /// Cause of a post-detach quarantine after `mutated_count` requesters were already detached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PostDetachCause {
+pub enum PostDetachCause {
     DetachFailed(DetachOutcome),
     MissingUnit { unit: usize },
     UnitMismatch { expected: usize, observed: usize },
@@ -94,7 +94,7 @@ pub(crate) enum PostDetachCause {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DetachError {
+pub enum DetachError {
     WrongDomain(u32),
     InvalidExpectedGpuBdf(u16),
     PoolNotPreserved,
@@ -123,7 +123,7 @@ pub(crate) enum DetachError {
 }
 
 impl DetachError {
-    pub(crate) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         match self {
             Self::WrongDomain(_) => "wrong_gpu_domain",
             Self::InvalidExpectedGpuBdf(_) => "invalid_expected_gpu_bdf",
@@ -155,7 +155,7 @@ fn find_unit(units: &[UnitStatus], id: usize) -> Option<UnitStatus> {
 /// All pre-flight checks complete before `detach_requester` is invoked on any
 /// BDF. Any failure during or after a detach call returns
 /// [`DetachError::QuarantinedAfterMutation`] with the exact mutated records.
-pub(crate) fn detach_gpu_requesters(
+pub fn detach_gpu_requesters(
     gpu_pd: u32,
     expected_gpu_bdf: u16,
     pool_preserved: bool,

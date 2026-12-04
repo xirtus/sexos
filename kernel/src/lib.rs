@@ -75,23 +75,18 @@ pub mod pixel_pages;
 pub mod history_recovery;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod pci_bar_bounds;
-mod pci_flr_receipt;
+#[allow(unused_imports)]
+pub(crate) use sex_gpu_recovery::{
+    gpu_bar0_postflight, gpu_bar0_window, gpu_dma_custody, gpu_flr_policy, gpu_iommu_detach,
+    gpu_sibling_receipt, gpu_survivor_readback, pci_flr_receipt,
+};
 #[cfg(target_arch = "x86_64")]
-mod gpu_dma_custody;
-#[cfg(target_arch = "x86_64")]
-#[allow(dead_code)]
-mod gpu_survivor_readback;
-#[allow(dead_code)]
-mod gpu_bar0_postflight;
-#[allow(dead_code)]
-mod gpu_iommu_detach;
-#[allow(dead_code)]
-mod gpu_flr_policy;
-#[allow(dead_code)]
-mod gpu_bar0_window;
+const _: () = {
+    assert!(gpu_bar0_window::KERNEL_MMIO_VA_START == crate::memory::va_allocator::SHARED_VA_START);
+    assert!(gpu_bar0_window::KERNEL_MMIO_VA_END == crate::memory::va_allocator::SHARED_VA_END);
+};
 #[cfg(target_arch = "x86_64")]
 mod gpu_bar0_boot_adapter;
-mod gpu_sibling_receipt;
 pub(crate) mod nic_boot;
 #[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar3-page"))]
 mod gpu_bar3_page;

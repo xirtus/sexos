@@ -4,7 +4,7 @@
 
 const PAGE: u64 = 4096;
 
-pub(super) fn pool_identity_mapped(
+pub fn pool_identity_mapped(
     base: u64,
     bytes: u64,
     required_rights: u8,

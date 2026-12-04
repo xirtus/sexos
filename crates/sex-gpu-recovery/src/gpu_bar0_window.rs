@@ -20,42 +20,37 @@
 //! never dereferences raw pointers, never triggers FLR, and never clears
 //! `GPU_QUARANTINED`.
 
-pub(crate) const X17_GPU_BDF: u16 = 0x0100; // 01:00.0
-pub(crate) const X17_GPU_PCI_ID: u32 = 0x24dd_10de;
-pub(crate) const PAGE_BYTES: u64 = 4096;
-pub(crate) const GA104_BAR0_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
+pub const X17_GPU_BDF: u16 = 0x0100; // 01:00.0
+pub const X17_GPU_PCI_ID: u32 = 0x24dd_10de;
+pub const PAGE_BYTES: u64 = 4096;
+pub const GA104_BAR0_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
 // `memory::va_allocator` currently reserves kernel MMIO VAs in this canonical
 // low-half range. Supervisor-only access is established by PTE.USER=0, not by
 // a high-half address. Keep these bounds in sync with that allocator.
-const KERNEL_MMIO_VA_START: u64 = 0x4000_0000_0000;
-const KERNEL_MMIO_VA_END: u64 = 0x4444_4444_0000;
-#[cfg(not(test))]
-const _: () = {
-    assert!(KERNEL_MMIO_VA_START == crate::memory::va_allocator::SHARED_VA_START);
-    assert!(KERNEL_MMIO_VA_END == crate::memory::va_allocator::SHARED_VA_END);
-};
-pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
-pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
+pub const KERNEL_MMIO_VA_START: u64 = 0x4000_0000_0000;
+pub const KERNEL_MMIO_VA_END: u64 = 0x4444_4444_0000;
+pub const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
+pub const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 
 /// x86_64 4 KiB leaf PTE bits matching `kernel/src/boot_memory.rs::try_kernel_mmio_readonly`
 /// (`PRESENT | NO_EXECUTE | NO_CACHE | WRITE_THROUGH`, `WRITABLE = 0`, `pkey = 0`, `USER = 0`, `PAT/PS = 0`).
-pub(crate) const PTE_PRESENT: u64 = 1 << 0;
-pub(crate) const PTE_WRITABLE: u64 = 1 << 1;
-pub(crate) const PTE_USER: u64 = 1 << 2;
-pub(crate) const PTE_PWT: u64 = 1 << 3;
-pub(crate) const PTE_PCD: u64 = 1 << 4;
-pub(crate) const PTE_PAT_OR_PS: u64 = 1 << 7;
-pub(crate) const PTE_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
-pub(crate) const PTE_PKEY_MASK: u64 = 0xf << 59;
-pub(crate) const PTE_NX: u64 = 1 << 63;
+pub const PTE_PRESENT: u64 = 1 << 0;
+pub const PTE_WRITABLE: u64 = 1 << 1;
+pub const PTE_USER: u64 = 1 << 2;
+pub const PTE_PWT: u64 = 1 << 3;
+pub const PTE_PCD: u64 = 1 << 4;
+pub const PTE_PAT_OR_PS: u64 = 1 << 7;
+pub const PTE_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+pub const PTE_PKEY_MASK: u64 = 0xf << 59;
+pub const PTE_NX: u64 = 1 << 63;
 
 /// `IA32_PAT` MSR (`0x277`). PTE bits `PAT=0, PCD=1, PWT=1` select PAT entry 3
 /// (byte 3, bits `31:24`), which must encode `0x00` (UC, Uncacheable).
-pub(crate) const IA32_PAT_MSR: u32 = 0x0000_0277;
-pub(crate) const PAT_TYPE_UC: u8 = 0x00;
+pub const IA32_PAT_MSR: u32 = 0x0000_0277;
+pub const PAT_TYPE_UC: u8 = 0x00;
 
 /// The four 4 KiB page bases inside GA104 BAR0 required for postflight.
-pub(crate) const POSTFLIGHT_PAGE_OFFSETS: [u32; 4] = [
+pub const POSTFLIGHT_PAGE_OFFSETS: [u32; 4] = [
     0x0000_0000, // PMC_BOOT_0
     0x0010_0000, // FLUSH_SYSMEM_LO / FLUSH_SYSMEM_HI
     0x0011_1000, // GSP_RISCV_CPUCTL
@@ -63,7 +58,7 @@ pub(crate) const POSTFLIGHT_PAGE_OFFSETS: [u32; 4] = [
 ];
 
 /// Exact 5 BAR0 register offsets permitted through the postflight window.
-pub(crate) const ALLOWED_OFFSETS: [u32; 6] = [
+pub const ALLOWED_OFFSETS: [u32; 6] = [
     0x0000_0000, // PMC_BOOT_0
     0x0010_0c10, // FLUSH_SYSMEM_LO
     0x0010_0c40, // FLUSH_SYSMEM_HI
@@ -73,16 +68,16 @@ pub(crate) const ALLOWED_OFFSETS: [u32; 6] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BootBar0Plan {
-    pub(crate) bdf: u16,
-    pub(crate) pci_id: u32,
-    pub(crate) boot_bar0: u64,
-    pub(crate) physical_pages: [u64; 4],
+pub struct BootBar0Plan {
+    pub bdf: u16,
+    pub pci_id: u32,
+    pub boot_bar0: u64,
+    pub physical_pages: [u64; 4],
 }
 
 /// Sealed runtime descriptor holding the 4 pre-mapped supervisor UC page VAs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BootBar0Window {
+pub struct BootBar0Window {
     bdf: u16,
     pci_id: u32,
     boot_bar0: u64,
@@ -90,32 +85,32 @@ pub(crate) struct BootBar0Window {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RuntimePciGuard {
-    pub(crate) bdf: u16,
-    pub(crate) pci_id: u32,
-    pub(crate) current_bar0: u64,
-    pub(crate) config_command: u16,
-    pub(crate) transactions_pending: bool,
+pub struct RuntimePciGuard {
+    pub bdf: u16,
+    pub pci_id: u32,
+    pub current_bar0: u64,
+    pub config_command: u16,
+    pub transactions_pending: bool,
     /// `None` if PCI PM capability is missing or unreadable (never defaulted to D0).
-    pub(crate) pmcsr: Option<u16>,
+    pub pmcsr: Option<u16>,
 }
 
 /// Raw two-pass read-only BAR0 observation captured through a sealed [`BootBar0Window`].
 /// Does not imply reset completion or quarantine release; callers must feed this
 /// into `gpu_bar0_postflight` for post-reset qualification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RuntimeBar0Observation {
-    pub(crate) ia32_pat: u64,
-    pub(crate) boot0: u32,
-    pub(crate) flush_low: u32,
-    pub(crate) flush_high: u32,
-    pub(crate) gsp_riscv_cpuctl: u32,
-    pub(crate) wpr2_lo: u32,
-    pub(crate) wpr2_hi: u32,
+pub struct RuntimeBar0Observation {
+    pub ia32_pat: u64,
+    pub boot0: u32,
+    pub flush_low: u32,
+    pub flush_high: u32,
+    pub gsp_riscv_cpuctl: u32,
+    pub wpr2_lo: u32,
+    pub wpr2_hi: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Bar0WindowError {
+pub enum Bar0WindowError {
     WrongBootDevice { bdf: u16, pci_id: u32 },
     InvalidBootBar0(u64),
     InvalidSupervisorVa { index: usize, va: u64 },
@@ -144,7 +139,7 @@ pub(crate) enum Bar0WindowError {
 }
 
 impl Bar0WindowError {
-    pub(crate) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         match self {
             Self::WrongBootDevice { .. } => "wrong_boot_gpu_device",
             Self::InvalidBootBar0(_) => "invalid_boot_bar0",
@@ -186,7 +181,7 @@ fn is_kernel_mmio_arena_page(va: u64) -> bool {
 /// Compute the 4 physical 4 KiB pages to map supervisor-only UC at BOOT.
 /// Bound strictly to x17 GA104 (`01:00.0` / `10de:24dd`) because the offsets
 /// and 16 MiB BAR0 layout are GA104-specific.
-pub(crate) fn plan_boot_bar0_pages(
+pub fn plan_boot_bar0_pages(
     bdf: u16,
     pci_id: u32,
     boot_bar0: u64,
@@ -210,7 +205,7 @@ pub(crate) fn plan_boot_bar0_pages(
 /// Verify that `IA32_PAT` MSR (`0x277`) entry 3 (selected by `PAT=0, PCD=1, PWT=1`)
 /// encodes exact `UC` (`0x00`), rejecting `WC` (`0x01`), `WT` (`0x04`), `WB` (`0x06`),
 /// `UC-` (`0x07`), or any reserved value.
-pub(crate) fn verify_pat_entry3_uc(ia32_pat: u64) -> Result<(), Bar0WindowError> {
+pub fn verify_pat_entry3_uc(ia32_pat: u64) -> Result<(), Bar0WindowError> {
     let entry3 = ((ia32_pat >> 24) & 0xff) as u8;
     if entry3 != PAT_TYPE_UC {
         return Err(Bar0WindowError::PatEntry3NotUc { ia32_pat, entry3 });
@@ -221,7 +216,7 @@ pub(crate) fn verify_pat_entry3_uc(ia32_pat: u64) -> Result<(), Bar0WindowError>
 /// Verify a raw 64-bit x86_64 leaf PTE (as returned by `memory::manager::read_pte_flags`)
 /// maps `expected_pa` as a 4 KiB read-only, supervisor-only, non-executable, pkey-0, UC
 /// (`WRITABLE=0, PCD=1, PWT=1, PAT/PS=0`) page matching `boot_memory::try_kernel_mmio_readonly`.
-pub(crate) fn verify_supervisor_uc_pte(
+pub fn verify_supervisor_uc_pte(
     index: usize,
     expected_pa: u64,
     raw_pte: u64,
@@ -260,7 +255,7 @@ pub(crate) fn verify_supervisor_uc_pte(
 impl BootBar0Window {
     /// Seal the 4 supervisor-only UC virtual page bases allocated at BOOT
     /// (mathematical plan only; does not inspect PTEs).
-    pub(crate) fn seal(plan: BootBar0Plan, supervisor_vas: [u64; 4]) -> Result<Self, Bar0WindowError> {
+    pub fn seal(plan: BootBar0Plan, supervisor_vas: [u64; 4]) -> Result<Self, Bar0WindowError> {
         for (index, &va) in supervisor_vas.iter().enumerate() {
             if !is_kernel_mmio_arena_page(va) || supervisor_vas[..index].contains(&va) {
                 return Err(Bar0WindowError::InvalidSupervisorVa { index, va });
@@ -278,7 +273,7 @@ impl BootBar0Window {
     /// (`0x00`) and a read-only PTE lookup (e.g. `memory::manager::read_pte_flags`)
     /// confirms every page maps its exact planned physical BAR0 page with
     /// supervisor-only, NX, pkey-0, `PCD=1, PWT=1, PAT/PS=0` flags.
-    pub(crate) fn seal_verified(
+    pub fn seal_verified(
         plan: BootBar0Plan,
         supervisor_vas: [u64; 4],
         ia32_pat: u64,
@@ -295,7 +290,7 @@ impl BootBar0Window {
 
     /// Re-verify that all 4 sealed supervisor VAs still map their exact BOOT
     /// physical BAR0 pages with supervisor-only, NX, pkey-0, UC PTE flags.
-    pub(crate) fn verify_ptes(
+    pub fn verify_ptes(
         &self,
         mut read_pte: impl FnMut(u64) -> Result<u64, &'static str>,
     ) -> Result<(), Bar0WindowError> {
@@ -347,7 +342,7 @@ impl BootBar0Window {
     /// Resolve one permitted BAR0 register offset to its pre-mapped supervisor VA
     /// only after confirming PCI identity, exact `boot_bar0`, Memory decode ON,
     /// Bus Master OFF, and `transactions_pending == false`.
-    pub(crate) fn resolve_read_va(
+    pub fn resolve_read_va(
         &self,
         guard: RuntimePciGuard,
         offset: u32,
@@ -367,7 +362,7 @@ impl BootBar0Window {
 
     /// Recheck PCI identity, BAR0, Command, TRPND, and PMCSR D0 **after** BAR0 reads
     /// complete and verify no PCI state changed across the read window.
-    pub(crate) fn verify_post_read_guard(
+    pub fn verify_post_read_guard(
         &self,
         before: RuntimePciGuard,
         after: RuntimePciGuard,
@@ -388,7 +383,7 @@ impl BootBar0Window {
     /// 4. post-read PCI guard matching `before`.
     ///
     /// Performs **zero** BAR0 reads if PAT or the pre-read PCI guard fails.
-    pub(crate) fn sample_runtime_guarded(
+    pub fn sample_runtime_guarded(
         &self,
         ia32_pat: u64,
         before: RuntimePciGuard,

@@ -2,7 +2,7 @@
 //! Read-only PCIe FLR evidence for BOOT's device snapshot.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Unavailable {
+pub enum Unavailable {
     Identity(u32),
     MissingPcie,
     InvalidCapabilityList,
@@ -12,7 +12,7 @@ pub(super) enum Unavailable {
 }
 
 impl Unavailable {
-    pub(super) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         match self {
             Self::Identity(u32::MAX) => "identity_unreadable",
             Self::Identity(_) => "identity_changed",
@@ -28,10 +28,10 @@ impl Unavailable {
 /// GA104 PF BAR addresses sampled after containment. This is read-only
 /// evidence; stable BARs do not imply a reset or release any DMA backing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Ga104Bars {
-    pub(super) bar0: u64,
-    pub(super) bar1: u64,
-    pub(super) bar3: u64,
+pub struct Ga104Bars {
+    pub bar0: u64,
+    pub bar1: u64,
+    pub bar3: u64,
 }
 
 fn ga104_bars_once(read: &impl Fn(u8) -> u32) -> Result<Ga104Bars, Unavailable> {
@@ -58,7 +58,7 @@ fn ga104_bars_once(read: &impl Fn(u8) -> u32) -> Result<Ga104Bars, Unavailable> 
     Ok(bars)
 }
 
-pub(super) fn read_ga104_bars(
+pub fn read_ga104_bars(
     expected_id: u32,
     read: impl Fn(u8) -> u32,
 ) -> Result<Ga104Bars, Unavailable> {
@@ -73,7 +73,7 @@ pub(super) fn read_ga104_bars(
 }
 
 /// The type-0/1 standard capability list. Follow its links, never fixed offsets.
-pub(super) fn pcie_capability(read: impl Fn(u8) -> u32) -> Result<u8, Unavailable> {
+pub fn pcie_capability(read: impl Fn(u8) -> u32) -> Result<u8, Unavailable> {
     let status = read(0x04);
     if status == u32::MAX { return Err(Unavailable::ConfigRead); }
     if status & (1 << 20) == 0 { return Err(Unavailable::MissingPcie); }
@@ -97,22 +97,22 @@ pub(super) fn pcie_capability(read: impl Fn(u8) -> u32) -> Result<u8, Unavailabl
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct FlrStatus {
-    pub(super) capability: u8,
-    pub(super) device_capabilities: u32,
-    pub(super) device_status: u16,
-    pub(super) command: u16,
+pub struct FlrStatus {
+    pub capability: u8,
+    pub device_capabilities: u32,
+    pub device_status: u16,
+    pub command: u16,
     device_control: u16,
 }
 
 impl FlrStatus {
     // PCI_EXP_DEVCAP_FLR and PCI_EXP_DEVSTA_TRPND.
-    pub(super) fn supported(&self) -> bool { self.device_capabilities & (1 << 28) != 0 }
-    pub(super) fn transaction_pending(&self) -> bool { self.device_status & (1 << 5) != 0 }
+    pub fn supported(&self) -> bool { self.device_capabilities & (1 << 28) != 0 }
+    pub fn transaction_pending(&self) -> bool { self.device_status & (1 << 5) != 0 }
 
     /// PCI containment after clearing Bus Master. This is only an observation:
     /// it does not retire GPU references or authorize a reset or DMA reuse.
-    pub(super) fn contained_after(&self, command_readback: u16) -> bool {
+    pub fn contained_after(&self, command_readback: u16) -> bool {
         self.command == command_readback
             && command_readback & (1 << 2) == 0 // PCI_COMMAND_BUS_MASTER
             && !self.transaction_pending()
@@ -120,13 +120,13 @@ impl FlrStatus {
 
     /// Device Control occupies the low half of the config dword. The upper
     /// half is Device Status, whose error fields are write-one-to-clear.
-    pub(super) fn reset_write(&self) -> Option<u32> {
+    pub fn reset_write(&self) -> Option<u32> {
         (self.supported() && self.command & (1 << 2) == 0)
             .then_some(u32::from(self.device_control | 1 << 15))
     }
 }
 
-pub(super) fn read_flr(
+pub fn read_flr(
     expected_id: u32,
     pcie: Result<u8, Unavailable>,
     read: impl Fn(u8) -> u32,

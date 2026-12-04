@@ -12,48 +12,48 @@
 //! only that the supplied snapshot matches the post-reset BAR0 invariants.
 
 /// GA104 BAR0 register offsets (NVIDIA OpenRM 535.113.01 & `crates/sex-gpu-nv/src/regs.rs`).
-pub(crate) const PMC_BOOT_0: u32 = 0x0000_0000;
-pub(crate) const FLUSH_SYSMEM_LO: u32 = 0x0010_0c10;
-pub(crate) const FLUSH_SYSMEM_HI: u32 = 0x0010_0c40;
+pub const PMC_BOOT_0: u32 = 0x0000_0000;
+pub const FLUSH_SYSMEM_LO: u32 = 0x0010_0c10;
+pub const FLUSH_SYSMEM_HI: u32 = 0x0010_0c40;
 /// `GSP_BASE (0x0011_0000) + ADDR2 (0x1000) + RISCV_CPUCTL (0x388)`.
-pub(crate) const GSP_RISCV_CPUCTL: u32 = 0x0011_1388;
-pub(crate) const GSP_RISCV_CPUCTL_ACTIVE: u32 = 1 << 7;
-pub(crate) const PFB_WPR2_ADDR_HI: u32 = 0x001f_a828;
+pub const GSP_RISCV_CPUCTL: u32 = 0x0011_1388;
+pub const GSP_RISCV_CPUCTL_ACTIVE: u32 = 1 << 7;
+pub const PFB_WPR2_ADDR_HI: u32 = 0x001f_a828;
 
 /// PCI Command register bits (PCIe Base Spec).
-pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
-pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
+pub const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
+pub const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 
 /// Pre-reset device identity, BARs, and retiring flush-page word supplied by the kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ExpectedDevice {
-    pub(crate) pci_id: u32,
-    pub(crate) boot0: u32,
-    pub(crate) bars: [u64; 3],
-    pub(crate) previous_flush_low: u32,
+pub struct ExpectedDevice {
+    pub pci_id: u32,
+    pub boot0: u32,
+    pub bars: [u64; 3],
+    pub previous_flush_low: u32,
 }
 
 /// PCI configuration snapshot sampled by the kernel before reading BAR0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ObservedPci {
-    pub(crate) pci_id: u32,
-    pub(crate) config_command: u16,
-    pub(crate) transactions_pending: bool,
-    pub(crate) bars: [u64; 3],
+pub struct ObservedPci {
+    pub pci_id: u32,
+    pub config_command: u16,
+    pub transactions_pending: bool,
+    pub bars: [u64; 3],
 }
 
 /// Validated read-only BAR0 postflight snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Bar0PostflightSnapshot {
-    pub(crate) boot0: u32,
-    pub(crate) wpr2_hi: u32,
-    pub(crate) gsp_riscv_cpuctl: u32,
-    pub(crate) flush_low: u32,
-    pub(crate) flush_high: u32,
+pub struct Bar0PostflightSnapshot {
+    pub boot0: u32,
+    pub wpr2_hi: u32,
+    pub gsp_riscv_cpuctl: u32,
+    pub flush_low: u32,
+    pub flush_high: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PostflightError {
+pub enum PostflightError {
     InvalidExpected(&'static str),
     PciIdentityMismatch { expected: u32, observed: u32 },
     MemoryDecodeDisabled(u16),
@@ -70,7 +70,7 @@ pub(crate) enum PostflightError {
 }
 
 impl PostflightError {
-    pub(crate) fn reason(self) -> &'static str {
+    pub fn reason(self) -> &'static str {
         match self {
             Self::InvalidExpected(_) => "invalid_expected_device",
             Self::PciIdentityMismatch { .. } => "pci_identity_mismatch",
@@ -133,7 +133,7 @@ fn sample_once(
 }
 
 /// Validate PCI preconditions and two consecutive read-only BAR0 snapshots.
-pub(crate) fn validate_bar0_postflight(
+pub fn validate_bar0_postflight(
     expected: ExpectedDevice,
     pci: ObservedPci,
     mut read_bar0: impl FnMut(u32) -> u32,

@@ -362,6 +362,8 @@ jobs:
       run: cargo test --locked -p sex-pcipm
     - name: CPU idle states (which MWAIT C-state an idle core enters)
       run: cargo test --locked -p sex-idle
+    - name: GPU recovery checks (host)
+      run: cargo test --locked -p sex-gpu-recovery
     - name: Save the host test builds for the next runs
       if: github.ref == 'refs/heads/master'
       uses: ./.github/actions/save-target
