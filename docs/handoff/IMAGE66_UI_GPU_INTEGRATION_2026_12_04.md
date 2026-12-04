@@ -43,9 +43,16 @@ that same build, because installed copies override the program store.
   SexOS startup, `sex-libc`, and compiler builtins. Meson configured all 195
   targets, generated NIR bindings, and compiled native Mesa objects. Scoped
   target shims now cover `asprintf` and Mesa's monotonic time/sleep/yield path;
-  clean replay compiled `anon_file.c` and `os_time.c`. The next observed stop
-  is platform memory/page-size reporting in `src/util/os_misc.c`. See
+  clean replay compiled `anon_file.c`, `os_time.c`, and `os_misc.c`. The port
+  now uses SexOS `sysconf` for the 4096-byte page size and reports unknown
+  total/available memory through Mesa's documented failure value. The next
+  observed stops are process-name handling in `u_process.c` and libc++ header
+  ordering in `u_qsort.cpp`. See
   [the port pilot](../../ports/mesa-nvk/mesa-port/README.md). No ICD was built.
+* `ports/sexos-compute` adds a host-tested native compute client for bounded
+  resources and a typed launch/poll seam. Its fake service proves the v2 wire
+  contract (6 codec and 4 client tests); real resource-bound submit, hardware
+  completion, and CUDA binary compatibility remain open.
 
 ## Kernel separation
 
