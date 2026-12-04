@@ -23,6 +23,7 @@ pub struct Styled { pub sheet: usize, pub row: u32, pub col: u32, pub font: (boo
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extras {
     pub formulas: Vec<Found>,
+    pub charts: Vec<(usize, gridcraft_engine::model::Chart)>,
     pub fonts: Vec<Styled>,
     pub widths: Vec<(usize, u32, f32)>,
     /// Percentages with other than two decimal places (GridCraft imports `0.00%`): sheet,
@@ -42,6 +43,8 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
     let mut reader = quick_xml::Reader::from_str(&xml);
     let (mut sheet, mut row, mut col) = (None::<usize>, 0u32, 0u32);
     let mut row_repeat = 1u32;
+    let mut cell_col = 0;
+    let mut frame = gridcraft_engine::model::Anchor::default();
     let mut out = Extras::default();
     // Automatic styles: cell styles' fonts and column styles' widths, by name.
     let mut fonts: std::collections::HashMap<String, (bool, bool, bool)> = Default::default();
@@ -58,6 +61,22 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let empty = matches!(event, Event::Empty(_));
                 match e.local_name().as_ref() {
+                    b"frame" => {
+                        let length = |n: &[u8]| attr(e, n).as_deref().and_then(length_px);
+                        frame = gridcraft_engine::model::Anchor {
+                            cell: gridcraft_engine::core::CellRef::new(row.min(MAX_ROW-1), cell_col.min(MAX_COL-1)),
+                            dx: length(b"x").unwrap_or(0.), dy: length(b"y").unwrap_or(0.),
+                            width: length(b"width").unwrap_or(480.), height: length(b"height").unwrap_or(288.),
+                            ..Default::default()
+                        };
+                    }
+                    b"object" => {
+                        if let (Some(sheet), Some(href)) = (sheet, attr(e, b"href")) {
+                            if let Some(chart) = crate::ods_chart::read_object(&mut zip, &href, frame, out.charts.len() as u32 + 1) {
+                                out.charts.push((sheet, chart));
+                            }
+                        }
+                    }
                     b"style" if sheet.is_none() => {
                         style = attr(e, b"name");
                         if let (Some(name), Some(&d)) = (&style, attr(e, b"data-style-name").and_then(|d| places.get(&d))) { cell_percent.insert(name.clone(), d); }
@@ -89,6 +108,7 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
                         if empty { row = row.saturating_add(row_repeat); }
                     }
                     b"table-cell" | b"covered-table-cell" => {
+                        cell_col = col;
                         let repeat = number(e, b"number-columns-repeated").max(1);
                         let cells = || (row..row.saturating_add(row_repeat).min(MAX_ROW)).flat_map(move |r| (col..col.saturating_add(repeat).min(MAX_COL)).map(move |c| (r, c)));
                         if let (Some(s), Some(f)) = (sheet, attr(e, b"formula")) {
@@ -140,7 +160,7 @@ fn length_px(s: &str) -> Option<f32> {
     Some(n / per_inch * 96.0).filter(|w| w.is_finite() && *w > 0.0)
 }
 
-fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
+pub(super) fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
     e.attributes().flatten().find(|a| a.key.local_name().as_ref() == name).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
 }
 
@@ -187,7 +207,7 @@ pub fn to_excel(formula: &str) -> Option<String> {
 }
 
 /// `.A1`, `$Sheet1.$A$1:.B2`, `'My sheet'.A1` -> `A1`, `Sheet1!$A$1:B2`, `'My sheet'!A1`.
-fn reference(inner: &str) -> String {
+pub(super) fn reference(inner: &str) -> String {
     inner.split(':').enumerate().map(|(i, part)| {
         let (sheet, cell) = match part.rfind('.') {
             Some(at) => (&part[..at], &part[at + 1..]),
@@ -316,7 +336,7 @@ fn is_row(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) && !s.starts_with('0')
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -355,6 +375,7 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
     let mut cell_styles: BTreeMap<(bool, bool, bool, Kind), String> = BTreeMap::new();
     let mut col_styles: BTreeMap<u32, String> = BTreeMap::new();
     let mut body = String::new();
+    let mut chart_docs = Vec::new();
     for sheet in &wb.sheets {
         let _ = write!(body, "<table:table table:name=\"{}\">", escape(&sheet.name));
         let used = sheet.used_range();
@@ -377,6 +398,14 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
         for at in sheet.cells.iter().map(|(at, _)| at).chain(sheet.spill.keys().copied()) {
             occupied.entry(at.row).or_default().insert(at.col);
         }
+        let mut frames = BTreeMap::<(u32, u32), String>::new();
+        for chart in &sheet.charts {
+            let at = chart.anchor.cell;
+            let path = format!("Object{}", chart_docs.len() + 1);
+            frames.entry((at.row, at.col)).or_default().push_str(&crate::ods_chart::object(chart, &path));
+            chart_docs.push((path, crate::ods_chart::document(chart), serde_json::to_vec(chart).map_err(|e| e.to_string())?));
+            occupied.entry(at.row).or_default().insert(at.col);
+        }
         let mut next_row = 0u32;
         for (&r, in_row) in &occupied {
             let mut row = String::new();
@@ -388,7 +417,8 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
                 let font = (style.font.bold, style.font.italic, style.font.underline != Underline::None);
                 let value = sheet.value(at);
                 let formula = cell.and_then(|x| x.formula.as_ref()).map(|f| format!("={}", f.text));
-                if matches!(value, Value::Empty) && formula.is_none() && font == (false, false, false) { continue; }
+                let frame = frames.get(&(r, c)).map_or("", String::as_str);
+                if frame.is_empty() && matches!(value, Value::Empty) && formula.is_none() && font == (false, false, false) { continue; }
                 let blanks = c - next_col;
                 if blanks > 0 { let _ = write!(row, "<table:table-cell table:number-columns-repeated=\"{blanks}\"/>"); }
                 next_col = c + 1;
@@ -421,11 +451,11 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
                     Value::Empty => {}
                 }
                 let text = match &value { Value::Text(t) => t.to_string(), Value::Empty => String::new(), _ => shown };
-                if text.is_empty() {
+                if text.is_empty() && frame.is_empty() {
                     let _ = write!(row, "{open}/>");
                 } else {
                     let paragraphs: String = text.split('\n').map(|line| format!("<text:p>{}</text:p>", escape(line))).collect();
-                    let _ = write!(row, "{open}>{paragraphs}</table:table-cell>");
+                    let _ = write!(row, "{open}>{paragraphs}{frame}</table:table-cell>");
                 }
             }
             if row.is_empty() { continue; }
@@ -464,6 +494,7 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
         "xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" ",
         "xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" ",
         "xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" ",
+        r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" "#,
         "xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" ",
         "office:version=\"1.3\"");
     let data_styles = concat!(
@@ -481,13 +512,17 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}><office:styles><style:default-style style:family=\"table-cell\"/><style:style style:name=\"Default\" style:family=\"table-cell\"/></office:styles></office:document-styles>");
     let meta = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" office:version=\"1.3\"><office:meta><meta:generator>Spreadeagle</meta:generator></office:meta></office:document-meta>");
-    let manifest = concat!(
+    let mut manifest = String::from(concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">",
         "<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/>",
         "<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>",
         "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>",
         "<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>",
-        "</manifest:manifest>");
+    ));
+    for (path, _, _) in &chart_docs {
+        let _ = write!(manifest, r#"<manifest:file-entry manifest:full-path="{path}/" manifest:media-type="application/vnd.oasis.opendocument.chart"/><manifest:file-entry manifest:full-path="{path}/content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="{path}/spreadeagle.json" manifest:media-type="application/json"/>"#);
+    }
+    manifest.push_str("</manifest:manifest>");
 
     use std::io::Write as _;
     use zip::write::SimpleFileOptions;
@@ -497,9 +532,15 @@ pub fn write(wb: &gridcraft_engine::model::Workbook) -> Result<Vec<u8>, String> 
     zip.start_file("mimetype", SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).map_err(|e| err(&e))?;
     zip.write_all(b"application/vnd.oasis.opendocument.spreadsheet").map_err(|e| err(&e))?;
     let deflated = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (name, text) in [("META-INF/manifest.xml", manifest), ("content.xml", content.as_str()), ("styles.xml", styles_xml.as_str()), ("meta.xml", meta.as_str())] {
+    for (name, text) in [("META-INF/manifest.xml", manifest.as_str()), ("content.xml", content.as_str()), ("styles.xml", styles_xml.as_str()), ("meta.xml", meta.as_str())] {
         zip.start_file(name, deflated).map_err(|e| err(&e))?;
         zip.write_all(text.as_bytes()).map_err(|e| err(&e))?;
+    }
+    for (path, xml, model) in chart_docs {
+        zip.start_file(format!("{path}/content.xml"), deflated).map_err(|e| err(&e))?;
+        zip.write_all(xml.as_bytes()).map_err(|e| err(&e))?;
+        zip.start_file(format!("{path}/spreadeagle.json"), deflated).map_err(|e| err(&e))?;
+        zip.write_all(&model).map_err(|e| err(&e))?;
     }
     Ok(zip.finish().map_err(|e| err(&e))?.into_inner())
 }

@@ -114,6 +114,9 @@ impl Book {
         }
         self.activate(active)?;
         if let Ok(d) = self.session.doc_mut() {
+            for (sheet, chart) in extras.charts {
+                if let Some(sheet) = std::sync::Arc::make_mut(&mut d.wb).sheet_mut(sheet) { sheet.charts.push(chart); }
+            }
             d.undo.clear();
             d.redo.clear();
             d.saved = d.wb.clone();
@@ -876,4 +879,120 @@ mod tests {
         assert!(book.shown(1, 1).text.contains("1,200.00"));
     }
 
+    #[test]
+    fn ods_chart_objects_keep_their_types_series_and_anchors() {
+        use gridcraft_engine::model::ChartKind;
+        use std::io::Read;
+        let mut book = budget("chart-types.xlsx");
+        let source = Range { r0: 0, c0: 0, r1: 3, c1: 1 };
+        for kind in [ChartKind::BarStacked100, ChartKind::Doughnut, ChartKind::Waterfall] {
+            book.add_chart(source, 7, 4).unwrap();
+            let doc = book.session.doc_mut().unwrap();
+            let sheet = std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap();
+            sheet.charts.last_mut().unwrap().kind = kind;
+        }
+        let original = book.session.doc().unwrap().wb.sheets[0].charts.clone();
+        let path = temp("chart-types.ods");
+        book.save_as(&path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        for (i, kind) in ["chart:bar", "chart:ring", "se:waterfall"].iter().enumerate() {
+            let mut xml = String::new();
+            zip.by_name(&format!("Object{}/content.xml", i + 1)).unwrap().read_to_string(&mut xml).unwrap();
+            assert!(xml.contains(&format!(r#"<chart:chart chart:class="{kind}""#)));
+            assert!(xml.contains("chart:values-cell-range-address="));
+            if i == 0 { assert!(xml.contains(r#"chart:vertical="true" chart:stacked="true" chart:percentage="true""#)); }
+        }
+        let reopened = Book::open(&path).unwrap().0;
+        assert_eq!(reopened.session.doc().unwrap().wb.sheets[0].charts, original);
+    }
+
+    #[test]
+    fn chart_types_are_readable_without_the_gridcraft_extension() {
+        use gridcraft_engine::model::ChartKind::*;
+        let mut book = budget("standard-chart-classes.xlsx");
+        book.add_chart(Range { r0: 0, c0: 0, r1: 3, c1: 1 }, 1, 3).unwrap();
+        let mut chart = book.session.doc().unwrap().wb.sheets[0].charts[0].clone();
+        for kind in [ColumnClustered, ColumnStacked, ColumnStacked100, BarClustered, BarStacked,
+            BarStacked100, Line, LineMarkers, LineStacked, Pie, Doughnut, Area, AreaStacked, AreaStacked100,
+            Scatter, ScatterLines, Bubble, Radar, Histogram, Waterfall, Funnel, Treemap, Sunburst, BoxWhisker, Stock] {
+            chart.kind = kind;
+            let xml = crate::ods_chart::document(&chart);
+            let parsed = crate::ods_chart::parse_document(&xml, chart.anchor, chart.id).unwrap();
+            assert_eq!(parsed.kind, kind);
+        }
+        chart.kind = Combo;
+        chart.series[0].kind = Some(Line);
+        let parsed = crate::ods_chart::parse_document(&crate::ods_chart::document(&chart), chart.anchor, chart.id).unwrap();
+        assert_eq!(parsed.kind, Combo);
+        assert_eq!(parsed.series[0].kind, Some(Line));
+    }
+
+    #[test]
+    fn foreign_ods_bubble_chart_keeps_size_y_and_x_ranges() {
+        use gridcraft_engine::model::ChartKind;
+        use std::io::Read;
+        let path = temp("external-bubble.ods");
+        std::fs::write(&path, include_bytes!("../tests/external-bubble.ods")).unwrap();
+        let mut book = Book::open(&path).unwrap().0;
+        let chart = book.session.doc().unwrap().wb.sheets[0].charts[0].clone();
+        assert_eq!(chart.kind, ChartKind::Bubble);
+        assert_eq!(chart.title.as_deref(), Some("Weight & height"));
+        assert_eq!((chart.anchor.cell.row, chart.anchor.cell.col), (1, 3));
+        assert_eq!(chart.anchor.width, 384.);
+        let series = &chart.series[0];
+        assert_eq!(series.categories.as_deref(), Some("Data!A1:A2"));
+        assert_eq!(series.values, "Data!B1:B2");
+        assert_eq!(series.bubble_sizes.as_deref(), Some("Data!C1:C2"));
+        let saved = temp("external-bubble-saved.ods");
+        book.save_as(&saved).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&saved).unwrap()).unwrap();
+        let mut xml = String::new();
+        zip.by_name("Object1/content.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert!(xml.contains(r#"chart:values-cell-range-address="Data.C1:.C2""#));
+        assert!(xml.contains(r#"<chart:domain table:cell-range-address="Data.B1:.B2"/><chart:domain table:cell-range-address="Data.A1:.A2"/>"#));
+        let reopened = Book::open(&saved).unwrap().0;
+        assert_eq!(reopened.session.doc().unwrap().wb.sheets[0].charts[0], chart);
+    }
+
+    #[test]
+    fn ironcalc_formulas_evaluate_on_sheet_and_after_ods_save() {
+        let mut book = Book::blank(&temp("formula-cases.ods"));
+        book.set(0, 0, "2").unwrap();
+        book.set(1, 0, "3").unwrap();
+        let cases = [
+            ("=SUM(A1:A2)", "5"), ("=PRODUCT(A1:A2)", "6"),
+            ("=AVERAGE(A1:A2)", "2.5"), ("=MEDIAN(A1:A2)", "2.5"),
+            ("=COUNTIF(A1:A2,\">2\")", "1"), ("=SUMIFS(A1:A2,A1:A2,\">2\")", "3"),
+            ("=INDEX(A1:A2,2)", "3"), ("=MATCH(3,A1:A2,0)", "2"),
+            ("=XLOOKUP(3,A1:A2,A1:A2)", "3"), ("=IFERROR(1/0,7)", "7"),
+            ("=IFS(A1=3,0,A1=2,1)", "1"), ("=LET(x,A2,x*x)", "9"),
+            ("=TEXTJOIN(\"/\",TRUE,A1:A2)", "2/3"), ("=LEN(\"abc\")", "3"),
+            ("=DAYS(DATE(2024,3,1),DATE(2024,2,28))", "2"), ("=GCD(9,6)", "3"),
+            ("=ROUND(1.234,2)", "1.23"), ("=MOD(7,4)", "3"),
+            ("=BIN2DEC(\"101\")", "5"), ("=LARGE(A1:A2,1)", "3"),
+        ];
+        for (row, (formula, expected)) in cases.iter().enumerate() {
+            book.set(row as u32, 1, formula).unwrap();
+            assert_eq!(book.shown(row as u32, 1).text, *expected, "{formula}");
+        }
+        book.save().unwrap();
+        let mut reopened = Book::open(&book.path).unwrap().0;
+        for (row, (formula, expected)) in cases.iter().enumerate() {
+            assert_eq!(reopened.input(row as u32, 1), book.input(row as u32, 1), "{formula}");
+            assert_eq!(reopened.shown(row as u32, 1).text, *expected, "{formula}");
+        }
+        reopened.set(0, 0, "12").unwrap();
+        assert_eq!(reopened.shown(0, 1).text, "15");
+        assert_eq!(reopened.shown(1, 1).text, "36");
+    }
+
+    #[test]
+    fn ironcalc_catalogue() {
+        let mut b = Book::blank("check.xlsx");
+        let list = b.run("formulas.functions", json!({})).unwrap();
+        let names: std::collections::BTreeSet<_> = list.as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        // English function names from IronCalc 2176cb67, generate_language/src/languages.json.
+        let missing: Vec<_> = include_str!("../tests/ironcalc-functions.txt").split_whitespace().filter(|name| !names.contains(name)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 }
