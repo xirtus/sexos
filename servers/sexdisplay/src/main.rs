@@ -6824,14 +6824,17 @@ pub extern "C" fn _start() -> ! {
         if let Some(rect)=hover_bands.bounds(){pending_paint.request_damage(rect,w,h,bar_height());}
         damage::sparse_set(bands_alone.then_some(hover_bands));
         if !hover_bands.is_empty(){run_stats().hover+=1;run_stats().hover_px+=if bands_alone{hover_bands.pixels()}else{0} as u32;}
-        if needs_top_strip_redraw{pending_paint.request_strip();}
-        if typed_completion_needs_publication(){join_pending_text(&mut pending_paint,w,h);}
+        // A quiet boot holds every paint until the saved look is current (or the
+        // wait runs out); then the first paint is Full. Held work stays pending.
         let paint_allowed = first_paint_wait.is_none_or(|started| {
             settings_current || render_ms_start.wrapping_sub(started) >= SETTINGS_WAIT_TICKS
         });
         if first_paint_wait.is_some() && paint_allowed { pending_paint.request_full(); }
+        if needs_top_strip_redraw{pending_paint.request_strip();}
+        if typed_completion_needs_publication(){join_pending_text(&mut pending_paint,w,h);}
         let plan=pending_paint.plan(w,h);
-        let published=if fb_live&&paint_allowed&&!plan.is_empty(){
+        let plan=if paint_allowed { plan } else { Plan{content:Content::None,strip:false} };
+        let published=if fb_live&&!plan.is_empty(){
             clock_canon_apply_to_bar(&mut bar);
             unsafe{render_prepared(FB_PTR as *mut u32,w,h,&bar,plan)}
         }else{None};
@@ -6916,7 +6919,7 @@ pub extern "C" fn _start() -> ! {
         loop_iter = loop_iter.wrapping_add(1);
         // Nothing arrived and nothing was painted: sleep until a message or the
         // next clock check, so an idle desktop does not spin.
-        if drained==0 && (plan.is_empty() || !paint_allowed) { let _=sex_pdx::sys_wait_self_ticks(if animating { pacer.wait(sex_pdx::get_ticks()).clamp(1, 8) } else { 8 }); }
+        if drained==0 && plan.is_empty() { let _=sex_pdx::sys_wait_self_ticks(if animating { pacer.wait(sex_pdx::get_ticks()).clamp(1, 8) } else { 8 }); }
         else { sex_pdx::sys_yield(); }
     }
 }
