@@ -1,0 +1,53 @@
+# Image 66 UI, audio, and GA104 integration
+
+The source integration branch `codex/image66-ui-gpu-integration` starts at
+Claude's UI commit `596c28737`, merges the GA104 compute/NVK work, and adds
+the HDMI/primary HDA ring-silence fixes. It is a merge target, not a signed
+or accepted x17 release. The installed x17 image was v320 when this receipt
+was written. The separate UI v321 and Bell v322 image builds own their
+release numbers; the add-one hardware diagnostic must use v323 or later on
+an exact accepted base.
+
+The UI base already contains Qupid's fullscreen/scaling source
+(`5136e1f2e`) and Stream Tube's standalone playback, network launch grant,
+and native redirect fixes. Its packaged `/bin` apps must be refreshed from
+that same build, because installed copies override the program store.
+
+## Source and host gates
+
+* `cargo test --locked --offline -p sex-gpu-nv -p sex-satin` passed after the
+  first UI/GPU merge. The later `gr_vm` planner passed all 172 library tests,
+  focused mapping tests, and lifetime doctests.
+* `make -C ports/mesa-nvk check` passed, including the owner dispatcher,
+  bound memory, slice, fixture, discovery, and presentation contract tests.
+* `bash scripts/ga104_nak_sm86/verify.sh` passed the pinned Mesa fixture
+  manifest.
+* x86-64 release PIE checks passed for the GA104 add-one `sexgpu-nv` server,
+  `sexbell`, and the standalone NVK resource and submit service features.
+  The resource+submit combined feature remains compile-guarded: one shared
+  GPU epoch, execution VAS, inbox, and retirement contract must be proven
+  before advertising capability or removing the guard.
+
+A new **unsigned** one-module rehearsal based on the exact accepted v320 FAT
+image SHA-256 `d198943d75a9caa7611e9b23aa130f73e6f1bc333f44ee3058b6992b6f1cbf05`
+changed only `servers/sexgpu-nv`. Its GPU ELF SHA-256 is
+`ecca7c29fae2342bab351357af55095e012e10282f9adc5b7d5`; the image
+SHA-256 is `e7a2bfc8edf5e18c3dcfadff8680a61265ccd6f82a72e22af70b11bb683288d8`.
+QEMU reached shell first paint, input acceptance, reference window layout,
+and three Silkbar clock ticks. QEMU cannot execute the GA104 shader. This
+rehearsal must be regenerated from the first accepted post-v322 image before
+any signed x17 shader test.
+
+## Hardware gates still open
+
+1. On two fresh NVIDIA boots, prove the pinned SM86 add-one output, untouched
+   zero Mesa fence, adjacent guard, `GP_GET=GP_PUT=1`, idle CHRAM for at least
+   250 ms, and zero RM/VT-d fault deltas. See
+   [the add-one runbook](X17_GA104_ADD_ONE_V320_OVERLAY_2026_12_04.md).
+2. Qualify the Bell ring-silence fix on HDMI after v322: playback, mute,
+   output switching, and no repeated stale tone.
+3. Bind client resource mappings into the GR channel's **same** VAS, prove
+   readback and retirement, then enable a combined NVK service. The current
+   separate private resource VAS cannot supply Mesa's consuming channel.
+4. Qualify `vkCreateDevice`, submission, sync, presentation, and the
+   [first CUDA workload](GA104_CUDA_DRIVER_SUBSET_2026_12_04.md) on hardware.
