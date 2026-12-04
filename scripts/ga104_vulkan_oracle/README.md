@@ -1,0 +1,38 @@
+# GA104 Void Vulkan oracle
+
+Run the same five controlled workloads on the x17’s GA104M (`10de:24dd`) with the same source and SPIR-V. The plan uses **two physical boots**. Use one Void session with NVIDIA 595 and one session with the instrumented Nouveau/R535.113.01 kernel and Mesa NVK 25.0.3. Both sessions need a working display for the final probe. The phases are independent fresh processes and capture windows. Compute and graphics each include a paired negative control, for seven phases per boot.
+
+| Workload | Input and expected observation |
+| --- | --- |
+| Enumerate | Vulkan 1.2 identity gate, driver ID, heap and memory types, queues, timestamp capabilities, extensions and initial descriptor-indexing features. Instance lifetime ends without device creation. |
+| Transfer | Upload `(0x3b ^ (i * 67 + i / 256)) & 255` for each byte in a 4 KiB page. Copy through a device-local buffer to a separate, poisoned host-visible buffer. Wait for the fence and compare all 4,096 bytes. |
+| Compute | Use the existing one-thread pinned SPIR-V and a full-page sentinel. Only the word at offset 4 changes from `0xdecafbad` to `0xa5a55a5a`. Run a no-dispatch control. |
+| 4×4 clear/draw | Use the existing fullscreen triangle shaders and paired clear-only control. Expect 16 blue RGBA pixels followed by unchanged page sentinels in the control, and 16 red RGBA pixels with the same sentinels in the draw. |
+| SDL present/resize | Load Vulkan through SDL2, query the required instance extensions, create a real surface, and acquire, clear and present FIFO swapchain images. Request 64×64 then 96×80, require a drawable extent change and recreate the swapchain. Compare the first pixel before presenting each generation (red then green, normalized to RGBA). Record SDL WSI backend, format, extent, image index, acquire/present result, fence and host times. |
+
+## Prepare the run
+
+Build from a clean checkout with a C11 compiler, Vulkan development files, SDL2 and pkg-config. Build both sets from the same source revision. The capture host needs Python 3, GNU coreutils, `modinfo`, `lspci`, and a GFXReconstruct Vulkan layer and converter that supports JSON Lines. Point the ICD and layer manifests at their corresponding library by absolute path. Place only the selected layer manifest in its directory. The application binaries must resolve the supplied `libvulkan.so` through their regular dynamic linking, and SDL uses that same path. Use a display session with a graphics/present queue on the GA104 and retain the mode, connector and compositor names in the run notes.
+
+For the NVK boot, combine the existing v7 ring patch, combined EXEC recorder, Mesa producer hooks and v8 startup/RPC capture in a matching instrumented kernel build with the pinned firmware. Use a Mesa build with the active SDL platform enabled, such as X11 or Wayland. The headless NVK build receipt is suitable for the preceding offscreen phases. Enable `nouveau.r535_exec_capture=1`, `nouveau.r535_gpfifo_capture=1` and the R535 startup/RPC hooks, mount debugfs, and ensure the capture user has recorder privileges and display access. Start with an idle GA104 and no other capture worker. Retain the v8 startup data before any window reset. Confirm the exact installed module, loaded driver, firmware and VBIOS artifact selection. The runner checks PCI identity, driver binding, module file identity and NVIDIA kernel module release. The recorded GSP and VBIOS paths identify the supplied artifacts, so corroborate their association with the boot receipt. [NVK build and recorder](../../docs/handoff/data/x17_r535_ventoy_gr/nvk_producer/README.md) · [v7 ring capture](../../docs/handoff/data/x17_r535_ventoy_v7/README.md) · [v8 startup capture and limitations](https://github.com/xirtus/sexos/blob/663a3f65f9108e70c6bb87ad58b71dccb27de410/docs/handoff/data/x17_r535_ventoy_v8/README.md)
+
+```sh
+scripts/ga104_vulkan_oracle/build.sh /absolute/new/workload-build
+# Select nvidia and the exact installed 595.x.y release on that boot.
+python3 scripts/ga104_vulkan_oracle/bundle.py capture nvk /absolute/new/nvk-bundle \
+  --release 535.113.01 --build /absolute/workload-build \
+  --manifest /absolute/nouveau_icd.json --icd /absolute/libvulkan_nouveau.so \
+  --layer-manifest /absolute/layer/VkLayer_gfxreconstruct.json \
+  --layer /absolute/libVkLayer_gfxreconstruct.so --converter /absolute/gfxrecon-convert \
+  --loader /absolute/libvulkan.so.1 --module /absolute/nouveau.ko.zst \
+  --gsp /absolute/gsp-artifact --vbios /absolute/vbios.rom
+python3 scripts/ga104_vulkan_oracle/bundle.py compare /absolute/nvidia-bundle /absolute/nvk-bundle
+```
+
+Use fresh output directories. A run retains the original API captures, raw recorder streams, tool and module hashes, source/shader identities, per-phase argv, readback bytes, logs and boot-specific metadata. Each lane verifies its complete file inventory and expected bytes. The API decoder validates key operation counts, the lifetime endpoints, result codes, and submit-to-fence handle correspondence. Binary producer, RPC, EXEC and FIFO decoders check lengths and loss indicators. Failed windows and later independent phases remain available in a bundle marked incomplete. The API JSON index retains selected calls and block locations. The NVK producer index references offsets in the original binary to avoid duplicating push and BO payload data. [GFXReconstruct API capture](https://github.com/LunarG/gfxreconstruct/blob/dev/USAGE_desktop_Vulkan.md) · [Converter schema](https://github.com/LunarG/gfxreconstruct/blob/dev/tools/convert/README.md)
+
+## Read the evidence
+
+* **595 behavioral reference** uses the independent Vulkan API stream, capability report, submit/fence brackets, observed bytes and swapchain results. The proprietary ICD’s private compiler, mapped command queues, QMD and exact method words remain opaque at this capture boundary. An ioctl trace or public API trace alone cannot recover them.
+* **R535/NVK wire comparison** uses the producer's original push bytes and VA-to-GEM mappings, kernel EXEC copies and GPFIFO/USERD publication. Application monotonic submit/fence brackets associate the bounded EXEC chain with an API submission. The compute and graphics pair verifiers check the selected packet, shader and backing links against the actual readbacks. The RPC index retains the selected boot/phase envelopes and preserves packet chronology. Compare wire fields against SexOS only for matching class, operation, architecture, R535 release and observation boundary. Normalize handles, VAs and sequences by resource role and lifetime. The resident PTEs and GSP internal decisions require separate evidence. The transfer and WSI joins associate observed submissions and outputs in time. Swapchain import/export, compositor BO ownership, a cross-device acquire/release fence join and physical flip/vblank evidence still require display-side instrumentation.
+* **Sexport gates** use the enumerate and SDL fixtures to define the baseline for SDL's loader lookup, extension list, drawable size and surface lifecycle. The S3 native port must additionally launch via Sexport and pass visible order and resize through sexdisplay. For S4, collect the pinned Zelda64Recomp/RT64 feature chain, extensions, DXC SPIR-V, resource and pipeline usage with a real title capture. A WSI result or pre-present pixel represents GPU/application evidence. Physical scanout and input-to-photon need a display trace or external observation. Capture-free warmed timing and title verification remain independent tests. [Native Vulkan and Sexport plan](../../docs/handoff/GA104_NATIVE_VULKAN_PORT.md)

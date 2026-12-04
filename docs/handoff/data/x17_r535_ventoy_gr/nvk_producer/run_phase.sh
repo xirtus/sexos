@@ -77,10 +77,18 @@ done
 
 mkdir "$out"
 armed=0
+rpc_arm=$debugfs/nouveau_r535_copy_arm_v6
+rpc_data=$debugfs/nouveau_r535_boot_v5
+rpc_capture=${NVK_ORACLE_RPC:-0}
 freeze() {
     if [ "$armed" -eq 1 ]; then
-        printf '0\n' > "$ring_arm" || :
-        printf '0\n' > "$exec_arm" || :
+        status=0
+        printf '0\n' > "$ring_arm" || status=1
+        printf '0\n' > "$exec_arm" || status=1
+        if [ "$rpc_capture" = 1 ]; then
+            printf '0\n' > "$rpc_arm" || status=1
+        fi
+        [ "$status" -eq 0 ] || return "$status"
         armed=0
     fi
 }
@@ -125,6 +133,10 @@ fi
 armed=1
 printf '1\n' > "$exec_arm"
 printf '1\n' > "$ring_arm"
+if [ "$rpc_capture" = 1 ]; then
+    [ -w "$rpc_arm" ] && [ -r "$rpc_data" ]
+    printf '1\n' > "$rpc_arm"
+fi
 set +e
 NVK_ORACLE_CAPTURE="$out/producer.bin" X17_ORACLE_OUTPUT="$out" \
     "$@" > "$out/workload.stdout" 2> "$out/workload.stderr"
@@ -137,6 +149,9 @@ freeze
 # before exiting; a successful process exit alone is not GPU proof.
 cat "$exec_data" > "$out/exec.bin"
 cat "$ring_data" > "$out/ring.bin"
+if [ "$rpc_capture" = 1 ]; then
+    dd if="$rpc_data" of="$out/rpc.bin" bs=65537 count=1 iflag=fullblock status=none
+fi
 [ -s "$out/producer.bin" ] || {
     echo "producer capture missing; raw kernel snapshots retained in $out" >&2
     exit 1
@@ -181,13 +196,15 @@ if [ -e "$out/vertex.spv" ] || [ -e "$out/fragment.spv" ]; then
 fi
 python3 "$script_dir/../extract_exec.py" "$out/exec.bin" \
     --ring "$out/ring.bin" > "$out/kernel-exec.json"
+set --
 if [ "${NVK_ORACLE_WORKLOAD:-generic}" = graphics ]; then
-    python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
-        --kernel-exec-json "$out/kernel-exec.json" --require-target-raw
-else
-    python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
-        --kernel-exec-json "$out/kernel-exec.json"
+    set -- --require-target-raw
 fi
+if [ "${NVK_ORACLE_INDEX_ONLY:-0}" = 1 ]; then
+    set -- "$@" --index-only
+fi
+python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
+    --kernel-exec-json "$out/kernel-exec.json" "$@"
 
 if [ "$workload_status" -ne 0 ]; then
     echo "workload exited $workload_status; raw capture preserved in $out" >&2

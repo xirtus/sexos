@@ -35,11 +35,35 @@ static void report_launcher_features(VkPhysicalDevice device)
         for (uint32_t i = 0; i < count; i++)
             if (!strcmp(extensions[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
                 swapchain = 1;
+        for (uint32_t i = 0; i < count; i++)
+            printf("extension=%s spec=%u\n", extensions[i].extensionName, extensions[i].specVersion);
         printf("swapchain=%d\n", swapchain);
     } else {
         puts("swapchain=unknown");
     }
     free(extensions);
+}
+
+static void report_device_inventory(VkPhysicalDevice device)
+{
+    VkPhysicalDeviceMemoryProperties memory;
+    vkGetPhysicalDeviceMemoryProperties(device, &memory);
+    for (uint32_t i = 0; i < memory.memoryHeapCount; i++)
+        printf("heap=%u size=%llu flags=%#x\n", i,
+               (unsigned long long)memory.memoryHeaps[i].size, memory.memoryHeaps[i].flags);
+    for (uint32_t i = 0; i < memory.memoryTypeCount; i++)
+        printf("memory_type=%u heap=%u flags=%#x\n", i, memory.memoryTypes[i].heapIndex,
+               memory.memoryTypes[i].propertyFlags);
+    uint32_t count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, NULL);
+    VkQueueFamilyProperties *queues = calloc(count, sizeof(*queues));
+    if (queues) {
+        vkGetPhysicalDeviceQueueFamilyProperties(device, &count, queues);
+        for (uint32_t i = 0; i < count; i++)
+            printf("queue=%u count=%u flags=%#x timestamp_valid_bits=%u\n",
+                   i, queues[i].queueCount, queues[i].queueFlags, queues[i].timestampValidBits);
+        free(queues);
+    }
 }
 
 int main(int argc, char **argv)
@@ -97,6 +121,9 @@ int main(int argc, char **argv)
                props.vendorID, props.deviceID, driver.driverID,
                driver.driverName, props.deviceName);
         if (driver.driverID == expected) {
+            printf("api=%u driverVersion=%u timestampPeriod=%g driverInfo=%s\n",
+                   props.apiVersion, props.driverVersion, props.limits.timestampPeriod, driver.driverInfo);
+            report_device_inventory(devices[i]);
             report_launcher_features(devices[i]);
             status = 0;
         }

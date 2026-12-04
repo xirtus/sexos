@@ -274,7 +274,7 @@ def join_kernel(records, report):
 
 
 def export(capture: Path, output: Path, kernel_report: Path | None = None,
-           require_raw_target=False):
+           require_raw_target=False, index_only=False):
     if output.exists():
         raise ValueError(f"refusing to replace {output}")
     with capture.open("rb") as stream:
@@ -290,16 +290,25 @@ def export(capture: Path, output: Path, kernel_report: Path | None = None,
     with tempfile.TemporaryDirectory(prefix=".nvk-oracle-", dir=output.parent) as tmp:
         result = Path(tmp) / "result"
         result.mkdir()
-        (result / "producer.bin").write_bytes(raw)
+        if not index_only:
+            (result / "producer.bin").write_bytes(raw)
+        offset = len(MAGIC)
         for row, payload in records:
+            offset += HEADER.size
             if payload:
                 filename = f"{row['seq']:05}-{row['kind']}.bin"
-                (result / filename).write_bytes(payload)
-                row.update(blob=filename, sha256=sha256(payload).hexdigest())
+                row["sha256"] = sha256(payload).hexdigest()
+                if index_only:
+                    row.update(payload_offset=offset, payload_bytes=len(payload))
+                else:
+                    (result / filename).write_bytes(payload)
+                    row["blob"] = filename
+            offset += len(payload)
         manifest = {"schema": 1, "producer_sha256": sha256(raw).hexdigest(),
                     "drm_fd": fd, "records": [row for row, _ in records]}
         if joined is not None:
-            (result / "kernel-exec.json").write_bytes(kernel_json)
+            if not index_only:
+                (result / "kernel-exec.json").write_bytes(kernel_json)
             manifest["kernel_join"] = joined
         (result / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         sums = [f"{sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
@@ -316,10 +325,12 @@ def main():
     parser.add_argument("--kernel-exec-json", type=Path, help="same-phase extract_exec.py output")
     parser.add_argument("--require-target-raw", action="store_true",
                         help="reject a graphics phase without one mapped raw target page pair")
+    parser.add_argument("--index-only", action="store_true",
+                        help="reference byte ranges in the original producer rather than copying payloads")
     args = parser.parse_args()
     try:
         manifest = export(args.capture, args.output, args.kernel_exec_json,
-                          args.require_target_raw)
+                          args.require_target_raw, args.index_only)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Verified {len(manifest['records'])} producer records")

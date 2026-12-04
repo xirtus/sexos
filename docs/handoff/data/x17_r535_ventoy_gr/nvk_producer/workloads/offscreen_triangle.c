@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Paired 4x4 R535/NVK clear and fullscreen-triangle command oracle.
+#define _POSIX_C_SOURCE 200809L
 #include <vulkan/vulkan.h>
 
 #include <inttypes.h>
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define PAGE_BYTES 4096u
 #define WIDTH 4u
@@ -87,6 +89,17 @@ static VkShaderModule shader_module(VkDevice device, const char *path,
     VK_CHECK(vkCreateShaderModule(device, &info, NULL, &module));
     free(bytes);
     return module;
+}
+
+
+static void mark_submit(const char *event) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        perror("clock_gettime");
+        exit(2);
+    }
+    printf("submit_seq=1 %s=%" PRIu64 "\n", event,
+           (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec);
 }
 
 int main(int argc, char **argv) {
@@ -369,8 +382,10 @@ int main(int argc, char **argv) {
     VK_CHECK(vkCreateFence(device, &fence_info, NULL, &fence));
     VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = 1, .pCommandBuffers = &command };
+    mark_submit("before_submit_ns");
     VK_CHECK(vkQueueSubmit(queue, 1, &submit, fence));
     VK_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_C(10000000000)));
+    mark_submit("after_fence_ns");
     if (!coherent) VK_CHECK(vkInvalidateMappedMemoryRanges(device, 1, &range));
     uint8_t witness[READBACK_WITNESS_HEADER_BYTES + PAGE_BYTES] = "NVKRDB1";
     store_le64(witness + 8, readback_va);
