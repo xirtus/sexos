@@ -89,13 +89,28 @@ impl CompletedHdmi {
     /// session, with its link and active output. Supply capabilities observed
     /// from that sink and retain the route after any failure.
     pub unsafe fn send_avi(
-        self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
+        &self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
         rgb_quant_selectable: bool, hdmi2_sink: bool,
     ) -> Result<(), Error> {
         if s.active_display(m, c, u32::from(self.head))? != Some(self.display) {
             return Err(Error::Gsp("committed HDMI display is not active on its head"));
         }
         let params = crate::hdmi::avi_control(self.mode, self.display, rgb_quant_selectable, hdmi2_sink)?;
+        s.write_display_control(m, c, crate::hdmi::SET_OD_PACKET, &params)
+    }
+
+    /// Issue the R535 GCP AVMUTE-disable packet after AVI. This opt-in
+    /// diagnostic asks the R535 packet library to enable HDMI data islands.
+    /// # Safety
+    /// Retain the qualified HDMI route and verify the same sink and GPU epoch.
+    #[cfg(feature = "diag-hdmi-gcp-unmute")]
+    pub unsafe fn send_gcp_unmute(
+        &self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
+    ) -> Result<(), Error> {
+        if s.active_display(m, c, u32::from(self.head))? != Some(self.display) {
+            return Err(Error::Gsp("GCP HDMI display is not active on its head"));
+        }
+        let params = crate::hdmi::gcp_unmute_control(self.display)?;
         s.write_display_control(m, c, crate::hdmi::SET_OD_PACKET, &params)
     }
 }

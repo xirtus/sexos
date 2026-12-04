@@ -481,7 +481,10 @@ impl PreparedHdmi {
             .filter(|sync| sync.extent() == self.sync_extent)
             .ok_or(Error::Gsp("HDMI diagnostic sync page does not match owner"))?;
         let completed = unsafe { self.channels.commit_notified_hdmi_with_trace(m, c, sync, trace_owner) }?;
-        unsafe { completed.send_avi(session, m, c, rgb_quant_selectable, hdmi2_sink) }
+        unsafe { completed.send_avi(session, m, c, rgb_quant_selectable, hdmi2_sink) }?;
+        #[cfg(feature = "diag-hdmi-gcp-unmute")]
+        unsafe { completed.send_gcp_unmute(session, m, c) }?;
+        Ok(())
     }
 
     /// Apply the R535 SOR allocation used by Nouveau for a first video mode.

@@ -437,6 +437,9 @@ fn run_once(
         }
         check_events(session, bar0, &mut clock)?;
         log!("{} phase=publish complete channels={:?}", LABEL, prepared.channels.stage());
+        #[cfg(feature = "diagnostic-hdmi-gcp-unmute")]
+        log!("{} phase=gcp_unmute hdmi_ctrl={:#010x} avi_ctrl={:#010x} avi_status={:#010x}",
+            LABEL, bar0.read(0x6165c0), bar0.read(0x6f0000), bar0.read(0x6f0004));
 
         let post_heads = session.ga104_head_modes(bar0, &mut clock, chip, info, &display)?;
         let source = prepared.qualify_source(&acquired, &topology, &post_heads,

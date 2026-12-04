@@ -84,6 +84,21 @@ pub(crate) fn single_link_fragments(
 
 pub const SET_OD_PACKET: u32 = 0x730288;
 
+/// R535 nvkms-hdmi sends GCP AVMUTE-disable after the modeset. The R535
+/// HDMI packet library treats PB0=0x10 as the point at which it calls
+/// SPECIFIC_CTRL_HDMI (0x730274) to turn on HDMI data islands.
+pub fn gcp_unmute_control(display: u32) -> Result<[u8; 60], Error> {
+    if !display.is_power_of_two() {
+        return Err(Error::Gsp("expected a single active HDMI display"));
+    }
+    let mut params = [0u8; 60];
+    wr32(&mut params, 4, display);
+    wr32(&mut params, 8, 1); // transmit every VBLANK
+    wr32(&mut params, 12, 10);
+    params[21..31].copy_from_slice(&[0x03, 0, 0, 0x10, 0, 0, 0, 0, 0, 0]);
+    Ok(params)
+}
+
 /// AVI v2 for an initial, progressive 16:9 CTA mode with RGB888. This matches
 /// Nouveau's full RGB range request and DRM's sink-dependent Q/YQ fields.
 /// The caller must establish the two capabilities from the connected sink.
@@ -133,4 +148,22 @@ pub fn vic16_avi_control(
     hdmi2_sink: bool,
 ) -> Result<[u8; 60], Error> {
     avi_control(HdmiMode::P1080p60, display, rgb_quant_selectable, hdmi2_sink)
+}
+
+#[cfg(test)]
+mod gcp_tests {
+    use super::*;
+
+    #[test]
+    fn r535_gcp_unmute_uses_pinned_packet_abi() {
+        let params = gcp_unmute_control(0x1000).unwrap();
+        assert_eq!(&params[..21], &[
+            0, 0, 0, 0, 0, 0x10, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0,
+            0, 0, 0, 0, 0,
+        ]);
+        assert_eq!(&params[21..31], &[0x03, 0, 0, 0x10, 0, 0, 0, 0, 0, 0]);
+        assert!(params[31..].iter().all(|&v| v == 0));
+        assert!(gcp_unmute_control(0).is_err());
+        assert!(gcp_unmute_control(3).is_err());
+    }
 }
