@@ -767,6 +767,19 @@ impl Hda {
         self.routes.get(k).copied().flatten().and_then(|r| r.display)
     }
 
+    /// The selected monitor route still has a sink and a valid ELD.  Display
+    /// audio must stop on either transition; stale ELD must never keep DMA live.
+    pub fn display_ready(&mut self) -> bool {
+        let routes = self.routes;
+        routes[..self.outputs].iter().enumerate().any(|(k, route)| {
+            if self.on & 1 << k == 0 { return false; }
+            let Some(route) = route.filter(|r| r.display.is_some()) else { return false; };
+            self.codec = route.codec;
+            self.verb(route.pin, GET_PIN_SENSE, 0).is_some_and(|sense|
+                sense & crate::hdmi::SENSE_PRESENT != 0 && sense & crate::hdmi::SENSE_ELD_VALID != 0)
+        })
+    }
+
     fn ioce(&self) -> u32 { if self.irq { SD_CTL_IOCE } else { 0 } }
 
     /// True while periods end with an interrupt.

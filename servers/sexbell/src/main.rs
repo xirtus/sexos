@@ -663,8 +663,8 @@ pub extern "C" fn _start() -> ! {
             let probe = valid.then(sound::verify_ga104_display_audio).flatten();
             let reply = probe.map_or(0, |p| sex_pdx::nvidia_gpu::HDA_ELD_VERIFIED
                 | u64::from(p.pins) << 16 | u64::from(p.routed) << 8 | u64::from(p.nid));
-            sex_pdx::serial_record!("[bell.hdmi.ga104.verify] caller={} display={:#x} head={} valid={} reply={:#018x} dma=0 bus_master=0",
-                msg.caller_pd, msg.arg1, msg.arg2, valid as u8, reply);
+            sex_pdx::serial_record!("[bell.hdmi.ga104.verify] caller={} display={:#x} head={} valid={} reply={:#018x} persistent_route={}",
+                msg.caller_pd, msg.arg1, msg.arg2, valid as u8, reply, probe.is_some() as u8);
             pdx_reply(msg.caller_pd, reply);
             continue;
         }
