@@ -97,6 +97,7 @@ mod compute_smoke;
 #[cfg(any(feature = "diagnostic-vram-roundtrip", feature = "diagnostic-hdmi-desktop-ce2"))]
 mod copy_preflight;
 mod inventory;
+mod nvk_device_info;
 #[cfg(feature = "diagnostic-gr-preflight")]
 mod graphics_smoke;
 #[cfg(feature = "diagnostic-gr-golden")]
@@ -221,10 +222,29 @@ fn observe_sor_bank(bar: &mut Bar0, phase: &str) {
         phase, intr_before, bar.read(0x120058));
 }
 
+static NVK_DEVICE_INFO: nvk_device_info::Store = nvk_device_info::Store::new();
+
+fn nvk_info_epochs() -> Option<nvk_device_info::Epochs> {
+    Some(nvk_device_info::Epochs {
+        service: sex_pdx::crash_log::self_epoch().ok()?,
+        device: n::current_epoch(n::SLOT).ok()?,
+    })
+}
+
 // Snapshot of PCI lease and BOOT0 observations made in this service lifetime.
 static NVK_IDENTITY: AtomicU64 = AtomicU64::new(0);
 
 fn reply_or_reject(message: sex_pdx::PdxMessage) {
+    if message.type_id == nvk_device_info::OP {
+        let reply = NVK_DEVICE_INFO.reply(
+            (message.caller_pd, message.caller_task),
+            (message.arg0, message.arg1, message.arg2),
+            nvk_info_epochs,
+        );
+        let _ = sex_pdx::pdx_reply(message.caller_pd, reply);
+        return;
+    }
+
     if message.type_id == n::NVK_CAPABILITY_OP {
         let epoch = if NVK_IDENTITY.load(Ordering::Relaxed) != 0 {
             sex_pdx::crash_log::self_epoch().ok()
@@ -574,6 +594,7 @@ pub extern "C" fn _start() -> ! {
     unsafe { ALLOCATOR.lock().init(core::ptr::addr_of_mut!(HEAP) as *mut u8, HEAP_BYTES); }
     log!("[sexgpu-nv.start] firmware={}", boot::FW_VERSION);
     log!("[nvidia.driver.epoch] pd={} epoch={:?}", n::GPU_PD, sex_pdx::crash_log::self_epoch());
+    let info_boot_epochs = nvk_info_epochs();
     let Ok(id) = sex_pdx::device_identity(n::SLOT) else { log!("[sexgpu-nv.idle] gpu=none"); park() };
     let bars = n::bars(n::SLOT);
     let Some(view) = region(n::SLOT, QUERY_VIEW | READ | WRITE).filter(|v| v.dma_address.is_none() && v.length >= n::REGISTER_BYTES) else {
@@ -763,6 +784,24 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    if let (Some(epochs), Some((session, info))) = (info_boot_epochs, session.as_ref()) {
+        if report.init_done
+            && !report.boot_fault_seen
+            && session.first_fault().is_none()
+            && report.boot0 == boot0
+            && report.chipset == chip.chipset
+            && matches!(nvk_info_epochs(), Some(now)
+                if now.service == epochs.service && now.device == epochs.device)
+        {
+            let boot_bytes = if report.fb_size == report.layout.fb_size { report.fb_size } else { 0 };
+            if let Some(snapshot) = nvk_device_info::Snapshot::from_ga104(
+                epochs, id.vendor, id.product, chip.chipset, boot_bytes, info.fb_length,
+            ) {
+                NVK_DEVICE_INFO.publish(snapshot);
+            }
+        }
+    }
+
     #[cfg(feature = "diagnostic-hdmi-i2c-402c-ports")]
     {
         if let Some((mut session, _)) = session {
