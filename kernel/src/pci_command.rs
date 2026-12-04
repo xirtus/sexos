@@ -519,16 +519,14 @@ fn nvidia_fresh_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
 fn nvidia_current_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
     let deny = [w::DENIED, 0, 0, 0, 0];
-    if !cfg!(any(feature = "diagnostic-gpu-elf-swap", feature = "diagnostic-gpu-bar3-page"))
-        || pd.id != GPU_PD || slot != SLOT
-    {
+    if pd.id != GPU_PD || slot != SLOT {
         return deny;
     }
-    let Some((_, _, _device)) = held_device(pd, slot, 0, 0) else { return deny; };
-    #[cfg(feature = "diagnostic-gpu-bar3-page")]
-    if !cfg!(feature = "diagnostic-gpu-elf-swap") && !crate::gpu_bar3_page::is_target(
-        _device.bus, _device.dev, _device.func, _device.vendor_id, _device.device_id,
-    ) {
+    // This query is read-only and needed by ordinary display ownership, not
+    // just FLR or BAR3 diagnostics. Keep it scoped to the sole x17 GPU lease.
+    let Some((_, _, device)) = held_device(pd, slot, 0, 0) else { return deny; };
+    if (device.bus, device.dev, device.func, device.vendor_id, device.device_id)
+        != (1, 0, 0, 0x10de, 0x24dd) {
         return deny;
     }
     match firmware_epoch(*NVIDIA_FLR_ATTEMPT.lock()) {
