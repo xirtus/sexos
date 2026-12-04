@@ -225,6 +225,8 @@ pub fn rm_i2c_read_reply<'a>(request: &[u8; RM_I2C_RW_REG_BYTES], reply: &'a [u8
 pub const I2C_ADDRESS: u8 = 0x54;
 pub const TMDS_CONFIG: u8 = 0x20;
 pub const SCRAMBLER_STATUS: u8 = 0x21;
+/// Sink clock-detect and three TMDS channel-lock status bits.
+pub const STATUS_FLAGS_0: u8 = 0x40;
 pub const SCRAMBLING_ENABLE: u8 = 1;
 pub const CLOCK_RATIO_BY_40: u8 = 2;
 

@@ -21,6 +21,55 @@ use sex_gpu_nv::scdc;
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
 
+/// Observe three raster wraps without changing the HDMI source or sink. The
+/// kernel tick is one millisecond, so two complete frames distinguish 60 Hz
+/// (~33 ms total) from 30 Hz (~67 ms total), but do not measure a pixel clock.
+#[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+fn observe_frame_period(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut GuardClock, head: u8, display_id: u32) -> Result<Option<u64>, Error>
+{
+    let started = sex_pdx::get_ticks();
+    let mut previous = None;
+    let mut previous_tick = started;
+    let mut wraps = [0u64; 3];
+    let mut count = 0usize;
+    for sample in 0..80 {
+        let tick = sex_pdx::get_ticks();
+        if tick.wrapping_sub(started) >= 160 { break; }
+        let line = session.active_scanline(bar0, clock, head, display_id)?
+            .ok_or(Error::Gsp("4K60 raster disappeared during period observation"))?.line;
+        // A slow RM reply could skip an entire frame and make the inferred
+        // period false. Report that run as inconclusive instead.
+        if previous.is_some() && tick.wrapping_sub(previous_tick) > 12 {
+            return Ok(None);
+        }
+        if let Some(old) = previous {
+            if line < old {
+                wraps[count] = tick;
+                log!("{} phase=frame_wrap sample={} tick_ms={} old_line={} line={}",
+                    LABEL, sample, tick, old, line);
+                count += 1;
+                if count == wraps.len() {
+                    return Ok(Some(wraps[2].wrapping_sub(wraps[0]) * 1000 / 2));
+                }
+            }
+        }
+        previous = Some(line);
+        previous_tick = tick;
+        clock.pause_for(2)?;
+    }
+    Ok(None)
+}
+
+#[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
+fn wait_until_sample(clock: &GuardClock, started: u64, target_ms: u64) -> Result<(), Error> {
+    loop {
+        let elapsed = sex_pdx::get_ticks().wrapping_sub(started);
+        if elapsed >= target_ms { return Ok(()); }
+        clock.pause_for((target_ms - elapsed).min(10))?;
+    }
+}
+
 #[cfg(all(feature = "diagnostic-hdmi-hda-persistent", feature = "diagnostic-hdmi-hda-silent"))]
 compile_error!("persistent HDMI routing and one-shot HDA PCM qualification cannot share a controller");
 
@@ -621,21 +670,40 @@ fn run_once(
             LABEL, source.display_id, source.head, source.sor, source.mode, source.scanlines);
         #[cfg(feature = "diagnostic-hdmi-4k60-pattern")]
         if let Some((port, _, _)) = scdc_stage {
-            let status = (|| {
-                if path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted) != Some(true) {
-                    return Err(Error::Gsp("HDMI HPD lost before SCDC status read"));
+            let started = sex_pdx::get_ticks();
+            for target_ms in [0, 250, 1000] {
+                wait_until_sample(&clock, started, target_ms)?;
+                let hpd = path.hpd_gpio.and_then(|gpio| gpio.sample_ga104(bar0).asserted);
+                let sample = (|| {
+                    if hpd != Some(true) { return Err(Error::Gsp("HDMI HPD lost during SCDC observation")); }
+                    session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+                        monitor.edid_bytes, monitor.edid_fingerprint)?;
+                    session.nv402c_open(bar0, &mut clock)?;
+                    let reads = (|| {
+                        let config = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+                            port, scdc::I2C_ADDRESS, scdc::TMDS_CONFIG)?;
+                        let scrambler = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+                            port, scdc::I2C_ADDRESS, scdc::SCRAMBLER_STATUS)?;
+                        let locks = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
+                            port, scdc::I2C_ADDRESS, scdc::STATUS_FLAGS_0)?;
+                        Ok((config, scrambler, locks))
+                    })();
+                    let closed = session.nv402c_close(bar0, &mut clock);
+                    closed?;
+                    reads
+                })();
+                log!("{} phase=scdc_post_link_sample target_ms={} actual_ms={} port={} hpd={:?} registers_20_21_40={:?} writes=0",
+                    LABEL, target_ms, sex_pdx::get_ticks().wrapping_sub(started), port, hpd, sample);
+                if target_ms == 0 {
+                    log!("{} phase=scdc_post_link_status port={} register=0x21 read={:?} writes=0",
+                        LABEL, port, sample.as_ref().map(|values| values.1));
                 }
-                session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
-                    monitor.edid_bytes, monitor.edid_fingerprint)?;
-                session.nv402c_open(bar0, &mut clock)?;
-                let read = session.nv402c_smbus_byte_read_open(bar0, &mut clock,
-                    port, scdc::I2C_ADDRESS, scdc::SCRAMBLER_STATUS);
-                let closed = session.nv402c_close(bar0, &mut clock);
-                closed?;
-                read
-            })();
-            log!("{} phase=scdc_post_link_status port={} register=0x21 read={:?} writes=0",
-                LABEL, port, status);
+                if hpd != Some(true) { break; }
+            }
+            let period = observe_frame_period(session, bar0, &mut clock,
+                source.head, source.display_id);
+            log!("{} phase=frame_period observed_ms_x1000={:?} source_clock_khz=unmeasured",
+                LABEL, period);
         }
         #[cfg(feature = "diagnostic-hdmi-hda-eld")]
         {
