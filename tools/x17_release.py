@@ -91,7 +91,7 @@ def main():
 
     work = Path(tempfile.mkdtemp(prefix='x17-release-'))
     print(f'[release] work dir {work}', flush=True)
-    sh('gh', 'run', 'download', a.run, '-R', 'xirtus/sexos', '-n', 'sexos-image', '-D', str(work))
+    sh('gh', 'run', 'download', a.run, '-R', 'Xaebia/sexos', '-n', 'sexos-image', '-D', str(work))
     members = ['iso_root/boot.img', 'iso_root/programs'] + (['iso_root/firmware/NVGSP.PAK'] if a.nvidia else [])
     sh('tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), *members)
     (work / 'image.tar.zst').unlink()

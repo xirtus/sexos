@@ -4,7 +4,7 @@
 
 ### A single-address-space Rust microkernel
 
-[Website](https://sexos.dev) · [Architecture](ARCHITECTURE.md) · [Manual](docs/handoff_html/index.html) · [YouTube](https://youtube.com/playlist?list=PLtv6PF9o7eC59PC5cn49Wia-8ogZ6AxUn) · [Releases](https://github.com/xirtus/sexos/releases)
+[Website](https://sexos.dev) · [Architecture](ARCHITECTURE.md) · [Manual](docs/handoff_html/index.html) · [YouTube](https://youtube.com/playlist?list=PLtv6PF9o7eC59PC5cn49Wia-8ogZ6AxUn) · [Releases](https://github.com/Xaebia/sexos/releases)
 
 ![SexOS](docs/hero.jpg)
 
@@ -54,7 +54,7 @@ What does not work / is not claimed:
 
 ## Quick start (prebuilt ISO)
 
-Download the latest experimental ISO from [Releases](https://github.com/xirtus/sexos/releases), verify it, and boot it:
+Download the latest experimental ISO from [Releases](https://github.com/Xaebia/sexos/releases), verify it, and boot it:
 
 ```
 SHA-256 (v0.1.0): 187acaf5fb4664f25751acbcf991f8c8c37c9fc9e1acc4fe3d39f2f90542b801

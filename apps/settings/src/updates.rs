@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Pure, zero-heap helpers for Tatami's Live OTA System Updater (`xirtus/sexos`)
+//! Pure, zero-heap helpers for Tatami's Live OTA System Updater (`Xaebia/sexos`)
 //! and user-configurable Private Dotfiles Sync (`dotfiles.conf`).
 //!
 //! Host-tested directly via `scripts/settings_host_gate.sh`.
 
 /// Public upstream SexOS repository (GitHub Releases feed).
 #[allow(dead_code)]
-pub const SYSTEM_REPO: &str = "xirtus/sexos";
+pub const SYSTEM_REPO: &str = "Xaebia/sexos";
 /// Default GitHub Releases download base URL for `sexos-update.txt`.
-pub const DEFAULT_FEED_URL: &str = "https://github.com/xirtus/sexos/releases/latest/download/";
+pub const DEFAULT_FEED_URL: &str = "https://github.com/Xaebia/sexos/releases/latest/download/";
 /// Default branch for user dotfiles repositories.
 pub const DEFAULT_BRANCH: &str = "main";
 /// Placeholder shown in the Dotfiles Repo input (never a hardcoded private repo).
@@ -603,7 +603,7 @@ mod tests {
         let n = build_update_index_url("", &mut buf).unwrap();
         assert_eq!(
             core::str::from_utf8(&buf[..n]).unwrap(),
-            "https://github.com/xirtus/sexos/releases/latest/download/sexos-update.txt"
+            "https://github.com/Xaebia/sexos/releases/latest/download/sexos-update.txt"
         );
 
         let n2 = build_update_index_url("https://mirror.example.org/sexos", &mut buf).unwrap();
