@@ -115,6 +115,23 @@ fn wiring(bar: &mut Bar) {
         Err(e) => { sex_pdx::serial_record!("[display.amd.vbios] present=1 paths_error={:?}", e); return; }
     };
     sex_pdx::serial_record!("[display.amd.vbios] present=1 bytes={} paths={} lcd_info={}", view.length, count, rom.has_lcd_info() as u8);
+    // The command tables a CPU-side modeset runs (Linux sends these to DMUB on DCN 3.5,
+    // whose firmware may or may not rely on the ROM's own bytecode): their sizes on
+    // the real board say whether the interpreter has code to run.
+    let (cmds, data) = rom.master_tables();
+    let interp = sex_gpu_amd::atom::Interpreter::new(image, cmds, data);
+    use sex_gpu_amd::atom::table as t;
+    for idx in [t::DIGX_ENCODER_CONTROL, t::SET_PIXEL_CLOCK, t::ENABLE_DISP_POWER_GATING, t::BLANK_CRTC, t::ENABLE_CRTC,
+        t::SELECT_CRTC_SOURCE, t::SET_DCE_CLOCK, t::DIG1_TRANSMITTER_CONTROL, t::PROCESS_AUX_CHANNEL_TRANSACTION] {
+        match interp.table(idx) {
+            Ok((at, frev, crev)) => {
+                let size = image.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+                let (ws, ps) = (image.get(at + 4).copied().unwrap_or(0), image.get(at + 5).copied().unwrap_or(0));
+                sex_pdx::serial_record!("[display.amd.vbios.table] index={} rev={}.{} offset={:#x} bytes={} ws={} ps={}", idx, frev, crev, at, size, ws, ps & 0x7F);
+            }
+            Err(e) => sex_pdx::serial_record!("[display.amd.vbios.table] index={} error={:?}", idx, e),
+        }
+    }
     let mut blocks = [0u8; 8];
     let mut nb = 0;
     for p in &paths[..count] {

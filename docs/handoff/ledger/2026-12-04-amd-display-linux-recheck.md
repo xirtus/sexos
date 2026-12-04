@@ -27,3 +27,10 @@ only as a last resort. The earlier slices were read again against amdgpu DC:
 ## Tests
 `scripts/kms_host_gate.sh`: refresh (ODM segments, DRR sequence and restore on 3.5,
 3.1, 2.1), takeover (CURSOR_SETTINGS), wiring (empty VFCT entry), atom (pool).
+
+## Open question for the first A14 boot
+amdgpu sends the encoder/transmitter/pixel-clock tables to DMUB on DCN 3.5
+(`dmub_command_table = true` in dcn35/dcn351_resource.c) and keeps the CPU
+`amdgpu_atom_execute_table` path only as the fallback. Whether Strix Halo's ROM still
+carries full bytecode for them is unknown until the board is read, so the receipt now
+lists each modeset table (`[display.amd.vbios.table]` index, revision, size).
