@@ -282,12 +282,14 @@ fn multistream_interleaved_sequential_readahead_survives_and_adapts() {
         device_reads.len()
     );
 
-    // Verify adaptive window growth reached MAX_AHEAD_WINDOW (32) for both streams.
+    // Verify adaptive window growth went 4 -> 8 -> 16 -> 32 (as far as 64 blocks per
+    // stream lets it get) for both streams.
     let max_fetch = device_reads.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let cap = (INITIAL_AHEAD_WINDOW * 8).min(MAX_AHEAD_WINDOW);
     assert!(
-        max_fetch >= 2 + MAX_AHEAD_WINDOW,
+        max_fetch >= 2 + cap,
         "expected window to grow to {} (max fetch was {})",
-        MAX_AHEAD_WINDOW,
+        cap,
         max_fetch
     );
 }
@@ -303,14 +305,11 @@ fn tracker_supports_eight_concurrent_streams_and_window_progression() {
     }
     assert_eq!(tracker.active_streams(), MAX_STREAMS);
 
-    // Verify 4 -> 8 -> 16 -> 32 progression for every one of the 8 streams concurrently.
-    let expected_windows = [
-        INITIAL_AHEAD_WINDOW,
-        INITIAL_AHEAD_WINDOW * 2,
-        INITIAL_AHEAD_WINDOW * 4,
-        MAX_AHEAD_WINDOW,
-        MAX_AHEAD_WINDOW,
-    ];
+    // Verify the doubling 4 -> 8 -> 16 -> ... up to MAX_AHEAD_WINDOW (or the 64 blocks
+    // each call allows) for every one of the 8 streams concurrently.
+    let cap = MAX_AHEAD_WINDOW.min(64);
+    let expected_windows: Vec<usize> = (0..8).map(|k| (INITIAL_AHEAD_WINDOW << k).min(cap)).collect();
+    assert_eq!(*expected_windows.last().unwrap(), cap);
     for (step, &want) in expected_windows.iter().enumerate() {
         for s in 0..MAX_STREAMS as u64 {
             let blk = 1000 * (s + 1) + 1 + step as u64;

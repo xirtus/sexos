@@ -308,16 +308,182 @@ pub(crate) mod ahead {
         Ok(outcome)
     }
 }
+/// File data a sequential reader keeps in the block buffer: one long device read (up to
+/// the whole 4 MiB buffer, SexDrive's full batch of commands in flight) serves the
+/// reader's next requests with no device call. The buffer is SexDrive's DMA target, so
+/// nothing is copied to keep it. Every other use of the buffer either overwrites its
+/// start (`clobbered`: a read or write of that many bytes, which the reader has already
+/// passed) or drops it; a write over the kept sectors drops it too. sexfs checks every
+/// block's checksum after it is handed over, so a stale block is never served as good.
+pub(crate) mod held {
+    use super::BLOCK;
+    /// Device byte offset of buffer byte 0, bytes kept, the first byte still good, and
+    /// how far into them readers have taken.
+    static mut KEPT: (u64, u64, u64, u64) = (0, 0, 0, 0);
+    /// Long reads still to be refused after one would have replaced kept data that was
+    /// not half used.
+    static mut CONTENDED: u32 = 0;
+    pub fn keep(offset: u64, bytes: u64) { unsafe { KEPT = (offset, bytes, 0, 0); } }
+    /// May a long read be kept now? Two sequential readers taking turns would each
+    /// replace the other's 4 MiB after one request, so a read that would replace data
+    /// not half used yet goes through the page cache, as do the next 64 long reads.
+    pub fn may_keep() -> bool {
+        unsafe {
+            if CONTENDED > 0 { CONTENDED -= 1; return false; }
+            let (_, len, good, used) = KEPT;
+            if len != 0 && used.max(good) < len / 2 { CONTENDED = 64; return false; }
+            true
+        }
+    }
+    pub fn drop_all() { unsafe { KEPT = (0, 0, 0, 0); } }
+    pub fn clobbered(bytes: u64) {
+        unsafe {
+            let k = &mut *core::ptr::addr_of_mut!(KEPT);
+            k.2 = k.2.max(bytes.next_multiple_of(BLOCK as u64));
+            if k.2 >= k.1 { *k = (0, 0, 0, 0); }
+        }
+    }
+    pub fn written(offset: u64, bytes: u64) {
+        let (at, len, _, _) = unsafe { KEPT };
+        if len != 0 && offset < at + len && at < offset.saturating_add(bytes) { drop_all(); }
+    }
+    /// Where in the buffer `bytes` from device byte `offset` sit, when they are all kept.
+    pub fn find(offset: u64, bytes: u64) -> Option<usize> {
+        let (at, len, good, _) = unsafe { KEPT };
+        if len == 0 || offset < at + good || offset.checked_add(bytes)? > at + len { return None; }
+        Some((offset - at) as usize)
+    }
+    /// A reader took `bytes` at buffer offset `at`.
+    pub fn taken(at: usize, bytes: usize) {
+        unsafe {
+            let k = &mut *core::ptr::addr_of_mut!(KEPT);
+            k.3 = k.3.max((at + bytes) as u64);
+        }
+    }
+}
+/// Direct reads (`w::READ_DIRECT`): the drive writes a file's blocks straight into the
+/// asking program's own memory. Files lends the program's buffer to SexDrive's IOMMU
+/// domain while the program waits for this answer (syscall 90 `OP_LEND_CLIENT`), sends
+/// one BLOCK_READ_DEVICE per run of side-by-side blocks (4 MiB each, 32 NVMe commands in
+/// flight), takes the loan back, and hands the program the blocks' checksums to check.
+/// No copy in Files, none through the shared region, and one call per 32 MiB.
+pub(crate) mod direct {
+    use super::{DiskFs, Fs, BLOCK};
+    use sexfs::Device;
+    use sex_pdx::SLOT_BLOCK_BUFFER;
+    use alloc::vec::Vec;
+    use sex_pdx::fs as w;
+    static mut ASKED: Option<u32> = None;
+    /// Read failures since start; after a few, direct reads stop until Files restarts.
+    static mut FAILED: u32 = 0;
+    static mut DONE: u64 = 0;
+    static mut REFUSED: u32 = 0;
+    static mut SPENT: [u64; 4] = [0; 4];
+    pub fn ask(client: Option<u32>) { unsafe { ASKED = client; } }
+    pub fn take() -> Option<u32> { unsafe { (*core::ptr::addr_of_mut!(ASKED)).take() } }
+    /// The block count when the bytes went straight to the client; None: answer as READ.
+    pub fn read<D: Device>(fs: &mut Fs<'static, D>, id: u64, size: u64, client: u32, offset: u64, length: u64, data: &mut [u8]) -> Option<u32> {
+        if unsafe { FAILED } >= 4 || data.len() < 16 { return None; }
+        // FAILED counts reads the drive failed; u32::MAX: this machine has no IOMMU.
+        let va = u64::from_le_bytes(data[..8].try_into().ok()?);
+        let block = BLOCK as u64;
+        if va == 0 || va % block != 0 || offset % block != 0 || offset >= size { return None; }
+        // Whole blocks only: the file's partial last block goes as an ordinary READ.
+        let room = ((data.len() - 16) / 8) as u64;
+        let want = (length.min(w::DIRECT_MAX).min(size - offset) / block).min(room) as usize;
+        if want == 0 { return None; }
+        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+        let t0 = tsc();
+        let mut map: Vec<(u64, u64)> = Vec::new();
+        if map.try_reserve_exact(want).is_err() { return None; }
+        map.resize(want, (0, 0));
+        let n = fs.block_map(id, offset / block, &mut map).ok()?;
+        if n == 0 || fs.device().direct_offset(0).is_none() { return None; }
+        let t1 = tsc();
+        let loan = match sex_pdx::dma_lend::lend_client(SLOT_BLOCK_BUFFER, client, va, n as u64 * block) {
+            Ok(loan) => loan,
+            // No IOMMU: never possible here. A refusal is about this buffer (not heap
+            // pages, a system service's memory): read it through the region.
+            Err(sex_pdx::dma_lend::NO_IOMMU) => { unsafe { FAILED = u32::MAX; } return None; }
+            Err(e) => {
+                unsafe {
+                    REFUSED = REFUSED.saturating_add(1);
+                    if REFUSED.is_power_of_two() { sex_pdx::serial_record!("[files.direct.refused] status={:#x} client={} times={}", e, client, REFUSED); }
+                }
+                return None;
+            }
+        };
+        let t2 = tsc();
+        let run_max = (sex_pdx::BLOCK_MAX_RUN / block) as usize;
+        let (mut k, mut status) = (0usize, 0u64);
+        while k < n && status == 0 {
+            let mut end = k + 1;
+            while end < n && end - k < run_max && map[end].0 == map[end - 1].0 + 1 { end += 1; }
+            let at = fs.device().direct_offset(map[k].0).unwrap_or(u64::MAX);
+            status = DiskFs::diskfs_block_call(sex_pdx::BLOCK_READ_DEVICE, at,
+                (end - k) as u64 * block, loan.device_address + k as u64 * block);
+            k = end;
+        }
+        let t3 = tsc();
+        if let Err(e) = sex_pdx::dma_lend::give_back_client(SLOT_BLOCK_BUFFER, loan.device_address) {
+            sex_pdx::serial_record!("[files.direct.return.err] status={:#x} device_address={:#x}", e, loan.device_address);
+        }
+        let t4 = tsc();
+        unsafe {
+            let s = &mut *core::ptr::addr_of_mut!(SPENT);
+            for (i, d) in [t1 - t0, t2 - t1, t3 - t2, t4 - t3].into_iter().enumerate() { s[i] = s[i].wrapping_add(d); }
+        }
+        if status != 0 { note_failure("read", status); return None; }
+        data[..8].copy_from_slice(&w::DIRECT_DONE.to_le_bytes());
+        data[8..16].copy_from_slice(&(n as u64 * block).to_le_bytes());
+        for (j, (_, sum)) in map[..n].iter().enumerate() { data[16 + j * 8..24 + j * 8].copy_from_slice(&sum.to_le_bytes()); }
+        unsafe {
+            DONE += 1;
+            if DONE.is_power_of_two() {
+                // Megacycles so far: block map, lend, drive, give back.
+                let s = SPENT;
+                sex_pdx::serial_record!("[files.direct] reads={} bytes={} client={} map={} lend={} drive={} back={}",
+                    DONE, n as u64 * block, client, s[0] >> 20, s[1] >> 20, s[2] >> 20, s[3] >> 20);
+            }
+        }
+        Some(n as u32)
+    }
+    fn note_failure(what: &str, status: u64) {
+        unsafe {
+            FAILED = FAILED.saturating_add(1);
+            sex_pdx::serial_record!("[files.direct.fallback] step={} status={:#x} failures={}", what, status, FAILED);
+        }
+    }
+}
+/// Shortest read (asked for plus read ahead, in blocks) that is kept in the block buffer
+/// instead of the page cache.
+const HELD_MIN_BLOCKS: usize = 64;
+static mut HELD_SERVED: u64 = 0;
 pub struct Disk { blocks: u64 }
 impl Disk {
     /// The shared block buffer, as long as one command may move.
     fn buffer() -> Result<&'static mut [u8], ()> {
-        let va = crate::vfs::diskfs_bridge_get_buf_va();
+        let va = crate::vfs::diskfs_bridge_buf_peek();
         let len = crate::vfs::diskfs_bridge_buf_len() as usize;
         if va == 0 || va == u64::MAX || len < BLOCK { return Err(()); }
         Ok(unsafe { core::slice::from_raw_parts_mut(va as *mut u8, len) })
     }
     fn offset(block: u64) -> u64 { (w::BASE_LBA + block * SECTORS) * 512 }
+    /// `out` from the blocks a sequential reader keeps in the buffer, when all are there.
+    fn from_held(buf: &[u8], first: u64, out: &mut [u8]) -> bool {
+        let Some(at) = held::find(Self::offset(first), out.len() as u64) else { return false };
+        let Some(src) = buf.get(at..at + out.len()) else { return false };
+        out.copy_from_slice(src);
+        held::taken(at, out.len());
+        record_read_io(crate::page_cache::ReadOutcome { readahead_hit_bytes: out.len(), ..Default::default() });
+        unsafe {
+            HELD_SERVED = HELD_SERVED.saturating_add(1);
+            if HELD_SERVED.is_power_of_two() {
+                sex_pdx::serial_record!("[files.held] served={} bytes={}", HELD_SERVED, out.len());
+            }
+        }
+        true
+    }
 }
 impl Device for Disk {
     fn blocks(&self) -> u64 { self.blocks }
@@ -339,6 +505,7 @@ impl Device for Disk {
     fn read_data_run(&mut self, first: u64, out: &mut [u8]) -> Result<(), ()> {
         let buf = Self::buffer()?;
         if out.is_empty() || out.len() % BLOCK != 0 || out.len() > buf.len() { return Err(()); }
+        if Self::from_held(buf, first, out) { return Ok(()); }
         let outcome = ahead::read_blocks(self.blocks, first, out, buf, true, 0, |blk, n, _staging| {
             if DiskFs::diskfs_block_read(Self::offset(blk), (n * BLOCK) as u64, SLOT_BUF_LEND) != 0 {
                 Err(())
@@ -349,11 +516,44 @@ impl Device for Disk {
         record_read_io(outcome);
         Ok(())
     }
+    /// One command for the whole span, gaps and all, straight from the disk: the page
+    /// cache only ever holds clean copies, and file data reaches the disk when written.
+    fn read_data_gather(&mut self, first: u64, at: &[u16], out: &mut [u8]) -> Result<(), ()> {
+        let buf = Self::buffer()?;
+        let span = at.last().map_or(0, |a| *a as usize + 1);
+        if at.is_empty() || out.len() != at.len() * BLOCK || span * BLOCK > buf.len() { return Err(()); }
+        if DiskFs::diskfs_block_read(Self::offset(first), (span * BLOCK) as u64, SLOT_BUF_LEND) != 0 { return Err(()); }
+        for (k, a) in at.iter().enumerate() {
+            let from = *a as usize * BLOCK;
+            out[k * BLOCK..(k + 1) * BLOCK].copy_from_slice(&buf[from..from + BLOCK]);
+        }
+        record_read_io(crate::page_cache::ReadOutcome { device_calls: 1, demand_device_bytes: out.len(), ..Default::default() });
+        Ok(())
+    }
     /// One command for missing demand blocks plus adaptive/hinted read-ahead; trailing
     /// blocks are populated directly into the lazy page cache for subsequent sequential reads.
+    fn direct_offset(&self, block: u64) -> Option<u64> { Some(Self::offset(block)) }
+    fn holds(&self, first: u64, blocks: usize) -> bool {
+        held::find(Self::offset(first), (blocks * BLOCK) as u64).is_some()
+    }
     fn read_data_ahead(&mut self, first: u64, out: &mut [u8], ahead_hint: usize) -> Result<(), ()> {
         let buf = Self::buffer()?;
         if out.is_empty() || out.len() % BLOCK != 0 || out.len() > buf.len() { return Err(()); }
+        if Self::from_held(buf, first, out) { return Ok(()); }
+        let total = (out.len() / BLOCK).saturating_add(ahead_hint).min(buf.len() / BLOCK);
+        if total >= HELD_MIN_BLOCKS && held::may_keep() {
+            let bytes = (total * BLOCK) as u64;
+            if DiskFs::diskfs_block_read(Self::offset(first), bytes, SLOT_BUF_LEND) != 0 { return Err(()); }
+            held::keep(Self::offset(first), bytes);
+            // Drop-behind: a reader this far into a sequential stream does not come back
+            // for the blocks just behind it, so the page cache keeps room for small reads
+            // instead of the stream's short first requests (and a reread hits the drive).
+            ahead::invalidate_byte_range(Self::offset(first).saturating_sub(bytes), bytes);
+            out.copy_from_slice(&buf[..out.len()]);
+            held::taken(0, out.len());
+            record_read_io(crate::page_cache::ReadOutcome { device_calls: 1, demand_device_bytes: out.len(), ..Default::default() });
+            return Ok(());
+        }
         let outcome = ahead::read_blocks(
             self.blocks,
             first,
@@ -374,6 +574,8 @@ impl Device for Disk {
     }
     fn write_run(&mut self, first: u64, data: &[u8]) -> Result<(), ()> {
         let buf = Self::buffer()?;
+        // The bytes go in at the buffer's start before the command says so.
+        held::clobbered(data.len() as u64);
         if data.is_empty() || data.len() % BLOCK != 0 || data.len() > buf.len() { return Err(()); }
         buf[..data.len()].copy_from_slice(data);
         // diskfs_block_write coherently invalidates overlapping cached blocks before writing.
@@ -1082,7 +1284,11 @@ fn program_live(target: u32, task: u32) -> bool {
 }
 /// The answer for one request. Never touches another client's region.
 pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -> u64 {
-    let Some(r) = w::Request::decode(a, offset, length) else { return w::reply((a & 0xFF_FFFF) as u32, w::INVALID, 0) };
+    let Some(mut r) = w::Request::decode(a, offset, length) else { return w::reply((a & 0xFF_FFFF) as u32, w::INVALID, 0) };
+    // A direct read is a READ in every check; only the sexfs READ below may answer it
+    // directly (`direct`), every other place answers it as a READ.
+    direct::ask((r.kind == w::READ_DIRECT).then_some(caller));
+    if r.kind == w::READ_DIRECT { r.kind = w::READ; }
     let program = program_index(caller);
     if program.is_some() && (w::ORGANIZE_STATE..=w::ORGANIZE_LOG).contains(&r.kind) {
         return w::reply(r.seq, w::DENIED, 0);
@@ -1685,6 +1891,9 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
         // checksums must be over the bytes we keep, not bytes it might still be changing.
         w::READ => {
             let st = fs.open(path)?;
+            if let Some(client) = direct::take() {
+                if let Some(blocks) = direct::read(fs, st.id, st.size, client, r.offset, r.length, data) { return Ok(blocks); }
+            }
             let own = unsafe { &mut *core::ptr::addr_of_mut!(OWN) };
             let want = (r.length as usize).min(data.len()).min(own.len());
             let n = fs.read(st.id, r.offset, &mut own[..want])?;

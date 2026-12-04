@@ -8,7 +8,7 @@ use sex_pdx::{
     SLOT_SHELL, SLOT_USB_HOST,
     SLOT_DMA_REGION, SLOT_FRAME_REGION, SLOT_BLOCK_BUFFER,
     BLOCK_READ, BLOCK_WRITE, BLOCK_SYNC, BLOCK_CAPACITY, BLOCK_SHUTDOWN,
-    BLOCK_RAW_READ, BLOCK_RAW_WRITE, BLOCK_LAYOUT,
+    BLOCK_RAW_READ, BLOCK_RAW_WRITE, BLOCK_LAYOUT, BLOCK_READ_DEVICE,
     BLOCK_ERR_BAD_CMD, BLOCK_ERR_BAD_LEN, BLOCK_ERR_NO_DEVICE,
     BLOCK_SECTOR_SIZE, BLOCK_MAX_XFER, BLOCK_MAX_RUN, BLOCK_CMD_RUN,
 };
@@ -660,6 +660,16 @@ fn nvme_read_into_bounce(offset: u64, size: u64) -> u64 {
 
 // Called only with the peer-checked BOOT view from typed command admission.
 // The public block contract permits one page, not only the early 512-byte demo.
+/// Files' direct read (BLOCK_READ_DEVICE): the drive writes straight to `address`, memory
+/// of a program waiting for Files that Files lent to this driver's devices, as one batch
+/// of commands in flight. Single NVMe drives only; Files reads through its buffer otherwise.
+fn device_read(offset: u64, size: u64, address: u64) -> u64 {
+    if address == 0 || address % PAGE_SIZE != 0 || size == 0 || size > BLOCK_MAX_RUN
+        || size % NVME_LBA_BYTES != 0 || offset % NVME_LBA_BYTES != 0 { return BLOCK_ERR_BAD_LEN; }
+    if (raid::serving() && !raid::raw()) || serving_ahci() || block_loan() == 0 { return BLOCK_ERR_NO_DEVICE; }
+    nvme_read_into_mapped_va(offset, size, address, address)
+}
+
 fn typed_read_handoff(offset:u64,size:u64,buf_cap:u64,view:Option<RegionView>)->u64{
     if size==0 || size>BLOCK_MAX_RUN
         || size%NVME_LBA_BYTES!=0 || offset%NVME_LBA_BYTES!=0
@@ -935,6 +945,8 @@ fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
     let leases = if zero_copy { prp_slot_count() } else { bounce_count() };
     let limit = leases.min(ioq::MAX_IN_FLIGHT).min(depth.saturating_sub(1) as usize);
     if limit == 0 || (loan != 0 && !zero_copy) { return BLOCK_ERR_NO_DEVICE; }
+    let began = unsafe { core::arch::x86_64::_rdtsc() };
+    let mut waits = 0u64;
     let mut batch = ioq::Batch::new(ioq::Ring::idle(depth, sq_tail, cq_head, cq_phase), ioq::pieces(size, run), limit);
     let mut transfers: [Option<DmaTransfer<'static>>; ioq::MAX_IN_FLIGHT] = [const { None }; ioq::MAX_IN_FLIGHT];
     let mut status = 0u64;
@@ -969,6 +981,7 @@ fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
         }
         if batch.finished() { break; }
         // Wait for the CQE at the head, then take every further one already there.
+        waits += 1;
         let wait = nvme_wait_batch(io_cq_va, batch.ring.cq_head, batch.ring.phase, |cid| batch.accepts(cid));
         let Ok(first) = wait.result else {
             stop_uncertain_io();
@@ -1013,16 +1026,21 @@ fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
         if zero_copy && !ZERO_COPY_SEEN { ZERO_COPY_SEEN = true;
             serial_println!("[sexdrive.read.zero_copy] first=1 device_address={:#x} bytes={} copy=0", loan, size); }
         BATCHES += 1;
+        BATCH_SPENT.0 = BATCH_SPENT.0.wrapping_add(core::arch::x86_64::_rdtsc().wrapping_sub(began));
+        BATCH_SPENT.1 += waits;
+        BATCH_SPENT.2 += size;
         let n = BATCHES;
         if n.is_power_of_two() {
-            sex_pdx::serial_record!("[sexdrive.nvme.batch] n={} op={} bytes={} commands={} in_flight_max={} doorbells={} limit={} dma={}",
+            // Totals so far: megacycles in batches, waits for a completion, MiB moved.
+            sex_pdx::serial_record!("[sexdrive.nvme.batch] n={} op={} bytes={} commands={} in_flight_max={} doorbells={} limit={} dma={} total_mcycles={} total_waits={} total_mib={} sleeps={}",
                 n, if write { "WRITE" } else { "READ" }, size, batch.submitted_pieces(), batch.most_in_flight, doorbells, batch.flight.limit(),
-                if zero_copy { "loan" } else { "bounce" });
+                if zero_copy { "loan" } else { "bounce" }, BATCH_SPENT.0 >> 20, BATCH_SPENT.1, BATCH_SPENT.2 >> 20, NVME_IRQ_WAITS.load(Ordering::Relaxed));
         }
     }
     0
 }
 static mut BATCHES: u64 = 0;
+static mut BATCH_SPENT: (u64, u64, u64) = (0, 0, 0);
 
 /// The lease a batch's slot uses: its PRP list slot (data in the loan) or a bounce.
 fn batch_lease(slot: usize, zero_copy: bool) -> Option<&'static mut DmaLease> {
@@ -3937,6 +3955,9 @@ fn service_next_request(next: &mut Option<sex_pdx::PdxMessage>){
         }
         BLOCK_CAPACITY => device_sectors(),
         BLOCK_SHUTDOWN => block_shutdown(),
+        // Only the block buffer's peer (Files) lends program memory to this driver.
+        BLOCK_READ_DEVICE if block_buffer_view(msg.caller_pd, SLOT_BLOCK_BUFFER, PAGE_SIZE, READ).is_some() =>
+            device_read(offset, size, _buf_cap),
         BLOCK_SYNC => {
             let status=nvme_flush();
             if serving_ahci(){sex_pdx::serial_record!("[sexdrive.sync.result] status={} actual_ahci_flush=1",status);}
