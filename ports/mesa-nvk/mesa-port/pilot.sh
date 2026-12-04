@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+if [[ $# -ne 3 ]]; then
+    echo "Usage: $0 MESA_25_0_3_TAR_XZ SEXOS_LLVM_SDK NEW_OUTPUT_DIR" >&2
+    exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+archive=$(realpath "$1")
+sdk=$(cd "$2" && pwd)
+[[ -f "$sdk/include-c/stdio.h" && -f "$sdk/libcxx/include/c++/v1/vector" ]]
+mkdir "$3"
+out=$(cd "$3" && pwd)
+python3 - "$archive" <<'PY'
+import hashlib, sys
+with open(sys.argv[1], 'rb') as f:
+    digest = hashlib.file_digest(f, 'sha256').hexdigest()
+if digest != '5ff426ed6ce0588fd96d18975bdff451ae2ab2fe98b5d1528842ee71ec66711b':
+    raise SystemExit('unexpected Mesa release digest: ' + digest)
+PY
+tar -xf "$archive" -C "$out"
+src="$out/mesa-25.0.3"
+
+# Build an actual Mesa compiler dependency with the same customized std target
+# used for SexOS programs. The standalone manifest leaves the release tree intact.
+mkdir "$out/bitview"
+python3 - "$out/bitview/Cargo.toml" "$src" "$repo" <<'PY'
+import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text('[package]\nname="bitview"\nversion="0.0.0"\nedition="2021"\n'
+    '[lib]\npath=' + json.dumps(sys.argv[2] + '/src/nouveau/compiler/bitview/lib.rs') + '\n'
+    '[dependencies]\nsex-std={path=' + json.dumps(sys.argv[3] + '/crates/sex-std') + '}\n'
+    '[[bin]]\nname="bitview-smoke"\npath="main.rs"\n')
+PY
+cat > "$out/bitview/main.rs" <<'RS'
+use bitview::BitViewable;
+use sex_std as _;
+fn main() {
+    let word = std::hint::black_box(0x1740u32);
+    assert_eq!(word.get_bit_range_u64(4..16), 0x174);
+}
+RS
+# Use the integration branch's locked versions when resolving the runtime.
+cp "$repo/Cargo.lock" "$out/bitview/Cargo.lock"
+std_source=$(python3 "$repo/scripts/sex_std_source.py" "$out/std-src")
+(cd "$repo" && __CARGO_TESTS_ONLY_SRC_ROOT="$std_source" cargo build --offline -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec \
+    --release --target "$repo/x86_64-sex-std.json" \
+    --manifest-path "$out/bitview/Cargo.toml" --target-dir "$out/rust-build") \
+    2>&1 | tee "$out/bitview.log"
+
+# Check the linked NAK helper is a SexOS-format static PIE.
+python3 - "$out/rust-build/x86_64-sex-std/release/bitview-smoke" <<'PYELF'
+import pathlib, struct, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if data[:6] != b'\x7fELF\x02\x01':
+    raise SystemExit('expected little-endian ELF64')
+kind, machine = struct.unpack_from('<HH', data, 16)
+entry, phoff = struct.unpack_from('<QQ', data, 24)
+entsize, count = struct.unpack_from('<HH', data, 54)
+types = [struct.unpack_from('<I', data, phoff + i * entsize)[0] for i in range(count)]
+if (kind, machine) != (3, 62) or not entry or 3 in types:
+    raise SystemExit('expected x86-64 PIE, nonzero entry, and no PT_INTERP')
+print(f'bitview-smoke: x86-64 standalone PIE, entry {entry:#x}')
+PYELF
+
+# Use the compiled target std as an explicit -L for Meson's direct rustc
+# invocations. Keep pkg-config restricted to target .pc files in the SDK.
+rust_target_compiler=$(cd "$repo" && rustup which rustc)
+python3 - "$out" "$sdk" "$repo" "$rust_target_compiler" <<'PY'
+import pathlib, shutil, sys
+out,sdk,repo,rustc = map(pathlib.Path, sys.argv[1:])
+def program(name):
+    p = shutil.which(name)
+    if not p:
+        raise SystemExit('missing host tool ' + name)
+    return p
+def q(s):
+    s = str(s)
+    if "'" in s or '\n' in s or '\\' in s:
+        raise SystemExit('unsupported cross-file path: ' + s)
+    return "'" + s + "'"
+def args(values):
+    return '[' + ', '.join(q(s) for s in values) + ']'
+cc = program('clang')
+triple = '--target=x86_64-unknown-none-elf'
+common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC']
+cxx = ['-nostdinc++', '-isystem', sdk/'libcxx/include/c++/v1']
+target_deps = out/'rust-build/x86_64-sex-std/release/deps'
+host_deps = out/'rust-build/release/deps'
+runtime, = target_deps.glob('libsex_std-*.rlib')
+rust_args = [rustc, '-Zunstable-options', '--target', repo/'x86_64-sex-std.json',
+             '--extern', 'force:sex_std=' + str(runtime),
+             '-C', 'link-arg=-nostdlib', '-C', 'link-arg=-Wl,-pie',
+             '-L', 'dependency=' + str(host_deps), '-L', 'dependency=' + str(target_deps),
+             '-L', target_deps]
+cross = f"""[binaries]
+c = {args([cc, triple])}
+cpp = {args([program('clang++'), triple])}
+c_ld = 'lld'
+cpp_ld = 'lld'
+ar = {q(program('llvm-ar'))}
+pkg-config = {q(program('pkg-config'))}
+rust = {args(rust_args)}
+
+[host_machine]
+system = 'sexos'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+
+[properties]
+needs_exe_wrapper = true
+sys_root = {q(sdk)}
+pkg_config_libdir = {args([sdk/'lib/pkgconfig', sdk/'share/pkgconfig'])}
+
+[built-in options]
+c_args = {args(common)}
+cpp_args = {args(common + cxx)}
+c_link_args = {args(['--sysroot=' + str(sdk)])}
+cpp_link_args = {args(['--sysroot=' + str(sdk), '-L' + str(sdk/'libcxx/lib')])}
+"""
+(out/'sexos.ini').write_text(cross)
+PY
+unset PKG_CONFIG_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH SDKROOT
+meson setup "$out/mesa-build" "$src" --cross-file "$out/sexos.ini" \
+    --wrap-mode=nodownload -Dplatforms=[] -Dgallium-drivers=[] \
+    -Dvulkan-drivers=nouveau -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+    -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled \
+    -Dshader-cache=disabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled \
+    -Dxmlconfig=disabled -Dbuild-tests=false 2>&1 | tee "$out/configure.log"
+meson compile -C "$out/mesa-build" vulkan_nouveau 2>&1 | tee "$out/build.log"
