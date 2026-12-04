@@ -677,8 +677,10 @@ pub extern "C" fn _start() -> ! {
             let reply = result.map_or(0, |(first, last, completions, audible)|
                 sex_pdx::nvidia_gpu::HDA_PCM_QUALIFIED | u64::from(audible) << 31
                 | (completions.min(0x7fff) << 16) | u64::from(last.wrapping_sub(first) & 0xffff));
-            sex_pdx::serial_record!("[bell.hdmi.ga104.pcm] mode={} valid={} result={:?} reply={:#018x} teardown=1 bus_master=0",
-                msg.arg1, valid as u8, result, reply);
+            // A failed PCI operation may leave command state uncertain. Only
+            // a successful qualifier proves both teardown and BM readback.
+            sex_pdx::serial_record!("[bell.hdmi.ga104.pcm] mode={} valid={} result={:?} reply={:#018x} teardown_ok={} bm_off_verified={}",
+                msg.arg1, valid as u8, result, reply, result.is_ok() as u8, result.is_ok() as u8);
             pdx_reply(msg.caller_pd, reply);
             continue;
         }

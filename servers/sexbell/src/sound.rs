@@ -758,7 +758,10 @@ pub fn verify_ga104_display_audio() -> Option<crate::hda::DisplayProbe> {
 /// Run the GA104 on its dedicated DMA pool. The laptop HDA card and pool remain
 /// live and untouched. Every exit masks IRQ, stops/reset the controller, and clears BM.
 pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static str> {
-    if !unsafe { GA104_ELD_VERIFIED } { return Err("eld_not_verified"); }
+    // Consume the verified route even if a later resource or PCI operation
+    // fails. A subsequent test needs a new RM ELD publication and pin probe.
+    let verified = unsafe { core::ptr::replace(core::ptr::addr_of_mut!(GA104_ELD_VERIFIED), false) };
+    if !verified { return Err("eld_not_verified"); }
     let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
         .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
         .ok_or("no_ga104_hda")?;
@@ -769,8 +772,30 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static s
     { return Err("display_dma_ownership"); }
     let dma = sex_pdx::memory_region_full_view(c::SLOT_DISPLAY_HDA_DMA, info.rights).map_err(|_| "no_display_dma_view")?;
     if dma.dma_address.is_none() { return Err("display_dma_address"); }
-    let command = sex_pdx::device_command(slot, c::NIC_BITS as u64, 0).map_err(|_| "bus_master_enable")?;
-    if command.after & c::NIC_BITS != c::NIC_BITS { return Err("bus_master_bits"); }
+    // First make BAR0 accessible with BM clear. Firmware or an earlier failed
+    // probe may have left HDA ring pointers armed, so clear BM before touching
+    // those registers. This operation needs no DMA capability.
+    let before = sex_pdx::device_command(slot, c::MEMORY as u64, c::BUS_MASTER as u64);
+    if !before.is_ok_and(|r| r.after & c::MEMORY != 0 && r.after & c::BUS_MASTER == 0) {
+        // A PCI command error can follow partial mutation. A compensating
+        // clear is required before returning, even if the first call failed.
+        let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+            .map_err(|_| "pre_dma_bm_uncertain")?;
+        if cleared.after & c::BUS_MASTER != 0 { return Err("pre_dma_bm_stuck"); }
+        return Err("pre_dma_memory_decode");
+    }
+    // Stop/reset stale DMA producers while bus mastering is disabled.
+    if !crate::hda::quiesce_display_controller(view) { return Err("pre_dma_quiesce"); }
+    let command = sex_pdx::device_command(slot, c::BUS_MASTER as u64, 0);
+    if !command.is_ok_and(|r| r.after & c::NIC_BITS == c::NIC_BITS) {
+        // The PCI command API explicitly permits an error after partial
+        // mutation. Clear BM even after Err or an unexpected readback.
+        let _ = crate::hda::quiesce_display_controller(view);
+        let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+            .map_err(|_| "bus_master_enable_cleanup")?;
+        if cleared.after & c::BUS_MASTER != 0 { return Err("bus_master_stuck"); }
+        return Err("bus_master_enable");
+    }
     let irq = sex_pdx::device::at_slot(slot).is_some_and(|l| l.vectors > 0)
         && sex_pdx::device::irq_unmask(slot, 0).is_ok();
     let result = (|| {
@@ -789,7 +814,7 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static s
             for _ in 0..6 { token = h.submit(period); if token.is_none() { break; } }
             let deadline = sex_pdx::get_ticks().saturating_add(400);
             while token.is_some_and(|t| !h.done(t)) && sex_pdx::get_ticks() < deadline {
-                let _ = sex_pdx::sys_wait_self_ticks(1); let _ = sex_pdx::device::irq_take(); h.ack();
+                let _ = sex_pdx::sys_wait_self_ticks(1); h.ack();
             }
             audible = token.is_some_and(|t| h.done(t));
         }
@@ -800,7 +825,6 @@ pub fn qualify_ga104_pcm(tone: bool) -> Result<(u32, u32, u64, bool), &'static s
     let _ = sex_pdx::device::irq_mask(slot, 0);
     let quiesced = crate::hda::quiesce_display_controller(view);
     let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64).map_err(|_| "bus_master_clear")?;
-    unsafe { GA104_ELD_VERIFIED = false; }
     if cleared.after & c::BUS_MASTER != 0 { return Err("bus_master_stuck"); }
     if !quiesced { return Err("controller_quiesce"); }
     result

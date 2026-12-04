@@ -811,7 +811,8 @@ impl Hda {
         let mut last = first;
         while sex_pdx::get_ticks() < deadline && last == first {
             let _ = sex_pdx::sys_wait_self_ticks(1);
-            let _ = sex_pdx::device::irq_take();
+            // Bell also owns the laptop codec. Leave its pending IRQ bit for
+            // the ordinary event loop instead of draining all Bell vectors.
             self.ack();
             last = self.r32(self.sd + SD_LPIB);
         }
