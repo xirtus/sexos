@@ -653,7 +653,18 @@ impl Player {
             }
             match self.card.submit(&period) {
                 Ok(token) => { self.tokens[(self.first + self.flying) % IN_FLIGHT] = token; self.flying += 1; }
-                Err(_) => { self.len = 0; break; }
+                Err(_) => {
+                    // The period never reaches the card, but its frames were taken from
+                    // the streams' rings: count them as played, as forget_flying does,
+                    // so a program's clock does not fall behind for good.
+                    for (i, st) in self.streams.iter().enumerate() {
+                        let n = self.took[slot][i];
+                        if let (Some(st), true) = (st, n > 0) { if !crate::restricted::denied(st.pd) { st.ring.store(ring::PLAYED, st.ring.load(ring::PLAYED) + n as u64); } }
+                        self.took[slot][i] = 0;
+                    }
+                    self.len = 0;
+                    break;
+                }
             }
         }
         if !self.started && self.flying > 0 {
