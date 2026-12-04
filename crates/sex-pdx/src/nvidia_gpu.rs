@@ -43,6 +43,12 @@ pub const HDA_ROUTE_OPEN_OP: u64 = 0x4e56_4852;
 pub const HDA_ROUTE_CLOSE_OP: u64 = 0x4e56_4843;
 pub const HDA_ROUTE_READY: u64 = 0x4844_5200_0000_0000;
 pub const HDA_ROUTE_CLOSED: u64 = 0x4844_4300_0000_0000;
+/// PD53 asks Bell to close its route and freeze 01:00.1 command authority.
+/// A successful freeze does not itself authorize FLR.
+pub const HDA_ROUTE_FREEZE_OP: u64 = 0x4e56_4846;
+pub const HDA_ROUTE_THAW_OP: u64 = 0x4e56_4854;
+pub const HDA_ROUTE_FROZEN: u64 = 0x4844_4600_0000_0000;
+pub const HDA_ROUTE_THAWED: u64 = 0x4844_5400_0000_0000;
 /// A sequence occupies 47 bits of a status receipt, below the reply tag.
 pub const SWEEP_MAX_SEQUENCE: u64 = (1 << 47) - 1;
 const SWEEP_STATUS_TAG: u64 = 1 << 63;
@@ -308,6 +314,10 @@ pub const QUERY_BAR3_PAGE_MAP: u64 = 14;
 pub const QUERY_BAR3_PAGE_RELEASE: u64 = 15;
 /// Report the BOOT-measured BAR3 extent after a live decode check.
 pub const QUERY_BAR3_RESOURCE_BYTES: u64 = 16;
+/// Bell's exact held 01:00.1 lease: freeze Bus Master authority after quiesce,
+/// then thaw only after a newer GPU firmware epoch has been admitted.
+pub const QUERY_HDA_FREEZE: u64 = 17;
+pub const QUERY_HDA_THAW: u64 = 18;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -419,6 +429,18 @@ pub fn fresh_epoch(slot: u64) -> Result<[u64; 4], u64> {
 #[cfg(target_arch = "x86_64")]
 pub fn current_epoch(slot: u64) -> Result<u64, u64> {
     let [epoch, _, _, _] = query(slot, QUERY_CURRENT_EPOCH)?;
+    if epoch == 0 { Err(crate::pci_command::IO) } else { Ok(epoch) }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn freeze_display_hda(slot: u64) -> Result<u64, u64> {
+    let [epoch, _, _, _] = query(slot, QUERY_HDA_FREEZE)?;
+    if epoch == 0 { Err(crate::pci_command::IO) } else { Ok(epoch) }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn thaw_display_hda(slot: u64) -> Result<u64, u64> {
+    let [epoch, _, _, _] = query(slot, QUERY_HDA_THAW)?;
     if epoch == 0 { Err(crate::pci_command::IO) } else { Ok(epoch) }
 }
 

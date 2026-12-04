@@ -24,6 +24,10 @@ struct NvidiaFlrAttempt {
 // ELF swap diagnostic can start a later attempt only after the preceding reset
 // was admitted and a fresh unload passes the full live preflight again.
 static NVIDIA_FLR_ATTEMPT: spin::Mutex<Option<NvidiaFlrAttempt>> = spin::Mutex::new(None);
+// Bell keeps its BOOT PCI capability and DMA pool while frozen. The token
+// blocks its Bus Master command until a later admitted GPU epoch; it does not
+// by itself reclassify the foreign owner for FLR.
+static NVIDIA_HDA_FREEZE: spin::Mutex<Option<crate::gpu_hda_freeze::Freeze>> = spin::Mutex::new(None);
 
 fn held(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64)->Option<(u32,w::Update)> {
     held_device(pd,slot,set,clear).map(|(slot,update,_)|(slot,update))
@@ -96,6 +100,12 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     }
     if a == sex_pdx::nvidia_gpu::QUERY_CURRENT_EPOCH && b | c | d == 0 {
         return nvidia_current_epoch(pd, slot);
+    }
+    if a == sex_pdx::nvidia_gpu::QUERY_HDA_FREEZE && b | c | d == 0 {
+        return nvidia_hda_freeze(pd, slot);
+    }
+    if a == sex_pdx::nvidia_gpu::QUERY_HDA_THAW && b | c | d == 0 {
+        return nvidia_hda_thaw(pd, slot);
     }
     #[cfg(feature = "diagnostic-gpu-bar3-page")]
     if matches!(a, sex_pdx::nvidia_gpu::QUERY_BAR3_PAGE_MAP
@@ -545,6 +555,68 @@ fn firmware_epoch(attempt: Option<NvidiaFlrAttempt>) -> Option<u64> {
     }
 }
 
+fn held_x17_bell_hda(pd: &ProtectionDomain, slot: u64) -> Option<u32> {
+    use sex_pdx::nvidia_gpu::{BELL_GPU_STATE_SLOT, GPU_PD};
+    let (decoded, _, device) = held_device(pd, slot, 0, 0)?;
+    if (device.bus, device.dev, device.func, device.vendor_id, device.device_id)
+        != (1, 0, 1, 0x10de, 0x228b)
+        || u64::from(decoded) < sex_pdx::device::EXTRA_SLOT_BASE
+        || !matches!(pd.find_capability(BELL_GPU_STATE_SLOT as u32).map(|c| c.data),
+            Some(CapabilityData::Domain(GPU_PD)))
+    { return None; }
+    let CapabilityData::Region(dma) = pd.find_capability(w::SLOT_DISPLAY_HDA_DMA as u32)?.data
+        else { return None; };
+    if dma.region_id != w::DISPLAY_HDA_DMA_REGION_ID
+        || dma.length != w::DISPLAY_HDA_DMA_BYTES || dma.peer_pd.is_some()
+        || m::resolve_view(Some(&dma), m::ViewRequest { offset: 0, length: dma.length,
+            rights: m::QUERY_VIEW | m::READ | m::WRITE | m::DMA_ADDRESS }).is_err()
+    { return None; }
+    Some(decoded)
+}
+
+fn read_quiet_x17_hda() -> bool {
+    let gpu_id = unsafe { crate::hal::pci::pci_config_read(1, 0, 0, 0) };
+    crate::gpu_sibling_receipt::read_x17_ga104_sibling(1, 0, gpu_id, |at| unsafe {
+        crate::hal::pci::pci_config_read(1, 0, 1, at)
+    }).is_ok_and(|s| s.quiet_in_d0() && s.mem_decode && s.bar0 != 0)
+}
+
+/// Bell first closes the HDA route in its own PD. The kernel then rechecks
+/// exact lease and PCI quiet state while serializing Bus Master mutations.
+/// No FLR authorization or DMA unmap follows from this receipt alone.
+fn nvidia_hda_freeze(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    let deny = [w::DENIED, 0, 0, 0, 0];
+    if !cfg!(feature = "diagnostic-gpu-hda-freeze") { return deny; }
+    let Some(decoded) = held_x17_bell_hda(pd, slot) else { return deny; };
+    let attempt = NVIDIA_FLR_ATTEMPT.lock();
+    let Some(epoch) = firmware_epoch(*attempt) else { return deny; };
+    let mut freeze = NVIDIA_HDA_FREEZE.lock();
+    if freeze.is_some() || !read_quiet_x17_hda() { return deny; }
+    let Some(token) = crate::gpu_hda_freeze::Freeze::new(pd.id, decoded, epoch) else { return deny; };
+    *freeze = Some(token);
+    crate::serial_println!("[nvidia.hda.freeze] owner={} slot={} gpu_epoch={} bm_off=1 pending=0 d0=1 dma_retained=1 flr_admitted=0",
+        pd.id, decoded, epoch);
+    [0, epoch, u64::from(decoded), 0, 0]
+}
+
+/// A failed or pending reset leaves Bell frozen. A newer admitted firmware
+/// epoch permits a later ELD verification and route reopen.
+fn nvidia_hda_thaw(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    let deny = [w::DENIED, 0, 0, 0, 0];
+    if !cfg!(feature = "diagnostic-gpu-hda-freeze") { return deny; }
+    let Some(decoded) = held_x17_bell_hda(pd, slot) else { return deny; };
+    let attempt = NVIDIA_FLR_ATTEMPT.lock();
+    let admitted = firmware_epoch(*attempt);
+    let mut freeze = NVIDIA_HDA_FREEZE.lock();
+    let Some(token) = *freeze else { return deny; };
+    if !token.may_thaw(pd.id, decoded, admitted) || !read_quiet_x17_hda() { return deny; }
+    *freeze = None;
+    let epoch = admitted.unwrap();
+    crate::serial_println!("[nvidia.hda.thaw] owner={} slot={} old_epoch={} new_epoch={} bm_off=1 dma_retained=1",
+        pd.id, decoded, token.gpu_epoch, epoch);
+    [0, epoch, u64::from(decoded), 0, 0]
+}
+
 /// The live driver has completed the reset sequence and is still running.
 /// This is only a staging hint; admission rechecks every hardware fact after
 /// the old task and all its workers have stopped.
@@ -740,6 +812,12 @@ pub fn invoke(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64,reserved0:u64,rese
     let display_hda = device.vendor_id == 0x10de && device.device_id == 0x228b
         && device.bus == 1 && device.dev == 0 && device.func == 1
         && u64::from(slot) >= sex_pdx::device::EXTRA_SLOT_BASE;
+    // Hold this guard through the PCI write. A concurrent freeze cannot
+    // publish between the check and a Bus Master enable.
+    let hda_freeze_guard = if display_hda && update.needs_dma() {
+        Some(NVIDIA_HDA_FREEZE.lock())
+    } else { None };
+    if hda_freeze_guard.as_ref().is_some_and(|f| f.is_some()) { return fail; }
     let (region_id,bytes)=if display_hda {(w::DISPLAY_HDA_DMA_REGION_ID,w::DISPLAY_HDA_DMA_BYTES)}
         else if device.virtio.is_some() && device.device_id != sex_pdx::virtio::NET {(sex_pdx::virtio::DMA_REGION_ID,sex_pdx::virtio::DMA_BYTES)}
         else if let Some(kind)=crate::device_lease::Kind::of_class(device.class){kind.dma()}

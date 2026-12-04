@@ -87,6 +87,7 @@ mod gpu_bar0_postflight;
 mod gpu_iommu_detach;
 #[allow(dead_code)]
 mod gpu_flr_policy;
+mod gpu_hda_freeze;
 #[allow(dead_code)]
 mod gpu_bar0_window;
 #[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar0-boot-window"))]

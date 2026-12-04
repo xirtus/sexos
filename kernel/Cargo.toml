@@ -22,6 +22,9 @@ diagnostic-gpu-vtd-detach = ["diagnostic-gpu-flr-pci"]
 diagnostic-gpu-vtd-reattach = ["diagnostic-gpu-vtd-detach"]
 diagnostic-gpu-fresh-epoch = ["diagnostic-gpu-vtd-reattach"]
 diagnostic-gpu-elf-swap = ["diagnostic-gpu-fresh-epoch"]
+# Bell may freeze its GA104 HDA command authority before a live GPU reset.
+# The foreign-owner FLR policy remains closed until a separate qualified gate.
+diagnostic-gpu-hda-freeze = ["diagnostic-gpu-elf-swap"]
 
 # Opt-in, one revocable read-only page of the leased GA104 instance aperture.
 diagnostic-gpu-bar3-page = ["diagnostic-gpu-bar0-boot-window"]

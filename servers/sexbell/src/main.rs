@@ -700,6 +700,28 @@ pub extern "C" fn _start() -> ! {
             pdx_reply(msg.caller_pd, reply);
             continue;
         }
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_ROUTE_FREEZE_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1 == 0 && msg.arg2 == 0;
+            let frozen = if valid { sound::freeze_ga104_for_gpu_reset() } else { Err("invalid_request") };
+            let reply = frozen.map_or(0, |epoch| sex_pdx::nvidia_gpu::HDA_ROUTE_FROZEN | epoch);
+            sex_pdx::serial_record!("[bell.hdmi.route.freeze] caller={} valid={} result={:?} reply={:#018x}",
+                msg.caller_pd, valid as u8, frozen, reply);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
+        if msg.type_id == sex_pdx::nvidia_gpu::HDA_ROUTE_THAW_OP {
+            let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
+                && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
+                && msg.arg1 == 0 && msg.arg2 == 0;
+            let thawed = if valid { sound::thaw_ga104_after_gpu_reset() } else { Err("invalid_request") };
+            let reply = thawed.map_or(0, |epoch| sex_pdx::nvidia_gpu::HDA_ROUTE_THAWED | epoch);
+            sex_pdx::serial_record!("[bell.hdmi.route.thaw] caller={} valid={} result={:?} reply={:#018x}",
+                msg.caller_pd, valid as u8, thawed, reply);
+            pdx_reply(msg.caller_pd, reply);
+            continue;
+        }
         if msg.type_id == sex_pdx::nvidia_gpu::HDA_PCM_QUALIFY_OP {
             let valid = msg.caller_pd == sex_pdx::nvidia_gpu::GPU_PD
                 && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION

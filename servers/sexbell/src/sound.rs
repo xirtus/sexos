@@ -894,6 +894,25 @@ pub fn close_ga104_route(reason: &'static str) -> bool {
     closed
 }
 
+/// Close the active stream before asking the kernel to freeze Bell's exact
+/// PCI command authority. A zero reply leaves the current foreign-owner FLR
+/// denial intact; no DMA backing is released by this operation.
+pub fn freeze_ga104_for_gpu_reset() -> Result<u64, &'static str> {
+    if !close_ga104_route("gpu_reload") { return Err("route_close_uncertain"); }
+    let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
+        .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
+        .ok_or("no_ga104_hda")?;
+    sex_pdx::nvidia_gpu::freeze_display_hda(slot).map_err(|_| "kernel_hda_freeze_denied")
+}
+
+pub fn thaw_ga104_after_gpu_reset() -> Result<u64, &'static str> {
+    if display_route_active() { return Err("route_still_active"); }
+    let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
+        .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
+        .ok_or("no_ga104_hda")?;
+    sex_pdx::nvidia_gpu::thaw_display_hda(slot).map_err(|_| "kernel_hda_thaw_denied")
+}
+
 fn display_poll() {
     let now = sex_pdx::get_ticks();
     let reason = {

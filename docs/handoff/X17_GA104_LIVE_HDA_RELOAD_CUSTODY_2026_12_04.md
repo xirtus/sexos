@@ -70,3 +70,33 @@ headless swap as a separate feature until that sequence is physically proven.
 
 This report identifies the missing authority protocol. It does not enable
 FLR while Bell owns `01:00.1`, and it has no x17 deployment.
+
+## First implemented code slice
+
+An opt-in `diagnostic-gpu-hda-freeze` kernel feature now accepts Bell's exact
+held `10de:228b` lease and dedicated DMA grant after Bell's successful
+`close_ga104_route`. The kernel independently rereads the x17 paired PCI
+identities, D0, Bus Master off, no pending PCIe transactions, Memory decode,
+and BAR0 before recording a token bound to Bell's capability slot and the
+current GPU firmware epoch. The token blocks Bell's PCI Bus Master enable
+under the same lock that publishes it. The HDA DMA pool remains mapped.
+
+Bell exposes explicit PD53-only `HDA_ROUTE_FREEZE_OP` and
+`HDA_ROUTE_THAW_OP` calls. A thaw is denied until a **newer admitted GPU
+epoch** exists, and it rereads quiet HDA PCI state. A failed or incomplete
+reset therefore leaves the old generation frozen. Existing headless GPU
+behavior does not call these operations.
+
+Crucially, `nvidia_qualify_pre_flr` and `gpu_flr_policy` still classify the
+held Bell capability as `ForeignPd` and deny FLR. The next code slice must
+validate the freeze token in the FLR preflight and postflight, hold it through
+all PCI writes and the fresh-epoch admission, and add live display channel
+idle/retirement before requesting Bell's freeze. This opt-in slice is safe to
+compile and inspect, but a freeze request on current hardware would not yet
+complete a same-boot reload; leave it undeployed until that path is ready.
+
+Host checks: `cargo check --locked -p sex-kernel --features
+diagnostic-gpu-hda-freeze --target x86_64-unknown-none` and `cargo check
+--locked -p sexbell --target x86_64-unknown-none` passed. The isolated freeze
+state's two tests and existing FLR policy's five tests passed. No x17 test was
+run.
