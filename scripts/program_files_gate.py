@@ -64,7 +64,7 @@ def main():
   expect('mv /media/FLOPPY/from-sexos.txt from-stick.txt',r'\[spindle.fs.line\] on another disk')
   # The Files app, given everything.
   s=len(t());line('files');m=launched(s);fa_target,fa_task,fa_sid=m[1],m[2],int(m[3])
-  g['wait'](r'\[files.app.ready\] target=\d+ task=\d+ root=/ portal=1',s,60);g['wait'](rf'\[display.text.committed\] target={fa_target} ',s,60);time.sleep(1)
+  g['wait'](r'\[files.app.ready\] target=\d+ task=\d+ root=/ portal=1',s,60);g['wait'](rf'\[display.app.pixels\] target={fa_target} ',s,60);time.sleep(1)
   g['focus'](fa_sid);time.sleep(.5)
   step(lambda:chord('d'),r'\[files.app.list\] dir=/media count=2')
   step(lambda:q.key('ret'),r'\[files.app.list\] dir=/media/FLOPPY count=5')

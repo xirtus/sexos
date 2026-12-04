@@ -24,9 +24,9 @@ const KEY_R: u8 = 0x13;
 const KEY_D: u8 = 0x20;
 const KEY_C: u8 = 0x2E;
 const KEY_G: u8 = 0x22;
-const KEY_U: u8 = 0x16;
-const KEY_O: u8 = 0x18;
-const KEY_P: u8 = 0x19;
+pub const KEY_U: u8 = 0x16;
+pub const KEY_O: u8 = 0x18;
+pub const KEY_P: u8 = 0x19;
 /// `1`..`5` are 0x02..0x06; `0` is 0x0B.
 const KEY_0: u8 = 0x0B;
 
@@ -138,25 +138,22 @@ impl App {
         };
         self.status = format!("{}: {}|   (Enter confirms, Esc cancels)", label, shown(text));
     }
-    /// Draws a Loom view in place of the listing. True when it did.
-    pub(crate) fn loom_render(&mut self, window: &mut Window) -> bool {
-        if let Mode::Usage(_) = self.loom.mode { return self.usage_render(window); }
-        let text = match self.loom.mode {
-            Mode::Rename(_) => self.rename_render(),
-            Mode::Actions(_) => self.actions_render(),
+    /// A Loom tool shown in place of the listing (batch rename, duplicates, actions):
+    /// its title and lines, which the window draws on a card.
+    pub(crate) fn loom_tool(&mut self) -> Option<(&'static str, String)> {
+        let (title, text) = match self.loom.mode {
+            Mode::Rename(_) => ("Rename All", self.rename_render()),
+            Mode::Actions(_) => ("Open With and Actions", self.actions_render()),
             Mode::Dupes(_) => {
                 let mut t = self.dupes_render().unwrap_or_default();
-                if !self.status.is_empty() { t.push_str(&self.status); t.push('\n'); }
-                t.push_str("Arrows move  Del moves the selected copy to the trash  Esc back to the folder\n");
-                Some(t)
+                t.push_str("\nArrows move  Del moves the selected copy to the trash  Esc back to the folder\n");
+                ("Duplicates", Some(t))
             }
-            _ => None,
+            _ => return None,
         };
-        let Some(mut t) = text else { return false };
-        if self.showing_pixels { window.show_pixels(0, 0); self.showing_pixels = false; }
-        if matches!(self.loom.mode, Mode::Rename(_)) && !self.status.is_empty() { t.push('\n'); t.push_str(&self.status); t.push('\n'); }
-        window.show(t.as_bytes());
-        true
+        let mut t = text?;
+        if !self.status.is_empty() { t.push('\n'); t.push_str(&self.status); t.push('\n'); }
+        Some((title, t))
     }
     /// What a row shows after its name: rating, tags, compare mark.
     pub(crate) fn loom_badge(&self, name: &[u8]) -> String {
