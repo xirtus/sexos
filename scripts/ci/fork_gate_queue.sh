@@ -68,6 +68,8 @@ for line in "${prs[@]}"; do
     act "merge #$n at $sha ($why)" && exit 0
     X repos/$R/issues/$n/comments -f body="Fork gate: merging \`$sha\` (contains current master); $why.$FOOT" >/dev/null
     X -X PUT repos/$R/pulls/$n/merge -f merge_method=squash -f sha="$sha" --jq '"merged \(.sha)"'
+    fpr=$(FK "repos/$F/pulls?head=xirtus:gate/pr-$n&state=open" --jq '.[0].number // empty')
+    [ -z "$fpr" ] || FK -X PATCH repos/$F/pulls/$fpr -f state=closed >/dev/null
     exit 0   # master moved: the next tick re-evaluates everything
   fi
   case "$st" in
