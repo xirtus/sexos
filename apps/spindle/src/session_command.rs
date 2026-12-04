@@ -16,9 +16,12 @@ const FILE_MAX: usize = 4096;
 const TYPED: usize = 4;
 
 #[derive(Clone, Copy)]
-struct Line { path: [u8; PATH_MAX], path_len: usize, args: [u8; ARGS_MAX], args_len: usize, network: bool, scene: u8 }
+struct Line { path: [u8; PATH_MAX], path_len: usize, args: [u8; ARGS_MAX], args_len: usize, network: bool, scene: u8,
+    /// Its window was drawn: only such runs are saved, so a console command that was
+    /// still running (or whose end was missed) never runs again at boot.
+    shown: bool }
 impl Line {
-    const EMPTY: Line = Line { path: [0; PATH_MAX], path_len: 0, args: [0; ARGS_MAX], args_len: 0, network: false, scene: 0 };
+    const EMPTY: Line = Line { path: [0; PATH_MAX], path_len: 0, args: [0; ARGS_MAX], args_len: 0, network: false, scene: 0, shown: false };
     fn new(path: &[u8], args: &[u8], network: bool, scene: u8) -> Option<Line> {
         if path.len() > PATH_MAX || args.len() > ARGS_MAX || path.is_empty() { return None; }
         let mut l = Line { network, scene, path_len: path.len(), args_len: args.len(), ..Line::EMPTY };
@@ -59,6 +62,8 @@ pub struct Session {
     typed: [Option<Line>; TYPED],
     /// The run being submitted is a restored one.
     restoring: bool,
+    /// When restore began waiting for the network.
+    network_since: Option<u64>,
 }
 pub static mut SESSION: Session = Session::new();
 
@@ -68,10 +73,16 @@ fn region() -> Option<&'static mut [u8]> {
     Some(unsafe { core::slice::from_raw_parts_mut(v.virtual_address as *mut u8, f::REGION_BYTES) })
 }
 
+/// Wi-Fi joined, or nothing is joining (Ethernet, or no saved network).
+fn network_ready() -> bool {
+    let wifi = unsafe { &*core::ptr::addr_of!(crate::wifi_command::WIFI) };
+    wifi.is_connected() || !wifi.auto_joining()
+}
+
 impl Session {
     pub const fn new() -> Self {
         Self { on: false, submitted: None, asked: [None; 4], runs: [None; r::MAX_RUNS], dirty: false, changed_at: 0, io: Io::Idle, seq: 0x7A0000, sent_at: 0, len: 0,
-            restore: Restore::NotYet, text: [0; FILE_MAX], text_len: 0, next: 0, waiting: None, retries: 0, saving: 0, typed: [None; TYPED], restoring: false }
+            restore: Restore::NotYet, text: [0; FILE_MAX], text_len: 0, next: 0, waiting: None, retries: 0, saving: 0, typed: [None; TYPED], restoring: false, network_since: None }
     }
     /// The boot terminal keeps the session; a later one, or one started again late, does not restore.
     pub fn init(&mut self, me: u32) {
@@ -117,6 +128,12 @@ impl Session {
                 if run.2.scene == value as u8 { return; }
                 run.2.scene = value as u8;
                 sex_pdx::serial_record!("[spindle.session.placed] target={} task={} scene={}", target, task, value);
+            }
+            r::SHOWN => {
+                let Some(run) = self.runs.iter_mut().flatten().find(|s| s.0 == target && s.1 == task) else { return };
+                if run.2.shown { return; }
+                run.2.shown = true;
+                sex_pdx::serial_record!("[spindle.session.shown] target={} task={}", target, task);
             }
             r::ENDED => {
                 let Some(slot) = self.runs.iter_mut().find(|s| s.is_some_and(|s| s.0 == target && s.1 == task)) else { return };
@@ -173,7 +190,7 @@ impl Session {
             let data = &mut region[f::PATH_BYTES..f::PATH_BYTES + FILE_MAX];
             let mut n = 0;
             let mut programs = 0;
-            for (_, _, line) in self.runs.iter().flatten() {
+            for (_, _, line) in self.runs.iter().flatten().filter(|r| r.2.shown) {
                 if let Some(k) = line.entry().encode(&mut data[n..]) { n += k; programs += 1; }
             }
             self.len = n;
@@ -192,10 +209,20 @@ impl Session {
         // A refused run waits a little before it tries again.
         if self.retries > 0 && now.saturating_sub(self.sent_at) < 2_000 { return false; }
         while self.next < self.text_len {
+            let start = self.next;
             let end = self.text[self.next..self.text_len].iter().position(|b| *b == b'\n').map_or(self.text_len, |i| self.next + i);
             let line = &self.text[self.next..end];
             self.next = end + 1;
             let Some(e) = r::Entry::decode(line) else { continue };
+            // A run that needs the network waits for it (Wi-Fi joins after boot), for a while.
+            if e.network && !network_ready() {
+                let since = *self.network_since.get_or_insert(now);
+                if now.saturating_sub(since) < r::NETWORK_WAIT_TICKS {
+                    if since == now { sex_pdx::serial_record!("[spindle.session.restore.wait] path={} why=network", core::str::from_utf8(e.path).unwrap_or("?")); }
+                    self.next = start;
+                    return false;
+                }
+            }
             if self.typed.iter().flatten().any(|t| &t.path[..t.path_len] == e.path) {
                 sex_pdx::serial_record!("[spindle.session.restore.skipped] path={} why=opened", core::str::from_utf8(e.path).unwrap_or("?"));
                 continue;

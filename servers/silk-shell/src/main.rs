@@ -341,6 +341,8 @@ unsafe fn shell_registration_reply_poll() {
         if entry.registration_reply && !entry.dead && pdx_reply(entry.target,entry.surface) == 0 {
             entry.registration_reply=false;
             sex_pdx::serial_record!("[shell.app.registered.reply] target={} task={} surface={} committed=1",entry.target,entry.task,entry.surface);
+            // A window the person sees: this run comes back with the session.
+            session_tell(sex_pdx::session_restore::SHOWN,entry.target,entry.task,0);
         }
     }
 }
@@ -17200,7 +17202,7 @@ static mut NOTIFY_TOTAL: usize = 0;
 static mut NOTIFY_NOTICE_UNTIL: u64 = 0;
 fn notify_sender_name(pd: u16) -> &'static str {
     match sex_pdx::app_catalog::by_target(pd as u32).map(|r| r.app) {
-        Some(sex_pdx::app_catalog::App::Spindle) => "Spindle",
+        Some(sex_pdx::app_catalog::App::Spindle) => "Whorl",
         Some(sex_pdx::app_catalog::App::Quil) => "Quil",
         Some(sex_pdx::app_catalog::App::Browser) => "Browser",
         Some(sex_pdx::app_catalog::App::Program) => "Program",
@@ -18246,7 +18248,8 @@ fn launch_place(target:u32)->Option<u8>{
 /// Tells Spindle, which keeps the session, about a program run (`sex_pdx::session_restore`).
 fn session_tell(kind:u64,target:u32,task:u32,value:u64){
     if app_catalog::by_target(target).is_none_or(|r|r.app!=app_catalog::App::Program){return}
-    let _=pdx_call(spindle_route_slot(),sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
+    // The boot console keeps the session, whichever console window is in front.
+    let _=pdx_call(app_catalog::boot_incarnation(app_catalog::App::Spindle).route_slot,sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
 }
 /// A program window moved to `scene`: Spindle's session follows it.
 unsafe fn session_placed(frame_surface:u64,scene:u8){
@@ -25038,7 +25041,7 @@ unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool {
         SURFACE_ID_COLLAR => "Collar",
         SURFACE_ID_BELL_PLACEHOLDER => "Bell",
         SURFACE_ID_LINEN => "Linen",
-        SURFACE_ID_SPINDLE => "Spindle",
+        SURFACE_ID_SPINDLE => "Whorl",
         _ => "App",
     });
     sex_pdx::serial_record!(

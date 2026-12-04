@@ -87,6 +87,7 @@ pub mod ast;
 mod builtins;
 mod complete;
 pub mod engine;
+pub mod editor;
 pub mod ergonomics;
 pub mod error;
 mod eval;

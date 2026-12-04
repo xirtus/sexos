@@ -389,6 +389,8 @@ mod runtime {
         pending_tether: [u8; 128],
         pending_tether_len: usize,
         wait_tether_until: u64,
+        /// `tether off` came before the boot reconnect read the saved tether.
+        no_tether: bool,
     }
 
     pub static mut AUTOCONF: AutoConf = AutoConf::new();
@@ -456,6 +458,7 @@ mod runtime {
                 pending_tether: [0; 128],
                 pending_tether_len: 0,
                 wait_tether_until: 0,
+                no_tether: false,
             }
         }
 
@@ -485,6 +488,13 @@ mod runtime {
                 || self.boot == BootPhase::WaitWifi
         }
 
+        /// `tether off`: a saved tether waiting for Wi-Fi to start is not started.
+        pub fn cancel_saved_tether(&mut self) {
+            self.pending_tether_len = 0;
+            if self.boot == BootPhase::WaitWifi { self.boot = BootPhase::Done; }
+            if self.boot != BootPhase::Done { self.no_tether = true; }
+        }
+
         /// Triggers a manual `boot-reconnect` read of `/data/wifi.conf` and `/data/tether.conf`.
         pub fn trigger_reconnect(&mut self, sb: &mut Scrollback) {
             if self.io != IoPhase::Idle {
@@ -494,6 +504,7 @@ mod runtime {
             self.boot_on = true;
             self.verbose = true;
             self.pending_tether_len = 0;
+            self.no_tether = false;
             self.boot = BootPhase::ReadWifi;
             sb.push(b"boot-reconnect: checking /data/wifi.conf and /data/tether.conf...");
         }
@@ -748,7 +759,7 @@ mod runtime {
                             let n = (value as usize).min(256).min(w::DATA_MAX);
                             let mut copy = [0u8; 256];
                             copy[..n].copy_from_slice(&reg[w::PATH_BYTES..w::PATH_BYTES + n]);
-                            if let Some(target) = parse_tether_conf(&copy[..n]) {
+                            if let Some(target) = parse_tether_conf(&copy[..n]).filter(|_| !self.no_tether) {
                                 sex_pdx::serial_record!("[spindle.autoconf.tether] loaded=1 len={}", target.len());
                                 let wifi_joining = unsafe { (*core::ptr::addr_of!(crate::wifi_command::WIFI)).auto_joining() };
                                 if wifi_joining {

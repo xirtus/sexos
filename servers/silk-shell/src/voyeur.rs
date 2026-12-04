@@ -119,7 +119,7 @@ fn window_name(sid: u64) -> &'static str {
         crate::SURFACE_ID_COLLAR => "Collar",
         crate::SURFACE_ID_BELL_PLACEHOLDER => "Bell",
         crate::SURFACE_ID_BROWSER => "Browser",
-        crate::SURFACE_ID_SPINDLE => "Spindle",
+        crate::SURFACE_ID_SPINDLE => "Whorl",
         _ => "Program window",
     }
 }
