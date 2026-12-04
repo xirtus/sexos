@@ -170,6 +170,10 @@ pub(super) struct Execution<'a> {
 }
 
 impl Execution<'_> {
+    pub(super) fn bindings(&self) -> impl Iterator<Item = Binding> + '_ {
+        self.bindings.iter().flatten().copied()
+    }
+
     pub(super) fn resources(
         &self,
         access: Access,
@@ -235,6 +239,10 @@ impl<'a> Engine<'a> {
 
     pub(super) fn token(&self) -> u64 {
         self.context.token()
+    }
+
+    pub(super) fn allocation_count(&self) -> usize {
+        self.objects.iter().flatten().count()
     }
 
     pub(super) fn owner_epoch(&self) -> ((u32, u32), u32) {

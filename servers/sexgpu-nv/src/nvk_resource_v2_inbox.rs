@@ -48,6 +48,10 @@ impl Scope {
         })
     }
 
+    pub(super) fn epoch(self) -> u32 {
+        self.epoch
+    }
+
     pub(super) fn vas_identity(self) -> (u32, u32, u64) {
         (self.client, self.vas, self.root)
     }
@@ -101,6 +105,7 @@ pub(super) struct Adapter<'a, B> {
     engine: Engine<'a>,
     backend: B,
     scope: Scope,
+    layout_frozen: bool,
     state: State,
     owed: Option<(u32, u64)>,
     execution: Option<ExecutionTicket>,
@@ -115,12 +120,32 @@ impl<'a, B: Backend> Adapter<'a, B> {
             engine,
             backend,
             scope,
+            layout_frozen: false,
             state: State::Unopened,
             owed: None,
             execution: None,
         };
         adapter.check_scope()?;
         Ok(adapter)
+    }
+
+    /// # Safety
+    /// The backend provisioned the staging grant against this verified
+    /// same-epoch VAS and the engine's bindings exactly match its live PTEs.
+    pub(super) unsafe fn from_published_batch(
+        engine: Engine<'a>,
+        scope: Scope,
+        backend: B,
+    ) -> Self {
+        Self {
+            engine,
+            backend,
+            scope,
+            layout_frozen: true,
+            state: State::Open,
+            owed: None,
+            execution: None,
+        }
     }
 
     fn check_scope(&mut self) -> Result<(), Error> {
@@ -197,6 +222,14 @@ impl<'a, B: Backend> Adapter<'a, B> {
                 let result = self
                     .engine
                     .transact(owner, self.scope.epoch, wire, |op, arenas| {
+                        if self.layout_frozen
+                            && !matches!(
+                                op,
+                                HardwareOp::Upload { .. } | HardwareOp::Download { .. }
+                            )
+                        {
+                            return Err(Error::Busy);
+                        }
                         self.backend.apply(self.scope, op, arenas)?;
                         close = op == HardwareOp::Close;
                         Ok(())
