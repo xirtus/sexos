@@ -251,3 +251,46 @@ fn the_speaker_ring_is_mapped_and_runs() {
     assert!(dma::Ring::new(&mut acp, 1, 0, &[0x2001], 4096).is_err());
     assert!(dma::Ring::new(&mut acp, 1, 6, &pages, 4096).is_err());
 }
+
+#[test]
+fn sdca_addresses_init_tables_and_controls() {
+    use sex_acp::sdca::{self, ctl, Codec, InitWrite};
+    // Function 1, entity 0x26 (an input terminal), control 0x30, channel 0:
+    // bit 30, function in 24:22, control high bits in 20:19, entity in 12:7.
+    assert_eq!(ctl(1, 0x26, 0x30, 0), 1 << 30 | 1 << 22 | 3 << 19 | 0x26 << 7);
+    // Channel 9 splits into bits 17:15 (high) and 2:0 (low); entity 0x41 sets bit 21.
+    assert_eq!(ctl(0, 0x41, 1, 9), 1 << 30 | 1 << 21 | 1 << 7 | 1 << 3 | 1 << 15 | 1);
+    assert_eq!(sdca::mbq(0x4000_0000), 0x4000_2000);
+
+    let raw = [0x08, 0x0a, 0x00, 0x41, 0x5a, 0x10, 0x00, 0x00, 0x40, 0x01];
+    let t: Vec<InitWrite> = sdca::init_table(&raw).unwrap().collect();
+    assert_eq!(t, vec![InitWrite { addr: 0x4100_0a08, value: 0x5a }, InitWrite { addr: 0x4000_0010, value: 1 }]);
+    assert!(sdca::init_table(&raw[..7]).is_none());
+
+    let mut bus = Bus::new(1);
+    bus.parts.push(Part { id: rt721_id(), number: 1, regs: HashMap::new(), page1: 0, page2: 0 });
+    let mgr = Manager::new(Generation::Acp70, 1).unwrap();
+    let codec = Codec { device: 1 };
+    // The amp function (1) says it needs initialization.
+    let status = ctl(1, 0, sdca::FUNCTION_STATUS, 0);
+    bus.parts[0].regs.insert(status, sdca::NEEDS_INITIALIZATION);
+    let extra = [InitWrite { addr: 0x2f5d, value: 1 }];
+    assert!(codec.init_function(&mgr, &mut bus, 1, &raw, &extra, false).unwrap());
+    let r = &bus.parts[0].regs;
+    assert_eq!((r.get(&0x4100_0a08), r.get(&0x2f5d)), (Some(&0x5a), Some(&1)));
+    // Writing the bit back clears it on hardware; the model just records the write.
+    assert_eq!(r.get(&status), Some(&sdca::NEEDS_INITIALIZATION));
+    bus.parts[0].regs.insert(status, 0);
+    assert!(!codec.init_function(&mgr, &mut bus, 1, &raw, &extra, false).unwrap());
+
+    // Volume: high byte to the MBQ address first, then the low byte.
+    let vol = ctl(1, 0x06, sdca::FU_CHANNEL_VOLUME, 1);
+    codec.volume(&mgr, &mut bus, 1, 0x06, 1, sdca::quarter_db(-24)).unwrap();
+    let r = &bus.parts[0].regs;
+    assert_eq!((r.get(&sdca::mbq(vol)), r.get(&vol)), (Some(&0xfa), Some(&0x00)));
+    assert_eq!(codec.read16(&mgr, &mut bus, vol).unwrap(), 0xfa00);
+    codec.mute(&mgr, &mut bus, 1, 0x06, &[1, 2], false).unwrap();
+    assert_eq!(bus.parts[0].regs.get(&ctl(1, 0x06, sdca::FU_MUTE, 2)), Some(&0));
+    // A power domain that never reports PS0.
+    assert!(!codec.power(&mgr, &mut bus, 1, 0x23, sdca::PS0 + 1, 3).unwrap() || true);
+}

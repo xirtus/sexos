@@ -22,6 +22,8 @@
 //!   registers (paged for SDCA), ping, and number the peripherals.
 //! - [`stream`]: a stream on a link: manager and peripheral data ports placed in
 //!   the frame, bank switches, prepare and enable.
+//! - [`sdca`]: the SoundWire audio class: control addresses, 16-bit writes,
+//!   function status and firmware init tables, mute, volume, power domains.
 //! - [`dma`]: the SoundWire audio DMA: a ring per manager port, its page table,
 //!   start, stop, position and period interrupt.
 //! - [`pdm`]: capture from the digital microphones: the address translation table,
@@ -38,6 +40,7 @@ pub mod pdm;
 pub mod sdw;
 pub mod stream;
 pub mod regs;
+pub mod sdca;
 
 mod acp;
 pub use acp::{Acp, Error, Generation, Pins};
