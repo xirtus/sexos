@@ -519,3 +519,6 @@ mod console_tests {
 
 #[path = "nvk_resource.rs"]
 pub mod resource;
+
+#[path = "nvk_submit.rs"]
+pub mod submit;

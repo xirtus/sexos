@@ -14,7 +14,7 @@ $(OUT):
 $(OUT)/%.o: %.c identity.h | $(OUT)
 	$(TARGET_CC) $(WARN) $(TARGET_FLAGS) -c $< -o $@
 
-$(OUT)/libsexos_nvk_discovery.a: $(OUT)/identity.o $(OUT)/request.o $(OUT)/query.o $(OUT)/resource.o $(OUT)/resource_reply.o
+$(OUT)/libsexos_nvk_discovery.a: $(OUT)/identity.o $(OUT)/request.o $(OUT)/query.o $(OUT)/resource.o $(OUT)/resource_reply.o $(OUT)/submit.o $(OUT)/submit_reply.o
 	$(TARGET_AR) rcs $@ $^
 
 $(OUT)/presentation.o: presentation.c presentation.h | $(OUT)
@@ -24,6 +24,7 @@ $(OUT)/libsexos_nvk_presentation.a: $(OUT)/presentation.o
 	$(TARGET_AR) rcs $@ $^
 
 $(OUT)/resource.o $(OUT)/resource_reply.o: resource.h
+$(OUT)/submit.o $(OUT)/submit_reply.o: submit.h
 
 $(OUT)/test_identity: test_identity.c identity.c identity.h | $(OUT)
 	$(HOST_CC) $(WARN) test_identity.c identity.c -o $@
@@ -37,8 +38,12 @@ $(OUT)/test_presentation: test_presentation.c presentation.c presentation.h | $(
 $(OUT)/test_resource: test_resource.c resource_reply.c resource.h | $(OUT)
 	$(HOST_CC) $(WARN) test_resource.c resource_reply.c -o $@
 
-check: all $(OUT)/test_identity $(OUT)/test_query $(OUT)/test_presentation $(OUT)/test_resource
+$(OUT)/test_submit: test_submit.c submit_reply.c submit.h | $(OUT)
+	$(HOST_CC) $(WARN) test_submit.c submit_reply.c -o $@
+
+check: all $(OUT)/test_submit $(OUT)/test_identity $(OUT)/test_query $(OUT)/test_presentation $(OUT)/test_resource
 	$(OUT)/test_resource
+	$(OUT)/test_submit
 	$(OUT)/test_identity
 	$(OUT)/test_query
 	$(OUT)/test_presentation

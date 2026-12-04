@@ -1077,19 +1077,66 @@ fn probe_compute_child(
                             #[cfg(feature = "diagnostic-compute-gr-mesa-add-one")]
                             {
                                 const SHADER: &str = "[nvidia.compute.mesa_add_one]";
-                                check_events(session, bar0, &mut clock)
-                                    .unwrap_or_else(|error| stop(SHADER, "pre_dispatch_events", error));
-                                let launch = unsafe { owner.submit_fresh_compute_shader(
-                                    bar0, chip, &vas, &reservation, &route, object, token
-                                ) }.unwrap_or_else(|error| stop_mesa_shader(SHADER, "publication", error, "uncertain"));
+                                #[cfg(feature = "nvk-submit-service")]
+                                let mut queue = {
+                                    let epoch = sex_pdx::crash_log::self_epoch().ok();
+                                    if epoch != Some(1) {
+                                        stop_mesa_shader(SHADER, "service_epoch",
+                                            Error::Gsp("NVK fixture requires first boot epoch"), "none");
+                                    }
+                                    let mut queue = super::nvk_submit::Queue::await_context(1);
+                                    queue.await_submit();
+                                    queue
+                                };
+                                // The fresh VAS, promoted object, token, and host
+                                // reservation still identify this private child.
+                                let launch = check_events(session, bar0, &mut clock)
+                                    .and_then(|()| unsafe { owner.submit_fresh_compute_shader(
+                                        bar0, chip, &vas, &reservation, &route, object, token
+                                    ) });
+                                let launch = match launch {
+                                    Ok(launch) => launch,
+                                    Err(error) => {
+                                        #[cfg(feature = "nvk-submit-service")]
+                                        {
+                                            log!("{} stopped phase=publication reason={:?} backing=retained submission=uncertain", SHADER, error);
+                                            queue.finish(false);
+                                            queue.acknowledge(false);
+                                            queue.serve_terminal();
+                                        }
+                                        #[cfg(not(feature = "nvk-submit-service"))]
+                                        stop_mesa_shader(SHADER, "publication", error, "uncertain");
+                                    }
+                                };
+                                let started = sex_pdx::get_ticks();
+                                #[cfg(feature = "nvk-submit-service")]
+                                queue.acknowledge(true);
                                 log!("{} phase=published slot=0 put=1 dispatches=1 input={:#010x} expected={:#010x} backing=retained",
                                     SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_INPUT,
                                     sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT);
-                                wait_mesa_shader(SHADER, session, bar0, &mut clock, &launch,
-                                    sex_pdx::get_ticks(), chip, &route);
-                                log!("{} complete dispatches=1 result={:#010x} backing=retained submission=shader_completed",
-                                    SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT);
+                                let result = wait_mesa_shader(SHADER, session, bar0, &mut clock, &launch,
+                                    started, chip, &route,
+                                    #[cfg(feature = "nvk-submit-service")]
+                                    || queue.service_one());
+                                #[cfg(feature = "nvk-submit-service")]
+                                let verified = result.is_ok();
+                                match result {
+                                    Ok(()) => log!("{} complete dispatches=1 result={:#010x} backing=retained submission=shader_completed",
+                                        SHADER, sex_gpu_nv::compute_owned::R535_ORACLE_OUTPUT),
+                                    Err((phase, error)) => {
+                                        #[cfg(feature = "nvk-submit-service")]
+                                        log!("{} stopped phase={} reason={:?} backing=retained submission=shader_published",
+                                            SHADER, phase, error);
+                                        #[cfg(not(feature = "nvk-submit-service"))]
+                                        stop_mesa_shader(SHADER, phase, error, "shader_published");
+                                    }
+                                }
                                 core::hint::black_box((&launch, &shader_scratch));
+                                #[cfg(feature = "nvk-submit-service")]
+                                {
+                                    queue.finish(verified);
+                                    queue.serve_terminal();
+                                }
                             }
                         }
                     }
@@ -1097,8 +1144,11 @@ fn probe_compute_child(
             }
         }
     }
-    core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
-    park()
+    #[cfg(not(feature = "nvk-submit-service"))]
+    {
+        core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
+        park()
+    }
 }
 
 #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
@@ -1350,32 +1400,28 @@ fn wait_mesa_shader(
     started: u64,
     chip: Chip,
     route: &GrRoute,
-) {
+    #[cfg(feature = "nvk-submit-service")] mut service_request: impl FnMut(),
+) -> Result<(), (&'static str, Error)> {
     use super::{compute_child::CHID, vtd_guard::{check_events, QUIET_MS}};
     use sex_gpu_nv::fifo::gr_channel_fence_quiet;
 
-    macro_rules! stopped {
-        ($phase:expr, $error:expr) => {
-            stop_mesa_shader(label, $phase, $error, "shader_published")
-        };
-    }
     let mut quiet_since = None;
     loop {
-        check_events(session, bar0, clock).unwrap_or_else(|error| stopped!("dispatch_events", error));
-        let sample = launch.sample(bar0).unwrap_or_else(|error| stopped!("dispatch_readback", error));
+        check_events(session, bar0, clock).map_err(|error| ("dispatch_events", error))?;
+        let sample = launch.sample(bar0).map_err(|error| ("dispatch_readback", error))?;
         let chram = route.ga104_channel_state(bar0, chip, CHID)
-            .unwrap_or_else(|error| stopped!("dispatch_chram", error));
-        let idle = gr_channel_fence_quiet(chram).unwrap_or_else(|error| {
+            .map_err(|error| ("dispatch_chram", error))?;
+        let idle = gr_channel_fence_quiet(chram).map_err(|error| {
             log!("{} phase=chram_fault get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x}",
                 label, sample.gp_get, sample.gp_put, sample.input, sample.output, sample.fence, chram);
-            stopped!("dispatch_chram", error)
-        });
+            ("dispatch_chram", error)
+        })?;
         let now = sex_pdx::get_ticks();
         if now.wrapping_sub(started) >= 1_000 {
             log!("{} phase=timeout get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} idle={} backing=retained unmap=none",
                 label, sample.gp_get, sample.gp_put, sample.input, sample.output,
                 sample.fence, chram, idle as u8);
-            stopped!("dispatch_timeout", Error::Gsp("Mesa add-one completion timeout"));
+            return Err(("dispatch_timeout", Error::Gsp("Mesa add-one completion timeout")));
         }
         if sample.completed && idle {
             let since = *quiet_since.get_or_insert(now);
@@ -1384,12 +1430,14 @@ fn wait_mesa_shader(
                 log!("{} phase=completed get={} put={} input={:#010x} output={:#010x} fence={:#010x} chram={:#010x} quiet_ms={}",
                     label, sample.gp_get, sample.gp_put, sample.input, sample.output,
                     sample.fence, chram, quiet_ms);
-                return;
+                return Ok(());
             }
         } else {
             quiet_since = None;
         }
-        clock.pause().unwrap_or_else(|error| stopped!("dispatch_wait", error));
+        #[cfg(feature = "nvk-submit-service")]
+        service_request();
+        clock.pause().map_err(|error| ("dispatch_wait", error))?;
     }
 }
 
