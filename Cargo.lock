@@ -1977,14 +1977,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
-name = "cxxhello"
-version = "0.1.0"
-dependencies = [
- "sex-libc",
- "sex-std",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7550,6 +7542,14 @@ dependencies = [
  "drag-vmm",
  "libc",
  "sex-pdx",
+]
+
+[[package]]
+name = "sex-crt"
+version = "0.1.0"
+dependencies = [
+ "sex-libc",
+ "sex-std",
 ]
 
 [[package]]

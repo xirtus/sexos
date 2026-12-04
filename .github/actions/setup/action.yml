@@ -126,7 +126,8 @@ runs:
   - name: Build libc++ for programs
     if: inputs.media == 'true'
     shell: bash
-    run: test -f target/libcxx/lib/libc++.a || bash scripts/build_libcxx.sh
+    # The script itself reuses an install only if it was built by this very script.
+    run: bash scripts/build_libcxx.sh
   - name: Prepare Limine
     if: inputs.limine == 'true'
     shell: bash

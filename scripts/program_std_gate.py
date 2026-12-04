@@ -12,8 +12,8 @@
   errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, mmap (private, shared
   with msync/munmap write-back, anonymous), poll and select on stdin/stdout/a file,
   getaddrinfo services and flags, getnameinfo, gethostbyname.
-* `run cxxhello one two`: C++20 `main(argc, argv)`, built by CMake through
-  sdk/cmake/sexos-toolchain.cmake, on libc++ with exceptions (across files, through
+* `run cxxhello one two`: C++20 `main(argc, argv)`, an unmodified CMake project
+  linked by the SexOS sysroot (scripts/build_sysroot.sh), on libc++ with exceptions (across files, through
   destructors, between threads, from the library), RTTI, iostreams, fstream,
   std::filesystem, std::thread, futures and condition variables.
 * `run vellum`: the PDF viewer (hayro) writes welcome.pdf into its folder, reads it back
@@ -58,7 +58,7 @@ SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, t
 PROGRAMS=[
  ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',28),
  ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',40),
- ('cxxhello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[cxxhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',30),
+ ('cxxhello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[cxxhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',32),
 ]
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--binding',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()
@@ -66,8 +66,6 @@ def main():
  assert all(e[:4]==b'\x7fELF' for _,e in elfs)
  if b'This build has no C compiler output (musl headers were missing).' in dict(elfs)['chello']:
   raise SystemExit('chello is the no-compiler fallback: install musl headers or set MUSL_INCLUDE, then rebuild before running this gate')
- if b'This build has no C++ compiler output' in dict(elfs)['cxxhello']:
-  raise SystemExit('cxxhello is the no-compiler fallback: run scripts/build_libcxx.sh (needs cmake), then rebuild before running this gate')
  a.out.mkdir(parents=True,exist_ok=True);disk=a.out/'nvme.img';shutil.copyfile(a.source_disk,disk)
  install(disk,elfs)
  g=boot(a.iso,disk,a.out,'std',a.resolution);t=g['text'];q=g['q']
