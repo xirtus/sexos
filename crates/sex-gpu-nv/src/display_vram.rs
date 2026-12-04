@@ -466,6 +466,36 @@ impl DisplayVram {
         Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, content: ScanoutContent::Unstaged }))
     }
 
+    /// Reserve one source-observed image address for a diagnostic epoch. The
+    /// owned extent still contains only the selected scanout allocation.
+    pub fn reserve_linear_scanout_at(
+        &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
+        width: u16, height: u16, address: u64,
+    ) -> Result<&LinearScanout, Error> {
+        let live = live.ok_or(Error::Gsp("unknown live VRAM allocations"))?;
+        if self.scanout.is_some() || width == 0 || height == 0 {
+            return Err(Error::Gsp("exact linear scanout unavailable"));
+        }
+        let pitch_bytes = (u32::from(width) * 4).next_multiple_of(64);
+        let bytes = (u64::from(pitch_bytes) * u64::from(height)).next_multiple_of(INSTANCE_SIZE);
+        let end = address.checked_add(bytes)
+            .ok_or(Error::Gsp("invalid exact linear scanout extent"))?;
+        let limit = firmware_start.min(info.fb_length).min(1 << 37);
+        if address % INSTANCE_SIZE != 0 || end > limit
+            || !info.regions().iter().any(|r| r.display_heap_eligible()
+                && address >= r.base && end - 1 <= r.limit)
+            || live.iter().any(|r| r.size == 0 || r.addr.checked_add(r.size).is_none())
+            || live.iter().copied().chain(self.reservations().into_iter().flatten())
+                .any(|r| r.addr < end && address < r.end())
+        {
+            return Err(Error::Gsp("exact linear scanout placement unavailable"));
+        }
+        Ok(self.scanout.insert(LinearScanout {
+            extent: Range { addr: address, size: bytes }, pitch_bytes, width, height,
+            content: ScanoutContent::Unstaged,
+        }))
+    }
+
     /// Write and verify an opaque eight-bar ARGB test image, zeroing row and allocation
     /// padding. Call before binding the image or reserving display channels.
     ///
@@ -967,6 +997,26 @@ mod gr_context_tests {
             Range { addr: 0x209_0000, size: 0x7f_0000 });
         assert_eq!(owner.reserve_sync_page(&info, info.fb_length, Some(&low_guard))
             .unwrap().extent(), Range { addr: 0x288_0000, size: 0x1000 });
+
+        let mut oracle_owner = DisplayVram::default();
+        oracle_owner.reserve_instance_at(&info, info.fb_length, Some(&low_guard),
+            0x1_f262_0000).unwrap();
+        assert!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length, None,
+            1920, 1080, 0x220_0000).is_err());
+        assert!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length, Some(&low_guard),
+            1920, 1080, 0x208_0000).is_err());
+        assert!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length,
+            Some(&[Range { addr: 0x220_0000, size: 0x1000 }]),
+            1920, 1080, 0x220_0000).is_err());
+        assert!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length,
+            Some(&low_guard), 1920, 1080, 0x1_f5a0_0000).is_err());
+        assert_eq!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length,
+            Some(&low_guard), 1920, 1080, 0x220_0000).unwrap().extent(),
+            Range { addr: 0x220_0000, size: 0x7f_0000 });
+        assert_eq!(oracle_owner.reserve_sync_page(&info, info.fb_length, Some(&low_guard))
+            .unwrap().extent(), Range { addr: 0x209_0000, size: 0x1000 });
+        assert!(oracle_owner.reserve_linear_scanout_at(&info, info.fb_length,
+            Some(&low_guard), 1920, 1080, 0x2a0_0000).is_err());
     }
 
     #[test]

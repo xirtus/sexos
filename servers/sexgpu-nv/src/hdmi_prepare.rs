@@ -177,6 +177,9 @@ fn run_once(
         instance_override: if cfg!(feature = "diagnostic-hdmi-instance-oracle") {
             Some(0x1_f262_0000)
         } else { None },
+        scanout_override: if cfg!(feature = "diagnostic-hdmi-oracle-image-placement") {
+            Some(0x220_0000)
+        } else { None },
         native_bar_flush: cfg!(feature = "diagnostic-hdmi-bar-flush"),
     };
     if request.native_bar_flush {

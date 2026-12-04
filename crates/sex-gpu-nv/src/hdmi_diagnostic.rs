@@ -183,6 +183,8 @@ pub struct HdmiDiagnostic<'a> {
     pub sync_handle: u32,
     /// One exact Linux-oracle instance placement for an opt-in diagnostic.
     pub instance_override: Option<u64>,
+    /// Source-observed initial image placement for a bounded x17 comparator.
+    pub scanout_override: Option<u64>,
     /// Compare a native GA104 BAR0 flush after staging the R535 RAMHT.
     pub native_bar_flush: bool,
 }
@@ -642,21 +644,35 @@ impl HdmiDiagnostic<'_> {
             .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
         let mode = scanout::select_hdmi_mode(&edid)?;
         let timing = mode.timing();
-        let scanout_extent = owner.reserve_linear_scanout(
-            info,
-            limit,
-            live,
-            timing.hdisplay,
-            timing.vdisplay,
-        )?.extent();
+        let scanout_extent = if let Some(address) = self.scanout_override {
+            if self.instance_override != Some(0x1_f262_0000)
+                || mode != HdmiMode::P1080p60 || address != 0x220_0000
+            {
+                return Err(Error::Gsp("exact x17 image comparator unavailable"));
+            }
+            owner.reserve_linear_scanout_at(info, limit, live,
+                timing.hdisplay, timing.vdisplay, address)?
+        } else {
+            owner.reserve_linear_scanout(info, limit, live,
+                timing.hdisplay, timing.vdisplay)?
+        }.extent();
         let sync_extent = owner
             .reserve_sync_page(info, limit, live)?
             .extent();
+        // The oracle image overlaps v250's sync address. The unchanged
+        // allocator therefore selects the next safe sync page at 0x2090000;
+        // image and sync addresses both change in this comparator.
+        let expected_extents = if self.scanout_override.is_some() {
+            (Range { addr: 0x220_0000, size: 0x7f_0000 },
+             Range { addr: 0x209_0000, size: 0x1000 })
+        } else {
+            (Range { addr: 0x209_0000, size: 0x7f_0000 },
+             Range { addr: 0x288_0000, size: 0x1000 })
+        };
         if self.instance_override.is_some()
-            && (scanout_extent != (Range { addr: 0x209_0000, size: 0x7f_0000 })
-                || sync_extent != (Range { addr: 0x288_0000, size: 0x1000 }))
+            && (scanout_extent != expected_extents.0 || sync_extent != expected_extents.1)
         {
-            return Err(Error::Gsp("x17 instance comparator changed scanout placement"));
+            return Err(Error::Gsp("x17 display comparator changed VRAM placement"));
         }
 
         stage(owner, m, c, scratch, mode)?;

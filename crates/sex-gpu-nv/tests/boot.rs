@@ -3358,7 +3358,7 @@ fn hdmi_native_bar_flush_follows_verified_ramht_staging() {
                 connector: Connector { index: 3, kind: 0x61, location: 4 },
                 display_id: 8, head: 1, window: 2, present_heads: 0xf,
                 present_windows: 4, boot_report: report, live_vram: &[],
-                image_handle: 0xbeef, sync_handle: 0x123, instance_override: None,
+                image_handle: 0xbeef, sync_handle: 0x123, instance_override: None, scanout_override: None,
                 native_bar_flush: enabled,
             };
             let mut owner = DisplayVram::default();
@@ -3424,6 +3424,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 present_windows: 4, boot_report: report,
                 live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
                 instance_override: None,
+                scanout_override: None,
                 native_bar_flush: false,
             };
             let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
