@@ -7,50 +7,110 @@
 //! font is bytes, a glyph is a function of those bytes and a size.
 #![no_std]
 
-// Only the OpenType inspector allocates; glyph rendering stays allocation-free so
-// servers without an allocator (sexdisplay) can keep linking this crate.
-#[cfg(feature = "inspect")]
+// Core outline rasterization, fixed-arena cache, and shared font pool stay
+// allocation-free; `glyph_atlas`, `shaper_fast`, and `inspect` use `alloc`.
 extern crate alloc;
 
+#[forbid(unsafe_code)]
+pub mod bidi_layout;
 pub mod cache;
+#[forbid(unsafe_code)]
+pub mod emoji_color_table;
 pub mod fallback;
+#[forbid(unsafe_code)]
+pub mod glyph_atlas;
 #[cfg(feature = "inspect")]
 #[forbid(unsafe_code)]
 pub mod inspect;
 pub mod gamma;
 mod gamma_tables;
+#[forbid(unsafe_code)]
+pub mod pool_client;
 pub mod raster;
+#[forbid(unsafe_code)]
+pub mod shaper_fast;
+#[forbid(unsafe_code)]
+pub mod shared_pool;
+#[forbid(unsafe_code)]
+pub mod webfont_woff2;
 
+pub use bidi_layout::{
+    classify_char, mirror_bracket, resolve_base_level, resolve_bidi_runs, visual_reorder_text,
+    BaseDirection, BidiClass, BidiRun,
+};
+pub use emoji_color_table::{
+    blend_src_over, composite_color_layers, ColorLayer, ColorTableError, ColrTable, CpalTable,
+    EmojiCluster, EmojiClusterKind, EmojiPresentation, EmojiSequenceResolver, ResolvedColorLayer,
+    Rgba8, PALETTE_FOREGROUND,
+};
+pub use glyph_atlas::{AtlasError, AtlasKey, AtlasRegion, AtlasTelemetry, GlyphAtlas};
 #[cfg(feature = "inspect")]
 pub use inspect::{
     font_collection_count, inspect_font, FontClass, FontMetadata, Panose, ScriptRange,
     UnicodeCoverage,
 };
+pub use pool_client::{FontPoolClient, PoolStats, ResolveSource, ResolvedFace};
+pub use shaper_fast::{
+    AsciiGlyphMetric, KernTable, LigatureRule, LineMetrics, ShapedGlyph, ShaperFast, WrapMode,
+    WrappedText,
+};
+pub use shared_pool::{
+    family_hash, fnv1a_64, pack_pool, required_pool_size, FontEntry, FontEntryIter, FontSpec,
+    PoolError, PoolHeader, SharedFontPool, FAMILY_GEIST_MONO, FAMILY_GEIST_SANS,
+    FAMILY_JETBRAINS_MONO,
+};
+pub use webfont_woff2::{
+    decode_255_uint16, decode_uint_base128, FontDisplay, FontDisplayAction, FontFaceParseError,
+    FontFaceRule, FontFormatHint, FontLoadState, FontSrc, FontStyle, FontWeightRange,
+    RegistryConfig, RegistryStats, SfntFlavor, UnicodeRange, WebFontError, WebFontId, WebFontMatch,
+    WebFontRegistry, WoffContainer, WoffError, WoffFormat, WoffTableEntry, MAX_SFNT_BYTES,
+    MAX_WOFF_TABLES, WOFF1_MAGIC, WOFF2_MAGIC,
+};
 pub use ttf_parser::GlyphId;
 use raster::{div_round, Raster, FX};
 use ttf_parser::{Face, OutlineBuilder};
 
+/// `true` when the 25 static `include_bytes!` font blobs are compiled into this crate;
+/// `false` in `shared-pool-only` mode (`default-features = false`).
+pub const HAS_BUNDLED_FONTS: bool = cfg!(feature = "bundled-fonts");
+
 /// Geist Mono and Geist Sans by Vercel, SIL Open Font License 1.1 (assets/fonts/geist/OFL.txt).
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Regular.ttf");
 /// Medium (500) and SemiBold (600) faces for warm UI body text and crisp macOS-style UI chrome.
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Medium.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-SemiBold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Medium.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-SemiBold.ttf");
 /// The bold and italic faces of both. A program pays only for the faces it names:
 /// the linker drops the rest.
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Bold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Italic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-BoldItalic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Bold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Italic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-BoldItalic.ttf");
 /// JetBrains Mono, SIL Open Font License 1.1 (assets/fonts/jetbrains/OFL.txt): Spindle's
 /// other terminal font, the one with coding ligatures.
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-Bold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-Italic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-BoldItalic.ttf");
 
 /// Typographic weight of a face (`OS/2` weight class).
@@ -130,6 +190,7 @@ impl Style {
 }
 
 /// The Geist file for a face: Sans or Mono (`mono`) in `style`.
+#[cfg(feature = "bundled-fonts")]
 pub fn geist(mono: bool, style: Style) -> &'static [u8] {
     match (mono, style.bold, style.italic) {
         (false, false, false) => GEIST_SANS,
@@ -144,6 +205,7 @@ pub fn geist(mono: bool, style: Style) -> &'static [u8] {
 }
 
 /// The Geist file for a face: Sans or Mono (`mono`) in [`Weight`] and `italic`.
+#[cfg(feature = "bundled-fonts")]
 pub fn geist_weight(mono: bool, weight: Weight, italic: bool) -> &'static [u8] {
     match (mono, weight, italic) {
         (false, Weight::Regular, false) => GEIST_SANS,

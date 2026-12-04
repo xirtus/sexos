@@ -59,6 +59,201 @@ pub enum Mode { Light, Dark, HighContrast }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Density { Compact, Comfortable, Spacious }
 
+/// Curated system theme presets (Omarchy / macOS inspired), each guaranteed to meet
+/// WCAG AA text contrast across window, surface, field, control, accent, and danger roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemePreset {
+    /// Deep OLED-friendly charcoal with SexOS rose accent.
+    Noir,
+    /// Warm crisp light mode with ink text and deep cobalt accent.
+    Alabaster,
+    /// Arctic bluish-slate dark theme inspired by Nord.
+    Nord,
+    /// Deep indigo night theme inspired by Tokyo Night.
+    TokyoNight,
+    /// Muted plum-charcoal dark theme inspired by Rosé Pine.
+    RosePine,
+}
+
+impl ThemePreset {
+    pub const ALL: &'static [ThemePreset] = &[
+        ThemePreset::Noir,
+        ThemePreset::Alabaster,
+        ThemePreset::Nord,
+        ThemePreset::TokyoNight,
+        ThemePreset::RosePine,
+    ];
+
+    /// Looks up a preset by name (case-insensitive; accepts hyphenated, spaced, or compact forms).
+    pub fn from_name(name: &str) -> Option<ThemePreset> {
+        let mut norm = alloc::string::String::with_capacity(name.len());
+        for c in name.trim().chars() {
+            if c.is_ascii_alphanumeric() {
+                norm.push(c.to_ascii_lowercase());
+            }
+        }
+        match norm.as_str() {
+            "noir" => Some(Self::Noir),
+            "alabaster" | "light" => Some(Self::Alabaster),
+            "nord" => Some(Self::Nord),
+            "tokyonight" => Some(Self::TokyoNight),
+            "rosepine" => Some(Self::RosePine),
+            _ => None,
+        }
+    }
+
+    /// Canonical slug for config files (`spindle.conf`, `spindle.rc`, Settings).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Noir => "noir",
+            Self::Alabaster => "alabaster",
+            Self::Nord => "nord",
+            Self::TokyoNight => "tokyo-night",
+            Self::RosePine => "rose-pine",
+        }
+    }
+
+    /// Human-readable display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Noir => "Noir",
+            Self::Alabaster => "Alabaster",
+            Self::Nord => "Nord",
+            Self::TokyoNight => "Tokyo Night",
+            Self::RosePine => "Rose Pine",
+        }
+    }
+
+    /// Light or Dark base mode for this preset.
+    pub const fn mode(self) -> Mode {
+        match self {
+            Self::Alabaster => Mode::Light,
+            Self::Noir | Self::Nord | Self::TokyoNight | Self::RosePine => Mode::Dark,
+        }
+    }
+
+    /// Full curated [`Palette`] for this preset.
+    pub fn palette(self) -> Palette {
+        match self {
+            Self::Noir => Palette {
+                window: Color::hex(0x0B0C10),
+                surface: Color::hex(0x14161D),
+                field: Color::hex(0x0F1117),
+                control: Color::hex(0x1E212B),
+                control_hover: Color::hex(0x272B38),
+                control_pressed: Color::hex(0x171A22),
+                border: Color::hex(0x2E3342),
+                text: Color::hex(0xF3F4F6),
+                text_dim: Color::hex(0x9CA3AF),
+                text_disabled: Color::hex(0x6B7280),
+                accent: Color::hex(0xE11D48),
+                on_accent: Color::hex(0xFFFFFF),
+                selection: Color::hex(0xE11D48).with_alpha(0x44),
+                focus: Color::hex(0xFB7185),
+                danger: Color::hex(0xDC2626),
+                on_danger: Color::hex(0xFFFFFF),
+                shadow: Color::hex(0x000000).with_alpha(0x70),
+                scrim: Color::hex(0x000000).with_alpha(0x88),
+            },
+            Self::Alabaster => Palette {
+                window: Color::hex(0xF7F7F5),
+                surface: Color::hex(0xFFFFFF),
+                field: Color::hex(0xF1F2EE),
+                control: Color::hex(0xE6E8E2),
+                control_hover: Color::hex(0xDADCD5),
+                control_pressed: Color::hex(0xCFD2C9),
+                border: Color::hex(0xC5C8BF),
+                text: Color::hex(0x18191B),
+                text_dim: Color::hex(0x4B5563),
+                text_disabled: Color::hex(0x767D87),
+                accent: Color::hex(0x1D4ED8),
+                on_accent: Color::hex(0xFFFFFF),
+                selection: Color::hex(0x1D4ED8).with_alpha(0x2E),
+                focus: Color::hex(0x2563EB),
+                danger: Color::hex(0xB91C1C),
+                on_danger: Color::hex(0xFFFFFF),
+                shadow: Color::hex(0x000000).with_alpha(0x22),
+                scrim: Color::hex(0x0F172A).with_alpha(0x48),
+            },
+            Self::Nord => Palette {
+                window: Color::hex(0x2E3440),
+                surface: Color::hex(0x3B4252),
+                field: Color::hex(0x292E39),
+                control: Color::hex(0x434C5E),
+                control_hover: Color::hex(0x4C566A),
+                control_pressed: Color::hex(0x363D4B),
+                border: Color::hex(0x4C566A),
+                text: Color::hex(0xECEFF4),
+                text_dim: Color::hex(0xC6D0E0),
+                text_disabled: Color::hex(0x8894A8),
+                accent: Color::hex(0x88C0D0),
+                on_accent: Color::hex(0x1E222A),
+                selection: Color::hex(0x88C0D0).with_alpha(0x3D),
+                focus: Color::hex(0x8FBCBB),
+                danger: Color::hex(0xD47780),
+                on_danger: Color::hex(0x12151B),
+                shadow: Color::hex(0x000000).with_alpha(0x55),
+                scrim: Color::hex(0x1A1E26).with_alpha(0x78),
+            },
+            Self::TokyoNight => Palette {
+                window: Color::hex(0x1A1B26),
+                surface: Color::hex(0x24283B),
+                field: Color::hex(0x16161E),
+                control: Color::hex(0x292E42),
+                control_hover: Color::hex(0x343B58),
+                control_pressed: Color::hex(0x1F2335),
+                border: Color::hex(0x3B4261),
+                text: Color::hex(0xE0E6FF),
+                text_dim: Color::hex(0x9AA5CE),
+                text_disabled: Color::hex(0x6E78A3),
+                accent: Color::hex(0x7AA2F7),
+                on_accent: Color::hex(0x11131C),
+                selection: Color::hex(0x7AA2F7).with_alpha(0x3D),
+                focus: Color::hex(0xBB9AF7),
+                danger: Color::hex(0xF7768E),
+                on_danger: Color::hex(0x14151E),
+                shadow: Color::hex(0x000000).with_alpha(0x66),
+                scrim: Color::hex(0x0E0F16).with_alpha(0x80),
+            },
+            Self::RosePine => Palette {
+                window: Color::hex(0x191724),
+                surface: Color::hex(0x1F1D2E),
+                field: Color::hex(0x14121E),
+                control: Color::hex(0x26233A),
+                control_hover: Color::hex(0x312E49),
+                control_pressed: Color::hex(0x1D1B2B),
+                border: Color::hex(0x403D52),
+                text: Color::hex(0xE0DEF4),
+                text_dim: Color::hex(0xA6A1C0),
+                text_disabled: Color::hex(0x76728E),
+                accent: Color::hex(0xEBBCBA),
+                on_accent: Color::hex(0x191724),
+                selection: Color::hex(0xEBBCBA).with_alpha(0x38),
+                focus: Color::hex(0xC4A7E7),
+                danger: Color::hex(0xEB6F92),
+                on_danger: Color::hex(0x191724),
+                shadow: Color::hex(0x000000).with_alpha(0x66),
+                scrim: Color::hex(0x100E18).with_alpha(0x80),
+            },
+        }
+    }
+
+    /// Builds a full [`Theme`] using this preset's mode, palette, and accent.
+    pub fn theme(self) -> Theme {
+        let p = self.palette();
+        Theme {
+            mode: self.mode(),
+            palette: p,
+            scale: 1.0,
+            density: Density::Comfortable,
+            font_size: 14.0,
+            radius: 6.0,
+            accent: p.accent,
+            app_accent: None,
+        }
+    }
+}
+
 /// Every colour a widget uses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -121,6 +316,8 @@ impl Theme {
     pub fn light() -> Theme { Theme::new(Mode::Light, DEFAULT_ACCENT) }
     pub fn dark() -> Theme { Theme::new(Mode::Dark, DEFAULT_ACCENT) }
     pub fn high_contrast() -> Theme { Theme::new(Mode::HighContrast, DEFAULT_ACCENT) }
+    pub fn preset(preset: ThemePreset) -> Theme { preset.theme() }
+    pub fn from_preset_name(name: &str) -> Option<Theme> { ThemePreset::from_name(name).map(ThemePreset::theme) }
 
     /// The theme Settings describes: `appearance.theme` (0 light, 1 dark, 2 high
     /// contrast) and `appearance.accent` (`0xRRGGBB`), keeping scale and density.
@@ -169,6 +366,7 @@ impl Theme {
         let mut language = None;
         let mut mode = self.mode;
         let mut accent = self.accent;
+        let mut preset_picked: Option<ThemePreset> = None;
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("");
             let Some((k, v)) = line.split_once('=') else {
@@ -177,7 +375,18 @@ impl Theme {
             };
             let (k, v) = (k.trim(), v.trim());
             match k {
-                "theme" | "mode" => mode = match v { "dark" => Mode::Dark, "high-contrast" | "contrast" => Mode::HighContrast, _ => Mode::Light },
+                "preset" => if let Some(p) = ThemePreset::from_name(v) { preset_picked = Some(p); },
+                "theme" | "mode" => match v {
+                    "dark" => { mode = Mode::Dark; preset_picked = None; }
+                    "high-contrast" | "contrast" => { mode = Mode::HighContrast; preset_picked = None; }
+                    "light" | "auto" => { mode = Mode::Light; preset_picked = None; }
+                    other => if let Some(p) = ThemePreset::from_name(other) {
+                        preset_picked = Some(p);
+                    } else {
+                        mode = Mode::Light;
+                        preset_picked = None;
+                    },
+                },
                 "scale" | "font-scale" => if let Ok(s) = v.parse::<f32>() { self.scale = s.clamp(0.5, 4.0) },
                 "density" => self.density = match v { "compact" => Density::Compact, "spacious" => Density::Spacious, _ => Density::Comfortable },
                 "language" | "locale" => language = Some(v.into()),
@@ -185,16 +394,37 @@ impl Theme {
             }
         }
         // Colours carry `#`, which the comment rule above cut: read them separately.
+        let mut explicit_accent = false;
         for line in text.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 if k.trim() == "accent" {
-                    if let Some(c) = Color::parse(v.split_whitespace().next().unwrap_or("")) { accent = c; }
+                    if let Some(c) = Color::parse(v.split_whitespace().next().unwrap_or("")) {
+                        accent = c;
+                        explicit_accent = true;
+                    }
                 }
             }
         }
-        self.mode = mode;
-        self.accent = accent;
-        self.palette = palette(mode, accent);
+        if let Some(p) = preset_picked {
+            let mut pal = p.palette();
+            self.mode = p.mode();
+            if explicit_accent {
+                pal.accent = accent;
+                pal.focus = accent;
+                pal.selection = accent.with_alpha(0x3D);
+                pal.on_accent = if Color::hex(0xFFFFFF).contrast(accent) >= Color::hex(0x111111).contrast(accent) {
+                    Color::hex(0xFFFFFF)
+                } else {
+                    Color::hex(0x111111)
+                };
+            }
+            self.accent = pal.accent;
+            self.palette = pal;
+        } else {
+            self.mode = mode;
+            self.accent = accent;
+            self.palette = palette(mode, accent);
+        }
         language
     }
 }
@@ -267,5 +497,40 @@ mod tests {
             assert!(p.text_dim.contrast(p.window) >= 4.5, "{:?}", t.mode);
             assert!(p.on_accent.contrast(p.accent) >= 4.5, "{:?}", t.mode);
         }
+    }
+    #[test]
+    fn curated_presets_lookup_and_wcag_aa_contrast() {
+        assert_eq!(ThemePreset::from_name("noir"), Some(ThemePreset::Noir));
+        assert_eq!(ThemePreset::from_name("Alabaster"), Some(ThemePreset::Alabaster));
+        assert_eq!(ThemePreset::from_name("NORD"), Some(ThemePreset::Nord));
+        assert_eq!(ThemePreset::from_name("Tokyo Night"), Some(ThemePreset::TokyoNight));
+        assert_eq!(ThemePreset::from_name("tokyo-night"), Some(ThemePreset::TokyoNight));
+        assert_eq!(ThemePreset::from_name("Rose Pine"), Some(ThemePreset::RosePine));
+        assert_eq!(ThemePreset::from_name("rose-pine"), Some(ThemePreset::RosePine));
+        assert_eq!(ThemePreset::from_name("unknown"), None);
+
+        assert_eq!(ThemePreset::Alabaster.mode(), Mode::Light);
+        assert_eq!(ThemePreset::Noir.mode(), Mode::Dark);
+
+        for &preset in ThemePreset::ALL {
+            let t = Theme::preset(preset);
+            let p = t.palette;
+            assert!(p.text.contrast(p.window) >= 7.0, "{:?} text/window = {:.2}", preset, p.text.contrast(p.window));
+            assert!(p.text.contrast(p.surface) >= 7.0, "{:?} text/surface = {:.2}", preset, p.text.contrast(p.surface));
+            assert!(p.text.contrast(p.field) >= 7.0, "{:?} text/field = {:.2}", preset, p.text.contrast(p.field));
+            assert!(p.text.contrast(p.control) >= 4.5, "{:?} text/control = {:.2}", preset, p.text.contrast(p.control));
+            assert!(p.text_dim.contrast(p.window) >= 4.5, "{:?} text_dim/window = {:.2}", preset, p.text_dim.contrast(p.window));
+            assert!(p.text_dim.contrast(p.surface) >= 4.5, "{:?} text_dim/surface = {:.2}", preset, p.text_dim.contrast(p.surface));
+            assert!(p.on_accent.contrast(p.accent) >= 4.5, "{:?} on_accent/accent = {:.2}", preset, p.on_accent.contrast(p.accent));
+            assert!(p.on_danger.contrast(p.danger) >= 4.5, "{:?} on_danger/danger = {:.2}", preset, p.on_danger.contrast(p.danger));
+            assert_eq!(ThemePreset::from_name(preset.name()), Some(preset));
+            assert_eq!(ThemePreset::from_name(preset.label()), Some(preset));
+        }
+
+        // Settings text can select presets directly.
+        let mut t = Theme::default();
+        t.apply_settings("preset = tokyo-night\n");
+        assert_eq!(t.palette, ThemePreset::TokyoNight.palette());
+        assert_eq!(t.mode, Mode::Dark);
     }
 }

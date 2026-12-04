@@ -1,0 +1,34 @@
+# Megawave port: Weft, sex-font and silk-client library modules
+
+Ported from Gemini's `backup/megawave/integrated` (fork point `236e25a3`) as a diff, waves 16-40.
+Commits: 4613d54c, 78258fcd (wave 16 glyph atlas), 5ff3c4c4, 48890605 (wave 16 layout arena),
+26cb9a62, 308e313d, 71cd18d9, 9476be0c, f0f5df46, 05b8e8dc (sex-font); 0a25fbbe, 82b7415e,
+f45a459b, b3193cf0, 77baa888, 217995e7, c117cf74, b770062d (Weft); 56794a44 (silk-client).
+
+## What came over
+- sex-font: `GlyphAtlas` (shelf-packed, LRU), `ShaperFast` (kerning/ligatures/wrapping),
+  `bidi_layout` (UAX #9 subset), `emoji_color_table` (COLR/CPAL), `shared_pool` (the `SXFP` v1
+  font-pool format) and `FontPoolClient`, `webfont_woff2` (`@font-face` parser, WOFF1/WOFF2
+  container validator; it does not decompress WOFF2), an LRU in `cache`, and a
+  `bundled-fonts` feature that is on by default, so every existing user keeps its fonts.
+- Weft: `LayoutArena`, `LayoutCache`, `SpringAnimator`, motion presets, design tokens with a
+  WCAG contrast check, focus ring, code editor model, chart widget, command bar, split view,
+  drag and drop with its overlay, breadcrumbs and context menus, virtual list / data table,
+  theme presets, shortcut registry and toast queue.
+- silk-client (`silkclient`): `batch_codec` (CRC-checked frame batches) and `zc_transport`
+  (SPSC descriptor ring).
+- Fuzz targets `fuzz_sexfont_atlas_shaper`, `fuzz_weft_widgets`, `fuzz_weft_editor_chart`.
+
+## Left out
+- `crates/weft/tests/bench_ui_layout.rs`: wall-clock benchmarks that assert timings; one
+  fails in a debug build on a shared machine.
+- The apps' switch to pool-only fonts (`FontPoolClient::unmapped().resolve_font_pool_only`)
+  and `default-features = false` on sex-font: nothing on SexOS maps an `SXFP` pool yet, so
+  those apps would draw no text. The pool code is here for when a server publishes one.
+
+## Changed while porting
+- `zc_transport` tests: added `extern crate std` so the crate's tests build.
+
+## Tests
+`cargo test -p sex-font`, `-p weft`, `-p silkclient`; `cargo check` of the three fuzz targets;
+`cargo check` of Weft's users (velvet, filigree, cabaret, leather-samples, moan, kaleidoscope).
