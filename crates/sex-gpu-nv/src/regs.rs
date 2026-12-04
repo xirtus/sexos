@@ -83,6 +83,7 @@ pub mod falcon {
     pub const BROM_ENGIDMASK: u32 = 0x19c;
     pub const BROM_PARAADDR0: u32 = 0x210;
     pub const RISCV_CPUCTL: u32 = 0x388;
+    pub const RISCV_IRQMASK: u32 = 0x528;
     pub const RISCV_BCR_CTRL: u32 = 0x668;
 
     pub const CPUCTL_STARTCPU: u32 = 1 << 1;

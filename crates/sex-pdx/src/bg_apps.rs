@@ -332,6 +332,11 @@ impl OpenWindow {
         name_len: 0,
     };
 
+    /// The physical desktop's file-manager launcher occupies Linen's hidden row.
+    pub fn is_loom_shortcut(&self) -> bool {
+        self.sid == 200 && self.kind == AppKind::Files && self.title_bytes() == b"Loom"
+    }
+
     pub fn title_bytes(&self) -> &[u8] {
         let len = (self.name_len as usize).min(NAME_MAX);
         if len == 0 {
@@ -877,7 +882,7 @@ pub struct SwitcherLayout {
 impl SwitcherLayout {
     pub fn compute(
         anchor_right: usize,
-        open_count: usize,
+        open: &[OpenWindow],
         parked_count: usize,
         screen_w: usize,
         screen_h: usize,
@@ -892,7 +897,7 @@ impl SwitcherLayout {
             let sec_hdr_h = 20 * s;
             let open_row_h = 28 * s;
             let bg_row_h = 30 * s;
-            let open_v = open_count.min(MAX_OPEN);
+            let open_v = open.len().min(MAX_OPEN);
             let parked_v = parked_count.min(MAX_PARKED);
             let open_block_h = if open_v == 0 { 24 * s } else { open_v * open_row_h };
             let bg_block_h = if parked_v == 0 { 24 * s } else { parked_v * bg_row_h };
@@ -915,7 +920,11 @@ impl SwitcherLayout {
                 let close_sz = 20 * s;
                 let close_r = (ix + iw - close_sz - 2 * s, cur_y + (open_row_h - close_sz) / 2, close_sz, close_sz);
                 let focus_r = (ix, cur_y, iw.saturating_sub(close_sz + 6 * s), open_row_h);
-                open_rows[i] = (focus_r, close_r);
+                open_rows[i] = if open[i].is_loom_shortcut() {
+                    ((ix, cur_y, iw, open_row_h), (0, 0, 0, 0))
+                } else {
+                    (focus_r, close_r)
+                };
                 cur_y += open_row_h;
             }
             if open_v == 0 {
@@ -1130,7 +1139,7 @@ impl OverlayLayout {
                 };
                 SwitcherLayout::compute(
                     anchor_r,
-                    state.open_count as usize,
+                    state.open_slice(),
                     state.parked_count as usize,
                     screen_w,
                     screen_h,

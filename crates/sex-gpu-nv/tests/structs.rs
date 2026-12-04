@@ -70,6 +70,19 @@ fn libos_args_and_rmargs() {
 }
 
 #[test]
+fn libos_log_put_reads_the_first_aligned_word_only() {
+    #[repr(align(8))]
+    struct Aligned([u8; 16]);
+
+    let mut buf = Aligned([0; 16]);
+    buf.0[..8].copy_from_slice(&0x0123_4567_89ab_cdefu64.to_le_bytes());
+    buf.0[8..].fill(0xff);
+    assert_eq!(libos::log_put(&Dma::new(&mut buf.0, 0x1000)), Some(0x0123_4567_89ab_cdef));
+    assert_eq!(libos::log_put(&Dma::new(&mut buf.0[1..], 0x1001)), None);
+    assert_eq!(libos::log_put(&Dma::new(&mut buf.0[..7], 0x1000)), None);
+}
+
+#[test]
 fn radix3_tables() {
     let (mut a, mut b, mut c) = (vec![0u8; 4096], vec![0u8; 4096], vec![0u8; radix3::lvl2_len(0x2448000)]);
     assert_eq!(c.len(), 0x2448000 / 4096 * 8 / 4096 * 4096 + 4096 * ((0x2448000 / 4096 * 8) % 4096 != 0) as usize);
@@ -84,7 +97,7 @@ fn radix3_tables() {
 #[test]
 fn rpc_payloads() {
     let mut s = [0u8; rpc::SYSTEM_INFO_SIZE];
-    rpc::system_info(&mut s, &rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, max_user_va: 0x7fff_ffff_f000 });
+    rpc::system_info(&mut s, &rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 });
     // GspSystemInfo offsets: phys @0/8/16, BDF @24, maxUserVa @56, mirror @64/68, size 664
     assert_eq!((r64(&s, 0), r64(&s, 8), r64(&s, 16), r64(&s, 24), r64(&s, 56), r32(&s, 64), r32(&s, 68)), (0xa000_0000, 0x40_0000_0000, 0x42_0000_0000, 0x100, 0x7fff_ffff_f000, 0x88000, 0x1000));
     let mut reg = [0u8; 512];
@@ -174,4 +187,17 @@ fn rm_rpc_layouts() {
     let s = rm::StaticInfo::parse(&b).unwrap();
     assert_eq!((s.name_str(), s.fb_length, s.internal_subdevice), ("GPU", 8 << 30, 0x5e));
     assert!(rm::StaticInfo::parse(&b[..2000]).is_err());
+}
+
+#[test]
+fn unloading_guest_driver_v1f_07_matches_native_abi() {
+    use rpc::GuestDriverUnload::{DriverExit, Suspend};
+    assert_eq!(rpc::FN_UNLOADING_GUEST_DRIVER, 47);
+    for (request, pm, level) in [(DriverExit, 0, 0u32), (Suspend, 1, 3u32)] {
+        let bytes = request.payload();
+        assert_eq!(bytes.len(), 8);
+        assert_eq!(bytes[0], pm);
+        assert_eq!(&bytes[1..4], &[0, 0, 0]); // GC6 and C alignment padding
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), level);
+    }
 }

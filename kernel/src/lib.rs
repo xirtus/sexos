@@ -38,6 +38,8 @@ pub mod capability_slot;
 pub mod capability_table;
 #[cfg(target_arch = "x86_64")]
 pub mod pci_command;
+#[cfg(target_arch = "x86_64")]
+mod boot_fb_inventory;
 pub mod virtio_boot;
 pub mod entropy_source;
 pub mod clock_source;
@@ -73,7 +75,26 @@ pub mod pixel_pages;
 pub mod history_recovery;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod pci_bar_bounds;
+mod pci_flr_receipt;
+#[cfg(target_arch = "x86_64")]
+mod gpu_dma_custody;
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+mod gpu_survivor_readback;
+#[allow(dead_code)]
+mod gpu_bar0_postflight;
+#[allow(dead_code)]
+mod gpu_iommu_detach;
+#[allow(dead_code)]
+mod gpu_flr_policy;
+#[allow(dead_code)]
+mod gpu_bar0_window;
+#[cfg(target_arch = "x86_64")]
+mod gpu_bar0_boot_adapter;
+mod gpu_sibling_receipt;
 pub(crate) mod nic_boot;
+#[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar3-page"))]
+mod gpu_bar3_page;
 pub(crate) mod device_lease;
 pub mod device_irq;
 #[cfg(target_arch = "x86_64")]
@@ -251,6 +272,7 @@ pub fn kernel_init() {
     });
     let pstore = crash_log::pstore_usable(mmap);
     memory::manager::init(mmap, hhdm.offset);
+    boot_display::capture_framebuffers(hhdm.offset, mmap);
     crash_log::init(hhdm.offset, pstore);
     // What stopped the last start stays on screen for a moment before this one goes on.
     if crash_log::show_earlier_on_boot_screen() { console::pause_seconds(4); }

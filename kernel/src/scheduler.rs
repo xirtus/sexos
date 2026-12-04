@@ -115,6 +115,26 @@ pub struct Task {
 }
 
 static FPU_INIT: crate::fpu::FpuState = crate::fpu::FpuState::INIT;
+
+// Enter ring 3 as if called: the x86-64 ABI requires RSP = 8 mod 16.
+// Round down so a mapped stack's exclusive upper bound remains untouched.
+const fn entry_stack_pointer(stack_top: u64, cs: u64) -> u64 {
+    if cs & 3 == 3 && stack_top >= 8 {
+        ((stack_top - 8) & !0xF) + 8
+    } else {
+        stack_top
+    }
+}
+
+const _: () = {
+    let stack_top = 0x7000_0010_0000;
+    let rsp = entry_stack_pointer(stack_top, 0x2B);
+    assert!(rsp == stack_top - 8);
+    assert!(entry_stack_pointer(rsp, 0x2B) == rsp);
+    assert!(entry_stack_pointer(stack_top, 0x08) == stack_top);
+    assert!(entry_stack_pointer(0, 0x2B) == 0); // Dormant program task.
+};
+
 /// A reset save area, copied straight into the heap: never a temporary on the stack.
 fn fresh_fpu() -> alloc::boxed::Box<crate::fpu::FpuState> {
     let mut b = alloc::boxed::Box::<crate::fpu::FpuState>::new_uninit();
@@ -142,7 +162,6 @@ impl Task {
     }
 
     pub fn with_kernel_stack(id: u32, entry_point: u64, stack_top: u64, pd: &ProtectionDomain, is_user: bool, kstack_bytes: usize) -> Self {
-        let pkru = pd.current_pkru_mask.load(Ordering::SeqCst);
         let selectors = crate::gdt::get_selectors();
 
         let (cs, ss, rflags) = if is_user {
@@ -160,12 +179,13 @@ impl Task {
     fn on_stack(id: u32, entry_point: u64, stack_top: u64, pd: &ProtectionDomain, (cs, ss, rflags): (u64, u64, u64),
                 kstack_alloc_top: u64, kstack_bytes: usize, fpu: alloc::boxed::Box<crate::fpu::FpuState>) -> Self {
         let pkru = pd.current_pkru_mask.load(Ordering::SeqCst);
+        let rsp = entry_stack_pointer(stack_top, cs);
         // Pre-seed kstack with IRETQ frame + Dummy Error + GPR zeros.
         // Layout low→high: [r15=0..rax=0][dummy=0][RIP][CS][RFLAGS][RSP][SS]
         let forged_ksp = unsafe {
             let mut ksp = kstack_alloc_top as *mut u64;
             ksp = ksp.sub(1); *ksp = ss;
-            ksp = ksp.sub(1); *ksp = stack_top;
+            ksp = ksp.sub(1); *ksp = rsp;
             ksp = ksp.sub(1); *ksp = rflags;
             ksp = ksp.sub(1); *ksp = cs;
             ksp = ksp.sub(1); *ksp = entry_point;
@@ -183,7 +203,7 @@ impl Task {
             rip: entry_point,
             cs,
             rflags,
-            rsp: stack_top,
+            rsp,
             ss,
             pd_ptr: pd as *const _,
             kstack_top: forged_ksp,  // active ksp; switch_to saves/loads here
@@ -215,10 +235,6 @@ impl Task {
     /// A dead task's control block and kernel stack start one new run. Only for a
     /// task proven Dead with no owning core: nothing else can hold it running.
     pub fn rearm(&mut self, id: u32, entry: u64, stack_top: u64, pd: &ProtectionDomain) {
-        // Enter as if called: RSP = 8 mod 16, which code built with SSE assumes when it
-        // keeps 16-byte values on the stack. Idempotent, so a top read back from a
-        // context gives the same entry RSP.
-        let stack_top = ((stack_top - 8) & !0xF) + 8;
         let pd_ptr = self.context.pd_ptr;
         // Detach any IPC v2 wait queues or unanswered reply cap held by the dead run
         // before resetting Task fields so no client hangs and no stale pointer remains.

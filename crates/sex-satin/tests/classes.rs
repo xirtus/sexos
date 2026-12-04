@@ -57,7 +57,7 @@ fn qmd_fields_match_nvidia() {
         ("RELEASE0_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD", qmd::STRUCTURE_SIZE_ONE_WORD),
         ("RELEASE0_MEMBAR_TYPE_FE_SYSMEMBAR", qmd::MEMBAR_FE_SYSMEMBAR),
         ("API_VISIBLE_CALL_LIMIT_NO_CHECK", qmd::API_VISIBLE_CALL_LIMIT_NO_CHECK),
-        ("SAMPLER_INDEX_VIA_HEADER_INDEX", qmd::SAMPLER_INDEX_VIA_HEADER_INDEX),
+        ("SAMPLER_INDEX_INDEPENDENTLY", qmd::SAMPLER_INDEX_INDEPENDENTLY),
     ] {
         assert_eq!(num(define(QMD_H, &format!("NVC7C0_QMDV03_00_{name}")).unwrap()), v as u64, "{name}");
     }
@@ -82,6 +82,7 @@ fn compute_methods_match_nvidia() {
         ("SET_SHADER_SHARED_MEMORY_WINDOW_B", SET_SHADER_SHARED_MEMORY_WINDOW_B),
         ("SEND_PCAS_A", SEND_PCAS_A),
         ("SEND_SIGNALING_PCAS2_B", SEND_SIGNALING_PCAS2_B),
+        ("INVALIDATE_SKED_CACHES", INVALIDATE_SKED_CACHES),
         ("SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A", SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A),
         ("SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_B", SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_B),
         ("SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_C", SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_C),
@@ -125,4 +126,30 @@ fn gpfifo_formats_match_nvidia() {
     assert!(GPFIFO_H.contains("NvU32 GPPut;                   /* GP FIFO put offset               008c-008f*/"));
     assert_eq!((ring::USERD_GP_GET, ring::USERD_GP_PUT), (0x88, 0x8c));
     assert_eq!(num(define(USERMODE_H, "NVC361_NOTIFY_CHANNEL_PENDING").unwrap()), push::USERMODE_NOTIFY_CHANNEL_PENDING as u64);
+}
+
+#[test]
+fn copy_packet_matches_nvidia() {
+    let h = include_str!("../nvidia-classes/clc7b5.h");
+    let value = |name: &str| num(define(h, name).unwrap()) as u32;
+    assert_eq!(value("AMPERE_DMA_COPY_B"), push::AMPERE_DMA_COPY_B);
+    let words = push::copy_linear(0x1000, 0x2000, 64, 0x3000, 1).unwrap();
+    for (index, name) in [
+        (0, "NVC7B5_SET_SEMAPHORE_A"), (4, "NVC7B5_OFFSET_IN_UPPER"),
+        (9, "NVC7B5_LINE_LENGTH_IN"), (11, "NVC7B5_LAUNCH_DMA"),
+    ] {
+        assert_eq!((words[index] & 0xfff) << 2, value(name), "{name}");
+    }
+    let mut launch = 0;
+    for (field, setting) in [
+        ("DATA_TRANSFER_TYPE", "NON_PIPELINED"), ("FLUSH_ENABLE", "TRUE"),
+        ("SEMAPHORE_TYPE", "RELEASE_ONE_WORD_SEMAPHORE"), ("SRC_MEMORY_LAYOUT", "PITCH"),
+        ("DST_MEMORY_LAYOUT", "PITCH"), ("SRC_TYPE", "VIRTUAL"), ("DST_TYPE", "VIRTUAL"),
+        ("DISABLE_PLC", "TRUE"),
+    ] {
+        let name = format!("NVC7B5_LAUNCH_DMA_{field}");
+        let shift: u32 = define(h, &name).unwrap().trim().split_once(':').unwrap().1.parse().unwrap();
+        launch |= value(&format!("{name}_{setting}")) << shift;
+    }
+    assert_eq!(words[12], launch);
 }

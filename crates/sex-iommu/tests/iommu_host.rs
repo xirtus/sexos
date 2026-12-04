@@ -370,3 +370,32 @@ fn window_take_give_place() {
     assert_eq!(place(&[], 1 << 30, 1 << 30, 1 << 30, 1 << 31), Some(1 << 30));
     assert_eq!(place(&[], 1 << 30, 1 << 30, 1 << 30, (1 << 31) - 1), None);
 }
+
+#[test]
+fn vtd_fault_windows_keep_sampled_signatures_past_the_raw_log_quota() {
+    let gpu = sex_iommu::Bdf::from_sid(0x0100);
+    let zero = sex_iommu::Fault { source: gpu, address: 0, reason: 0x06, write: false };
+    let write = sex_iommu::Fault { address: 0x4000, reason: 0x05, write: true, ..zero };
+    let mut window = vtd::FaultWindow::default();
+    let mut other = vtd::FaultWindow::default();
+    for n in 1..=1024 {
+        let fault = if matches!(n, 65 | 96) { write } else { zero };
+        let report = window.record(fault);
+        assert_eq!(report.is_some(), (n <= 512 && n % 32 == 0) || n == 1024);
+        if n == 96 {
+            let run = report.unwrap();
+            assert_eq!((run.first_record, run.last_record), (65, 96));
+            assert_eq!((run.first, run.last), (write, write));
+            assert_eq!((run.matching_first, run.page_zero_reads), (2, 30));
+        }
+        if n == 1024 {
+            let run = report.unwrap();
+            assert_eq!((run.first_record, run.last_record, run.page_zero_reads), (513, 1024, 512));
+        }
+        if n < 32 {
+            assert!(other.record(write).is_none());
+        }
+    }
+    let other = other.record(write).unwrap();
+    assert_eq!((other.first_record, other.last_record, other.page_zero_reads), (1, 32, 0));
+}

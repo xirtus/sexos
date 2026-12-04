@@ -123,9 +123,8 @@ impl Falcon {
         if let Some(v) = mbox1 { self.wr(m, MAILBOX1, v); }
         self.wr(m, BOOTVEC, boot_addr);
         self.wr(m, CPUCTL, CPUCTL_STARTCPU);
-        let r = wait_for(m, c, self.base + CPUCTL, CPUCTL_HALTED, CPUCTL_HALTED, RUN_POLLS, RUN_STEP_US);
-        let mb = (self.rd(m, MAILBOX0), self.rd(m, MAILBOX1));
-        r.map(|_| mb)
+        wait_for(m, c, self.base + CPUCTL, CPUCTL_HALTED, CPUCTL_HALTED, RUN_POLLS, RUN_STEP_US)?;
+        Ok((self.rd(m, MAILBOX0), self.rd(m, MAILBOX1)))
     }
 
     /// The whole heavy-secure run: reset, load, boot; `Ok` only when mailbox 0
@@ -136,5 +135,60 @@ impl Falcon {
         let (a, b) = self.boot_brom(m, c, u, mbox0, mbox1)?;
         if a != 0 { return Err(Error::FalconFailed { falcon: self.name, mbox0: a, mbox1: b }); }
         Ok((a, b))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Registers {
+        all_ones: u32,
+        readable: bool,
+    }
+
+    impl Mmio for Registers {
+        fn read(&mut self, register: u32) -> u32 {
+            if register == SEC2.base + CPUCTL {
+                if self.all_ones != 0 {
+                    self.all_ones -= 1;
+                    u32::MAX
+                } else {
+                    CPUCTL_HALTED
+                }
+            } else {
+                assert!(self.readable, "mailbox read without a readable halt");
+                assert!(register == SEC2.base + MAILBOX0 || register == SEC2.base + MAILBOX1);
+                0
+            }
+        }
+
+        fn write(&mut self, _: u32, _: u32) {}
+    }
+
+    #[derive(Default)]
+    struct CountDelays(u32);
+
+    impl Clock for CountDelays {
+        fn delay_us(&mut self, _: u32) {
+            self.0 += 1;
+        }
+    }
+
+    #[test]
+    fn falcon_start_ignores_unreadable_halt_sample_then_accepts_readable_halt() {
+        let mut io = Registers { all_ones: 1, readable: true };
+        let mut clock = CountDelays::default();
+        assert_eq!(SEC2.start(&mut io, &mut clock, 0, 0xff, Some(0xff)), Ok((0, 0)));
+        assert_eq!(clock.0, 1);
+    }
+
+    #[test]
+    fn falcon_start_cannot_collect_mailboxes_without_readable_halt() {
+        let mut io = Registers { all_ones: RUN_POLLS, readable: false };
+        let mut clock = CountDelays::default();
+        let result = SEC2.start(&mut io, &mut clock, 0, 0xff, Some(0xff));
+        assert_eq!(result, Err(Error::Timeout { reg: SEC2.base + CPUCTL, last: u32::MAX }));
+        assert_eq!(clock.0, RUN_POLLS - 1);
     }
 }

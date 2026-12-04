@@ -295,6 +295,9 @@ impl Card {
                 for (k, kind) in kinds.iter_mut().enumerate().take(n) {
                     *kind = match (h.display(k), h.output(k).map(|o| o.0)) {
                         (Some(crate::hdmi::Display::Hdmi), _) => mixer::HDMI,
+                        // Codec pin caps describe possible transports; only the GPU's
+                        // active SOR route can disambiguate HDMI from DisplayPort.
+                        (Some(crate::hdmi::Display::HdmiOrDisplayPort), _) => mixer::OTHER,
                         (Some(crate::hdmi::Display::DisplayPort), _) => mixer::DISPLAYPORT,
                         (None, Some(d @ 0..=2)) => d as u8,
                         _ => mixer::OTHER,
@@ -371,6 +374,9 @@ static mut PCM_RING: [[i16; 2]; PCM_RING_FRAMES] = [[0; 2]; PCM_RING_FRAMES];
 
 struct Player {
     card: Card,
+    /// False when the person selected HDMI only.  The primary controller keeps
+    /// its clock but receives zeroes, preserving stream accounting and capture.
+    primary_on: bool,
     started: bool,
     notes: [Note; NOTES],
     head: usize,
@@ -415,6 +421,41 @@ fn sine(phase: u32) -> f32 {
 }
 
 impl Player {
+    fn outputs(&self) -> u64 {
+        let primary = self.card.outputs();
+        let n = mixer::outputs_count(primary) as usize;
+        if n >= mixer::MAX_OUTPUTS || display_route().is_none() { return primary; }
+        let mut kinds = [0u8; mixer::MAX_OUTPUTS];
+        for (k, kind) in kinds.iter_mut().enumerate().take(n) { *kind = mixer::output_kind(primary, k); }
+        kinds[n] = mixer::HDMI;
+        let hdmi = display_route().is_some_and(|r| r.wanted && r.hda.display_ready());
+        let on = (if self.primary_on { mixer::outputs_on(primary) } else { 0 }) | ((hdmi as u8) << n);
+        mixer::outputs(on, &kinds[..n + 1]) | (primary & mixer::OUTPUTS_AUTO)
+    }
+
+    fn select_outputs(&mut self, mask: u64) -> bool {
+        if mask == mixer::AUTO {
+            self.primary_on = true;
+            if let Some(route) = display_route() { route.wanted = false; }
+            return self.card.select(mask);
+        }
+        let primary_count = mixer::outputs_count(self.card.outputs()) as usize;
+        let hdmi_bit = 1u64 << primary_count;
+        // Spindle's `volume output all` sends 0xff for every card. Limit it
+        // to the outputs this Bell instance actually exposes.
+        let mask = if mask == 0xff {
+            (hdmi_bit << usize::from(display_route().is_some())) - 1
+        } else { mask };
+        if mask == 0 || mask & !(hdmi_bit | (hdmi_bit - 1)) != 0 { return false; }
+        let want_hdmi = mask & hdmi_bit != 0;
+        if want_hdmi && display_route().is_none() { return false; }
+        let primary = mask & (hdmi_bit - 1);
+        if primary != 0 && !self.card.select(primary) { return false; }
+        self.primary_on = primary != 0;
+        if let Some(route) = display_route() { route.wanted = want_hdmi; route.hda.arm(want_hdmi); }
+        true
+    }
+
     /// A paused stream doesn't count: Bell rests until the program kicks it again.
     fn streaming(&self) -> bool { self.streams.iter().flatten().any(|st| st.active && !crate::restricted::denied(st.pd) && st.ring.load(ring::PAUSED) == 0) }
 
@@ -668,6 +709,7 @@ impl Player {
     }
 
     fn pump(&mut self) {
+        display_poll();
         self.card.follow_jack();
         self.listen_pump();
         // Reap finished periods in order; the device returns them as it plays.
@@ -701,6 +743,10 @@ impl Player {
                 }
                 if on { bt.push_bytes(&period); period = [0; PERIOD_BYTES]; }
             }
+            if let Some(route) = display_route().filter(|r| r.wanted) {
+                if route.hda.room() { let _ = route.hda.submit(&period); }
+            }
+            if !self.primary_on { period = [0; PERIOD_BYTES]; }
             match self.card.submit(&period) {
                 Ok(token) => { self.tokens[(self.first + self.flying) % IN_FLIGHT] = token; self.flying += 1; }
                 Err(_) => { self.len = 0; break; }
@@ -717,6 +763,13 @@ impl Player {
 /// paired it with Cufflinks.
 static mut BT: Option<sex_pdx::bt_audio::Shared> = None;
 static mut BT_ON: bool = false;
+static mut GA104_ELD_VERIFIED: bool = false;
+struct DisplayRoute {
+    hda: crate::hda::Hda, slot: u64, view: m::RegionView, wanted: bool,
+    gpu_epoch: u64, last_peer: u64, last_sense: u64,
+}
+static mut GA104_ROUTE: Option<DisplayRoute> = None;
+static mut GA104_TEST_PERIOD: [u8; crate::hda::PERIOD_BYTES] = [0; crate::hda::PERIOD_BYTES];
 fn bt_ring() -> Option<sex_pdx::bt_audio::Shared> { unsafe { *core::ptr::addr_of!(BT) } }
 fn bt_was_on() -> bool { unsafe { *core::ptr::addr_of!(BT_ON) } }
 
@@ -737,6 +790,7 @@ fn bt_init() {
 /// Take the BOOT lease, if there is one, and ready the card's first output stream.
 pub fn init() {
     bt_init();
+    probe_ga104_display_audio(false);
     match open() {
         Ok(p) => {
             sex_pdx::serial_record!("[bell.sound.ready] card={} stream={} rate={} channels={} period_bytes={}",
@@ -747,8 +801,308 @@ pub fn init() {
     }
 }
 
+/// Snapshot the GA104 standard HDA header without reset, CORB/RIRB, bus mastering,
+/// or GPU-private MMIO. Laptop audio remains the active card.
+fn probe_ga104_display_audio(verify: bool) -> Option<crate::hda::DisplayProbe> {
+    for slot in sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS {
+        let Ok(identity) = sex_pdx::device_identity(slot) else { continue };
+        if identity.vendor != 0x10de || identity.product != 0x228b { continue; }
+        let Ok(info) = sex_pdx::memory_region_info(slot) else {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=no_region", slot); return None;
+        };
+        if info.rights != m::QUERY_VIEW | m::READ | m::WRITE || info.peer_pd.is_some() {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=rights", slot); return None;
+        }
+        let Ok(view) = sex_pdx::memory_region_full_view(slot, m::QUERY_VIEW | m::READ | m::WRITE) else {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=no_view", slot); return None;
+        };
+        if view.virtual_address == 0 || view.length < 0x6c || view.dma_address.is_some() {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=lease reason=invalid_view bytes={}", slot, view.length); return None;
+        }
+        let Ok(command) = sex_pdx::device_command(slot, c::MEMORY as u64, 0) else {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=command reason=denied", slot); return None;
+        };
+        if command.after & c::MEMORY == 0 {
+            sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=command reason=memory_off after={:#06x}", slot, command.after); return None;
+        }
+        let base = view.virtual_address as usize;
+        let r8 = |at: usize| unsafe { ((base + at) as *const u8).read_volatile() };
+        let r16 = |at: usize| unsafe { ((base + at) as *const u16).read_volatile() };
+        let r32 = |at: usize| unsafe { ((base + at) as *const u32).read_volatile() };
+        sex_pdx::serial_record!("[bell.hdmi.ga104] slot={} stage=header gcap={:#06x} vmin={} vmaj={} outpay={:#06x} inpay={:#06x} gctl={:#010x} statests={:#06x} wallclk={:#010x} bus_master=0 next=codec_reset_eld",
+            slot, r16(0x00), r8(0x02), r8(0x03), r16(0x04), r16(0x06), r32(0x08), r16(0x0e), r32(0x30));
+        if !verify { return None; }
+        let lease = sex_pdx::device::at_slot(slot);
+        let gcap = r16(0x00);
+        sex_pdx::serial_record!("[bell.hdmi.ga104.pcm_gate] slot={} output_streams={} input_streams={} vectors={} irq_mode={} dma=0 bus_master=0",
+            slot, gcap >> 12 & 0xf, gcap >> 8 & 0xf, lease.map_or(0, |l| l.vectors),
+            lease.map_or("none", |l| l.mode.name()));
+        return match crate::hda::probe_display_codec(view) {
+            Ok(probe) => Some(probe),
+            Err(reason) => { sex_pdx::serial_record!("[bell.hdmi.ga104.fail] stage=codec_reset_eld reason={}", reason); None }
+        };
+    }
+    sex_pdx::serial_record!("[bell.hdmi.ga104] stage=lease reason=not_present");
+    None
+}
+
+/// Called only after PD53 reports successful RM ELD publication.
+pub fn verify_ga104_display_audio() -> Option<crate::hda::DisplayProbe> {
+    // A fresh ELD probe resets the controller. Retire any older stream first.
+    if !close_ga104_route("eld_reverify") { return None; }
+    let probe = probe_ga104_display_audio(true);
+    unsafe { GA104_ELD_VERIFIED = probe.is_some(); }
+    probe
+}
+
+/// Turn an RM-published, ELD-proven display codec into Bell's persistent second
+/// sink.  The dedicated grant is the only DMA address this requester receives.
+pub fn open_ga104_route() -> Result<u64, &'static str> {
+    let verified = unsafe { core::ptr::replace(core::ptr::addr_of_mut!(GA104_ELD_VERIFIED), false) };
+    if !verified { return Err("eld_not_verified"); }
+    if unsafe { (*core::ptr::addr_of!(GA104_ROUTE)).is_some() } { return Err("route_already_open"); }
+    let peer = sex_pdx::crash_log::peer_state(sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT)
+        .map_err(|_| "gpu_epoch_unavailable")?;
+    if !peer.live() { return Err("gpu_not_live"); }
+    let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
+        .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
+        .ok_or("no_ga104_hda")?;
+    let view = sex_pdx::memory_region_full_view(slot, m::QUERY_VIEW | m::READ | m::WRITE).map_err(|_| "no_view")?;
+    let info = sex_pdx::memory_region_info(c::SLOT_DISPLAY_HDA_DMA).map_err(|_| "no_display_dma")?;
+    if info.region_id != c::DISPLAY_HDA_DMA_REGION_ID || info.length != c::DISPLAY_HDA_DMA_BYTES
+        || info.peer_pd.is_some() || info.rights != m::QUERY_VIEW | m::READ | m::WRITE | m::DMA_ADDRESS
+    { return Err("display_dma_ownership"); }
+    let dma = sex_pdx::memory_region_full_view(c::SLOT_DISPLAY_HDA_DMA, info.rights).map_err(|_| "no_display_dma_view")?;
+    if dma.dma_address.is_none() { return Err("display_dma_address"); }
+    let pre = sex_pdx::device_command(slot, c::MEMORY as u64, c::BUS_MASTER as u64);
+    if !pre.is_ok_and(|r| r.after & c::MEMORY != 0 && r.after & c::BUS_MASTER == 0) {
+        let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+            .is_ok_and(|r| r.after & c::BUS_MASTER == 0);
+        return Err(if cleared { "pre_dma_command" } else { "pre_dma_bm_uncertain" });
+    }
+    if !crate::hda::quiesce_display_controller(view) { return Err("pre_dma_quiesce"); }
+    let command = sex_pdx::device_command(slot, c::BUS_MASTER as u64, 0);
+    if !command.is_ok_and(|r| r.after & c::NIC_BITS == c::NIC_BITS) {
+        let cleared = close_ga104_device(slot, view);
+        return Err(if cleared { "bus_master_enable" } else { "bus_master_uncertain" });
+    }
+    let irq = sex_pdx::device::at_slot(slot).is_some_and(|l| l.vectors > 0)
+        && sex_pdx::device::irq_unmask(slot, 0).is_ok();
+    match crate::hda::Hda::open(view, dma, irq) {
+        Ok(mut hda) => if hda.display_ready() {
+            hda.arm(false);
+            let now = sex_pdx::get_ticks();
+            unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = Some(DisplayRoute {
+                hda, slot, view, wanted: false, gpu_epoch: peer.epoch, last_peer: now, last_sense: now,
+            }); }
+            sex_pdx::serial_record!("[bell.hdmi.route] state=ready slot={} selected=0 irq={} gpu_epoch={}",
+                slot, irq as u8, peer.epoch);
+            Ok(peer.epoch)
+        } else {
+            let stopped = hda.shutdown();
+            let cleared = close_ga104_device(slot, view);
+            Err(if stopped && cleared { "eld_lost" } else { "route_cleanup_uncertain" })
+        },
+        Err(reason) => {
+            let cleared = close_ga104_device(slot, view);
+            Err(if cleared { reason } else { "route_cleanup_uncertain" })
+        }
+    }
+}
+
+fn close_ga104_device(slot: u64, view: m::RegionView) -> bool {
+    let irq = sex_pdx::device::at_slot(slot).is_none_or(|l| l.vectors == 0)
+        || sex_pdx::device::irq_mask(slot, 0).is_ok();
+    let idle = crate::hda::quiesce_display_controller(view);
+    let bm_off = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+        .is_ok_and(|r| r.after & c::BUS_MASTER == 0);
+    irq && idle && bm_off
+}
+
+fn display_route() -> Option<&'static mut DisplayRoute> { unsafe { (*core::ptr::addr_of_mut!(GA104_ROUTE)).as_mut() } }
+
+pub fn display_route_active() -> bool { unsafe { (*core::ptr::addr_of!(GA104_ROUTE)).is_some() } }
+
+pub fn close_ga104_route(reason: &'static str) -> bool {
+    let (slot, epoch, stopped, device) = {
+        let Some(route) = display_route() else { return true };
+        route.wanted = false;
+        let stopped = route.hda.shutdown();
+        let device = close_ga104_device(route.slot, route.view);
+        // Keep the BOOT pool and route object pinned if cleanup is uncertain.
+        // The periodic peer check will retry without exposing stale buffers.
+        if !(stopped && device) { route.last_peer = sex_pdx::get_ticks().wrapping_sub(50); }
+        (route.slot, route.gpu_epoch, stopped, device)
+    };
+    let closed = stopped && device;
+    if closed {
+        unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = None; }
+        unsafe { *core::ptr::addr_of_mut!(GA104_ELD_VERIFIED) = false; }
+    }
+    sex_pdx::serial_record!("[bell.hdmi.route] state={} reason={} slot={} stopped={} device_off={} gpu_epoch={}",
+        if closed { "closed" } else { "quarantine" }, reason, slot, stopped as u8, device as u8, epoch);
+    closed
+}
+
+fn display_poll() {
+    let now = sex_pdx::get_ticks();
+    let reason = {
+        let Some(route) = display_route() else { return };
+        if now.wrapping_sub(route.last_peer) >= 50 {
+            route.last_peer = now;
+            let live = sex_pdx::crash_log::peer_state(sex_pdx::nvidia_gpu::BELL_GPU_STATE_SLOT)
+                .is_ok_and(|peer| peer.live() && peer.epoch == route.gpu_epoch);
+            if !live { Some("gpu_epoch_lost") } else { None }
+        } else { None }
+        .or_else(|| {
+            if now.wrapping_sub(route.last_sense) < 500 { return None; }
+            route.last_sense = now;
+            (!route.hda.display_ready()).then_some("eld_lost")
+        })
+    };
+    if let Some(reason) = reason { let _ = close_ga104_route(reason); }
+}
+
+pub fn display_route_poll() { display_poll(); }
+
+/// Run the GA104 on its dedicated DMA pool. The laptop HDA card and pool remain
+/// live and untouched. Every exit masks IRQ, stops/reset the controller, and clears BM.
+#[derive(Clone, Copy, Debug)]
+pub struct Ga104PcmProof {
+    pub silent_first: u32, pub silent_last: u32, pub final_lpib: u32,
+    pub irq_completions: u64, pub periods_submitted: u32, pub periods_completed: u32,
+    pub elapsed_ms: u64, pub stream_control: u32, pub stream_status: u8,
+    pub stream_errors: u8,
+    pub pin_sense: u32, pub audible: bool,
+}
+
+pub fn qualify_ga104_pcm(tone: bool) -> Result<Ga104PcmProof, &'static str> {
+    // Consume the verified route even if a later resource or PCI operation
+    // fails. A subsequent test needs a new RM ELD publication and pin probe.
+    let verified = unsafe { core::ptr::replace(core::ptr::addr_of_mut!(GA104_ELD_VERIFIED), false) };
+    if !verified { return Err("eld_not_verified"); }
+    if display_route_active() { return Err("persistent_route_active"); }
+    let slot = (sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS)
+        .find(|&slot| sex_pdx::device_identity(slot).is_ok_and(|i| i.vendor == 0x10de && i.product == 0x228b))
+        .ok_or("no_ga104_hda")?;
+    let view = sex_pdx::memory_region_full_view(slot, m::QUERY_VIEW | m::READ | m::WRITE).map_err(|_| "no_view")?;
+    let info = sex_pdx::memory_region_info(c::SLOT_DISPLAY_HDA_DMA).map_err(|_| "no_display_dma")?;
+    if info.region_id != c::DISPLAY_HDA_DMA_REGION_ID || info.length != c::DISPLAY_HDA_DMA_BYTES
+        || info.peer_pd.is_some() || info.rights != m::QUERY_VIEW | m::READ | m::WRITE | m::DMA_ADDRESS
+    { return Err("display_dma_ownership"); }
+    let dma = sex_pdx::memory_region_full_view(c::SLOT_DISPLAY_HDA_DMA, info.rights).map_err(|_| "no_display_dma_view")?;
+    if dma.dma_address.is_none() { return Err("display_dma_address"); }
+    // First make BAR0 accessible with BM clear. Firmware or an earlier failed
+    // probe may have left HDA ring pointers armed, so clear BM before touching
+    // those registers. This operation needs no DMA capability.
+    let before = sex_pdx::device_command(slot, c::MEMORY as u64, c::BUS_MASTER as u64);
+    if !before.is_ok_and(|r| r.after & c::MEMORY != 0 && r.after & c::BUS_MASTER == 0) {
+        // A PCI command error can follow partial mutation. A compensating
+        // clear is required before returning, even if the first call failed.
+        let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+            .map_err(|_| "pre_dma_bm_uncertain")?;
+        if cleared.after & c::BUS_MASTER != 0 { return Err("pre_dma_bm_stuck"); }
+        return Err("pre_dma_memory_decode");
+    }
+    // Stop/reset stale DMA producers while bus mastering is disabled.
+    if !crate::hda::quiesce_display_controller(view) { return Err("pre_dma_quiesce"); }
+    let command = sex_pdx::device_command(slot, c::BUS_MASTER as u64, 0);
+    if !command.is_ok_and(|r| r.after & c::NIC_BITS == c::NIC_BITS) {
+        // The PCI command API explicitly permits an error after partial
+        // mutation. Clear BM even after Err or an unexpected readback.
+        let _ = crate::hda::quiesce_display_controller(view);
+        let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64)
+            .map_err(|_| "bus_master_enable_cleanup")?;
+        if cleared.after & c::BUS_MASTER != 0 { return Err("bus_master_stuck"); }
+        return Err("bus_master_enable");
+    }
+    let irq = sex_pdx::device::at_slot(slot).is_some_and(|l| l.vectors > 0)
+        && sex_pdx::device::irq_unmask(slot, 0).is_ok();
+    let result = (|| {
+        let mut h = crate::hda::Hda::open(view, dma, irq)?;
+        let (advanced, first, last, completions) = h.qualify_silence(120);
+        if !advanced { let _ = h.shutdown(); return Err("silent_lpib_stalled"); }
+        let mut proof = Ga104PcmProof { silent_first: first, silent_last: last, final_lpib: last,
+            irq_completions: completions, periods_submitted: 0, periods_completed: 0,
+            elapsed_ms: 0, stream_control: 0, stream_status: 0, stream_errors: 0,
+            pin_sense: 0, audible: false };
+        if tone {
+            let period = unsafe { &mut *core::ptr::addr_of_mut!(GA104_TEST_PERIOD) };
+            for (frame, sample) in period.chunks_exact_mut(4).enumerate() {
+                let value: i16 = if frame % 109 < 54 { 2048 } else { -2048 };
+                sample[..2].copy_from_slice(&value.to_le_bytes());
+                sample[2..].copy_from_slice(&value.to_le_bytes());
+            }
+            let started = sex_pdx::get_ticks();
+            let deadline = started.saturating_add(1_500);
+            let mut tokens = [0u16; crate::hda::PERIODS];
+            let (mut first_token, mut flying) = (0usize, 0usize);
+            while sex_pdx::get_ticks() < deadline {
+                while flying < tokens.len() && h.room() {
+                    let Some(token) = h.submit(period) else { break };
+                    tokens[(first_token + flying) % tokens.len()] = token;
+                    flying += 1;
+                    proof.periods_submitted += 1;
+                }
+                let _ = sex_pdx::sys_wait_self_ticks(1);
+                h.ack();
+                while flying > 0 && h.done(tokens[first_token]) {
+                    first_token = (first_token + 1) % tokens.len();
+                    flying -= 1;
+                    proof.periods_completed += 1;
+            }
+            }
+            let drain = sex_pdx::get_ticks().saturating_add(500);
+            while flying > 0 && sex_pdx::get_ticks() < drain {
+                let _ = sex_pdx::sys_wait_self_ticks(1);
+                h.ack();
+                while flying > 0 && h.done(tokens[first_token]) {
+                    first_token = (first_token + 1) % tokens.len();
+                    flying -= 1;
+                    proof.periods_completed += 1;
+                }
+            }
+            proof.elapsed_ms = sex_pdx::get_ticks().saturating_sub(started);
+            // This is only a software stream qualification; human audibility
+            // still needs confirmation from the connected monitor.
+            // The stream may still have queued periods at the bounded stop.
+            // They are retired by shutdown; requiring an empty ring would
+            // reject valid continuous playback (v291: 45 of 48 played, LG
+            // tone heard). The completed count and live RUN/pin/error checks
+            // below establish the diagnostic's stream progress.
+            proof.audible = proof.elapsed_ms >= 1_000 && proof.periods_submitted >= 24
+                && proof.periods_completed >= 24;
+        }
+        let (lpib, control, status, sense) = h.playback_evidence();
+        proof.final_lpib = lpib;
+        proof.stream_control = control;
+        proof.stream_status = status;
+        proof.stream_errors = h.stream_errors | (status & 0x18);
+        proof.pin_sense = sense;
+        proof.irq_completions = h.completions;
+        proof.audible &= control & 0x2 != 0
+            && proof.stream_errors == 0
+            && (sense & (crate::hdmi::SENSE_PRESENT | crate::hdmi::SENSE_ELD_VALID))
+                == (crate::hdmi::SENSE_PRESENT | crate::hdmi::SENSE_ELD_VALID);
+        sex_pdx::serial_record!("[bell.hdmi.ga104.pcm.proof] submitted={} completed={} queued={} elapsed_ms={} lpib={} ctl={:#010x} status={:#04x} errors={:#04x} pin={:#010x} stream_qualified={}",
+            proof.periods_submitted, proof.periods_completed,
+            proof.periods_submitted.saturating_sub(proof.periods_completed),
+            proof.elapsed_ms, proof.final_lpib, proof.stream_control,
+            proof.stream_status, proof.stream_errors, proof.pin_sense, proof.audible as u8);
+        let stopped = h.shutdown();
+        if !stopped { return Err("stream_teardown"); }
+        Ok(proof)
+    })();
+    let _ = sex_pdx::device::irq_mask(slot, 0);
+    let quiesced = crate::hda::quiesce_display_controller(view);
+    let cleared = sex_pdx::device_command(slot, 0, c::BUS_MASTER as u64).map_err(|_| "bus_master_clear")?;
+    if cleared.after & c::BUS_MASTER != 0 { return Err("bus_master_stuck"); }
+    if !quiesced { return Err("controller_quiesce"); }
+    result
+}
+
 fn player_with(card: Card) -> Player {
-    Player { card, started: false, notes: [Note { hz: 0, frames: 0, volume: 0 }; NOTES],
+    Player { card, primary_on: true, started: false, notes: [Note { hz: 0, frames: 0, volume: 0 }; NOTES],
         head: 0, len: 0, done: 0, phase: 0, pcm_head: 0, pcm_len: 0, tokens: [0; IN_FLIGHT], first: 0, flying: 0,
         period: [0; PERIOD_BYTES], played: 0, streams: [None; STREAMS], took: [[0; STREAMS]; IN_FLIGHT], hearing: false, asked: 0, heard: 0, mic_usb: false, mic_dsp: false, inputs: mixer::inputs(0, 0, 0) }
 }
@@ -884,7 +1238,8 @@ pub fn present() -> bool { usb_check(); player().is_some() }
 
 /// The machine is going to sleep or woke: the HDA codecs go to D3 and back.
 pub fn device_sleep(asleep: bool) -> u32 {
-    match player().map(|p| &mut p.card) { Some(Card::Hda(h)) => h.power(asleep), _ => 0 }
+    let primary = match player().map(|p| &mut p.card) { Some(Card::Hda(h)) => h.power(asleep), _ => 0 };
+    primary + display_route().map_or(0, |route| route.hda.power(asleep))
 }
 
 /// Queue a note: `hz` 0 is a rest. False when there's no card or the queue is full.
@@ -1033,11 +1388,14 @@ const STREAM_POLL_TICKS: u64 = 4;
 /// Without interrupts the answer is one tick, as before.
 pub fn wait_ticks() -> u64 {
     let Some(p) = player() else { return 1 };
-    if !p.card.irq() { return 1; }
+    let display_irq = display_route().is_some_and(|r| r.wanted && r.hda.interrupts());
+    if !p.card.irq() && !display_irq { return 1; }
     p.card.arm(true);
+    if let Some(route) = display_route().filter(|r| r.wanted) { route.hda.arm(true); }
     let w = wakes();
     if sex_pdx::device::irq_take() != 0 { w.interrupts += 1; }
     p.card.ack();
+    if let Some(route) = display_route() { route.hda.ack(); }
     w.waits += 1;
     pump();
     let (Some(p), w) = (player(), wakes()) else { return 1 };
@@ -1065,10 +1423,13 @@ pub fn wait_ticks() -> u64 {
 /// interrupting, so an idle Bell is never woken by the silent stream.
 pub fn quiet() {
     let Some(p) = player() else { return };
-    if !p.card.irq() { return; }
+    let display_irq = display_route().is_some_and(|r| r.hda.interrupts());
+    if !p.card.irq() && !display_irq { return; }
     p.card.arm(false);
+    if let Some(route) = display_route() { route.hda.arm(false); }
     let _ = sex_pdx::device::irq_take();
     p.card.ack();
+    if let Some(route) = display_route() { route.hda.ack(); }
 }
 
 /// Carries out a mixer request (`sound_mixer`) from a caller Bell has already let ask.
@@ -1084,7 +1445,7 @@ pub fn mixer_request(action: u64, a: u64, b: u64, write: bool) -> u64 {
     let reply = match action {
         mixer::STATE => state(m),
         mixer::STREAM if (a as usize) < STREAMS => row(m, a as usize),
-        mixer::OUTPUTS => match player() { Some(p) => p.card.outputs(), None => mixer::outputs(0, &[]) },
+        mixer::OUTPUTS => match player() { Some(p) => p.outputs(), None => mixer::outputs(0, &[]) },
         mixer::LAST_PLAYER => {
             let focused = ring::index_of(a as u32).filter(|k| *k < STREAMS && a != 0 && played()[*k] == a as u32);
             let Some(k) = focused.or(*last_played()) else { return mixer::REFUSED };
@@ -1114,9 +1475,9 @@ pub fn mixer_request(action: u64, a: u64, b: u64, write: bool) -> u64 {
         }
         mixer::SET_OUTPUTS => {
             let Some(p) = player() else { return mixer::REFUSED };
-            if !p.card.select(a) { return mixer::REFUSED; }
+            if !p.select_outputs(a) { return mixer::REFUSED; }
             sex_pdx::serial_record!("[bell.outputs] on={:#x}", a);
-            p.card.outputs()
+            p.outputs()
         }
         mixer::SET_INPUT if a < mixer::INPUT_KINDS as u64 => {
             m.input = a as u8;

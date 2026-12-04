@@ -84,6 +84,9 @@ pub fn spawn(pd: &crate::capability::ProtectionDomain, run: u32, id: u32, entry:
 fn spawn_on(pd: &crate::capability::ProtectionDomain, run: u32, id: u32, entry: u64, stack: u64, arg: u64, core: Option<u32>) -> Result<u64, u64> {
     if entry == 0 || stack < 16 { return Err(t::INVALID); }
     let mut table = table();
+    // Restart marks the service down before taking this lock to end its workers.
+    // A spawn that gets here later must not add a worker to that generation.
+    if run == SERVICE_RUN && crate::service_restart::down(pd.id) { return Err(t::DENIED); }
     // Count only live workers. Short-lived threads leave reusable task records behind.
     let mut loads = [0u8; SCHEDULERS.len()];
     let mut live = 0;

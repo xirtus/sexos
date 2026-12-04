@@ -48,6 +48,7 @@ struct Unit {
     va: u64,
     hhdm: u64,
     enabled: bool,
+    vtd_fault_overflows: u64,
     hw: Hw,
 }
 
@@ -69,6 +70,7 @@ struct Domain {
     window: Window<WINDOW_WORDS>,
     loans: Vec<Loan>,
     faults: u64,
+    page_zero_reads: u64,
     /// Every unit translating this service's devices is on. Only then do
     /// device addresses from loans mean anything; otherwise LEND is refused.
     active: bool,
@@ -76,12 +78,47 @@ struct Domain {
     stuck: u64,
 }
 
-struct Device { bdf: Bdf, pd: u32, unit: usize }
+struct Device {
+    bdf: Bdf,
+    pd: u32,
+    unit: usize,
+    fault_window: vtd::FaultWindow,
+    unit_mismatch_logged: bool,
+}
+
+impl Device {
+    fn new(bdf: Bdf, pd: u32, unit: usize) -> Self {
+        Self { bdf, pd, unit, fault_window: vtd::FaultWindow::default(), unit_mismatch_logged: false }
+    }
+
+    fn observe_vtd_fault(&mut self, unit: usize, unit_base: u64, fault: Fault) {
+        if self.unit != unit {
+            if !self.unit_mismatch_logged {
+                self.unit_mismatch_logged = true;
+                let (bus, dev, function) = fmt(fault.source);
+                serial_println!("[iommu.fault.unit_mismatch] device={:02x}:{:02x}.{} pd={} actual={} expected={} base={:#x}",
+                    bus, dev, function, self.pd, unit, self.unit, unit_base);
+            }
+            return;
+        }
+        if let Some(run) = self.fault_window.record(fault) {
+            let (bus, dev, function) = fmt(fault.source);
+            serial_println!("[iommu.fault.window] device={:02x}:{:02x}.{} pd={} unit={:#x} records={}-{} page_zero={} same={} first={:#x}/{:#x}/{} last={:#x}/{:#x}/{}",
+                bus, dev, function, self.pd, unit_base, run.first_record, run.last_record,
+                run.page_zero_reads, run.matching_first, run.first.address, run.first.reason,
+                if run.first.write { "W" } else { "R" }, run.last.address, run.last.reason,
+                if run.last.write { "W" } else { "R" });
+        }
+    }
+}
 
 struct State {
     vendor: Vendor,
     units: Vec<Unit>,
     domains: Vec<Domain>,
+    /// Requester-scoped domains which deliberately split one service's devices.
+    /// They have no lending window: runtime loans remain on the service domain.
+    isolated: Vec<(Bdf, u16, Table)>,
     devices: Vec<Device>,
     levels: u8,
     frames: KernelFrames,
@@ -257,7 +294,7 @@ impl Unit {
                 self.w32(vtd::FECTL, vtd::FECTL_IM);
                 self.w64(vtd::RTADDR, root);
                 let ok = self.command(vtd::SRTP, true) && self.invalidate_context() && self.invalidate_iotlb(None);
-                self.take_faults(&mut stale);
+                self.take_faults(|fault| stale.push(fault));
                 let ok = ok && self.command(vtd::TE, true);
                 if ok && self.r32(vtd::PMEN) & (1 << 31) != 0 {
                     // Firmware's boot-time DMA protection; our tables replace it.
@@ -289,7 +326,7 @@ impl Unit {
                     for did in 0..dids { ok &= self.submit(amdvi::invalidate_domain(did)); }
                 }
                 ok = ok && self.sync();
-                self.take_faults(&mut stale);
+                self.take_faults(|fault| stale.push(fault));
                 if !ok { self.w64(amdvi::CONTROL, 0); }
                 self.enabled = ok;
             }
@@ -297,22 +334,39 @@ impl Unit {
         (self.enabled, stale.len())
     }
 
-    fn take_faults(&mut self, out: &mut Vec<Fault>) {
+    fn take_faults(&mut self, mut record: impl FnMut(Fault)) {
         match self.hw {
             Hw::Vtd { cap, .. } => {
                 let status = self.r32(vtd::FSTS);
                 if status & (vtd::FSTS_PPF | vtd::FSTS_PFO) == 0 { return; }
+                let mut batch = 0;
+                let mut first_sid = None;
+                let mut differing = 0;
                 let records = cap.fault_records();
                 let first = ((status >> 8) & 0xff) as usize;
                 for n in 0..records {
                     let at = cap.fault_offset() + ((first + n) % records) * 16;
                     let high = self.r64(at + 8);
                     let Some(fault) = vtd::decode_fault(self.r64(at), high) else { continue };
-                    out.push(fault);
+                    if status & vtd::FSTS_PFO != 0 {
+                        batch += 1;
+                        let sid = fault.source.sid();
+                        if *first_sid.get_or_insert(sid) != sid { differing += 1; }
+                    }
+                    record(fault);
                     // F is write-one-to-clear, in the record's top dword.
                     self.w32(at + 12, 1 << 31);
                 }
-                if status & vtd::FSTS_PFO != 0 { self.w32(vtd::FSTS, vtd::FSTS_PFO); }
+                if status & vtd::FSTS_PFO != 0 {
+                    self.w32(vtd::FSTS, vtd::FSTS_PFO);
+                    self.vtd_fault_overflows = self.vtd_fault_overflows.saturating_add(1);
+                    if self.vtd_fault_overflows.is_power_of_two() {
+                        // Report only the records recovered in this drain.
+                        // PFO itself carries no requester ID for lost records.
+                        serial_println!("[iommu.fault.overflow] unit_base={:#x} observations={} drained_batch={} sample_sid={:04x?} other_sid_records={}",
+                            self.phys, self.vtd_fault_overflows, batch, first_sid, differing);
+                    }
+                }
             }
             Hw::Amd { events, .. } => {
                 let tail = self.r64(amdvi::EVENT_TAIL) & 0x7fff0;
@@ -321,7 +375,7 @@ impl Unit {
                     let e = self.mem(events + head);
                     let (lo, hi) = unsafe { (core::ptr::read_volatile(e), core::ptr::read_volatile(e.add(1))) };
                     unsafe { core::ptr::write_volatile(e, 0); core::ptr::write_volatile(e.add(1), 0); }
-                    if let Some(f) = amdvi::decode_event(lo, hi) { out.push(f); }
+                    if let Some(f) = amdvi::decode_event(lo, hi) { record(f); }
                     head = (head + 16) % amdvi::RING_BYTES;
                 }
                 self.w64(amdvi::EVENT_HEAD, head);
@@ -387,7 +441,7 @@ fn secondary_bus(b: Bdf) -> Option<(u8, u8)> {
 fn fmt(b: Bdf) -> (u8, u8, u8) { (b.bus, b.dev, b.func) }
 
 /// Who leases what: every device lease with registers, and every BOOT DMA pool.
-fn leases() -> (Vec<(Bdf, u32)>, Vec<(u32, u64, u64)>) {
+fn leases() -> (Vec<(Bdf, u32)>, Vec<(u32, u32, u64, u64)>) {
     let (mut devices, mut pools) = (Vec::new(), Vec::new());
     for id in 1..crate::ipc::MAX_DOMAINS as u32 {
         let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(id) else { continue };
@@ -396,7 +450,7 @@ fn leases() -> (Vec<(Bdf, u32)>, Vec<(u32, u64, u64)>) {
                 Some(CapabilityData::Pci(d)) if d.bar0_view.is_some() =>
                     devices.push((Bdf::new(d.bus, d.dev, d.func), id)),
                 Some(CapabilityData::Region(g)) => if let Some(base) = g.dma_base {
-                    pools.push((id, base, g.length));
+                    pools.push((id, g.region_id, base, g.length));
                 },
                 _ => {}
             }
@@ -469,7 +523,7 @@ fn find_units(firmware: &Firmware, hhdm: u64) -> Option<(Vec<Unit>, u8, u32, boo
             for d in dmar.units() {
                 if d.segment != 0 { serial_println!("[iommu.unit.skip] base={:#x} segment={} reason=segment", d.register_base, d.segment); continue; }
                 let va = map_registers(d.register_base, d.register_bytes.max(PAGE));
-                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false,
+                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false, vtd_fault_overflows: 0,
                     hw: Hw::Vtd { cap: Cap(0), ecap: Ecap(0), root: 0, contexts: [0; 256] } };
                 let (cap, ecap) = (Cap(u.r64(vtd::CAP)), Ecap(u.r64(vtd::ECAP)));
                 u.hw = Hw::Vtd { cap, ecap, root: 0, contexts: [0; 256] };
@@ -493,7 +547,7 @@ fn find_units(firmware: &Firmware, hhdm: u64) -> Option<(Vec<Unit>, u8, u32, boo
             for d in ivrs.units() {
                 if d.segment != 0 { serial_println!("[iommu.unit.skip] base={:#x} segment={} reason=segment", d.register_base, d.segment); continue; }
                 let va = map_registers(d.register_base, 0x4000);
-                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false,
+                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false, vtd_fault_overflows: 0,
                     hw: Hw::Amd { features: 0, devices: 0, blocked: 0, commands: 0, tail: 0, events: 0 } };
                 let features = u.r64(amdvi::EXTENDED_FEATURES);
                 if let Hw::Amd { features: f, .. } = &mut u.hw { *f = features; }
@@ -539,6 +593,16 @@ pub fn init_boot() {
     let reserved = firmware.reserved();
     let pci = crate::hal::pci::enumerate_bus();
     let present: Vec<Bdf> = pci.iter().map(|d| Bdf::new(d.bus, d.dev, d.func)).collect();
+    // Only isolate the actual GA104 HDA requester, and only when devmgr gave
+    // its service the dedicated display DMA pool. Other machines keep the
+    // ordinary service-domain mapping, including that pool if present.
+    let display_hda_pd = leased.iter().find_map(|&(bdf, pd)| {
+        (bdf == Bdf::new(1, 0, 1)
+            && pci.iter().any(|d| d.bus == 1 && d.dev == 0 && d.func == 1
+                && d.vendor_id == 0x10de && d.device_id == 0x228b)
+            && pools.iter().any(|p| p.0 == pd && p.1 == sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID))
+            .then_some(pd)
+    });
     let max_bus = present.iter().map(|b| b.bus).max().unwrap_or(0);
     let vmd: Vec<Bdf> = pci.iter()
         .filter(|d| sex_hwdb::is_vmd(sex_hwdb::Id { vendor: d.vendor_id, device: d.device_id, class: d.class_id, subclass: d.subclass_id, prog_if: d.prog_if }))
@@ -555,9 +619,13 @@ pub fn init_boot() {
     let window_frames = range_tables(0, abi::WINDOW_BYTES) + 3;
     let mut need: u64 = 64 + units.len() as u64 + (leased.len() as u64) * 2;
     for &pd in &service_pds {
-        need += 1 + window_frames + pools.iter().filter(|p| p.0 == pd).map(|&(_, b, l)| range_tables(b, l)).sum::<u64>()
+        need += 1 + window_frames + pools.iter().filter(|p| p.0 == pd).map(|&(_, _, b, l)| range_tables(b, l)).sum::<u64>()
             + reserved.iter().filter(|r| leased.iter().any(|&(lb, lp)| lp == pd && covers(r, lb))).map(|r| range_tables(r.start, r.end.saturating_sub(r.start))).sum::<u64>();
     }
+    // The x17 display-audio requester gets a second root/table hierarchy,
+    // not merely another region in Bell's ordinary service domain.
+    need += pools.iter().filter(|p| p.1 == sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID)
+        .map(|&(_, _, base, length)| 1 + range_tables(base, length)).sum::<u64>();
     for r in &reserved {
         let targets = if r.first == r.last { 1 } else { present.iter().filter(|b| covers(r, **b)).count() as u64 };
         need += targets * (2 + range_tables(r.start, r.end.saturating_sub(r.start)));
@@ -585,7 +653,7 @@ pub fn init_boot() {
             if let Hw::Vtd { root, .. } = &mut u.hw { *root = table; }
         }
     }
-    let mut state = State { vendor, units, domains: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1, sink: 0, offers: Vec::new() };
+    let mut state = State { vendor, units, domains: Vec::new(), isolated: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1, sink: 0, offers: Vec::new() };
 
     // One domain per service with at least one translated device.
     for &(bdf, pd) in &leased {
@@ -602,10 +670,11 @@ pub fn init_boot() {
             if did as u32 >= max_did { serial_println!("[iommu.domain.skip] pd={} reason=domain_ids", pd); continue; }
             let table = Table::new(&mut state.frames, levels, format).expect("IOMMU_DOMAIN_TABLE");
             let mut busy: Vec<(u64, u64)> = Vec::new();
-            for &(owner, base, length) in pools.iter().filter(|p| p.0 == pd) {
+            for &(owner, region, base, length) in pools.iter().filter(|p| p.0 == pd
+                && (Some(pd) != display_hda_pd || p.1 != sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID)) {
                 table.map_range(&mut state.frames, base, base, length, READ | WRITE).expect("IOMMU_POOL_MAP");
                 busy.push((base, base + length));
-                serial_println!("[iommu.domain.pool] pd={} did={} base={:#x} bytes={} identity=1", owner, did, base, length);
+                serial_println!("[iommu.domain.pool] pd={} did={} region={:#x} base={:#x} bytes={} identity=1", owner, did, region, base, length);
             }
             for r in &reserved {
                 if !leased.iter().any(|&(lb, lp)| lp == pd && covers(r, lb)) || busy.iter().any(|&(s, e)| s < r.end && r.start < e) { continue; }
@@ -621,10 +690,31 @@ pub fn init_boot() {
             table.prepare(&mut state.frames, base, abi::WINDOW_BYTES).expect("IOMMU_WINDOW_TABLES");
             serial_println!("[iommu.domain] pd={} did={} levels={} lend_window={:#x} lend_bytes={}", pd, did, levels, base, abi::WINDOW_BYTES);
             state.next_did += 1;
-            state.domains.push(Domain { pd, did, table, window: Window::new(base), loans: Vec::new(), faults: 0, active: false, stuck: 0 });
+            state.domains.push(Domain { pd, did, table, window: Window::new(base), loans: Vec::new(), faults: 0, page_zero_reads: 0, active: false, stuck: 0 });
         }
-        let Some(dom) = state.domains.iter().find(|x| x.pd == pd) else { continue };
-        let (root, did) = (dom.table.root, dom.did);
+        // An unrelated device at this BDF on another machine must keep the
+        // ordinary service domain when the exact GA104 pool was not granted.
+        let isolated_hda = bdf == Bdf::new(1, 0, 1) && display_hda_pd == Some(pd);
+        if isolated_hda && !state.isolated.iter().any(|x| x.0 == bdf) {
+            let Some(&(_, _, base, length)) = pools.iter().find(|p| p.0 == pd && p.1 == sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID) else {
+                serial_println!("[iommu.domain.skip] device=01:00.1 pd={} reason=no_display_hda_pool", pd);
+                continue;
+            };
+            let did = state.next_did;
+            if did as u32 >= max_did { serial_println!("[iommu.domain.skip] device=01:00.1 pd={} reason=domain_ids", pd); continue; }
+            let table = Table::new(&mut state.frames, levels, format).expect("IOMMU_ISOLATED_HDA_TABLE");
+            table.map_range(&mut state.frames, base, base, length, READ | WRITE).expect("IOMMU_ISOLATED_HDA_POOL");
+            state.next_did += 1;
+            serial_println!("[iommu.domain.isolated] device=01:00.1 pd={} did={} region={:#x} base={:#x} bytes={} lending=refused", pd, did, sex_pdx::pci_command::DISPLAY_HDA_DMA_REGION_ID, base, length);
+            state.isolated.push((bdf, did, table));
+        }
+        let (root, did) = if isolated_hda {
+            let Some((_, did, table)) = state.isolated.iter().find(|x| x.0 == bdf) else { continue };
+            (table.root, *did)
+        } else {
+            let Some(dom) = state.domains.iter().find(|x| x.pd == pd) else { continue };
+            (dom.table.root, dom.did)
+        };
         for (source, how) in [(Some(bdf), ""), (firmware.alias(bdf), " alias=1"), (behind_vmd, " vmd_endpoint=1")] {
             let Some(source) = source else { continue };
             if let Some(other) = state.devices.iter().find(|d| d.bdf == source) {
@@ -633,9 +723,9 @@ pub fn init_boot() {
             }
             let unit = unit_index(&state.units, &firmware, source).unwrap_or(unit);
             assert!(state.units[unit].attach(&mut state.frames, source, Some((root, did)), levels), "IOMMU_CONTEXT");
-            state.devices.push(Device { bdf: source, pd, unit });
+            state.devices.push(Device::new(source, pd, unit));
             let (b, d, f) = fmt(source);
-            serial_println!("[iommu.device] {:02x}:{:02x}.{} pd={} did={} unit={} translation=domain{}", b, d, f, pd, did, unit, how);
+            serial_println!("[iommu.device] {:02x}:{:02x}.{} pd={} did={} unit={} translation={}{}", b, d, f, pd, did, unit, if isolated_hda { "requester_isolated" } else { "domain" }, how);
         }
     }
 
@@ -657,7 +747,7 @@ pub fn init_boot() {
             let (_, did, table) = firmware_domains.iter().find(|f| f.0 == target).unwrap();
             let _ = table.map_range(&mut state.frames, r.start, r.start, r.end - r.start, r.rights);
             state.units[unit].attach(&mut state.frames, target, Some((table.root, *did)), levels);
-            if !state.devices.iter().any(|d| d.bdf == target) { state.devices.push(Device { bdf: target, pd: 0, unit }); }
+            if !state.devices.iter().any(|d| d.bdf == target) { state.devices.push(Device::new(target, 0, unit)); }
             let (b, d, fu) = fmt(target);
             serial_println!("[iommu.device] {:02x}:{:02x}.{} pd=0 did={} translation=firmware_reserved base={:#x} bytes={}", b, d, fu, did, r.start, r.end - r.start);
         }
@@ -700,10 +790,25 @@ pub fn poll() {
 
 fn drain_faults(state: &mut State) -> usize {
     let mut faults = Vec::new();
-    for u in state.units.iter_mut().filter(|u| u.enabled) { u.take_faults(&mut faults); }
-    for f in &faults {
-        let owner = state.devices.iter().find(|d| d.bdf == f.source).map(|d| d.pd).unwrap_or(0);
-        if let Some(dom) = state.domains.iter_mut().find(|d| d.pd == owner && owner != 0) { dom.faults += 1; }
+    for (index, unit) in state.units.iter_mut().enumerate().filter(|(_, unit)| unit.enabled) {
+        unit.take_faults(|fault| faults.push((index, fault)));
+    }
+    for &(index, f) in &faults {
+        let owner = match state.devices.iter_mut().find(|d| d.bdf == f.source) {
+            Some(device) => {
+                if state.vendor == Vendor::Intel {
+                    device.observe_vtd_fault(index, state.units[index].phys, f);
+                }
+                device.pd
+            }
+            None => 0,
+        };
+        if let Some(dom) = state.domains.iter_mut().find(|d| d.pd == owner && owner != 0) {
+            dom.faults = dom.faults.saturating_add(1);
+            if state.vendor == Vendor::Intel && vtd::is_page_zero_read(f) {
+                dom.page_zero_reads = dom.page_zero_reads.saturating_add(1);
+            }
+        }
         if FAULTS_LOGGED.fetch_add(1, Ordering::Relaxed) < FAULT_LOG_LIMIT {
             let (b, d, fu) = fmt(f.source);
             serial_println!("[iommu.fault] device={:02x}:{:02x}.{} owner_pd={} address={:#x} access={} reason={:#x} {} blocked=1",
@@ -722,6 +827,40 @@ pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c
     let state = guard.as_mut();
     let domain = state.as_ref().and_then(|s| s.domains.iter().position(|x| x.pd == pd.id));
     match op {
+        abi::OP_VTD_FAULT_COUNTS => {
+            if a > abi::VTD_DRAIN_AND_CHECK || b | c | d != 0 { return deny; }
+            match (state, domain) {
+                (Some(s), Some(i)) if s.vendor == Vendor::Intel && s.domains[i].active => {
+                    let require_drained = a == abi::VTD_DRAIN_AND_CHECK;
+                    if require_drained {
+                        if s.domains[i].window.pages_used() != 0 {
+                            return [abi::VTD_ACTIVE_LOANS, 0, 0, 0, 0];
+                        }
+                        drain_faults(s);
+                    }
+                    let dom = &s.domains[i];
+                    // PFO belongs to the remapping unit, not to a requester.
+                    // Count each applicable unit once and preserve a pending PFO
+                    // between this read and the next timer drain.
+                    let mut epoch = 1u64;
+                    let mut has_unit = false;
+                    for (unit_index, unit) in s.units.iter().enumerate() {
+                        if s.devices.iter().any(|device| device.pd == dom.pd && device.unit == unit_index) {
+                            has_unit = true;
+                            if require_drained && !unit.enabled { return [abi::NO_IOMMU, 0, 0, 0, 0]; }
+                            let status = unit.r32(vtd::FSTS);
+                            if require_drained && status & vtd::FSTS_PPF != 0 {
+                                return [abi::VTD_PENDING, 0, 0, 0, 0];
+                            }
+                            let pending = u64::from(status & vtd::FSTS_PFO != 0);
+                            epoch = epoch.saturating_add(unit.vtd_fault_overflows).saturating_add(pending);
+                        }
+                    }
+                    [0, dom.did as u64, dom.faults, dom.page_zero_reads, if has_unit { epoch } else { 0 }]
+                }
+                _ => [abi::NO_IOMMU, 0, 0, 0, 0],
+            }
+        }
         abi::OP_INFO => {
             if a | b | c | d != 0 { return deny; }
             match (state, domain) {
@@ -925,6 +1064,221 @@ pub fn revoke(pd_id: u32) {
     serial_println!("[iommu.loans.revoked] pd={} pages={}", pd_id, ended);
 }
 
+/// Snapshot BOOT pool custody after a GPU run exits. The whole fixed mapping
+/// stays installed and quarantined; this observation never detaches a requester
+/// or authorizes another PD 53 epoch.
+pub struct GpuDmaCustodyReceipt {
+    pub did: u16,
+    pub requester_count: usize,
+    pub pool_base: u64,
+    pub pool_bytes: u64,
+    pub pool_intact: bool,
+    pub loans: usize,
+    pub stuck_pages: u64,
+    pub faults: u64,
+    pub page_zero_reads: u64,
+    pub overflows: u64,
+    pub pending_fault: bool,
+}
+
+pub fn observe_gpu_dma_custody(bdf: Bdf) -> Result<GpuDmaCustodyReceipt, &'static str> {
+    use sex_pdx::nvidia_gpu as gpu;
+
+    let pd = crate::ipc::DOMAIN_REGISTRY.get(gpu::GPU_PD).ok_or("missing_gpu_domain")?;
+    let Some(CapabilityData::Region(pool)) = pd.find_capability(gpu::SLOT_DMA as u32).map(|c| c.data)
+        else { return Err("missing_gpu_pool"); };
+    let base = pool.dma_base.ok_or("gpu_pool_without_dma_base")?;
+    if pool.region_id != gpu::DMA_REGION_ID || pool.length != gpu::DMA_BYTES || pool.peer_pd.is_some() {
+        return Err("wrong_gpu_pool");
+    }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut().ok_or("iommu_unavailable")?;
+    let i = s.domains.iter().position(|d| d.pd == gpu::GPU_PD).ok_or("gpu_domain_unmapped")?;
+    if !s.devices.iter().any(|d| d.pd == gpu::GPU_PD && d.bdf == bdf) {
+        return Err("gpu_requester_unmapped");
+    }
+    let requesters: Vec<usize> = s.devices.iter().filter(|d| d.pd == gpu::GPU_PD).map(|d| d.unit).collect();
+    if requesters.is_empty() || requesters.iter().any(|&u| !s.units[u].enabled) {
+        return Err("gpu_unit_unavailable");
+    }
+    let pool_intact = {
+        let (domains, frames) = (&s.domains, &mut s.frames);
+        crate::gpu_dma_custody::pool_identity_mapped(base, pool.length, READ | WRITE,
+            |at| domains[i].table.translate(frames, at))
+    };
+    let mut overflows = 0u64;
+    let mut pending_fault = false;
+    for (index, unit) in s.units.iter().enumerate() {
+        if !requesters.contains(&index) { continue; }
+        overflows = overflows.saturating_add(unit.vtd_fault_overflows);
+        if matches!(unit.hw, Hw::Vtd { .. }) {
+            pending_fault |= unit.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0;
+        }
+    }
+    let dom = &s.domains[i];
+    Ok(GpuDmaCustodyReceipt {
+        did: dom.did, requester_count: requesters.len(), pool_base: base, pool_bytes: pool.length,
+        pool_intact, loans: dom.loans.len(), stuck_pages: dom.stuck,
+        faults: dom.faults, page_zero_reads: dom.page_zero_reads, overflows, pending_fault,
+    })
+}
+
+/// Confirm that the live VT-d requester still reaches the original GPU pool.
+#[cfg(feature = "diagnostic-gpu-bar3-page")]
+pub(crate) fn gpu_bar3_vtd_ready() -> Option<()> {
+    use sex_pdx::nvidia_gpu as gpu;
+    let bdf = Bdf::new(1, 0, 0);
+    let pd = crate::ipc::DOMAIN_REGISTRY.get(gpu::GPU_PD)?;
+    let CapabilityData::Region(pool) = pd.find_capability(gpu::SLOT_DMA as u32)?.data else { return None; };
+    let base = pool.dma_base?;
+    if pool.region_id != gpu::DMA_REGION_ID || pool.length != gpu::DMA_BYTES || pool.peer_pd.is_some() {
+        return None;
+    }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut()?;
+    let mut requesters = s.devices.iter().filter(|d| d.pd == gpu::GPU_PD || d.bdf == bdf);
+    let requester = requesters.next()?;
+    if requester.bdf != bdf || requester.pd != gpu::GPU_PD || requesters.next().is_some() {
+        return None;
+    }
+    let domain = s.domains.iter().find(|d| d.pd == gpu::GPU_PD)?;
+    let unit = s.units.get(requester.unit)?;
+    let Hw::Vtd { contexts, .. } = &unit.hw else { return None; };
+    if !unit.enabled || unit.r32(vtd::GSTS) & vtd::TE == 0
+        || unit.vtd_fault_overflows != 0 || unit.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0
+        || !domain.active || domain.faults != 0 || domain.page_zero_reads != 0 || domain.stuck != 0
+    {
+        return None;
+    }
+    let context = contexts[bdf.bus as usize];
+    let at = bdf.devfn() as usize * 2;
+    let aw = if s.levels == 4 { 2 } else { 1 };
+    let expected = vtd::context_entry(domain.table.root, aw, domain.did);
+    if context == 0 || (s.frames.read(context, at), s.frames.read(context, at + 1)) != expected {
+        return None;
+    }
+    crate::gpu_dma_custody::pool_identity_mapped(base, pool.length, READ | WRITE,
+        |at| domain.table.translate(&mut s.frames, at)).then_some(())
+}
+
+/// After a separately proven GA104 FLR and BAR0 postflight, invalidate the
+/// GPU requester's VT-d context and IOTLB. The BOOT DMA pool and its page
+/// tables stay allocated: no new driver generation is admitted here.
+pub(crate) fn detach_x17_gpu_requester_after_reset(
+    bdf: Bdf,
+) -> Result<crate::gpu_iommu_detach::GpuDetachReceipt, &'static str> {
+    use crate::gpu_iommu_detach as model;
+    use core::cell::RefCell;
+    if (bdf.bus, bdf.dev, bdf.func) != (1, 0, 0) { return Err("wrong_gpu_requester"); }
+    let custody = observe_gpu_dma_custody(bdf)?;
+    if !custody.pool_intact || custody.requester_count != 1 || custody.loans != 0
+        || custody.stuck_pages != 0 || custody.faults != 0
+        || custody.page_zero_reads != 0 || custody.overflows != 0 || custody.pending_fault
+    { return Err("gpu_dma_custody_not_quiet"); }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut().ok_or("iommu_unavailable")?;
+    if s.vendor != Vendor::Intel { return Err("x17_vtd_only"); }
+    let domains: Vec<_> = s.domains.iter().map(|d| model::DomainEntry { pd: d.pd, did: d.did }).collect();
+    let devices: Vec<_> = s.devices.iter().map(|d| model::RequesterEntry {
+        bdf: d.bdf.sid(), pd: d.pd, unit: d.unit,
+    }).collect();
+    let units: Vec<_> = s.units.iter().enumerate().map(|(index, u)| model::UnitStatus {
+        unit: index,
+        enabled: u.enabled,
+        faults: s.domains.iter().find(|d| d.did == custody.did).map_or(u64::MAX, |d| d.faults),
+        overflows: u.vtd_fault_overflows,
+        pending_fault: u.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0,
+    }).collect();
+    let cell = RefCell::new(s);
+    model::detach_gpu_requesters(
+        model::GPU_PD, bdf.sid(), true, &domains, &devices, &units,
+        |raw, unit, did| {
+            if raw != bdf.sid() || did != custody.did {
+                return model::DetachOutcome::Rejected;
+            }
+            let mut borrow = cell.borrow_mut();
+            let s: &mut State = &mut borrow;
+            if unit >= s.units.len() || !s.units[unit].enabled {
+                return model::DetachOutcome::Rejected;
+            }
+            let levels = s.levels;
+            let (units, frames) = (&mut s.units, &mut s.frames);
+            if !units[unit].attach(frames, bdf, None, levels) {
+                return model::DetachOutcome::TimedOut;
+            }
+            let Hw::Vtd { contexts, .. } = &units[unit].hw else {
+                return model::DetachOutcome::Rejected;
+            };
+            let table = contexts[bdf.bus as usize];
+            let at = bdf.devfn() as usize * 2;
+            if table == 0 || frames.read(table, at) != 0 || frames.read(table, at + 1) != 0 {
+                return model::DetachOutcome::Rejected;
+            }
+            model::DetachOutcome::Confirmed
+        },
+        |unit| {
+            let borrow = cell.borrow();
+            let s: &State = &borrow;
+            let u = s.units.get(unit)?;
+            Some(model::UnitStatus {
+                unit,
+                enabled: u.enabled,
+                faults: s.domains.iter().find(|d| d.did == custody.did)?.faults,
+                overflows: u.vtd_fault_overflows,
+                pending_fault: u.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0,
+            })
+        },
+    ).map_err(|e| e.reason())
+}
+
+/// Restore only the exact BOOT GPU domain context after a confirmed detach.
+/// The caller must keep PCI Bus Master off and retain every old pool page.
+pub(crate) fn reattach_x17_gpu_requester_after_reset(
+    bdf: Bdf,
+) -> Result<(u16, usize), &'static str> {
+    use sex_pdx::nvidia_gpu as gpu;
+    if (bdf.bus, bdf.dev, bdf.func) != (1, 0, 0) { return Err("wrong_gpu_requester"); }
+    let custody = observe_gpu_dma_custody(bdf)?;
+    if custody.requester_count != 1 || !custody.pool_intact || custody.loans != 0
+        || custody.stuck_pages != 0 || custody.faults != 0
+        || custody.page_zero_reads != 0 || custody.overflows != 0 || custody.pending_fault
+    { return Err("gpu_dma_custody_not_quiet"); }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut().ok_or("iommu_unavailable")?;
+    if s.vendor != Vendor::Intel { return Err("x17_vtd_only"); }
+    let domain = s.domains.iter().find(|d| d.pd == gpu::GPU_PD && d.did == custody.did)
+        .ok_or("gpu_domain_changed")?;
+    let root = domain.table.root;
+    let did = domain.did;
+    let targets: Vec<_> = s.devices.iter().filter(|d| d.pd == gpu::GPU_PD).collect();
+    if targets.len() != 1 || targets[0].bdf != bdf { return Err("gpu_requester_set_changed"); }
+    let unit = targets[0].unit;
+    if s.devices.iter().any(|d| d.pd != gpu::GPU_PD && d.bdf == bdf)
+        || !s.units.get(unit).is_some_and(|u| u.enabled && u.vtd_fault_overflows == 0)
+    { return Err("gpu_requester_or_unit_changed"); }
+    let levels = s.levels;
+    let (units, frames) = (&mut s.units, &mut s.frames);
+    let u = &mut units[unit];
+    let Hw::Vtd { contexts, .. } = &u.hw else { return Err("x17_vtd_only"); };
+    let table = contexts[bdf.bus as usize];
+    let at = bdf.devfn() as usize * 2;
+    if table == 0 || frames.read(table, at) != 0 || frames.read(table, at + 1) != 0 {
+        return Err("gpu_context_not_detached");
+    }
+    if !u.attach(frames, bdf, Some((root, did)), levels) {
+        return Err("gpu_context_or_iotlb_invalidation_failed");
+    }
+    let aw = if levels == 4 { 2 } else { 1 };
+    let expected = vtd::context_entry(root, aw, did);
+    if frames.read(table, at) != expected.0 || frames.read(table, at + 1) != expected.1 {
+        return Err("gpu_context_reattach_readback_mismatch");
+    }
+    if u.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0
+        || u.vtd_fault_overflows != 0
+    { return Err("gpu_unit_fault_after_reattach"); }
+    Ok((did, unit))
+}
+
 /// For the self-test: run `f` with the unit translating `bdf`, its frames and a fresh domain id.
 pub(crate) fn with_unit<R>(bdf: Bdf, f: impl FnOnce(&mut TestAccess) -> R) -> Option<R> {
     let mut guard = STATE.lock();
@@ -953,7 +1307,7 @@ impl TestAccess<'_> {
     pub fn logs_every_fault(&self) -> bool { self.state.vendor == Vendor::Intel }
     pub fn faults_from(&mut self, bdf: Bdf) -> Vec<Fault> {
         let mut all = Vec::new();
-        self.state.units[self.unit].take_faults(&mut all);
+        self.state.units[self.unit].take_faults(|fault| all.push(fault));
         for f in &all {
             let (b, d, fu) = fmt(f.source);
             serial_println!("[iommu.fault] device={:02x}:{:02x}.{} owner_pd=selftest address={:#x} access={} reason={:#x} {} blocked=1",

@@ -43,5 +43,17 @@ pub fn write_rmargs(out: &mut [u8], shm_bus: u64, pte_count: u32, cmdq_off: u64,
     // transition), gpuInstance 0, profiler args: all zero.
 }
 
-/// Decode a LibOS log buffer's put pointer: how many u64 words of log are valid.
+/// Read the raw producer word from an offline log buffer snapshot.
 pub fn log_words(buf: &[u8]) -> u64 { crate::rd64(buf, 0).unwrap_or(0) }
+
+/// Observe the R535 logging queue's raw put pointer in coherent DMA memory.
+/// The value alone does not establish the position or size of a log record.
+pub fn log_put(buf: &Dma<'_>) -> Option<u64> {
+    let word = buf.cpu.as_ptr().cast::<u64>();
+    if buf.len() < size_of::<u64>() || !word.is_aligned() {
+        return None;
+    }
+    // The driver carves these queues on page boundaries and firmware owns the
+    // live producer index. Read the aligned word once without caching it.
+    Some(u64::from_le(unsafe { word.read_volatile() }))
+}

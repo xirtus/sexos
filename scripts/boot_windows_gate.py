@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
-"""A real machine's first desktop (x17, 2026-11-24): boots once with CPUID's hypervisor
-bit off, which is how the Shell tells a real PC from a VM, and checks that
-
-- the kernel's timer took its rate from a real clock (`[timer.source]` names one and
-  counts more than zero per ms), not the fixed fallback that made the x17's 1 ms tick
-  ~417 ms;
-- the Shell put Linen, Quil and Kaleidoscope away (`[shell.boot.windows] tidy=1
-  minimized=0b111`) and gave Spindle the focus;
-- Spindle still takes typing afterwards.
-
-In a VM (every other gate) the Shell keeps the reference layout: `tidy=0
-reason=virtual_machine`; the gate checks that too, from a second, ordinary boot."""
+"""Check boot visibility before app registration and after direct application paint."""
 import argparse,os,re,shutil,sys
 from pathlib import Path
 from quil_autosave_gate import boot
 
 def run(iso,disk,out,tag,cpu):
  os.environ['SEXOS_GATE_CPU']=cpu
- g=boot(iso,disk,out,tag,'1280x800')
+ g=boot(iso,disk,out,tag,'1280x800',ready_pattern=r'\[silkshell.ready\]')
  try:
   timer=g['wait'](r'\[timer\.source\] source=(\w+) per_ms=(\d+)',0,60)
-  windows=g['wait'](r'\[shell\.boot\.windows\] tidy=(\d)[^\n]*',0,120)
+  windows=g['wait'](r'\[shell\.boot\.windows\] [^\n]*',0,120)
   return g,timer,windows
  except BaseException:
   g['stop']();raise
@@ -34,19 +23,32 @@ def main():
  try:
   print(f'[boot.windows.gate] metal timer={timer[0]!r} windows={windows[0]!r}',flush=True)
   assert timer[1]!='none' and int(timer[2])>0,f'timer had no clock: {timer[0]}'
-  assert windows[1]=='1',f'Shell kept the boot windows on a real machine: {windows[0]}'
-  assert 'minimized=0b111' in windows[0],f'not every boot window was put away: {windows[0]}'
-  assert 'spindle_focus=1' in windows[0],f'Spindle did not get the focus: {windows[0]}'
-  # The person types into Spindle straight away.
-  s=g['size']();g['q'].key_sequence(['h','w'])
-  g['wait'](r'\[spindle\.(text|line\.edit)',s,60)
+  assert 'first_frame=hidden surfaces=200,201,300' in windows[0],windows[0]
+  g['wait'](r'\[boot.firstpaint.display_surface\] ok=1 settings=current mode=light',0,90)
+  g['wait'](r'\[bootgraph\.boot\.dormant\] target=kaleidoscope id=15 reason=quiet_desktop',0,90)
+  g['wait'](r'\[sexbell\.ready\]',0,90)
+  g['wait'](r'\[shell.boot.whorl\] open=1 surface=153',0,90)
+  g['wait'](r'\[launcher\.action\] target=12 [^\n]*frame=153 [^\n]*focused=1',0,90)
+  mark=g['size']()
+  g['q'].key_sequence(['h','w'])
+  g['wait'](r'\[spindle\.(text|line\.edit)',mark,60)
+  log=g['text']()
+  assert '[bootgraph.boot.handoff] target=kaleidoscope id=15 ' not in log
+  assert '[browser.render.buffer.ready] virt=surface pfn=surface sid=300' not in log
+  assert '[shell.app.registered.reply] target=15 ' not in log
+  assert '[display.app.presented] target=15 surface=300 ' not in log
+  assert '[silk-shell.boot.surface.create] sid=20' not in log
+  assert '[silk-shell.boot.focus] sid=201 valid=1' not in log
  finally:
   g['stop']()
  disk=a.out/'vm.img';shutil.copyfile(a.source_disk,disk)
  g,timer,windows=run(a.iso,disk,a.out,'vm',base)
- g['stop']()
+ try:
+  g['wait'](r'\[bootgraph\.boot\.handoff\] target=kaleidoscope id=15 ',0,90)
+ finally:
+  g['stop']()
  print(f'[boot.windows.gate] vm timer={timer[0]!r} windows={windows[0]!r}',flush=True)
- assert 'tidy=0 reason=virtual_machine' in windows[0],f'Shell changed the VM layout: {windows[0]}'
+ assert 'reference_layout=1' in windows[0],f'Shell changed the VM layout: {windows[0]}'
  print('[boot.windows.gate] ok=1',flush=True)
 
 if __name__=='__main__':

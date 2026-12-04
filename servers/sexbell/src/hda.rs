@@ -94,6 +94,14 @@ const WIDGET_SELECTOR: u32 = 3;
 const WIDGET_PIN: u32 = 4;
 const AUDIO_FUNCTION: u32 = 1;
 
+// Immediate-command interface (HDA 1.0a section 3.3.40-42). It permits bounded
+// codec discovery without allocating CORB/RIRB DMA or enabling PCI bus mastering.
+const ICOI: u32 = 0x60;
+const ICII: u32 = 0x64;
+const ICIS: u32 = 0x68;
+const ICIS_BUSY: u16 = 1;
+const ICIS_VALID: u16 = 2;
+
 // ── Ring of periods ───────────────────────────────────────────────────
 pub const PERIOD_BYTES: usize = 8192;
 /// 16 periods of 8 KiB is 683 ms around the ring; Bell keeps at most 12 queued.
@@ -114,6 +122,120 @@ const POOL_NEEDS: usize = MIC_RING_AT + MIC_RING_BYTES;
 
 /// How long one controller or codec step may take before it counts as broken.
 const SPIN: u32 = 200_000;
+
+/// Reset and inspect a display-only HDA controller through immediate commands.
+/// The controller is returned to reset on every exit; no stream or DMA register is
+/// touched. This diagnostic deliberately reports evidence rather than opening audio.
+#[derive(Clone, Copy)]
+pub struct DisplayProbe { pub pins: u8, pub routed: u8, pub nid: u8 }
+
+/// Force every standard HDA DMA engine idle after a bounded display-audio test,
+/// including partial initialization failures where no `Hda` value was returned.
+pub fn quiesce_display_controller(view: m::RegionView) -> bool {
+    if view.virtual_address == 0 || view.length < 0x180 { return false; }
+    let base = view.virtual_address as usize;
+    let r16 = |at: u32| unsafe { ((base + at as usize) as *const u16).read_volatile() };
+    let r32 = |at: u32| unsafe { ((base + at as usize) as *const u32).read_volatile() };
+    let w8 = |at: u32, v: u8| unsafe { ((base + at as usize) as *mut u8).write_volatile(v) };
+    let w32 = |at: u32, v: u32| unsafe { ((base + at as usize) as *mut u32).write_volatile(v) };
+    let streams = u32::from((r16(GCAP) >> 8 & 0xf) + (r16(GCAP) >> 12 & 0xf));
+    w32(INTCTL, 0);
+    for index in 0..streams {
+        let sd = SD_BASE + index * SD_STRIDE;
+        w32(sd + SD_CTL, r32(sd + SD_CTL) & !(SD_CTL_RUN | SD_CTL_IOCE));
+        w8(sd + SD_STS, SD_STS_ALL);
+    }
+    w8(CORBCTL, 0); w8(RIRBCTL, 0);
+    w32(GCTL, r32(GCTL) & !1);
+    for _ in 0..SPIN { if r32(GCTL) & 1 == 0 { return true; } core::hint::spin_loop(); }
+    false
+}
+
+pub fn probe_display_codec(view: m::RegionView) -> Result<DisplayProbe, &'static str> {
+    if view.virtual_address == 0 || view.length < 0x6c { return Err("short_view"); }
+    let base = view.virtual_address as usize;
+    let r16 = |at: u32| unsafe { ((base + at as usize) as *const u16).read_volatile() };
+    let r32 = |at: u32| unsafe { ((base + at as usize) as *const u32).read_volatile() };
+    let w16 = |at: u32, v: u16| unsafe { ((base + at as usize) as *mut u16).write_volatile(v) };
+    let w32 = |at: u32, v: u32| unsafe { ((base + at as usize) as *mut u32).write_volatile(v) };
+    let wait = |done: &dyn Fn() -> bool| {
+        for i in 0..SPIN {
+            if done() { return true; }
+            if i & 63 == 63 { sex_pdx::sys_yield(); }
+            core::hint::spin_loop();
+        }
+        false
+    };
+    let original = r32(GCTL);
+    w32(GCTL, original & !1);
+    if !wait(&|| r32(GCTL) & 1 == 0) { return Err("reset_enter"); }
+    w32(GCTL, r32(GCTL) | 1);
+    if !wait(&|| r32(GCTL) & 1 != 0) { return Err("reset_leave"); }
+    let start = sex_pdx::get_ticks();
+    let _ = wait(&|| r16(STATESTS) != 0 && sex_pdx::get_ticks() > start + 2);
+    let codecs = r16(STATESTS) & 0x7fff;
+    sex_pdx::serial_record!("[bell.hdmi.ga104.reset] codecs={:#06x} gctl={:#010x} wallclk={:#010x} dma=0 bus_master=0", codecs, r32(GCTL), r32(0x30));
+    let verb = |cad: u32, nid: u32, command: u32, payload: u32| -> Option<u32> {
+        if !wait(&|| r16(ICIS) & ICIS_BUSY == 0) { return None; }
+        let word = if command <= 0xf { cad << 28 | nid << 20 | command << 16 | (payload & 0xffff) }
+            else { cad << 28 | nid << 20 | command << 8 | (payload & 0xff) };
+        w32(ICOI, word);
+        w16(ICIS, ICIS_BUSY);
+        if !wait(&|| r16(ICIS) & ICIS_BUSY == 0 && r16(ICIS) & ICIS_VALID != 0) { return None; }
+        let answer = r32(ICII);
+        w16(ICIS, ICIS_VALID);
+        Some(answer)
+    };
+    let discovery = (|| -> Result<(u8, u8, u8), &'static str> {
+      let mut found = 0u8;
+      let mut routed = 0u8;
+      let mut routed_nid = 0u8;
+      for cad in 0..15u32 {
+        if codecs & 1 << cad == 0 { continue; }
+        let vendor = verb(cad, 0, GET_PARAMETER, P_VENDOR).ok_or("root_vendor")?;
+        let root = verb(cad, 0, GET_PARAMETER, P_NODES).ok_or("root_nodes")?;
+        sex_pdx::serial_record!("[bell.hdmi.ga104.codec] cad={} vendor={:#010x} nodes={:#010x}", cad, vendor, root);
+        for afg in (root >> 16 & 0xff)..(root >> 16 & 0xff) + (root & 0xff) {
+            if verb(cad, afg, GET_PARAMETER, P_FUNCTION).unwrap_or(0) & 0xff != AUDIO_FUNCTION { continue; }
+            let nodes = verb(cad, afg, GET_PARAMETER, P_NODES).ok_or("afg_nodes")?;
+            for nid in (nodes >> 16 & 0xff)..(nodes >> 16 & 0xff) + (nodes & 0xff) {
+                if verb(cad, nid, GET_PARAMETER, P_WIDGET).unwrap_or(0) >> 20 & 0xf != WIDGET_PIN { continue; }
+                let caps = verb(cad, nid, GET_PARAMETER, P_PIN).unwrap_or(0);
+                let config = verb(cad, nid, GET_CONFIG_DEFAULT, 0).unwrap_or(0);
+                let Some(kind) = crate::hdmi::display_pin(caps, config) else { continue };
+                let sense = verb(cad, nid, GET_PIN_SENSE, 0).unwrap_or(0);
+                let size = (verb(cad, nid, crate::hdmi::GET_HDMI_DIP_SIZE, 0x08).unwrap_or(0) & 0xff) as usize;
+                let mut eld = [0u8; 96];
+                let take = size.min(eld.len());
+                for (i, byte) in eld[..take].iter_mut().enumerate() {
+                    *byte = verb(cad, nid, crate::hdmi::GET_HDMI_ELDD, i as u32).unwrap_or(0) as u8;
+                }
+                let parsed = crate::hdmi::parse_eld(&eld[..take]);
+                sex_pdx::serial_record!("[bell.hdmi.ga104.pin] cad={} nid={} kind={:?} caps={:#010x} config={:#010x} sense={:#010x} present={} eld_valid={} eld_bytes={} eld_parse={} pcm_channels={} pcm_48k={}",
+                    cad, nid, kind, caps, config, sense, (sense & crate::hdmi::SENSE_PRESENT != 0) as u8,
+                    (sense & crate::hdmi::SENSE_ELD_VALID != 0) as u8, size, parsed.is_some() as u8,
+                    parsed.map_or(0, |e| e.pcm_channels), parsed.is_some_and(|e| e.plays_48k()) as u8);
+                found = found.saturating_add(1);
+                if sense & crate::hdmi::SENSE_PRESENT != 0
+                    && sense & crate::hdmi::SENSE_ELD_VALID != 0
+                    && parsed.is_some_and(|e| e.plays_48k())
+                {
+                    routed = routed.saturating_add(1);
+                    if routed_nid == 0 { routed_nid = nid as u8; }
+                }
+            }
+        }
+      }
+      Ok((found, routed, routed_nid))
+    })();
+    w32(GCTL, original & !1);
+    if !wait(&|| r32(GCTL) & 1 == 0) { return Err("restore_reset"); }
+    let (found, routed, nid) = discovery?;
+    sex_pdx::serial_record!("[bell.hdmi.ga104.done] display_pins={} routed_48k={} nid={} restored_reset=1 dma=0 bus_master=0", found, routed, nid);
+    if codecs == 0 { Err("no_codec") } else if found == 0 { Err("no_display_pin") }
+    else if routed == 0 { Err("no_routed_48k_eld") }
+    else { Ok(DisplayProbe { pins: found, routed, nid }) }
+}
 
 pub struct Hda {
     mmio: usize,
@@ -156,6 +278,8 @@ pub struct Hda {
     armed: u32,
     /// Period ends seen by `ack`.
     pub completions: u64,
+    /// Sticky playback FIFO/descriptor errors, including bits cleared by ack().
+    pub stream_errors: u8,
 }
 
 /// Widgets one pin's path search visits at most. Paths are at most 6 widgets with
@@ -514,7 +638,7 @@ impl Hda {
             tail: 0, head: 1, queued: [false; PERIODS], pending: 0, vendor: 0, dac: 0, pins: 0,
             routes: [None; MAX_OUTPUTS], outputs: 0, on: 0, home: 0, auto: true,
             mics: [None; MAX_MICS], mic_count: 0, mic_sd: 0, mic_on: None, mic_tail: 0, walk: 0,
-            irq, armed: 0, completions: 0 };
+            irq, armed: 0, completions: 0, stream_errors: 0 };
         if h.length < 0x180 { return Err("short_view"); }
         h.w32(INTCTL, 0);
         let codecs = h.reset()?;
@@ -643,6 +767,19 @@ impl Hda {
         self.routes.get(k).copied().flatten().and_then(|r| r.display)
     }
 
+    /// The selected monitor route still has a sink and a valid ELD.  Display
+    /// audio must stop on either transition; stale ELD must never keep DMA live.
+    pub fn display_ready(&mut self) -> bool {
+        let routes = self.routes;
+        routes[..self.outputs].iter().enumerate().any(|(k, route)| {
+            if self.on & 1 << k == 0 { return false; }
+            let Some(route) = route.filter(|r| r.display.is_some()) else { return false; };
+            self.codec = route.codec;
+            self.verb(route.pin, GET_PIN_SENSE, 0).is_some_and(|sense|
+                sense & crate::hdmi::SENSE_PRESENT != 0 && sense & crate::hdmi::SENSE_ELD_VALID != 0)
+        })
+    }
+
     fn ioce(&self) -> u32 { if self.irq { SD_CTL_IOCE } else { 0 } }
 
     /// True while periods end with an interrupt.
@@ -674,11 +811,48 @@ impl Hda {
         for sd in [self.sd, self.mic_sd] {
             if sd == 0 { continue; }
             let sts = self.r8(sd + SD_STS);
+            if sd == self.sd { self.stream_errors |= sts & (SD_STS_ALL & !SD_STS_BCIS); }
             if sts & SD_STS_ALL != 0 { self.w8(sd + SD_STS, sts & SD_STS_ALL); }
             n += (sts & SD_STS_BCIS != 0) as u32;
         }
         self.completions += n as u64;
         n
+    }
+
+    /// Prove that the zero-filled 48-kHz ring advances, bounded in milliseconds.
+    pub fn qualify_silence(&mut self, milliseconds: u64) -> (bool, u32, u32, u64) {
+        let first = self.r32(self.sd + SD_LPIB);
+        let deadline = sex_pdx::get_ticks().saturating_add(milliseconds);
+        self.arm(true);
+        let mut last = first;
+        while sex_pdx::get_ticks() < deadline && last == first {
+            let _ = sex_pdx::sys_wait_self_ticks(1);
+            // Bell also owns the laptop codec. Leave its pending IRQ bit for
+            // the ordinary event loop instead of draining all Bell vectors.
+            self.ack();
+            last = self.r32(self.sd + SD_LPIB);
+        }
+        (last != first, first, last, self.completions)
+    }
+
+    /// Stop every DMA producer before Bell clears PCI bus mastering.
+    pub fn shutdown(&mut self) -> bool {
+        self.arm(false);
+        let sd = self.sd;
+        self.w32(sd + SD_CTL, self.r32(sd + SD_CTL) & !(SD_CTL_RUN | SD_CTL_IOCE));
+        let stopped = self.wait(|h| h.r32(sd + SD_CTL) & SD_CTL_RUN == 0);
+        self.w8(sd + SD_STS, SD_STS_ALL);
+        let routes = self.routes;
+        for route in routes[..self.outputs].iter().flatten() {
+            self.codec = route.codec;
+            let _ = self.verb(route.dac, SET_STREAM, 0);
+            let _ = self.verb(route.pin, SET_PIN_CONTROL, 0);
+        }
+        self.w8(CORBCTL, 0);
+        self.w8(RIRBCTL, 0);
+        self.w32(INTCTL, 0);
+        self.w32(GCTL, self.r32(GCTL) & !1);
+        stopped && self.wait(|h| h.r32(GCTL) & 1 == 0)
     }
 
     /// True when there is an input to record from and a stream to record with.
@@ -858,6 +1032,24 @@ impl Hda {
     pub fn done(&mut self, token: u16) -> bool {
         self.advance();
         !self.queued[token as usize % PERIODS]
+    }
+
+    /// Raw standard-HDA evidence sampled while the diagnostic stream is still
+    /// running: LPIB, stream control/status, and the selected display pin sense.
+    pub fn playback_evidence(&mut self) -> (u32, u32, u8, u32) {
+        let lpib = self.r32(self.sd + SD_LPIB);
+        let control = self.r32(self.sd + SD_CTL);
+        let status = self.r8(self.sd + SD_STS);
+        let routes = self.routes;
+        let mut sense = 0;
+        for (k, route) in routes[..self.outputs].iter().enumerate() {
+            let Some(route) = route else { continue };
+            if self.on & 1 << k == 0 || route.display.is_none() { continue; }
+            self.codec = route.codec;
+            sense = self.verb(route.pin, GET_PIN_SENSE, 0).unwrap_or(0);
+            break;
+        }
+        (lpib, control, status, sense)
     }
 
     /// The machine is going to sleep (D3 for every audio function group with an

@@ -32,6 +32,8 @@ pub struct Store {
     backing:FrameBacking,
     front:Option<usize>,
     generation:u64,
+    #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
+    last_damage:u64,
     /// Rows where the non-front span may differ from the front.
     behind:Rows,
 }
@@ -44,10 +46,14 @@ impl Store {
     /// does not provide two exclusive owners; !Copy is not physical uniqueness.
     pub unsafe fn new(backing:FrameBacking)->Self{
         let height=backing.layout().height();
-        Self{backing,front:None,generation:0,behind:Rows{first:0,end:height}}
+        Self{backing,front:None,generation:0,
+            #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")] last_damage:0,
+            behind:Rows{first:0,end:height}}
     }
     pub fn layout(&self)->Layout{self.backing.layout()}
     pub fn generation(&self)->u64{self.generation}
+    #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
+    pub fn last_damage(&self)->u64{self.last_damage}
     pub fn front_pixels(&self)->Option<&[u32]>{
         let index=self.front?;
         // A front becomes valid only after its complete visible span has been
@@ -144,6 +150,8 @@ impl Preparation<'_>{
         let behind=if previous.is_some(){rows}else{store.all_rows()};
         self.store.front=Some(self.candidate);
         self.store.generation=self.next_generation;
+        #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
+        if !rows.is_empty(){self.store.last_damage=self.next_generation;}
         self.store.behind=behind;
         self.committed=true;
         true

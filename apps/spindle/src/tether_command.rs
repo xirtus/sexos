@@ -1686,10 +1686,13 @@ impl Tether {
     }
 
     /// The next command that arrived, to run as if typed.
-    pub fn next_command(&mut self, out: &mut [u8; CMD_MAX]) -> Option<usize> {
+    pub fn next_command(&mut self, out: &mut [u8; CMD_MAX], capture_ready: bool) -> Option<usize> {
         if self.queue_count == 0 { return None; }
         let slot = self.queue_head;
         let n = self.queue_len[slot];
+        // Keep a queued capture in place while the preceding file operation owns Files.
+        let command = trim(&self.queue[slot][..n]).split(|b| b.is_ascii_whitespace()).next();
+        if command == Some(b"capture") && !capture_ready { return None; }
         out[..n].copy_from_slice(&self.queue[slot][..n]);
         self.queue_head = (self.queue_head + 1) % QUEUE;
         self.queue_count -= 1;

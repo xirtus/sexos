@@ -90,6 +90,20 @@ fn carves_the_pool_in_page_steps() {
     let mut small = vec![0u8; sizes.total() - 4096];
     assert!(matches!(boot::Memory::carve(&mut small, 0, &sizes, &mut scratch), Err(Error::BufferTooSmall { .. })));
     assert!(boot::Memory::carve(&mut pool, 0x800, &sizes, &mut scratch).is_err());
+
+    let bus = 0x1_0000_0000;
+    let mut pool = vec![0u8; sizes.total() + 8192];
+    let (memory, tail) = boot::Memory::carve_with_tail(&mut pool, bus, &sizes, &mut scratch).unwrap();
+    let shared_end = memory.shm.len();
+    assert_eq!(tail.bus, memory.shm.bus + shared_end as u64);
+    assert_eq!(tail.len(), 8192);
+    memory.shm.cpu[shared_end - 1] = 0xaa;
+    tail.cpu[0] = 0x55;
+    assert_eq!(&pool[sizes.total() - 1..=sizes.total()], &[0xaa, 0x55]);
+    assert!(matches!(
+        boot::Memory::carve_with_tail(&mut pool, u64::MAX & !4095, &sizes, &mut scratch),
+        Err(Error::BadFirmware("DMA pool bus range overflows")),
+    ));
 }
 
 #[test]
