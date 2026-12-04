@@ -303,4 +303,5 @@ PINS = (
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
 
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:aefb24b15d2e2e6f42690238d02a6fbdd6ef1410b988c003744be5a6b936790a'),  # the trap line of a page Denim holds is logged sparsely (no wait change), 2026-12-03
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a31c89b600a7497bff6aa2f84153b81e33aab589c919903e866d6d17e5182883'),  # backlog image: lazy pixel pages (#943) + sparse Denim trap log (#1027) together; no wait change, 2026-12-04
 )
