@@ -37,6 +37,7 @@ class OverlayTest(unittest.TestCase):
             files = {
                 overlay.GPU: dyn_elf(1),
                 overlay.DISPLAY: dyn_elf(2),
+                overlay.SHELL: dyn_elf(3),
                 overlay.SPINDLE: b"old spindle",
                 overlay.KERNEL: b"unchanged kernel",
                 "keep.dat": b"unchanged payload",
@@ -50,6 +51,7 @@ class OverlayTest(unittest.TestCase):
             for name, content in {
                 overlay.GPU: dyn_elf(11),
                 overlay.DISPLAY: dyn_elf(12),
+                overlay.SHELL: dyn_elf(13),
                 overlay.SPINDLE: b"new spindle",
             }.items():
                 source = root / ("new-" + name.replace("/", "-"))
