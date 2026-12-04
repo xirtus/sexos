@@ -1010,6 +1010,22 @@ pub fn init_screen_share(display: u32) {
     crate::serial_println!("[boot.screen.share] display={} slot={} client_slot={} bytes={} runtime_mint=0", display, s::WRITER_SLOT, s::CLIENT_SLOT, s::BYTES);
 }
 
+/// CPU-only desktop mirror handoff. The data grant is Display-write/GPU-read;
+/// the distinct acknowledgment page is GPU-write/Display-read. No DMA grant.
+/// The NVIDIA service must copy a received strip into its private VT-d pool.
+pub fn init_nvidia_desktop_strip(display: u32, gpu: u32) {
+    use sex_pdx::nvidia_desktop_strip as s;
+    require_boot();
+    if display == 0 || gpu == 0 { return; }
+    assert_eq!((display, gpu), (s::DISPLAY_PD, s::GPU_PD), "BOOT_NV_DESKTOP_DOMAINS");
+    paired_at(display, gpu, s::DISPLAY_DATA_SLOT, s::GPU_DATA_SLOT,
+        s::DATA_REGION_ID, s::DATA_BYTES, false);
+    paired_at(gpu, display, s::GPU_ACK_SLOT, s::DISPLAY_ACK_SLOT,
+        s::ACK_REGION_ID, s::ACK_BYTES, false);
+    crate::serial_println!("[boot.nvidia.desktop.strip] display={} gpu={} data_bytes={} ack_bytes={} dma=0",
+        display, gpu, s::DATA_BYTES, s::ACK_BYTES);
+}
+
 fn pci_view(pd:&ProtectionDomain,slot:u64,physical:u64,actual_length:u64,length:u64)->RegionGrant{
     require_boot();
     let virtual_base = alias(pd, physical, length, true, true);

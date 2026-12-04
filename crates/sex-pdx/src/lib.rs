@@ -18,6 +18,7 @@ pub mod shell_ready;
 pub mod memory_region;
 pub mod screen_capture;
 pub mod screen_share;
+pub mod nvidia_desktop_strip;
 pub mod desktop_recording_capture;
 pub mod desktop_recording;
 pub mod dma_pool;
