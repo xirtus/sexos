@@ -18,6 +18,8 @@
 //! - [`Mmio`]: the narrow window Bell implements over its leased view.
 //! - [`Acp`]: power the block on, reset it, read which pins carry what
 //!   ([`Pins`]), turn its interrupts on, and back off again.
+//! - [`sdw`]: the SoundWire managers: start a link, read and write peripheral
+//!   registers (paged for SDCA), ping, and number the peripherals.
 //! - [`pdm`]: capture from the digital microphones: the address translation table,
 //!   the ring, start and stop, the position counter and the period interrupt.
 //!
@@ -28,6 +30,7 @@
 #![no_std]
 
 pub mod pdm;
+pub mod sdw;
 pub mod regs;
 
 mod acp;

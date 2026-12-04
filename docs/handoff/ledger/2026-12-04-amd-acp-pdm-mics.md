@@ -1,4 +1,4 @@
-# AMD Audio Coprocessor core and PDM microphones (crates/sex-acp)
+# AMD Audio Coprocessor core, PDM microphones and SoundWire managers (crates/sex-acp)
 
 Stage S5 groundwork for AMD laptops, written before the ASUS TUF A14 arrives.
 
@@ -12,5 +12,11 @@ Stage S5 groundwork for AMD laptops, written before the ASUS TUF A14 arrives.
 - Gate: `scripts/acp_host_gate.sh` (register model: tile power-up, reset
   acknowledgement, a DMA whose running bit follows its enable, a moving counter,
   a dead block, a stuck reset, bad rings). In CI next to the SOF gate.
+- SoundWire managers (`sex_acp::sdw`): start a link (pads, 24 MHz manager clock
+  divider, frame shape from firmware's clock/frame rate/rows, bus reset, interrupts),
+  immediate commands to a peripheral (read/write, ACK/NAK/ignored, SoundWire address
+  paging for 32-bit SDCA control addresses), ping, and numbering peripherals that
+  attach as device 0 after reading their 48-bit id. Model test: the A14's RT721
+  (`_ADR 0x000130025D072101`) found on link 1 and numbered 1.
 - Not yet: the lease (Bell holds the ACP), Bell's mic source, SoundWire. The ASUS
   TUF A14 has no PDM microphones: its mics are on the RT721 over SoundWire.
