@@ -36,3 +36,27 @@ translation, and support for the larger and concurrent allocations requested
 during device creation. CPU mapping and executable channel VA sharing still
 require additional service contracts. The fixture submission uses a separate
 context and backing.
+
+## Device zero page and native inbox
+
+Mesa 25.0.3's `nvk_CreateDevice` allocates a 4096-byte zero page, writes
+zeros, then passes its GPU VA to `nil_fill_null_tic`. PD53's coherent
+system allocation clears its entire backing before acknowledging the handle.
+For a SexOS backend this provides the required contents without a temporary
+CPU mapping. Begin this specific allocation with `sexos_nvk_zero_page_begin`
+after discovery. RETRY means the initial allocation send can be retried
+through ROUTE_MEMORY. Send the reserve and bind steps through that same route.
+Publish the VA only after BOUND and keep the page private and unmodified for
+the lifetime of the device. Retire it with the normal memory destroy flow.
+
+The native owner can call `sexos_nvk_runtime_poll` once per event-loop
+iteration. This executes the SexOS nonblocking listen syscall on slot zero.
+On FORWARD the caller must dispatch the returned message, including all three
+argument words and its sender identity. EMPTY leaves the pending operation
+intact and lets the owner perform other work or use its own wait policy.
+
+The GPU page still belongs to the private resource VAS. Mesa integration
+must wrap it as an NVKMD memory object with the owning device's address space.
+Earlier upload-queue creation needs a copy context and timeline. Subsequent
+descriptor allocations need additional memory objects. The zero-page call
+does not satisfy those device-creation dependencies.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "dispatcher.h"
+#include "listen.h"
 #include <assert.h>
 
 enum { SLOT = 23, OWNER = 5 };
@@ -7,7 +7,19 @@ enum { SLOT = 23, OWNER = 5 };
 #define CAP(s, v) (UINT64_C(0x4b10000000000000) | ((uint64_t)(s) << 48) | (v))
 static struct sexos_nvk_dispatcher d;
 static uint64_t status;
-static unsigned sent;
+static unsigned sent, listens;
+static struct sexos_nvk_message inbox;
+static uint64_t expected_handle = UINT64_C(0x100000001);
+
+int sexos_nvk_listen_default(struct sexos_nvk_message *out)
+{
+    listens++;
+    if (!inbox.type)
+        return 0;
+    *out = inbox;
+    inbox.type = 0;
+    return 1;
+}
 
 static uint64_t enqueue(uint64_t slot)
 {
@@ -45,15 +57,18 @@ uint64_t sexos_nvk_reserve_va(uint64_t slot, uint64_t bytes, uint64_t align)
 }
 uint64_t sexos_nvk_map_va(uint64_t slot, uint64_t va, uint64_t handle)
 {
-    assert(va == 0x02000000 && handle == UINT64_C(0x100000001));
+    assert(va == 0x02000000 && handle == expected_handle);
     return enqueue(slot);
 }
 /* The following operations must never be reached in these scenarios. */
 uint64_t sexos_nvk_unmap_va(uint64_t s, uint64_t v) { (void)s; (void)v; assert(0); }
 uint64_t sexos_nvk_free_memory(uint64_t s, uint64_t h) { (void)s; (void)h; assert(0); }
 uint64_t sexos_nvk_release_va(uint64_t s, uint64_t v) { (void)s; (void)v; assert(0); }
-uint64_t sexos_nvk_alloc_sysmem(uint64_t s, uint64_t b, uint64_t a)
-{ (void)s; (void)b; (void)a; assert(0); }
+uint64_t sexos_nvk_alloc_sysmem(uint64_t slot, uint64_t bytes, uint64_t align)
+{
+    assert(bytes == 4096 && align == 4096 && d.memory.placement == SEXOS_NVK_COHERENT_SYSTEM);
+    return enqueue(slot);
+}
 
 static void reset(void)
 {
@@ -140,5 +155,31 @@ int main(void)
     sexos_nvk_dispatcher_observe_epoch(&d, OWNER, 2);
     receive(CAP(0, 1));
     assert(d.lost);
+    discover();
+    struct sexos_nvk_message message;
+    assert(sexos_nvk_runtime_poll(&d, OWNER + 1, &message) == SEXOS_NVK_PUMP_DENIED);
+    assert(listens == 0);
+    assert(sexos_nvk_zero_page_begin(&d, OWNER + 1) == SEXOS_NVK_DENIED);
+    assert(d.memory.step == SEXOS_NVK_MEMORY_EMPTY);
+    expected_handle = UINT64_C(0x100000002);
+    status = 7;
+    assert(sexos_nvk_zero_page_begin(&d, OWNER) == SEXOS_NVK_RETRY);
+    status = 0;
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    assert(sexos_nvk_runtime_poll(&d, OWNER, &message) == SEXOS_NVK_PUMP_EMPTY);
+    assert(d.pending == SEXOS_NVK_ROUTE_MEMORY);
+    inbox = (struct sexos_nvk_message){8, 1, 2, 3, 91, 78};
+    assert(sexos_nvk_runtime_poll(&d, OWNER, &message) == SEXOS_NVK_PUMP_FORWARD);
+    assert(message.type == 8 && message.arg0 == 1 && message.arg1 == 2 &&
+           message.arg2 == 3 && message.sender_pd == 91 && message.sender_task == 78);
+    assert(d.pending == SEXOS_NVK_ROUTE_MEMORY);
+    inbox = (struct sexos_nvk_message){1, expected_handle, 0, 0, 53, 7};
+    assert(sexos_nvk_runtime_poll(&d, OWNER, &message) == SEXOS_NVK_PUMP_HANDLED);
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(0x02000000);
+    issue(SEXOS_NVK_ROUTE_MEMORY);
+    receive(0);
+    assert(d.memory.step == SEXOS_NVK_MEMORY_BOUND && d.memory.va == 0x02000000);
+    assert(sexos_nvk_zero_page_begin(&d, OWNER) == SEXOS_NVK_DENIED);
     return 0;
 }
