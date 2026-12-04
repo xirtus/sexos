@@ -228,6 +228,11 @@ impl GrVramReservation {
 }
 
 impl CopyVramReservation {
+    #[cfg(test)]
+    pub(crate) fn modeled(addr: u64, size: u64) -> Self {
+        Self { extent: Range { addr, size } }
+    }
+
     pub fn extent(&self) -> Range { self.extent }
 }
 
