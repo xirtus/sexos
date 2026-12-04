@@ -7,16 +7,22 @@
 //! font is bytes, a glyph is a function of those bytes and a size.
 #![no_std]
 
-// Core outline rasterization, fixed-arena cache, and shared font pool stay
-// allocation-free; `glyph_atlas`, `shaper_fast`, and `inspect` use `alloc`.
+// Glyph rendering, the fixed-arena cache and the shared font pool stay allocation-free
+// so servers without an allocator (sexdisplay) keep linking this crate. The modules
+// that allocate (bidi, colour emoji, atlas, pool client, shaper, web fonts) need the
+// `alloc` feature; `inspect` allocates too.
+#[cfg(any(feature = "alloc", feature = "inspect", test))]
 extern crate alloc;
 
+#[cfg(any(feature = "alloc", test))]
 #[forbid(unsafe_code)]
 pub mod bidi_layout;
 pub mod cache;
+#[cfg(any(feature = "alloc", test))]
 #[forbid(unsafe_code)]
 pub mod emoji_color_table;
 pub mod fallback;
+#[cfg(any(feature = "alloc", test))]
 #[forbid(unsafe_code)]
 pub mod glyph_atlas;
 #[cfg(feature = "inspect")]
@@ -24,32 +30,40 @@ pub mod glyph_atlas;
 pub mod inspect;
 pub mod gamma;
 mod gamma_tables;
+#[cfg(any(feature = "alloc", test))]
 #[forbid(unsafe_code)]
 pub mod pool_client;
 pub mod raster;
+#[cfg(any(feature = "alloc", test))]
 #[forbid(unsafe_code)]
 pub mod shaper_fast;
 #[forbid(unsafe_code)]
 pub mod shared_pool;
+#[cfg(any(feature = "alloc", test))]
 #[forbid(unsafe_code)]
 pub mod webfont_woff2;
 
+#[cfg(any(feature = "alloc", test))]
 pub use bidi_layout::{
     classify_char, mirror_bracket, resolve_base_level, resolve_bidi_runs, visual_reorder_text,
     BaseDirection, BidiClass, BidiRun,
 };
+#[cfg(any(feature = "alloc", test))]
 pub use emoji_color_table::{
     blend_src_over, composite_color_layers, ColorLayer, ColorTableError, ColrTable, CpalTable,
     EmojiCluster, EmojiClusterKind, EmojiPresentation, EmojiSequenceResolver, ResolvedColorLayer,
     Rgba8, PALETTE_FOREGROUND,
 };
+#[cfg(any(feature = "alloc", test))]
 pub use glyph_atlas::{AtlasError, AtlasKey, AtlasRegion, AtlasTelemetry, GlyphAtlas};
 #[cfg(feature = "inspect")]
 pub use inspect::{
     font_collection_count, inspect_font, FontClass, FontMetadata, Panose, ScriptRange,
     UnicodeCoverage,
 };
+#[cfg(any(feature = "alloc", test))]
 pub use pool_client::{FontPoolClient, PoolStats, ResolveSource, ResolvedFace};
+#[cfg(any(feature = "alloc", test))]
 pub use shaper_fast::{
     AsciiGlyphMetric, KernTable, LigatureRule, LineMetrics, ShapedGlyph, ShaperFast, WrapMode,
     WrappedText,
@@ -59,6 +73,7 @@ pub use shared_pool::{
     PoolError, PoolHeader, SharedFontPool, FAMILY_GEIST_MONO, FAMILY_GEIST_SANS,
     FAMILY_JETBRAINS_MONO,
 };
+#[cfg(any(feature = "alloc", test))]
 pub use webfont_woff2::{
     decode_255_uint16, decode_uint_base128, FontDisplay, FontDisplayAction, FontFaceParseError,
     FontFaceRule, FontFormatHint, FontLoadState, FontSrc, FontStyle, FontWeightRange,

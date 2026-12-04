@@ -31,7 +31,7 @@ gaze-codecs = { path = "../crates/gaze-codecs" }
 sex-html = { path = "../crates/sex-html" }
 sex-http = { path = "../crates/sex-http" }
 sex-volumes = { path = "../crates/sex-volumes" }
-sex-font = { path = "../crates/sex-font" }
+sex-font = { path = "../crates/sex-font", features = ["alloc"] }
 weft = { path = "../crates/weft" }
 sex-mail = { path = "../crates/sex-mail" }
 sex-ebook = { path = "../crates/sex-ebook" }

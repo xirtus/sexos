@@ -32,3 +32,9 @@ f45a459b, b3193cf0, 77baa888, 217995e7, c117cf74, b770062d (Weft); 56794a44 (sil
 ## Tests
 `cargo test -p sex-font`, `-p weft`, `-p silkclient`; `cargo check` of the three fuzz targets;
 `cargo check` of Weft's users (velvet, filigree, cabaret, leather-samples, moan, kaleidoscope).
+
+## Fix after first CI run
+sexdisplay has no allocator, and the ported sex-font made `extern crate alloc` unconditional, so the
+image build failed ("no global memory allocator found"). The allocating sex-font modules (bidi_layout,
+emoji_color_table, glyph_atlas, pool_client, shaper_fast, webfont_woff2) now sit behind a new `alloc`
+feature (off by default; on under `cfg(test)` and for the fuzz crate). sexdisplay builds again for x86_64-sex.
