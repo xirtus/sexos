@@ -809,7 +809,8 @@ pub extern "C" fn _start() -> ! {
     #[cfg(feature = "diagnostic-vram-memlist")]
     {
         if let Some((mut session, info)) = session {
-            vram_memlist::probe(&mut session, &mut bar0, &report, chip, &info, id, bars, framebuffer_disjoint.ok());
+            vram_memlist::probe(&mut session, &mut bar0, &report, chip, &info, id, bars, framebuffer_disjoint.ok(),
+                #[cfg(feature = "nvk-resource-service")] runtime_dma);
         }
         log!("[nvidia.vram.memlist] unavailable reason=rm_bringup_failed");
         park()

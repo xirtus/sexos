@@ -14,6 +14,12 @@ int main(void)
     assert(handle == 0);
     assert(sexos_nvk_resource_reply(1, 53, issued, &handle) == SEXOS_NVK_RESOURCE_OK);
     assert(handle == issued);
+    uint64_t va = 0;
+    assert(sexos_nvk_reserve_reply(1, 53, issued, &va) == SEXOS_NVK_RESOURCE_PROTOCOL_ERROR);
+    assert(sexos_nvk_reserve_reply(1, 53, 0, &va) == SEXOS_NVK_RESOURCE_PROTOCOL_ERROR);
+    assert(sexos_nvk_reserve_reply(1, 53, UINT64_MAX - 3, &va) == SEXOS_NVK_RESOURCE_BUSY);
+    assert(sexos_nvk_reserve_reply(1, 53, 0x02000000, &va) == SEXOS_NVK_RESOURCE_OK);
+    assert(va == 0x02000000);
     assert(sexos_nvk_resource_reply(1, 53, handle, 0) == SEXOS_NVK_RESOURCE_PROTOCOL_ERROR);
     assert(sexos_nvk_resource_reply(1, 53, 0, 0) == SEXOS_NVK_RESOURCE_OK);
 }
