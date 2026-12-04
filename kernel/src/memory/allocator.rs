@@ -36,7 +36,6 @@ fn diag_check_overlap(phys: u64) -> bool {
 
 pub const MAX_ORDER: usize = 18; // Up to 1 GiB
 pub const PAGE_SIZE: u64 = 4096;
-pub const MAX_CORES: usize = 128;
 
 /// One entry per physical page. Only the first page of a free block is marked free;
 /// every other page reads as in use, so zeroed metadata hands nothing out.
@@ -262,13 +261,3 @@ pub fn init_heap(
     Ok(())
 }
 
-/// SERIAL_DIET_V1: budgeted memlend map trace (called from syscall 50 path).
-/// len == 0 => begin marker with cap_slot; len > 0 => ok marker with va/len.
-pub fn diet_memlend_log(a: u64, len: u64) {
-    if !alloc_log() { return; }
-    if len == 0 {
-        crate::serial_println!("[kernel.memlend.map.begin] cap_slot={}", a);
-    } else {
-        crate::serial_println!("[kernel.memlend.map.ok] va={:#x} len={}", a, len);
-    }
-}

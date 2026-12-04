@@ -1233,39 +1233,6 @@ fn pdx_spawn(name: &str, domain_id: u8) -> Result<u32, &'static str> {
     create_protection_domain(name, None, domain_id)
 }
 
-pub unsafe fn jump_to_userland(pd_id: u32, entry: u64, pkru: u32, pku_key: u8) -> ! {
-    use crate::gdt;
-    let selectors = gdt::get_selectors();
-    
-    // User Code Segment (0x28) with RPL 3 = 0x2B
-    let user_cs = (selectors.user_cs.0 | 3) as u64;
-    // User Data Segment (0x20) with RPL 3 = 0x23
-    let user_ss = (selectors.user_ss.0 | 3) as u64;
-    
-    let rflags: u64 = 0x3202;
-    let stack_top = 0x_7000_0000_0000 + (pku_key as u64 * 0x100_0000) + (64 * 1024);
-
-    // crate::core_local::CoreLocal::get().set_pd(pd_id); // Deprecated, jump_to_userland is dead code
-
-    core::arch::asm!(
-        "xor eax, eax", "xor ecx, ecx", "xor edx, edx", "wrpkru", // God Mode
-        "push {ss}",
-        "push {rsp_val}",
-        "push {rflags}",
-        "push {cs}",
-        "push {rip}",
-        "mov eax, {target_pkru:e}", "xor ecx, ecx", "xor edx, edx", "wrpkru", // Isolation
-        "swapgs",
-        "iretq",
-        ss      = in(reg) user_ss,
-        rsp_val = in(reg) (stack_top & !0xFu64) - 64,
-        rflags  = in(reg) rflags,
-        cs      = in(reg) user_cs,
-        rip     = in(reg) entry,
-        target_pkru = in(reg) pkru,
-        options(noreturn)
-    );
-}
 
 /// Log the mode the firmware set, the monitor's size and the scale chosen, and
 /// the other modes on offer (the boot menu's native entry takes the monitor's
