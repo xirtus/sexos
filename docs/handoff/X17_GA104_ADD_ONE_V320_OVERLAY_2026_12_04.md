@@ -32,6 +32,9 @@ GA104 shader. A wrong base hash was rejected before writing an output image.
 
 ## x17 acceptance
 
+For a new image after the Bell v322 gate, use the
+[post-v322 procedure](X17_GA104_ADD_ONE_POST_V322.md).
+
 1. Verify the pinned SPIR-V, SM86 program, metadata, root, set-0 and QMD
    hashes with `bash scripts/ga104_nak_sm86/verify.sh`. Build the current
    x86-64 PIE release server with `diagnostic-compute-gr-mesa-add-one`
