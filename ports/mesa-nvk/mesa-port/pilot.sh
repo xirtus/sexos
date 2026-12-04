@@ -22,6 +22,7 @@ PY
 tar -xf "$archive" -C "$out"
 src="$out/mesa-25.0.3"
 patch -d "$src" -p1 < "$here/sexos-no-libdl.patch"
+patch -d "$src" -p1 < "$here/sexos-time.patch"
 
 # Mesa verifies source_hash in each wrap. An optional pre-fetched cache
 # lets nodownload builds resolve the NAK host proc-macro dependencies.
@@ -126,7 +127,7 @@ def args(values):
     return '[' + ', '.join(q(s) for s in values) + ']'
 cc = program('clang')
 triple = '--target=x86_64-unknown-none-elf'
-common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC', '-D_POSIX_C_SOURCE=200809L', '-D_BSD_SOURCE=1']
+common = [triple, '--sysroot=' + str(sdk), '-isystem', sdk/'include-c', '-mno-red-zone', '-fPIC', '-D_POSIX_C_SOURCE=200809L', '-D_BSD_SOURCE=1', '-D__sexos__=1']
 cxx = ['-nostdinc++', '-isystem', sdk/'libcxx/include/c++/v1']
 target_deps = out/'rust-build/x86_64-sex-std/release/deps'
 host_deps = out/'rust-build/release/deps'
@@ -173,7 +174,7 @@ unset PKG_CONFIG_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLU
 BINDGEN_EXTRA_CLANG_ARGS=$(python3 - "$sdk" <<'PYFLAGS'
 import shlex, sys
 print(shlex.join(['--target=x86_64-unknown-none-elf', '--sysroot=' + sys.argv[1],
-                  '-isystem', sys.argv[1] + '/include-c', '-D_POSIX_C_SOURCE=200809L', '-D_BSD_SOURCE=1']))
+                  '-isystem', sys.argv[1] + '/include-c', '-D_POSIX_C_SOURCE=200809L', '-D_BSD_SOURCE=1', '-D__sexos__=1']))
 PYFLAGS
 )
 export BINDGEN_EXTRA_CLANG_ARGS
@@ -183,4 +184,11 @@ meson setup "$out/mesa-build" "$src" --cross-file "$out/sexos.ini" \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled \
     -Dshader-cache=disabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled \
     -Dxmlconfig=disabled -Dbuild-tests=false 2>&1 | tee "$out/configure.log"
+# Link the exact object built by Mesa so implicit host time symbols cannot pass.
+time_object=src/util/libmesa_util.a.p/os_time.c.o
+ninja -C "$out/mesa-build" "$time_object"
+python3 "$here/cc.py" "$(command -v clang)" \
+    "$out/rust-build/x86_64-sex-std/release/libsexos_mesa_crt.a" "$sdk" \
+    -isystem "$sdk/include-c" -mno-red-zone -fPIC "$here/time-smoke.c" \
+    "$out/mesa-build/$time_object" -o "$out/time-smoke"
 meson compile -C "$out/mesa-build" -j 4 vulkan_nouveau 2>&1 | tee "$out/build.log"
