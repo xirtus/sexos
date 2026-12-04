@@ -47,6 +47,7 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+sex-js = { path = "../crates/sex-js" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -210,4 +211,14 @@ path = "fuzz_targets/fuzz_swingers_rpc.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_es2024_stdlib_crypto"
+path = "fuzz_targets/fuzz_es2024_stdlib_crypto.rs"
+test = false
+doc = false
 
+[[bin]]
+name = "fuzz_js_regexp_promise"
+path = "fuzz_targets/fuzz_js_regexp_promise.rs"
+test = false
+doc = false
