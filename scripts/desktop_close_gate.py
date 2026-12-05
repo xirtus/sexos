@@ -158,7 +158,8 @@ def main():
         bell_recv=wait(r'\[bell.notify.recv\] caller_pd=17 category=0 requested=1',bell_start,timeout=60)
         wait(r'\[bell.notify.ok\] caller_pd=17 final_lane=\d+ event_id=\d+',bell_start+bell_recv.end(),timeout=60)
         spindle_command('echo spindle17')
-        wait(r'\[spindle.history.receipt\] target=17 task=17 kind=saved handle=\d+ bytes=\d+ count=4 hash=0x[0-9a-f]+ error=0',timeout=90)
+        # Recovered line + notify + echo (the retired linen-list command was a fourth).
+        wait(r'\[spindle.history.receipt\] target=17 task=17 kind=saved handle=\d+ bytes=\d+ count=3 hash=0x[0-9a-f]+ error=0',timeout=90)
         save_start=len(text())
         spindle_command('save')
         saved_history=wait(r'\[spindle.history.receipt\] target=17 task=17 kind=saved handle=(\d+) bytes=(\d+) count=(\d+) hash=(0x[0-9a-f]+) error=0',save_start,timeout=90).groups()
