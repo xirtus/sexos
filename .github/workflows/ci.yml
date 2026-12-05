@@ -349,6 +349,8 @@ jobs:
       run: bash scripts/wifi_host_gate.sh
     - name: Realtek RTL8852CE Wi-Fi driver core (firmware files, PCIe power-on on a simulated chip)
       run: bash scripts/wifi_rtw_host_gate.sh
+    - name: MediaTek MT7921/MT7925 Wi-Fi driver core (firmware files, boot to firmware ready on a simulated chip)
+      run: bash scripts/wifi_mt76_host_gate.sh
     - name: Cufflinks Bluetooth host stack (HCI goldens, SMP vectors, Intel firmware load, pairing)
       run: bash scripts/bt_host_gate.sh
     - name: Thunderbolt 4 host driver core (control ring, CRC-32C, firmware connection manager model)
