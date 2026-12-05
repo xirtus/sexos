@@ -1255,3 +1255,21 @@ unsafe fn seal_pending_text(index:usize,task:u32,sequence:u32,text:&[u8],selecti
  }
  SURFACES=[SURFACE_EMPTY;MAX_SURFACES];FRAME_GROUPS=FrameGroups::new();
 }}
+
+#[test]
+fn cold_boot_filters_early_and_late_app_paints_and_only_releases_quil_on_open() {
+    let mut groups = FrameGroups::new();
+    groups.begin_quiet_boot();
+    for (owner, sid) in [(9,156), (3,201), (3,200), (15,300)] {
+        let surface = surf(owner, sid);
+        assert!(groups.winner(&[surface], sid, 150, 150, 800, 600).is_none());
+    }
+    let modern = surf(42,359);
+    assert!(groups.independent(&modern));
+    groups.reveal_boot_frame(200);
+    groups.reveal_boot_frame(300);
+    assert!(groups.boot_hidden(200) && groups.boot_hidden(300));
+    groups.reveal_boot_frame(201);
+    assert!(groups.independent(&surf(3,201)));
+    assert!(!groups.boot_hidden(156));
+}

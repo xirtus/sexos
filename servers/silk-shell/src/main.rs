@@ -5950,6 +5950,8 @@ unsafe fn workspace_refresh_poll() {
     }
 }
 unsafe fn linen_async_poll() {
+    // The BOOT Linen list is dormant on the physical desktop: nothing would answer.
+    if sex_pdx::display_boot::quiet_desktop() { return; }
     if let Some(request) = LINEN_ASYNC.request() {
         if pdx_call_checked(sex_pdx::SLOT_LINEN, request.opcode, request.args[0], request.args[1], request.args[2]).is_ok() {
             LINEN_ASYNC.sent();
@@ -9406,7 +9408,7 @@ unsafe fn access_emit_shell_nodes(nodes: &mut [Option<AccessNode>; MAX_ACCESS_NO
     if surface_is_alive(SURFACE_ID_LINEN) && !is_tombstoned(SURFACE_ID_LINEN) {
         if idx < MAX_ACCESS_NODES {
             let mut label = [0u8; 32];
-            access_copy_label(&mut label, b"Linen");
+            access_copy_label(&mut label, if sex_pdx::display_boot::quiet_desktop() { b"Loom" } else { b"Linen" });
             nodes[idx] = Some(AccessNode {
                 node_id: 0x3001,
                 role: AccessRole::AppPlaceholder,
@@ -14502,8 +14504,11 @@ unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64, arg2: u64
     }
 
     // A hidden helper's frame lives off every workspace: no tile, no focus, not drawn.
-    let place = launch_place(caller_pd);
-    let scene = place.unwrap_or(ACTIVE_SCENE_IDX);
+    let scene = if sex_pdx::display_boot::quiet_desktop() && app_catalog::is_browser(caller_pd) {
+        HIDDEN_SCENE
+    } else {
+        launch_place(caller_pd).unwrap_or(ACTIVE_SCENE_IDX)
+    };
     let hidden = scene != ACTIVE_SCENE_IDX;
     // Create the frame with one tab
     FRAMES[slot_idx] = Some(ShellFrame {
@@ -14520,7 +14525,7 @@ unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64, arg2: u64
             t
         },
         scene_id: scene,
-        flags: FRAME_FLAG_TOP_BAR, // top bar ON for app surfaces
+        flags: FRAME_FLAG_TOP_BAR,
         normal_x: 200,
         normal_y: 100,
         normal_w: 600,
@@ -14643,10 +14648,21 @@ unsafe fn ensure_linen_frame() -> Option<u32> {
     None
 }
 
+/// The physical desktop's file-manager shortcut opens the installed Loom program.
+unsafe fn open_loom() -> bool {
+    let running = boot_windows::loom_surface();
+    let focused = running.is_some_and(|sid| boot_windows::focus_loom(sid));
+    let started = running.is_none() && spotlight_glue::start_program("loom");
+    sex_pdx::serial_record!("[shell.linen.loom] focused={} started={}", focused as u8, started as u8);
+    focused || started
+}
+
 /// Open Linen in the active scene: ensure frame exists, un-minimize, position,
 /// focus, and tile. If Linen is already visible in the active scene, focuses it.
 /// Returns true if Linen became visible/focused.
 unsafe fn open_linen_in_active_scene() -> bool {
+    // The physical desktop's file manager is Loom; the BOOT Linen list stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
     // Coalesce refreshes and consume the rescan acknowledgment before metadata.
     // Input and lifecycle traffic continue through the ordinary dispatcher.
     LINEN_ASYNC.refresh(true);
@@ -14734,6 +14750,7 @@ unsafe fn open_linen_in_active_scene() -> bool {
 /// scene). If Linen is not open, call open_linen_in_active_scene().
 /// Returns true if focus was set.
 unsafe fn focus_or_open_linen() -> bool {
+    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
     // Check if Linen frame exists and is visible in active scene.
     for f in FRAMES.iter() {
         if let Some(frame) = f {
@@ -14760,6 +14777,7 @@ unsafe fn focus_or_open_linen() -> bool {
 /// not minimized, minimize it. Otherwise open/un-minimize it.
 /// Returns true if state changed.
 unsafe fn toggle_linen() -> bool {
+    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
     for f in FRAMES.iter() {
         if let Some(frame) = f {
             if frame.frame_id == LINEN_FRAME_ID
@@ -14868,7 +14886,7 @@ unsafe fn ensure_quil_frame() -> Option<u32> {
 /// Dispatch app open by surface ID. Used by OP_SHELL_LAUNCH_REQUEST handler.
 unsafe fn open_app_in_active_scene_by_sid(sid: u64) {
     match sid {
-        200 => { open_linen_in_active_scene(); }
+        SURFACE_ID_LINEN => { focus_or_open_linen(); }
         201 => { open_quil_in_active_scene();   }
         202 => {
             // WebStub placeholder — no surface exists yet
@@ -14880,6 +14898,8 @@ unsafe fn open_app_in_active_scene_by_sid(sid: u64) {
 }
 
 unsafe fn open_quil_in_active_scene() -> bool {
+    // The physical desktop's Quil is the editor program; the BOOT text console stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return spotlight_glue::start_program("quil"); }
     let Ok(instance)=quil_activation_info(false) else{return false};
     if instance.state==1 {
         launcher_focus_discard();
@@ -17263,7 +17283,8 @@ unsafe fn desktop_look_apply(wallpaper: u8, night: u8) -> bool {
     use sex_pdx::desktop_look as look;
     let next = (wallpaper % look::WALLPAPERS.len() as u8, night % look::NIGHT_LEVELS);
     let theme = theme_glue::word();
-    let ok = pdx_call(SLOT_DISPLAY, look::OP_DESKTOP_LOOK, next.0 as u64, next.1 as u64, theme).0 == 0;
+    let word = if config_watch::current() { theme | look::SETTINGS_CURRENT } else { theme };
+    let ok = pdx_call(SLOT_DISPLAY, look::OP_DESKTOP_LOOK, next.0 as u64, next.1 as u64, word).0 == 0;
     if ok { DESKTOP_LOOK = next; meta_hub_glue::mark_dirty(); }
     theme_glue::sent(theme, ok);
     sex_pdx::serial_record!("[shell.look] wallpaper={} name={} night={} ok={}", next.0, look::WALLPAPERS[next.0 as usize].0, next.1, ok as u8);
@@ -17865,6 +17886,8 @@ fn launcher_live_action(target:u32)->Option<launcher::LiveAction>{
     }
 }
 fn launcher_row_title(command:Command,fallback:&'static str)->&'static str{
+    if matches!(command, Command::FocusLinen) && sex_pdx::display_boot::quiet_desktop() { return "Open Loom"; }
+    if matches!(command,Command::FocusBrowser) && sex_pdx::display_boot::quiet_desktop() { return "Open Kaleidoscope"; }
     if matches!(command,Command::FocusBrowser) && app_catalog::count(app_catalog::App::Browser)==1 {
         return browser_active_frame().and_then(|(target,_)|launcher_live_action(target)).map_or(fallback,|a|a.browser_title());
     }
@@ -18075,6 +18098,7 @@ fn app_route_slot(app:app_catalog::App,fallback:u64)->u64{
 // Native Browser uses the same finite held activation grants, never WebStub205.
 fn browser_activation_info(commit:bool)->Result<sex_pdx::app_lifecycle::ActivationInfo,u64>{app_activation_info(app_catalog::App::Browser,commit)}
 fn browser_launcher_status()->(bool,&'static str,&'static str){
+    if sex_pdx::display_boot::quiet_desktop() { return program_launcher_status(); }
     if app_catalog::count(app_catalog::App::Browser)==1 {
         native_launcher_status(app_catalog::boot_incarnation(app_catalog::App::Browser).target)
     }else{app_launcher_status(app_catalog::App::Browser)}
@@ -18511,6 +18535,11 @@ unsafe fn program_rebirth_poll(){
     }
 }
 unsafe fn open_browser_in_active_scene()->bool{
+    // The physical desktop's browser is the Kaleidoscope program; the BOOT reader stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return spotlight_glue::start_program("kaleidoscope"); }
+    if sex_pdx::display_boot::quiet_desktop() {
+        return spotlight_glue::start_program("kaleidoscope");
+    }
     if app_catalog::count(app_catalog::App::Browser)>1 {
         let Ok(instance)=browser_activation_info(false)else{return false};
         if instance.state==1 {
@@ -18692,8 +18721,11 @@ unsafe fn launcher_command(name: &str) -> bool {
     let modern = match name {
         "Desktop Overview" | "Open Atlas" => Some(overview_toggle()),
         "Notifications" | "Open Bell" => Some(notify_center_glue::toggle()),
+        "Kaleidoscope" | "Open Kaleidoscope" | "Open Browser" => Some(spotlight_glue::start_program("kaleidoscope")),
         "Open Mesh" => Some(spotlight_glue::start_program("mesh") || open_mesh_in_active_scene()),
-        "Open Linen" => Some(spotlight_glue::start_program("loom") || open_linen_in_active_scene()),
+        "Open Loom" => Some(open_loom()),
+        "Open Linen" => Some(if sex_pdx::display_boot::quiet_desktop() { open_loom() }
+                            else { spotlight_glue::start_program("loom") || open_linen_in_active_scene() }),
         "Open Collar" => Some(spotlight_glue::start_program("tatami")),
         _ => None,
     };
@@ -18833,6 +18865,7 @@ unsafe fn palette_execute_selected() -> bool {
             open_ok
         }
         Command::FocusLinen => {
+            if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
             // Proof guard removed: linen_paint_surface_fast() is non-blocking.
             let open_ok = open_linen_in_active_scene();
             let sid = if open_ok { SURFACE_ID_LINEN } else { 0 };
@@ -22708,6 +22741,9 @@ unsafe fn restore_minimized_frame_inner(frame_id: u32, focus:bool) -> bool {
             return false;
         }
     }
+    if surface_id == SURFACE_ID_LINEN && sex_pdx::display_boot::quiet_desktop() {
+        return focus && open_loom();
+    }
     // Recreated display slots scrub partial text. A fresh viewport sequence
     // lets the exact live client abandon its obsolete upload and repaint.
     for (index,frame) in app_catalog::document_views().map(|i|i.frame()).enumerate(){
@@ -22715,6 +22751,9 @@ unsafe fn restore_minimized_frame_inner(frame_id: u32, focus:bool) -> bool {
     }
     for (index,frame) in app_catalog::spindle_views().map(|i|i.frame()).enumerate(){
         if surface_id==frame {SPINDLE_VIEWS[index].refresh();}
+    }
+    if surface_id == SURFACE_ID_QUIL && sex_pdx::display_boot::quiet_desktop() {
+        if pdx_call_checked(SLOT_DISPLAY, sex_pdx::display_boot::OP_REVEAL_BOOT_FRAME, surface_id, 0, 0).is_err() { return false; }
     }
     // Clear minimized flag.
     set_frame_minimized(frame_id, false);
@@ -26730,6 +26769,7 @@ pub extern "C" fn _start() -> ! {
 
         // A3: Initialize lifecycle metadata for all known surfaces.
         lifecycle_init_all();
+        boot_windows::initialize();
         shell_catalog_init();
         // AP9: Emit surface input lifetime proof begin after lifecycle init.
         surface_input_lifetime_begin_once();
@@ -26888,6 +26928,11 @@ pub extern "C" fn _start() -> ! {
         SURFACE_200_H = linen_h;
     }
 
+    if sex_pdx::display_boot::quiet_desktop() {
+        sex_pdx::serial_record!("[shell.boot.windows] first_frame=hidden surfaces=200,201,300");
+        sex_pdx::serial_record!("[boot.firstpaint.shell_ready] ok=1");
+    } else {
+    sex_pdx::serial_record!("[shell.boot.windows] reference_layout=1");
     pdx_call(SLOT_DISPLAY, 0xEC, SURFACE_ID_QUIL,
         (boot_quil_y as u64) << 32 | boot_quil_x as u64,
         (boot_quil_h as u64) << 32 | boot_quil_w as u64);
@@ -26983,6 +27028,7 @@ pub extern "C" fn _start() -> ! {
     serial_println!("[silk-shell.boot.ui.ready] surfaces=2 focus={}", SURFACE_ID_QUIL);
 
 
+    }
     // Send initial tab metadata for frame 1 (surface 100: 1 tab, active tab 0)
     unsafe { send_frame_tab_info(1); }
     serial_println!("[silk-shell] Boot tab info sent to sexdisplay");
@@ -27718,13 +27764,14 @@ pub extern "C" fn _start() -> ! {
                 unsafe { flush_pending_cursor_send(); }
                 // A full input ring may recover while the shell has no work.
                 // Return to the publisher instead of blocking in listen.
-                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || LINEN_ASYNC.can_send() || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
+                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || (LINEN_ASYNC.can_send() && !sex_pdx::display_boot::quiet_desktop()) || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
                     sys_yield();
                     continue;
                 }
                 if let Some(t)=unsafe{autofill_routes::wake()}{let _=sex_pdx::sys_wait_self_ticks(t);continue;}
                 if let Some(t)=unsafe{tray_wake()}{let _=sex_pdx::sys_wait_self_ticks(t);continue;}
                 if let Some(t) = lock::next_wake() { let _ = sex_pdx::sys_wait_self_ticks(t.min(60_000) + 1); continue; }
+                if let Some(t) = unsafe { boot_windows::next_wake() } { let _ = sex_pdx::sys_wait_self_ticks(t); continue; }
                 pdx_listen_raw(0)
             }
         };

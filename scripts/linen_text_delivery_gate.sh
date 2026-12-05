@@ -29,7 +29,7 @@ required_polls = 'shell_registration_reply_poll(); clipboard_intake_poll(); clip
 # The broker adds one exact zero-argument poll; original delivery order stays fixed.
 with_broker = required_polls.replace('clipboard_poll(); app_input_poll();', 'clipboard_poll(); autofill_routes::poll(); app_input_poll();')
 assert required_polls in s or with_broker in s
-assert 'linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || LINEN_ASYNC.can_send()' in s
+assert 'linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || (LINEN_ASYNC.can_send() && !sex_pdx::display_boot::quiet_desktop())' in s
 Path(sys.argv[2]).write_text('\n'.join(parts))
 PYCODE
 DESKTOP_DELIVERY_PRODUCTION="$TEST_DIR/production.rs" rustc --edition=2021 --test "$ROOT_DIR/tests/desktop_state_delivery.rs" -o "$TEST_DIR/production-tests"

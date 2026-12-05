@@ -246,9 +246,7 @@ unsafe fn dispatch_action(action: MenuAction) {
             crate::bg_apps_glue::open_about();
         }
         MenuAction::LaunchBrowser => {
-            if !launch_named_program("kaleidoscope", true) {
-                let _ = crate::open_browser_in_active_scene();
-            }
+            let _ = crate::spotlight_glue::start_program("kaleidoscope");
         }
         MenuAction::LaunchTerminal | MenuAction::NewWindow => {
             if !launch_named_program("spindle", true) {
@@ -265,7 +263,9 @@ unsafe fn dispatch_action(action: MenuAction) {
             let _ = crate::open_mesh_in_active_scene();
         }
         MenuAction::LaunchFiles => {
-            if !launch_named_program("loom", false) {
+            if sex_pdx::display_boot::quiet_desktop() {
+                let _ = crate::open_loom();
+            } else if !launch_named_program("loom", false) {
                 let _ = crate::open_linen_in_active_scene();
             }
         }
