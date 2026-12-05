@@ -179,6 +179,12 @@ struct Transfer {
     next: u64,
     options: String,
     audio_only: bool,
+    /// Standalone: the media address, the sound track still to fetch after it,
+    /// the saved file's name, and the range request in flight.
+    url: Option<String>,
+    then: Option<String>,
+    name: String,
+    exchange: Option<net::Exchange>,
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +198,10 @@ enum Auxiliary {
     Transcript,
     /// A page of comments, standalone only (the bridge sends them with the details).
     Comments,
+    /// DeArrow's community title, standalone only.
+    Branding,
+    /// SponsorBlock's skip intervals, standalone only.
+    Segments,
 }
 
 struct AuxiliaryRequest {
@@ -209,6 +219,8 @@ struct NativeRequest {
     /// A further page of search results: append instead of replacing.
     append: bool,
     started: u64,
+    /// A player answer that starts a download instead of playback.
+    download: bool,
 }
 
 /// A small public fetch that runs beside playback and search: a thumbnail or the
@@ -264,6 +276,14 @@ struct App {
     feed_dates: Vec<(String, String)>,
     comment_tokens: (Option<String>, Option<String>),
     caption_url: Option<(String, String)>,
+    /// SponsorBlock intervals for the open video, and those already skipped.
+    skips: Vec<(u64, u64)>,
+    skipped: Vec<usize>,
+    /// Live chat: the Top and all-messages tokens, the token for the next poll,
+    /// and the latest messages.
+    chat_tokens: (Option<String>, Option<String>),
+    chat_token: Option<String>,
+    native_chat: Vec<(String, String)>,
     thumb_request: Option<SideRequest>,
     suggest_request: Option<SideRequest>,
     pending: Option<PendingMedia>,
@@ -357,6 +377,11 @@ impl App {
             feed_dates: Vec::new(),
             comment_tokens: (None, None),
             caption_url: None,
+            skips: Vec::new(),
+            skipped: Vec::new(),
+            chat_tokens: (None, None),
+            chat_token: None,
+            native_chat: Vec::new(),
             thumb_request: None,
             suggest_request: None,
             pending: None,
@@ -637,6 +662,17 @@ impl App {
             self.status = "Video preparation timed out.".into();
             return true;
         }
+        if !pending.download && pending.stream.is_none() && !self.audio_only {
+            let video = saved_video_path(&pending.video.id);
+            let audio = media_path(&pending.video.id, true);
+            if files::size(window, video.as_bytes()).is_ok()
+                && files::size(window, audio.as_bytes()).is_ok()
+            {
+                let pair = format!("{video}|{audio}");
+                self.open_player(window, pending.video, &pair, false, None);
+                return true;
+            }
+        }
         if !pending.download && pending.stream.is_none() {
             let audio = media_path(&pending.video.id, true);
             let video = media_path(&pending.video.id, false);
@@ -653,10 +689,10 @@ impl App {
             }
         }
         if self.bridge.is_empty() {
-            if pending.download || pending.video.live {
-                self.status = "Native playback currently supports on-demand video.".into();
-            } else {
-                self.start_native(window, native::PLAYER_URL, Some(pending.video));
+            let download = pending.download;
+            self.start_native(window, native::PLAYER_URL, Some(pending.video));
+            if let Some(request) = self.native_request.as_mut() {
+                request.download = download;
             }
             return true;
         }
@@ -682,6 +718,10 @@ impl App {
                         next: 0,
                         options,
                         audio_only: self.audio_only,
+                        url: None,
+                        then: None,
+                        name: String::new(),
+                        exchange: None,
                     });
                     "Downloading onto SexOS...".into()
                 } else {
@@ -763,8 +803,12 @@ impl App {
         self.stop_engine_inner(window, false);
         self.editing = false;
         self.detail_tab = DetailTab::Video;
-        let result = if network {
+        let result = if let Some(playlist) = source.strip_prefix("hls:") {
+            Ok(player::Playback::open_hls(playlist))
+        } else if network {
             player::Playback::open(window, source, audio, video.live)
+        } else if let Some((video_path, audio_path)) = source.split_once('|') {
+            player::Playback::open_files(window, video_path.as_bytes(), audio_path.as_bytes())
         } else {
             player::Playback::open_file(window, source.as_bytes())
         };
@@ -882,6 +926,7 @@ impl App {
             headers: match (&body, &video) {
                 (Some(_), Some(_)) => &player_headers,
                 (Some(_), None) => &search_headers,
+                (None, Some(_)) => &[],
                 _ => &[("Accept-Language", "en-US")],
             },
             body: body.as_deref().unwrap_or("").as_bytes(),
@@ -902,6 +947,7 @@ impl App {
                 redirects,
                 append,
                 started: sex_pdx::get_ticks(),
+                download: false,
             }),
             Err(e) => self.status = String::from_utf8_lossy(net::message(e)).into_owned(),
         }
@@ -938,6 +984,9 @@ impl App {
                         request.redirects + 1,
                         request.append,
                     );
+                    if let Some(next) = self.native_request.as_mut() {
+                        next.download = request.download;
+                    }
                     return false;
                 }
                 Err(error) => {
@@ -951,6 +1000,40 @@ impl App {
             Ok(reply) if reply.head.status == 200 => {
                 let html = String::from_utf8_lossy(&reply.body);
                 if let Some(mut video) = request.video {
+                    if request.body.is_none() {
+                        // The live stream's master playlist: play its best H.264 variant.
+                        match native::hls_variant(&html, &request.url, self.quality) {
+                            Some(playlist) => {
+                                sex_pdx::serial_record!(
+                                    "[streamtube.live.variant] id={} quality={}",
+                                    video.id,
+                                    self.quality
+                                );
+                                self.open_player(window, video, &format!("hls:{playlist}"), true, None);
+                            }
+                            None => self.status = "The live stream has no H.264 picture.".into(),
+                        }
+                        return true;
+                    }
+                    if video.live {
+                        match native::hls_url(&html, &video.id) {
+                            Ok((master, title)) => {
+                                video.title = title;
+                                sex_pdx::serial_record!("[streamtube.live.master] id={}", video.id);
+                                self.request_native(window, &master, Some(video), None, 0, false);
+                                return false;
+                            }
+                            Err(e) => self.status = e.into(),
+                        }
+                        return true;
+                    }
+                    if request.download {
+                        match native::source(&html, &video.id, self.quality, self.audio_only) {
+                            Ok(media) => self.start_native_download(window, video, media),
+                            Err(e) => self.status = e.into(),
+                        }
+                        return true;
+                    }
                     match native::source(&html, &video.id, self.quality, self.audio_only) {
                         Ok(media) => {
                             video.title = media.title;
@@ -1048,6 +1131,11 @@ impl App {
     }
 
     fn stop(&mut self, window: &mut Window) {
+        self.skips.clear();
+        self.skipped.clear();
+        self.chat_tokens = (None, None);
+        self.chat_token = None;
+        self.native_chat.clear();
         if let Some(mut request) = self.native_request.take() {
             request.exchange.cancel(window);
         }
@@ -1209,10 +1297,125 @@ impl App {
         was_hidden
     }
 
+    /// Save a video on SexOS straight from YouTube's media servers: the picture and
+    /// its separate sound track one after the other, or one combined file.
+    fn start_native_download(&mut self, window: &mut Window, video: Video, media: native::Media) {
+        let (url, then, name) = match (self.audio_only, media.audio) {
+            (true, _) => (media.video, None, media_path(&video.id, true)),
+            (false, Some(audio)) => (media.video, Some(audio), saved_video_path(&video.id)),
+            (false, None) => (media.video, None, media_path(&video.id, false)),
+        };
+        let path = format!(".{name}.part");
+        if files::write(window, path.as_bytes(), b"").is_err() {
+            self.status = "Could not create the download file.".into();
+            return;
+        }
+        sex_pdx::serial_record!("[streamtube.native.download] id={} parts={}", video.id, 1 + usize::from(then.is_some()));
+        self.status = "Downloading onto SexOS...".into();
+        self.transfer = Some(Transfer {
+            video,
+            path,
+            next: 0,
+            options: String::new(),
+            audio_only: self.audio_only,
+            url: Some(url),
+            then,
+            name,
+            exchange: None,
+        });
+    }
+
+    fn native_download(&mut self, window: &mut Window, mut transfer: Transfer) -> bool {
+        const STEP: u64 = 1024 * 1024;
+        let Some(url) = transfer.url.clone() else {
+            return false;
+        };
+        if transfer.exchange.is_none() {
+            let range = format!("bytes={}-{}", transfer.next, transfer.next + STEP - 1);
+            let headers = [("Range", range.as_str())];
+            let request = sex_fetch::Request {
+                method: "GET",
+                url: &url,
+                headers: &headers,
+                body: &[],
+                trusted_origin: false,
+                referrer: None,
+            };
+            match net::Exchange::start(window, &request, None, STEP as usize) {
+                Ok(exchange) => transfer.exchange = Some(exchange),
+                Err(_) => return self.download_failed(window, transfer),
+            }
+        }
+        match transfer.exchange.as_mut().unwrap().poll(window) {
+            Ok(false) => {
+                self.transfer = Some(transfer);
+                return false;
+            }
+            Ok(true) => {}
+            Err(_) => return self.download_failed(window, transfer),
+        }
+        let reply = transfer.exchange.take().unwrap().finish();
+        let piece = reply.ok().filter(|r| r.head.status == 206).and_then(|r| {
+            let (start, end, total) = r
+                .head
+                .get("content-range")
+                .and_then(sex_fetch::pieces::content_range)?;
+            (start == transfer.next && end - start + 1 == r.body.len() as u64)
+                .then_some((r.body, end + 1, total?))
+        });
+        let Some((body, next, total)) = piece else {
+            return self.download_failed(window, transfer);
+        };
+        if files::write_at(window, transfer.path.as_bytes(), transfer.next, &body).ok() != Some(body.len()) {
+            return self.download_failed(window, transfer);
+        }
+        transfer.next = next;
+        let part = if transfer.then.is_some() { " (picture)" } else { "" };
+        if next < total {
+            self.status = format!("Downloading {}%{part} · {}", next * 100 / total, transfer.video.title);
+            self.transfer = Some(transfer);
+            return true;
+        }
+        if files::rename(window, transfer.path.as_bytes(), transfer.name.as_bytes()).is_err() {
+            return self.download_failed(window, transfer);
+        }
+        if let Some(audio) = transfer.then.take() {
+            let name = media_path(&transfer.video.id, true);
+            transfer.path = format!(".{name}.part");
+            if files::write(window, transfer.path.as_bytes(), b"").is_err() {
+                return self.download_failed(window, transfer);
+            }
+            transfer.name = name;
+            transfer.url = Some(audio);
+            transfer.next = 0;
+            self.status = format!("Downloading sound · {}", transfer.video.title);
+            self.transfer = Some(transfer);
+            return true;
+        }
+        self.status = if store_video(window, b"downloads", &transfer.video, false) {
+            if self.page == Page::Downloads {
+                self.videos = read_library(window, b"downloads");
+            }
+            format!("Downloaded {}", transfer.video.title)
+        } else {
+            "Could not finish saving the download.".into()
+        };
+        true
+    }
+
+    fn download_failed(&mut self, window: &mut Window, transfer: Transfer) -> bool {
+        let _ = files::remove(window, transfer.path.as_bytes());
+        self.status = "Download interrupted. Try again.".into();
+        true
+    }
+
     fn download(&mut self, window: &mut Window) -> bool {
         let Some(mut transfer) = self.transfer.take() else {
             return false;
         };
+        if transfer.url.is_some() {
+            return self.native_download(window, transfer);
+        }
         let filename = media_path(&transfer.video.id, transfer.audio_only);
         let url = format!("{}/download/{filename}?{}", self.bridge, transfer.options);
         let result = net::fetch_range(
@@ -1354,7 +1557,7 @@ impl App {
             Auxiliary::Details => format!("/details/{id}?comments={comments}"),
             Auxiliary::Captions => format!("/captions/{id}.srt?lang=en"),
             Auxiliary::Transcript => format!("/transcript/{id}.txt?lang=en"),
-            Auxiliary::Comments => return,
+            Auxiliary::Comments | Auxiliary::Branding | Auxiliary::Segments => return,
         };
         if let Some(mut request) = self.auxiliary.take() {
             request.exchange.cancel(window);
@@ -1410,9 +1613,28 @@ impl App {
                 Some(related) => (native::thumbnail_url(&related.id), None),
                 None => return,
             },
+            Auxiliary::Branding => (native::branding_url(&id), None),
+            Auxiliary::Segments => (native::segments_url(&id), None),
             Auxiliary::Chat => {
-                self.chat_status = "Live chat is not available yet.".into();
-                return;
+                let token = self.chat_token.clone().or_else(|| {
+                    if self.chat_mode == ChatMode::Top {
+                        self.chat_tokens.0.clone()
+                    } else {
+                        self.chat_tokens.1.clone().or_else(|| self.chat_tokens.0.clone())
+                    }
+                });
+                match token {
+                    Some(token) => (native::LIVE_CHAT_URL.into(), Some(native::chat_body(&token))),
+                    None if !self.watch_details_loaded => {
+                        // The chat's first token comes with the watch page's details.
+                        self.start_native_auxiliary(window, Auxiliary::Details);
+                        return;
+                    }
+                    None => {
+                        self.chat_status = "Live chat is unavailable for this video.".into();
+                        return;
+                    }
+                }
             }
             Auxiliary::Details => (native::NEXT_URL.into(), Some(native::next_body(&id, None))),
             Auxiliary::Comments => {
@@ -1478,6 +1700,44 @@ impl App {
         }
     }
 
+    /// Standalone metadata comes from three public services in turn: Return YouTube
+    /// Dislike's votes, DeArrow's title, then SponsorBlock's skip intervals.
+    fn next_native_metadata(&mut self, window: &mut Window, done: Auxiliary) {
+        if !self.bridge.is_empty() || self.auxiliary.is_some() {
+            return;
+        }
+        let live = self.detail.and_then(|i| self.videos.get(i)).is_some_and(|v| v.live);
+        let next = match done {
+            Auxiliary::Metadata if self.dearrow => Some(Auxiliary::Branding),
+            Auxiliary::Metadata | Auxiliary::Branding if self.sponsorblock && !live => {
+                Some(Auxiliary::Segments)
+            }
+            _ => None,
+        };
+        if let Some(next) = next {
+            self.start_auxiliary(window, next);
+        }
+    }
+
+    /// Jump over a SponsorBlock interval the playback has entered, once each.
+    fn sponsor_skip(&mut self, window: &mut Window) {
+        if !self.bridge.is_empty() || !self.sponsorblock || self.skips.is_empty() {
+            return;
+        }
+        let Some(position) = self.inline_playback.as_ref().map(|s| s.position_ms) else {
+            return;
+        };
+        let hit = self.skips.iter().enumerate().find(|(i, (start, end))| {
+            *start <= position && position + 500 < *end && !self.skipped.contains(i)
+        });
+        if let Some((i, &(_, end))) = hit {
+            self.skipped.push(i);
+            sex_pdx::serial_record!("[streamtube.native.skip] from_ms={} to_ms={}", position, end);
+            self.status = "Skipped a sponsor segment.".into();
+            self.seek(window, end);
+        }
+    }
+
     /// Turn a standalone answer into the rows the bridge would have sent.
     fn native_rows(&mut self, kind: Auxiliary, body: &[u8]) -> Vec<u8> {
         let text = String::from_utf8_lossy(body);
@@ -1486,7 +1746,35 @@ impl App {
                 let next = native::watch_next(&text);
                 self.native_related = next.related;
                 self.comment_tokens = (next.comments_top, next.comments_new);
+                self.chat_tokens = native::chat_tokens(&text);
                 next.details.into_bytes()
+            }
+            Auxiliary::Branding => {
+                let id = self.detail.and_then(|i| self.videos.get(i)).map(|v| v.id.clone()).unwrap_or_default();
+                native::branding_title(&text, &id)
+                    .map(|title| format!("dearrow\t{title}\n").into_bytes())
+                    .unwrap_or_default()
+            }
+            Auxiliary::Segments => {
+                let id = self.detail.and_then(|i| self.videos.get(i)).map(|v| v.id.clone()).unwrap_or_default();
+                self.skips = native::segments(&text, &id);
+                self.skipped.clear();
+                sex_pdx::serial_record!("[streamtube.native.sponsorblock] segments={}", self.skips.len());
+                Vec::new()
+            }
+            Auxiliary::Chat => {
+                let (rows, next) = native::chat_page(&text);
+                if next.is_some() {
+                    self.chat_token = next;
+                }
+                self.native_chat.extend(rows);
+                let excess = self.native_chat.len().saturating_sub(25);
+                self.native_chat.drain(..excess);
+                let mut out = String::new();
+                for (author, message) in &self.native_chat {
+                    out.push_str(&format!("{author}\t{message}\n"));
+                }
+                out.into_bytes()
             }
             Auxiliary::Comments => native::comments(&text, 20).into_bytes(),
             Auxiliary::Metadata => native::votes(&text).into_bytes(),
@@ -1523,8 +1811,11 @@ impl App {
                     | Auxiliary::Related
                     | Auxiliary::RelatedThumb(_)
                     | Auxiliary::Comments
+                    | Auxiliary::Branding
+                    | Auxiliary::Segments
             ) =>
             {
+                self.next_native_metadata(window, request.kind);
                 return false;
             }
             _ if matches!(request.kind, Auxiliary::Chat) => {
@@ -1544,7 +1835,18 @@ impl App {
         if self.bridge.is_empty() {
             response.body = self.native_rows(request.kind, &response.body);
         }
+        self.next_native_metadata(window, request.kind);
         match request.kind {
+            Auxiliary::Segments => {}
+            Auxiliary::Branding => {
+                if let Some(title) = String::from_utf8_lossy(&response.body)
+                    .lines()
+                    .find_map(|l| l.strip_prefix("dearrow\t"))
+                    && self.dearrow
+                {
+                    self.videos[index].title = title.into();
+                }
+            }
             Auxiliary::Comments => {
                 self.detail_rows.retain(|(key, _)| key != "comment");
                 self.detail_rows.extend(
@@ -1678,6 +1980,8 @@ impl App {
         self.chat_mode = mode;
         self.chat_next = sex_pdx::get_ticks() + 4800;
         self.live_chat.clear();
+        self.chat_token = None;
+        self.native_chat.clear();
         self.chat_status = "Connecting to live chat…".into();
         self.start_auxiliary(window, Auxiliary::Chat);
     }
@@ -1700,7 +2004,7 @@ impl App {
             self.captions_on = !self.captions_on;
             return;
         }
-        if self.sponsorblock && self.stream.is_none() {
+        if self.sponsorblock && self.stream.is_none() && !self.bridge.is_empty() {
             self.status = "Captions require the original timeline. Disable SponsorBlock and reopen the video.".into();
             return;
         }
@@ -1791,6 +2095,9 @@ impl App {
     }
 
     fn check_player(&mut self, window: &mut Window, ui: &Ui) -> bool {
+        if self.engine.is_some() {
+            self.sponsor_skip(window);
+        }
         let Some(engine) = &mut self.engine else {
             return false;
         };
@@ -2373,6 +2680,11 @@ fn write_library(window: &mut Window, path: &[u8], videos: &[Video]) -> bool {
         );
     }
     files::write(window, path, text.as_bytes()).is_ok()
+}
+
+/// A standalone download's picture, saved beside its sound track `{id}.m4a`.
+fn saved_video_path(id: &str) -> String {
+    format!("{id}.v.mp4")
 }
 
 fn media_path(id: &str, audio: bool) -> String {

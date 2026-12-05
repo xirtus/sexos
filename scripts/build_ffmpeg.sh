@@ -6,7 +6,7 @@
 # assembly is built too and chosen at run time from CPUID and XCR0 (the kernel saves
 # AVX state per task since #408). AVX-512 stays off: the kernel does not enable its
 # state (#427) until the FPU save area moves to its own heap block.
-# Formats: MP4/MOV, Matroska/WebM, Ogg, MP3, ADTS AAC, FLAC and WAV; video H.264,
+# Formats: MP4/MOV, Matroska/WebM, Ogg, MP3, ADTS AAC, FLAC, WAV and MPEG-TS (live HLS); video H.264,
 # HEVC, VP8, VP9, MPEG-4 Part 2 and AV1 (dav1d, scripts/build_dav1d.sh; AVIF pictures
 # come through the MP4 demuxer); audio AAC, MP3, Opus, Vorbis, FLAC and PCM; plus
 # libswscale and libswresample. Moan export always enables PCM/FLAC and Shine MP3
@@ -111,7 +111,7 @@ PKG_CONFIG_LIBDIR="$PKG_LIBDIR:$SHINE/lib/pkgconfig" PKG_CONFIG_PATH= "$FFMPEG_S
   --disable-network --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
   --enable-static --disable-shared --enable-swscale --enable-swresample --enable-libdav1d --enable-libshine \
   --enable-encoder=pcm_s16le,flac,libshine --enable-muxer=wav,flac,mp3 \
-  --enable-demuxer=mov,matroska,ogg,mp3,aac,flac,wav \
+  --enable-demuxer=mov,matroska,ogg,mp3,aac,flac,wav,mpegts \
   --enable-decoder=h264,hevc,vp8,vp9,mpeg4,aac,aac_fixed,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_f32le,libdav1d \
   --enable-parser=h264,hevc,vp8,vp9,mpeg4video,aac,mpegaudio,opus,vorbis,flac,av1 \
   --enable-bsf=vp9_superframe_split \
