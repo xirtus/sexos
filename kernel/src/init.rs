@@ -98,7 +98,9 @@ pub fn init() {
     // Fixed Spawn Order (Deterministic IDs). Domain 7 (the retired Linen) stays empty.
     let module_paths = ["sexdisplay", "sexdrive", "silk-shell", "sexinput", "sexusb", "silkbar", "", "sexstore", "quil", "sexbell", "sexfiles", "spindle", "sexnet", "sext", "kaleidoscope"];
     crate::app_resources::plan_boot_apps(&sex_pdx::app_catalog::TARGETS);
-    for (i, target) in module_paths.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+    for (i, target) in module_paths.iter().enumerate() {
+        // Retired slot (Linen): burn its PD id so every later PD keeps its id.
+        if target.is_empty() { crate::pd::create::retire_boot_pd_id(); continue; }
         let domain_id = (i + 1) as u8;
         for module in modules.modules() {
             let path = module.path();

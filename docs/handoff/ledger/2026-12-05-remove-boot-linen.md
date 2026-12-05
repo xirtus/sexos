@@ -10,8 +10,9 @@ Each stage is proven on the x17 before the next.
 - `servers/linen` (the old text file list, domain 7, Shell surface 200) and
   its build entries (workspace member, Cargo.lock, sexos_build_spec.toml,
   limine.cfg module, sexbuild/entrypoint marker checks).
-- Kernel: module slot 7 is an empty name and is skipped, so later BOOT domain
-  ids do not move. No Linen service id, observer grants or successor route.
+- Kernel: module slot 7 is an empty name; it is skipped but its PD id is
+  burned (`pd::create::retire_boot_pd_id`), so later BOOT domain ids AND PD ids
+  (Quil 9, Spindle 12, browser 15 in the app catalog) do not move. No Linen service id, observer grants or successor route.
 - sex-pdx: `Svc::Linen` and its 4 routes; `SLOT_LINEN` (slot 13 stays unused);
   Linen native label/indicator in desktop_style.
 - Whorl: `linen-*` and `object-*` commands, Linen bridge/workflow proofs.
