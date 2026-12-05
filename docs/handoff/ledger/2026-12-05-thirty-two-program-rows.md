@@ -1,0 +1,22 @@
+# 2026-12-05: thirty-two program windows (stage 1 of removing the cap)
+
+The program row cap goes from 16 usable rows (17 with the boot row) to 32 (33).
+Hidden runs such as a self-build's `cargo -j` children and windowed programs share
+them. This is the last raise the BOOT catalog allows: rows past this are made at
+launch instead of at BOOT (plan "Programs without a fixed window count", stages 4-7,
+with the kernel's program manager work).
+
+- `app_catalog::INCARNATIONS` gains Program ordinals 17-32 through a `program()`
+  helper: targets 64-79, surfaces 375-390, Shell slots 472-535 (lifecycle, close,
+  activation, route). Catalog COUNT is 61 of the 64 the presentation, text-region
+  and native-pixel masks allow; the incarnation-policy gate adds three synthetic
+  rows on top, so 61 is the ceiling while those masks are one `u64`.
+- `launch::MAX_RUNS` 16 -> 33, one per program row; Shell asserts the two agree.
+  Shell `ATTACHED_RUNS` follows `MAX_RUNS` instead of a literal 16.
+- Display `MAX_SURFACES` 48 -> 64 (the scene's `filled` mask limit). Shell
+  `MAX_FRAMES` 40 -> 56. Windowed programs past these get no frame; hidden runs
+  need none.
+- Kernel code is unchanged: program tenancy rows, views (now 31 of 64), pixel,
+  text and sound regions all follow the catalog.
+- Goldens updated: catalog rows 61, desktop surfaces 99, app surfaces 98,
+  Files terminal lanes 61, Shell lifecycle capacity roster 61.

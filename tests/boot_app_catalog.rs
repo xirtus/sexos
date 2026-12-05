@@ -66,6 +66,22 @@ fn observed(target: u32) -> Observed {
         61 => (372, 41, 15, 60, true),
         62 => (373, 41, 16, 61, true),
         63 => (374, 41, 17, 62, true),
+        64 => (375, 41, 18, 63, true),
+        65 => (376, 41, 19, 64, true),
+        66 => (377, 41, 20, 65, true),
+        67 => (378, 41, 21, 66, true),
+        68 => (379, 41, 22, 67, true),
+        69 => (380, 41, 23, 68, true),
+        70 => (381, 41, 24, 69, true),
+        71 => (382, 41, 25, 70, true),
+        72 => (383, 41, 26, 71, true),
+        73 => (384, 41, 27, 72, true),
+        74 => (385, 41, 28, 73, true),
+        75 => (386, 41, 29, 74, true),
+        76 => (387, 41, 30, 75, true),
+        77 => (388, 41, 31, 76, true),
+        78 => (389, 41, 32, 77, true),
+        79 => (390, 41, 33, 78, true),
         _ => panic!("not a current BOOT subject"),
     };
     Observed {
@@ -93,7 +109,7 @@ fn row(target: u32) -> &'static Incarnation {
 
 #[test]
 fn all_twenty_eight_current_boot_subjects_validate_without_changing_observations() {
-    assert_eq!(INCARNATIONS.map(|row| row.target), [9, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 56, 57, 58, 59, 60, 61, 62, 63]);
+    assert_eq!(INCARNATIONS.map(|row| row.target), [9, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79]);
     assert_eq!(validate_layout(&INCARNATIONS), Ok(()));
     for row in &INCARNATIONS {
         let actual = observed(row.target);
@@ -230,7 +246,7 @@ fn fabricated_catalog_rows_are_not_new_authority() {
 
 #[test]
 fn malformed_catalog_identity_order_and_slot_layouts_reject() {
-    let mutations: [(fn(&mut [Incarnation; 45]), Error); 11] = [
+    let mutations: [(fn(&mut [Incarnation; 61]), Error); 11] = [
         (|r| r[1].target = 9, Error::CatalogTarget),
         (|r| r[0].target = 0, Error::CatalogTarget),
         (|r| r[0].target = 3, Error::CatalogTarget),

@@ -270,7 +270,7 @@ pub(crate) const P: DesktopPolicy = DesktopPolicy {
 /// Maximum tabs per frame (overkill for 4 app surfaces, allows future Chrome tabs).
 pub(crate) const MAX_TABS_PER_FRAME: u8 = 8;
 /// Maximum concurrent frames: room for the built-in apps and every program row.
-pub(crate) const MAX_FRAMES: usize = 40;
+pub(crate) const MAX_FRAMES: usize = 56;
 
 // ── Frame Chrome Hover State ────────────────────────────────────────────────────
 // Tracked per-pointer-move. Hover does not affect focus or drag behavior.
