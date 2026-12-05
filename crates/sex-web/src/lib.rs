@@ -161,7 +161,7 @@ pub use cinema_handoff::{
     HandoffError, HandoffSecurityScope, StreamFormat, MAX_HANDOFF_CHAPTERS, MAX_SXCH_PACKET_BYTES,
     SXCH_MAGIC, SXCH_VERSION_V1,
 };
-pub use chrome::{
+pub use chrome::{select_omnibox, omnibox_selected,
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
     context_menu_hit_at, context_menu_rect, default_bookmarks, encode_query, frame_with,
     group_name, merge_bookmarks, permission_contains, permission_hit, permission_rects, resolve_omnibox_input, shields_pill_width, side_row_at,

@@ -1030,7 +1030,7 @@ impl Browser {
                 let _ = sex_app::clipboard::copy(&mut self.window, &url);
             }
             sex_web::ContextAction::SelectAll => {
-                self.editing = Some(self.url.clone());
+                self.editing = Some(self.url.clone()); sex_web::select_omnibox(true);
                 self.suggestions.clear();
                 self.chosen = None;
                 self.draw();
@@ -1300,7 +1300,7 @@ impl Browser {
                     match sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy) {
                         Some(sex_web::ToolbarHit::Reload) => { stop = true; loaded }
                         Some(sex_web::ToolbarHit::Omnibox) if plain => {
-                            if self.editing.is_none() { self.editing = Some(self.url.clone()); self.suggestions.clear(); self.chosen = None; self.draw(); }
+                            if self.editing.is_none() { self.editing = Some(self.url.clone()); sex_web::select_omnibox(true); self.suggestions.clear(); self.chosen = None; self.draw(); }
                             false
                         }
                         Some(_) => { stop = true; true }
@@ -1796,6 +1796,12 @@ impl Browser {
         self.timer = None;
         self.timeline = sex_html::Timeline::default();
         let mut doc = Document::new(dom, &base, self.view, clock);
+        // YouTube moves between its pages with history.pushState. Its address changes
+        // are followed (see `after_script`) so a video opened from the home or search
+        // page becomes a real visit to the watch address, which gets the native player.
+        if self.in_frame.is_none() && watch_ui::watch_id(&alloc::format!("{}/watch?v=00000000000", sex_fetch::Url::parse(&base).map(|u| u.origin()).unwrap_or_default())).is_some() {
+            doc.history = Some(sex_js::PageHistory::new(0, 1));
+        }
         #[cfg(feature = "gl-profile")]
         { doc.gl.profile_clock = Some(clock); }
         doc.measure = sex_web::canvas::measure_css;
@@ -2092,6 +2098,15 @@ impl Browser {
         }
         for (level, text) in doc.log.drain(..) {
             for line in text.lines().take(8) { sex_pdx::serial_record!("[web.console] level={} {}", level, line); }
+        }
+        if let Some(history) = doc.history.as_mut() {
+            for request in history.take_requests() {
+                let (sex_js::HistoryRequest::Push(address, _) | sex_js::HistoryRequest::Replace(address, _)) = request else { continue };
+                if doc.navigate.is_none() && watch_ui::watch_id(&address).is_some() && watch_ui::watch_id(&self.url) != watch_ui::watch_id(&address) {
+                    sex_pdx::serial_record!("[web.watch.pushed] from_page=1");
+                    doc.navigate = Some(address);
+                }
+            }
         }
         if let Some(url) = doc.navigate.take() {
             self.post = doc.navigate_post.take().map(|b| (b, core::mem::take(&mut doc.navigate_type)));
@@ -3482,7 +3497,7 @@ impl Browser {
                             Some(sex_web::ToolbarHit::Forward) => self.go_forward(),
                             Some(sex_web::ToolbarHit::Reload) => self.reload_page(),
                             Some(sex_web::ToolbarHit::Omnibox) => {
-                                self.editing = Some(self.url.clone());
+                                self.editing = Some(self.url.clone()); sex_web::select_omnibox(true);
                                 self.suggestions.clear();
                                 self.chosen = None;
                                 self.draw();
@@ -3630,6 +3645,12 @@ impl Browser {
         // Escape answers the camera/microphone question "not now".
         if key.code == 0x01 && self.in_frame.is_none() && self.capture.prompt().is_some() { return self.capture_answered(None); }
         // The browser's own shortcuts come before the page's.
+        // Ctrl+A in the address bar selects the whole address.
+        if key.control && !key.alt && key.code == 0x1E && self.editing.is_some() && self.naming.is_none() && !self.finding {
+            sex_web::select_omnibox(true);
+            self.draw();
+            return;
+        }
         if key.control && self.in_frame.is_none() && self.shortcut(key) { return; }
         if self.finding { return self.find_key(key); }
         if self.naming.is_some() { return self.name_key(key); }
@@ -3647,13 +3668,14 @@ impl Browser {
                     if !url.is_empty() { self.open(&url, true); } else { self.draw(); }
                     return;
                 }
-                0x0E => { text.pop(); }
+                0x0E => { if sex_web::omnibox_selected() { text.clear(); } else { text.pop(); } }
                 _ => match nav(key) {
                     Some(Nav::Down) if !self.suggestions.is_empty() => { typed = false; self.chosen = Some(self.chosen.map_or(0, |c| (c + 1).min(self.suggestions.len() - 1))); }
                     Some(Nav::Up) => { typed = false; self.chosen = self.chosen.and_then(|c| c.checked_sub(1)); }
-                    _ => match sex_app::text(key) { Some(c) => text.push(c), None => return },
+                    _ => match sex_app::text(key) { Some(c) => { if sex_web::omnibox_selected() { text.clear(); } text.push(c) }, None => return },
                 },
             }
+            sex_web::select_omnibox(false);
             if typed {
                 let t = self.editing.clone().unwrap_or_default();
                 self.suggestions = self.profile.suggest(&t, 6);
@@ -3670,7 +3692,7 @@ impl Browser {
             0x39 => return self.scroll_by(if key.shift { -view + 40 } else { view - 40 }),
             0x49 => return self.scroll_by(-view + 40),
             0x51 => return self.scroll_by(view - 40),
-            0x35 if !key.shift => { self.editing = Some(String::new()); self.draw(); return; }
+            0x35 if !key.shift => { self.editing = Some(String::new()); sex_web::select_omnibox(false); self.draw(); return; }
             0x24..=0x26 if !key.control && self.media_key(key.code) => return,
             _ => {}
         }

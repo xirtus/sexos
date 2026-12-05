@@ -187,7 +187,7 @@ impl Browser {
         if let Some(g) = self.tabs[at].group { sex_pdx::serial_record!("[web.group.joined] tab={} group={}", at, g); }
         match url {
             Some(u) => self.open(u, false),
-            None => { self.open("about:blank", false); self.editing = Some(String::new()); self.draw(); }
+            None => { self.open("about:blank", false); self.editing = Some(String::new()); sex_web::select_omnibox(false); self.draw(); }
         }
     }
 
@@ -372,7 +372,7 @@ impl Browser {
     pub(super) fn start_naming(&mut self, g: usize) {
         if g >= self.groups.len() || self.in_frame.is_some() { return; }
         let old = self.groups[g].name.clone();
-        self.editing = Some(old.clone());
+        self.editing = Some(old.clone()); sex_web::select_omnibox(false);
         self.suggestions.clear();
         self.chosen = None;
         self.naming = Some((g, old));
