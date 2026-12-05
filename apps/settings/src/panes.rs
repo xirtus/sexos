@@ -453,6 +453,13 @@ pub fn draw_check(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u3
     for i in 0..7 { fill_solid(buf, w, h, x + 4 + i, y + 8 - i, 2, 2, color); }
 }
 
+/// [`draw_check`] drawn back to front, for frames that are mirrored afterwards
+/// (right-to-left): a check mark reads the same way in every language.
+pub fn draw_check_flipped(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u32) {
+    for i in 0..4 { fill_solid(buf, w, h, x + 11 - i, y + 5 + i, 2, 2, color); }
+    for i in 0..7 { fill_solid(buf, w, h, x + 7 - i, y + 8 - i, 2, 2, color); }
+}
+
 /// The open pop-up menu, over everything else.
 pub fn render_menu(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, m: &Model, pal: &CandyPalette) {
     let Some(menu) = gui.menu else { return };

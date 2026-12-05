@@ -4089,6 +4089,11 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
     // The assistant speaks the language picked on its first step from the next frame.
     let lang = s.speaks();
     let tr = |id: &str| crate::l10n::t(lang, id);
+    // Right-to-left languages read the assistant from the right: rail on the right,
+    // text right-aligned, Continue on the left (see `Glyphs::end_mirror`).
+    let rtl = sex_l10n::LANGUAGES.get(lang).is_some_and(|l| l.direction == sex_l10n::Direction::Rtl);
+    if rtl { g.begin_mirror(); }
+    let check = if rtl { panes::draw_check_flipped } else { panes::draw_check };
     let (wi, hi) = (w as i32, h as i32);
     fill_solid(buf, w, h, 0, 0, wi, hi, pal.bg);
 
@@ -4125,7 +4130,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
             let dot = if here { pal.accent } else if done { mix_rgb(pal.accent, pal.panel, 160) } else { pal.control };
             fill_rounded_rect(buf, w, h, dx, dy, 20, 20, 10, dot);
             if done {
-                panes::draw_check(buf, w, h, dx + 3, dy + 2, pal.text);
+                check(buf, w, h, dx + 3, dy + 2, pal.text);
             } else {
                 let n = [b'1' + i as u8];
                 draw_sans_sm(buf, w, h, g, dx + 6, dy + 3, 12, &n, pal.text);
@@ -4193,7 +4198,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                     fill_rounded_rect(buf, w, h, chip_x, ty, tw + 14, 16, 8, mix_rgb(pal.accent, pal.well, 90));
                     draw_sans_sm(buf, w, h, g, chip_x + 7, ty + 1, tw + 4, chip.as_bytes(), pal.text);
                 }
-                if sel { panes::draw_check(buf, w, h, x + col_w - 26, ty, pal.accent); }
+                if sel { check(buf, w, h, x + col_w - 26, ty, pal.accent); }
                 gui.push_hit(x, y, col_w, row_h - 4, act);
             }
         }
@@ -4229,7 +4234,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                     fill_rounded_rect(buf, w, h, chip_x, ty, tw + 14, 16, 8, mix_rgb(pal.accent, pal.well, 90));
                     draw_sans_sm(buf, w, h, g, chip_x + 7, ty + 1, tw + 4, chip.as_bytes(), pal.text);
                 }
-                if sel { panes::draw_check(buf, w, h, x + col_w - 28, ty, pal.accent); }
+                if sel { check(buf, w, h, x + col_w - 28, ty, pal.accent); }
                 gui.push_hit(x, y, col_w, row_h - 6, act);
             }
         }
@@ -4268,7 +4273,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                     fill_rounded_rect(buf, w, h, chip_x, ry + 5, tw + 14, 16, 8, mix_rgb(pal.accent, pal.well, 90));
                     draw_sans_sm(buf, w, h, g, chip_x + 7, ry + 6, tw + 4, chip.as_bytes(), pal.text);
                 }
-                if sel { panes::draw_check(buf, w, h, px + pw - 26, ry + 6, pal.accent); }
+                if sel { check(buf, w, h, px + pw - 26, ry + 6, pal.accent); }
                 gui.push_hit(px, ry, pw, 26, act);
                 ry += 30;
             }
@@ -4342,7 +4347,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
                 fill_rounded_rect(buf, w, h, px, ry, pw, 40, 8, fill);
                 draw_sans_sm(buf, w, h, g, px + 14, ry + 13, pw - 48, tr(label).as_bytes(), if sel { pal.text } else { pal.text_dim });
-                if sel { panes::draw_check(buf, w, h, px + pw - 28, ry + 13, pal.accent); }
+                if sel { check(buf, w, h, px + pw - 28, ry + 13, pal.accent); }
                 gui.push_hit(px, ry, pw, 40, act);
                 ry += 46;
             }
@@ -4406,6 +4411,10 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
         if s.step != Step::Language {
             button(buf, g, gui, px + pw - nw - 8 - back_bw, back_bw, back_label.as_bytes(), ButtonStyle::Normal, UiAction::SetupBack);
         }
+    }
+    if rtl {
+        g.end_mirror(buf, w, h, 0, wi);
+        for hit in gui.hits[..gui.hit_count].iter_mut().flatten() { hit.x = wi - hit.x - hit.w; }
     }
 }
 
@@ -4692,6 +4701,25 @@ mod snapshots {
         for p in buf { out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
         std::fs::write(format!("{}/{}.ppm", dir, name), out).unwrap();
     }
+    #[test]
+    fn hebrew_setup_reads_from_the_right() {
+        let (w, h) = (1280usize, 800usize);
+        let mut g = Glyphs::new();
+        let mut gui = GuiState::new();
+        let mut buf = vec![0u32; w * h];
+        let at = |gui: &GuiState, act: UiAction| gui.hits[..gui.hit_count].iter().flatten().find(|r| r.action == act).map(|r| r.x + r.w / 2);
+        let mut s = Setup::new();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        let (next_ltr, later_ltr) = (at(&gui, UiAction::SetupNext).unwrap(), at(&gui, UiAction::SetupSkip).unwrap());
+        assert!(next_ltr > later_ltr, "English: Continue on the right");
+        s.pick(sex_l10n::LANGUAGES.iter().position(|l| l.tag == "he").unwrap());
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        let (next, later) = (at(&gui, UiAction::SetupNext).unwrap(), at(&gui, UiAction::SetupSkip).unwrap());
+        assert!(next < later, "Hebrew: Continue on the left");
+        assert_eq!(next, w as i32 - next_ltr, "hit regions follow the mirrored layout");
+        assert!(!g.mirroring(), "the next frame draws normally");
+    }
+
     #[test]
     fn every_language_draws_its_own_letters() {
         let mut g = Glyphs::new();

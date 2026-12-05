@@ -256,9 +256,36 @@ pub struct Glyphs {
     cover: [u8; MAX_GLYPH_W * MAX_GLYPH_H],
     icon_acc: [i32; scratch_len(20, 20)],
     icon_mask: [u8; 20 * 20],
+    /// Right-to-left frames: text runs held back until the frame is mirrored.
+    mirror: Option<alloc::vec::Vec<TextOp>>,
 }
 
+/// A text run held back while a right-to-left frame is drawn.
+struct TextOp { x: i32, y: i32, max_w: i32, px_h: i32, kind: u8, text: alloc::vec::Vec<u8>, color: u32 }
+
 impl Glyphs {
+    /// Starts a right-to-left frame: shapes draw as usual, text is held back.
+    pub fn begin_mirror(&mut self) { self.mirror = Some(alloc::vec::Vec::new()); }
+
+    /// Ends a right-to-left frame: flips columns `x0..x1` of every row, so the layout
+    /// reads from the right, then draws each held text run at its mirrored place,
+    /// unflipped (letters are never mirrored; a run that was left-aligned is now
+    /// right-aligned). Returns the mirror of an x span, for hit regions.
+    pub fn end_mirror(&mut self, buf: &mut [u32], bw: usize, bh: usize, x0: i32, x1: i32) {
+        let Some(ops) = self.mirror.take() else { return };
+        let (a, b) = (x0.clamp(0, bw as i32) as usize, x1.clamp(0, bw as i32) as usize);
+        if a < b && buf.len() >= bw * bh {
+            for row in buf.chunks_exact_mut(bw).take(bh) { row[a..b].reverse(); }
+        }
+        for op in ops {
+            let tw = self.measure(op.kind, op.px_h, &op.text).min(op.max_w).max(0);
+            let nx = x0 + x1 - op.x - tw;
+            self.draw_text(buf, bw, bh, nx, op.y, tw + 2, op.px_h, op.kind, &op.text, op.color);
+        }
+    }
+
+    pub fn mirroring(&self) -> bool { self.mirror.is_some() }
+
     pub const fn new() -> Self {
         Self {
             sans_reg: None,
@@ -270,6 +297,7 @@ impl Glyphs {
             cover: [0; MAX_GLYPH_W * MAX_GLYPH_H],
             icon_acc: [0; scratch_len(20, 20)],
             icon_mask: [0; 20 * 20],
+            mirror: None,
         }
     }
 
@@ -337,6 +365,10 @@ impl Glyphs {
         color: u32,
     ) {
         if max_w <= 4 || text.is_empty() || buf.len() < bw.saturating_mul(bh) {
+            return;
+        }
+        if let Some(ops) = self.mirror.as_mut() {
+            ops.push(TextOp { x, y, max_w, px_h, kind, text: text.to_vec(), color });
             return;
         }
         self.ensure_fonts();
