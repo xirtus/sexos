@@ -188,8 +188,25 @@ unsafe fn program_window(pd: u32, task: u32) -> Option<(u64, Participant)> {
     for sid in [crate::FOCUSED_SURFACE_ID, crate::POINTER_HOVER, crate::POINTER_CAPTURE] {
         if sid == 0 { continue; }
         if let Some(p) = crate::program_participant(sid).filter(|p| p.subject.pd == pd && p.subject.task == task) { return Some((sid, p)); }
+        // Spindle, Quil and Kaleidoscope incarnations are not catalog programs, but
+        // their windows have menus too: the live custody row that owns the window.
+        let live = crate::APP_CUSTODY.iter().flatten().find(|e| e.owns_surface(sid) && e.target == pd && e.task == task && !e.dead && !e.retired && !e.close_pending);
+        if let Some(e) = live {
+            if let Some(row) = sex_pdx::app_catalog::by_surface(e.target, e.surface) {
+                return Some((sid, Participant { subject: sex_pdx::clipboard::Subject { pd, task }, surface: e.surface, route: row.close_slot, can_read: false }));
+            }
+        }
     }
     None
+}
+
+/// The last key or button the person pressed: where focus and the pointer were,
+/// and when. A menu may open only in a window the person just used.
+static mut PRESSED: (u64, u64, u64) = (0, 0, 0);
+unsafe fn note_press() { PRESSED = (crate::FOCUSED_SURFACE_ID, crate::POINTER_HOVER, sex_pdx::get_ticks()); }
+unsafe fn pressed_in(sid: u64) -> bool {
+    let (focus, hover, at) = PRESSED;
+    sid != 0 && (focus == sid || hover == sid) && sex_pdx::get_ticks().saturating_sub(at) <= sex_pdx::program_clipboard::TOUCH_TICKS
 }
 
 /// Top-left of `sid`'s pixel area on screen.
@@ -222,7 +239,7 @@ pub unsafe fn receive(msg: &sex_pdx::PdxMessage) -> bool {
                 if let Some(route) = route_of(pd) { tell(pd, task, route, Event::Refused { token }); }
                 return true;
             };
-            let touched = crate::CLIP_TOUCH.is_some_and(|(s, t)| s == p.subject && sex_pdx::get_ticks().saturating_sub(t) <= sex_pdx::program_clipboard::TOUCH_TICKS);
+            let touched = pressed_in(sid) || crate::CLIP_TOUCH.is_some_and(|(s, t)| s == p.subject && sex_pdx::get_ticks().saturating_sub(t) <= sex_pdx::program_clipboard::TOUCH_TICKS);
             let route = route_of(pd).unwrap_or(p.route);
             if !touched || crate::lock::locked() {
                 sex_pdx::serial_record!("[shell.ruffle.reject] pd={} task={} reason=not_used", pd, task);
@@ -263,6 +280,7 @@ unsafe fn pointer_near(a: Anchor) -> bool {
 
 /// A button changed. True when the menu took it.
 pub unsafe fn button(button: u8, pressed: bool) -> bool {
+    if pressed { note_press(); }
     let Some(o) = open_ref().as_mut() else { return false };
     let (x, y) = (crate::POINTER_X, crate::POINTER_Y);
     let g = geometry(o);
@@ -292,6 +310,7 @@ pub unsafe fn menu_key(code: u8) -> bool {
 /// A key, after modifiers are noted. True when the menu took it. With no menu
 /// open, the Menu key and Shift+F10 open the desktop menu when no window has focus.
 pub unsafe fn key(code: u8, value: u64) -> bool {
+    if value == 1 && !modifier(code) { note_press(); }
     if open_ref().is_none() {
         if value == 1 && menu_key(code) && crate::focused_program_participant().is_none() && crate::focused_clipboard_participant().is_none() {
             let (w, h) = (crate::desktop_width(), crate::desktop_height());

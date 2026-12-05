@@ -78,7 +78,7 @@ def main():
 
         # The Menu key opens it from the keyboard, first row lit; Shift+F10 closes it.
         move(cx, cy)
-        s = len(t()); keys(('menu', True), ('menu', False))
+        s = len(t()); keys(('compose', True), ('compose', False))
         step(r'\[shell.ruffle\] open=1 owner=desktop rows=\d+ token=0 x=-?\d+ y=-?\d+ keyboard=1 sent=1', s)
         step(r'\[display.ruffle.draw\] depth=1 lit=0 ', s)
         s = len(t()); keys(('shift', True), ('f10', True), ('f10', False), ('shift', False))
