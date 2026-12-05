@@ -1060,6 +1060,9 @@ impl Ui {
     /// Ctrl+Shift+S: Loom's Save As dialog, then the document goes on in the new file.
     fn save_as(&mut self, window: &mut sex_app::Window) -> bool {
         let suggestion = self.book.save_path().rsplit('/').next().unwrap_or("Untitled.docx").to_string();
+        sex_std::record(&format!("[assuit.save-as.ask] suggestion={suggestion}"));
+        self.message = "Choose where to save in Loom (Esc cancels)".into();
+        self.draw(window);
         let picked = match doc::save_as_target(window, suggestion.as_bytes()) {
             Ok(p) => String::from_utf8_lossy(&p).into_owned(),
             Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = "Save As cancelled".into(); return false; }
@@ -1079,6 +1082,8 @@ impl Ui {
 
     /// Ctrl+O: Loom's Open dialog, then the chosen document replaces this one.
     fn open(&mut self, window: &mut sex_app::Window) {
+        self.message = "Choose a document in Loom (Esc cancels)".into();
+        self.draw(window);
         let picked = match doc::open_target(window) {
             Ok(p) => String::from_utf8_lossy(&p).into_owned(),
             Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = "Open cancelled".into(); return; }

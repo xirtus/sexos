@@ -26,8 +26,14 @@ static mut FLOATED: Option<(u32, bool)> = None;
 pub(crate) unsafe fn receive(msg: &sex_pdx::PdxMessage) -> bool {
     if msg.type_id != OP_PICKER_SHOW && msg.type_id != OP_PICKER_DONE { return false; }
     // Only the run itself speaks for its window.
-    if msg.arg0 != msg.caller_pd as u64 || msg.arg1 != msg.caller_task as u64 { return true; }
-    let Some(entry) = APP_CUSTODY.iter().flatten().find(|e| e.target == msg.caller_pd && e.task == msg.caller_task && !e.dead) else { return true };
+    if msg.arg0 != msg.caller_pd as u64 || msg.arg1 != msg.caller_task as u64 {
+        sex_pdx::serial_record!("[shell.picker.ignored] why=not-self caller={}/{} says={}/{}", msg.caller_pd, msg.caller_task, msg.arg0, msg.arg1);
+        return true;
+    }
+    let Some(entry) = APP_CUSTODY.iter().flatten().find(|e| e.target == msg.caller_pd && e.task == msg.caller_task && !e.dead) else {
+        sex_pdx::serial_record!("[shell.picker.ignored] why=no-window caller={}/{}", msg.caller_pd, msg.caller_task);
+        return true;
+    };
     let (target, task, surface) = (entry.target, entry.task, entry.surface);
     if crate::program_notify::name(target) == Some("loom") { return true; }
     if msg.type_id == OP_PICKER_SHOW {
