@@ -32,6 +32,19 @@ static mut GRANT: Option<Grant> = None;
 /// the person asks (`Drive { person: true }`).
 static mut STOPPED: Option<(u32, u32)> = None;
 static mut LAST_LOOK: u64 = 0;
+/// Keys and clicks wait this long after the focus or the workspace changed, as a
+/// person's would: on the x17 (v333) a `keys ctrl+n` sent right after `silk focus`
+/// was lost while the newly focused window was still coming forward.
+const SETTLE_MS: u64 = 400;
+static mut SEEN: (u64, u8) = (0, 0);
+static mut MOVED_AT: u64 = 0;
+
+/// Whether the focus and workspace have stayed put for `SETTLE_MS`.
+unsafe fn settled(now: u64) -> bool {
+    let here = (crate::FOCUSED_SURFACE_ID, crate::ACTIVE_SCENE_IDX);
+    if here != SEEN { SEEN = here; MOVED_AT = now; }
+    now.saturating_sub(MOVED_AT) >= SETTLE_MS
+}
 
 fn alive(pd: u32, task: u32) -> bool { crate::running_task(pd) == Some(task) }
 
@@ -122,6 +135,11 @@ pub unsafe fn request(pd: u32, task: u32, req: Request) -> (bool, Line) {
         sex_pdx::serial_record!("[shell.remote_input.refused] pd={} task={} kind={} reason=locked", pd, task, req.name());
         return (false, line(format_args!("error {} the screen is locked", req.name())));
     }
+    // Spindle sends it again shortly when the answer says `settling`.
+    if !matches!(req, Request::Point { .. }) && !settled(sex_pdx::get_ticks()) {
+        sex_pdx::serial_record!("[shell.remote_input.settling] kind={} focus={}", req.name(), { crate::FOCUSED_SURFACE_ID });
+        return (false, line(format_args!("error {} settling (the focus just moved)", req.name())));
+    }
     let ok = match req {
         Request::Keys { usages, mods, phase } => send(Event::Keys { usages, mods, phase: Phase::decode(phase as u64).unwrap_or(Phase::Tap) }),
         Request::Text { len, bytes } => send(Event::Text { len, bytes }),
@@ -153,6 +171,7 @@ pub unsafe fn request(pd: u32, task: u32, req: Request) -> (bool, Line) {
 pub unsafe fn poll() {
     let Some(g) = grant() else { return };
     let now = sex_pdx::get_ticks();
+    let _ = settled(now);
     if now.saturating_sub(LAST_LOOK) < 100 { return; }
     LAST_LOOK = now;
     if !alive(g.pd, g.task) { end("spindle_ended"); return; }
