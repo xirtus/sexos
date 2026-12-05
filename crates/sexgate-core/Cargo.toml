@@ -1,0 +1,9 @@
+[package]
+name = "sexgate-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "sexgate core: SSH-2/SFTPv3 sessions held to the cap:// tokens of the key that logged in"
+
+[dependencies]
+sex-ssh = { path = "../sex-ssh" }
