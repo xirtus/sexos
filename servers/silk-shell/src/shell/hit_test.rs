@@ -149,7 +149,7 @@ pub(crate) unsafe fn hit_test_at(x: i32, y: i32) -> HitTarget {
             }
         }
     }
-    let z_order = [SURFACE_ID_QUIL, SURFACE_ID_MESH, SURFACE_ID_COLLAR, SURFACE_ID_BELL_PLACEHOLDER, SURFACE_ID_LINEN, SURFACE_ID_TEST4,
+    let z_order = [SURFACE_ID_QUIL, SURFACE_ID_MESH, SURFACE_ID_COLLAR, SURFACE_ID_BELL_PLACEHOLDER, SURFACE_ID_TEST4,
                    SURFACE_ID_TEST3, SURFACE_ID_STATIC, SURFACE_ID_APP];
     for &sid in &z_order {
         if sid == focused || is_parked_sid(sid) || layouts_glue::behind(sid).is_some() { continue; }

@@ -352,15 +352,6 @@
       "scope": "Build declared self-finish and quota exit profiles through the sealed entrypoint; validate retained cleanup traces; restore and verify the normal desktop image."
     },
     {
-      "id": "linen_snapshot",
-      "kind": "host",
-      "argv": [
-        "bash",
-        "scripts/linen_snapshot_host_gate.sh"
-      ],
-      "scope": "Extracted actual Linen snapshot/receiver functions with mock PDX/HID: foreign reply rejection, complete publication, failed-view preservation and selection changes during fetch."
-    },
-    {
       "id": "app_resources",
       "kind": "host",
       "argv": [
@@ -442,15 +433,6 @@
       "scope": "Actual app call/receive serialization with mocked register transport, enqueue failures and authenticated cooperative close."
     },
     {
-      "id": "linen_reply_delivery",
-      "kind": "host",
-      "argv": [
-        "bash",
-        "scripts/linen_reply_delivery_host_gate.sh"
-      ],
-      "scope": "Actual bounded retained shell response and normal producer wiring; no transactional reply capability proof."
-    },
-    {
       "id": "desktop_close_runtime",
       "kind": "runtime",
       "argv": [
@@ -458,15 +440,6 @@
         "scripts/desktop_close_runtime_gate.sh"
       ],
       "scope": "Real QMP keyboard closes all three native apps; observes five-role cleanup, private pool zero/reuse, input during refresh, exact filename glyphs and Linen hide/restore pixels. Runs a supplied normal ISO, never builds."
-    },
-    {
-      "id": "desktop_content",
-      "kind": "host",
-      "argv": [
-        "bash",
-        "scripts/desktop_content_host_gate.sh"
-      ],
-      "scope": "Actual bounded Linen labels and shell child geometry publication with mock display transport; real guest glyph verification remains separate."
     },
     {
       "id": "display_surface_groups",

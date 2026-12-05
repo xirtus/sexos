@@ -28,8 +28,6 @@ static mut APP_REGISTRY_LIFECYCLE_V2_PROOF_DONE: bool = false;
 
 const COMMAND_PALETTE_STATUS_PROOF_ENABLED: bool =
     option_env!("SEXOS_COMMAND_PALETTE_STATUS_PROOF").is_some();
-const COMMAND_PALETTE_LINEN_STATUS_PROOF_ENABLED: bool =
-    option_env!("SEXOS_COMMAND_PALETTE_LINEN_STATUS_PROOF").is_some();
 const APP_LAUNCHER_PROOF_ENABLED: bool =
     option_env!("SEXOS_APP_LAUNCHER_PROOF").is_some();
 const APP_LAUNCHER_MULTI_EXEC_PROOF_ENABLED: bool =
@@ -46,7 +44,6 @@ const APP_REGISTRY_FILTER_SORT_PROOF_ENABLED: bool =
 const APP_REGISTRY_LAUNCH_INTENT_PROOF_ENABLED: bool =
     option_env!("SEXOS_APP_REGISTRY_LAUNCH_INTENT_PROOF").is_some();
 static mut COMMAND_PALETTE_STATUS_PROOF_DONE: bool = false;
-static mut COMMAND_PALETTE_LINEN_STATUS_PROOF_DONE: bool = false;
 static mut APP_LAUNCHER_PROOF_DONE: bool = false;
 static mut APP_LAUNCHER_PROOF_ACTIVE: bool = false;
 static mut APP_LAUNCHER_MULTI_EXEC_PROOF_DONE: bool = false;
@@ -155,7 +152,7 @@ pub(crate) unsafe fn maybe_run_silkbar_keyboard_status_proof() {
     }
 
     // Stage 4: Return focus to Linen (sends focus state with Linen app label).
-    let linen_ok = focus_or_open_linen();
+    let linen_ok = open_loom();
     serial_println!(
         "[silkbar.keyboard.status.proof] stage=4 action=focus_linen ok={} reason={}",
         linen_ok as u8,
@@ -455,91 +452,6 @@ pub(crate) unsafe fn maybe_run_command_palette_status_proof() {
     }
 }
 
-/// Command palette Linen status proof: verifies that Open Linen is now
-/// available/nonblocking in the command palette after LINEN_NONBLOCKING_OPEN_IMPL_V1.
-///
-/// Exercises: palette_item_status check, palette open with statusbar,
-/// palette FocusLinen exec via nonblocking fast paint.
-pub(crate) unsafe fn maybe_run_command_palette_linen_status_proof() {
-    if !COMMAND_PALETTE_LINEN_STATUS_PROOF_ENABLED || COMMAND_PALETTE_LINEN_STATUS_PROOF_DONE {
-        return;
-    }
-    serial_println!("[shell.palette.linen.status.proof] stage=0 action=start ok=1 reason=begin");
-
-    // Stage 1: Verify palette_item_status returns available for FocusLinen.
-    let (avail, status_label, reason) = palette_item_status(Command::FocusLinen);
-    serial_println!(
-        "[shell.palette.linen.status.proof] stage=1 action=status_check available={} status={} reason={}",
-        avail as u8, status_label, reason
-    );
-    if !avail {
-        serial_println!("[shell.palette.linen.status.proof.done] ok=0");
-        COMMAND_PALETTE_LINEN_STATUS_PROOF_DONE = true;
-        return;
-    }
-
-    // Stage 2: Open palette to verify statusbar shows Linen as available.
-    if !COMMAND_PALETTE_OPEN {
-        toggle_command_palette();
-    }
-    if !COMMAND_PALETTE_OPEN {
-        serial_println!("[shell.palette.linen.status.proof] stage=2 action=open_palette ok=0 reason=open_failed");
-        serial_println!("[shell.palette.linen.status.proof.done] ok=0");
-        COMMAND_PALETTE_LINEN_STATUS_PROOF_DONE = true;
-        return;
-    }
-    serial_println!("[shell.palette.linen.status.proof] stage=2 action=open_palette ok=1 reason=opened");
-
-    // Stage 3: Find FocusLinen index and emit status marker.
-    let mut linen_idx: Option<usize> = None;
-    for (i, item) in COMMAND_LIST.iter().enumerate() {
-        if item.command == Command::FocusLinen {
-            linen_idx = Some(i);
-            let (a, s, r) = palette_item_status(item.command);
-            serial_println!(
-                "[shell.palette.status] idx={} action=OpenLinen available={} status={} reason={}",
-                i, a as u8, s, r
-            );
-            break;
-        }
-    }
-    if let Some(idx) = linen_idx {
-        serial_println!(
-            "[shell.palette.linen.status.proof] stage=3 action=status_emitted idx={} ok=1",
-            idx
-        );
-    } else {
-        serial_println!("[shell.palette.linen.status.proof] stage=3 action=status_emitted ok=0 reason=not_found");
-        COMMAND_PALETTE_LINEN_STATUS_PROOF_DONE = true;
-        return;
-    }
-
-    // Stage 4: Execute FocusLinen via palette (uses fast paint path).
-    let idx = linen_idx.unwrap();
-    let old_selected = COMMAND_PALETTE_SELECTED;
-    COMMAND_PALETTE_SELECTED = idx as u8;
-    palette_render_list();
-    let exec_ok = palette_execute_selected();
-    serial_println!(
-        "[shell.palette.exec.result] idx={} action=OpenLinen ok={} status=nonblocking_ready reason={}",
-        idx, exec_ok as u8, if exec_ok { "ok" } else { "exec_fail" }
-    );
-    serial_println!(
-        "[shell.palette.linen.status.proof] stage=4 action=exec ok={} reason={}",
-        exec_ok as u8,
-        if exec_ok { "ok" } else { "fail" }
-    );
-
-    // Stage 5: Close palette, verify nonblocking markers.
-    if COMMAND_PALETTE_OPEN {
-        toggle_command_palette();
-    }
-    serial_println!("[shell.palette.linen.status.proof] stage=5 action=close_palette ok=1 reason=done");
-
-    let all_ok = avail && exec_ok;
-    serial_println!("[shell.palette.linen.status.proof.done] ok={}", all_ok as u8);
-    COMMAND_PALETTE_LINEN_STATUS_PROOF_DONE = true;
-}
 
 pub(crate) unsafe fn maybe_run_command_palette_daily_proof() {
     if !COMMAND_PALETTE_DAILY_PROOF_ENABLED {
@@ -978,7 +890,7 @@ pub(crate) unsafe fn maybe_run_app_launcher_multi_exec_proof() {
     let app_rows: [(u8, &str, u64); 7] = [
         (0, "Spindle", SURFACE_ID_SPINDLE),
         (1, "Quil",    SURFACE_ID_QUIL),
-        (2, "Linen",   SURFACE_ID_LINEN),
+        (2, "Loom",    0),
         (3, "Atlas",   SURFACE_ID_ATLAS_OVERLAY),
         (4, "Bell",    SURFACE_ID_BELL_PLACEHOLDER),
         (5, "Collar",  SURFACE_ID_COLLAR),
@@ -1188,7 +1100,7 @@ pub(crate) unsafe fn maybe_run_palette_rejects_app_open_batch_proof() {
                 palette_batch_emit_app_focus("Quil", SURFACE_ID_QUIL, ok, if ok { "ok" } else { "open_or_focus_reject" });
             }
             Command::FocusLinen => {
-                palette_batch_emit_app_focus("Linen", SURFACE_ID_LINEN, ok, if ok { "ok" } else { "open_or_focus_reject" });
+                palette_batch_emit_app_focus("Loom", 0, ok, if ok { "ok" } else { "open_or_focus_reject" });
             }
             Command::FocusAtlas => {
                 let atlas_ok = ATLAS_MODE_ENABLED;

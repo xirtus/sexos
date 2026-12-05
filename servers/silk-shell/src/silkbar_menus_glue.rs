@@ -263,11 +263,7 @@ unsafe fn dispatch_action(action: MenuAction) {
             let _ = crate::open_mesh_in_active_scene();
         }
         MenuAction::LaunchFiles => {
-            if sex_pdx::display_boot::quiet_desktop() {
-                let _ = crate::open_loom();
-            } else if !launch_named_program("loom", false) {
-                let _ = crate::open_linen_in_active_scene();
-            }
+            let _ = crate::open_loom();
         }
         MenuAction::LaunchSettings | MenuAction::DisplaySettings | MenuAction::NetworkSettings => {
             let _ = open_settings_from_ui();

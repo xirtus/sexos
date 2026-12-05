@@ -364,7 +364,7 @@ pub(crate) unsafe fn maybe_run_frame_lights_stub_proof() {
     if !FRAME_LIGHTS_STUB_PROOF_ENABLED || FRAME_LIGHTS_STUB_PROOF_DONE { return; }
     serial_println!("[silk.frame.lights.status_stub.proof.begin]");
     let mut red_enabled = 0u32;
-    for frame in [SPINDLE_FRAME_ID, QUIL_FRAME_ID, LINEN_FRAME_ID] {
+    for frame in [SPINDLE_FRAME_ID, QUIL_FRAME_ID] {
         let close_allowed = frame_close_allowed(frame);
         if close_allowed { red_enabled += 1; }
         serial_println!(
@@ -417,7 +417,7 @@ pub(crate) unsafe fn maybe_run_frame_lights_keyboard_proof() {
     // Red: close through F11 (AccessClose) — enabled only on disposable app surfaces.
     // Maps to FRAME_LIGHT_CLOSE=1, dispatched via access_handle_keyboard_action.
     let mut red_enabled = 0u32;
-    for frame in [SPINDLE_FRAME_ID, QUIL_FRAME_ID, LINEN_FRAME_ID] {
+    for frame in [SPINDLE_FRAME_ID, QUIL_FRAME_ID] {
         let close_allowed = frame_close_allowed(frame);
         if close_allowed { red_enabled += 1; }
         serial_println!(
@@ -1439,7 +1439,6 @@ unsafe fn synthetic_window_drag_target() -> Option<(u32, u64, i32, i32, u32, u32
     // first main-loop iteration, so fall back to other boot frames.
     let candidates = [
         SURFACE_ID_QUIL,
-        SURFACE_ID_LINEN,
         SURFACE_ID_MESH,
         SURFACE_ID_COLLAR,
         FOCUSED_SURFACE_ID,
@@ -1979,11 +1978,10 @@ pub(crate) unsafe fn maybe_run_keyboard_safe_close_proof() {
         let focus_repaired = FOCUSED_SURFACE_ID != SURFACE_ID_TEST3
             && FOCUSED_SURFACE_ID != 0;
         let quil_alive = surface_is_alive(SURFACE_ID_QUIL) && !is_tombstoned(SURFACE_ID_QUIL);
-        let linen_alive = surface_is_alive(SURFACE_ID_LINEN) && !is_tombstoned(SURFACE_ID_LINEN);
 
-        serial_println!("[shell.kbd.close.proof] stage=8 action=Verify closed={} tab_removed={} frame_destroyed={} focus_repaired={} quil={} linen={}",
+        serial_println!("[shell.kbd.close.proof] stage=8 action=Verify closed={} tab_removed={} frame_destroyed={} focus_repaired={} quil={}",
             closed_102 as u8, tab_removed as u8, frame_destroyed as u8, focus_repaired as u8,
-            quil_alive as u8, linen_alive as u8);
+            quil_alive as u8);
 
         // Emit scenario verification markers only after real verification.
         if tab_removed {
@@ -2000,7 +1998,7 @@ pub(crate) unsafe fn maybe_run_keyboard_safe_close_proof() {
         KEYBOARD_SAFE_CLOSE_PROOF_DONE = true;
 
         let all_ok = closed_102 && tab_removed && frame_destroyed
-            && focus_repaired && quil_alive && linen_alive;
+            && focus_repaired && quil_alive;
         if all_ok {
             serial_println!("[silk.lifecycle.scenario.done] ok=1 close=1 zoom=1 minimize=1 restore=1 tab_removed=1 frame_destroy=1 focus_repair=1 faults=0");
             serial_println!("[shell.frame.close.proof.done] ok=1 frame={} sid=102 reason=lifecycle_scenario_proven",

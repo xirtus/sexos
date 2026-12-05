@@ -3,8 +3,8 @@
 several cold boots, written to boot-times.json. Milestones: kernel entry, the other cores
 online, the kernel handing over to services, each driver and desktop service ready (Display,
 Shell, Input, USB with its ports enumerated, Bell, ACPI, SexDrive, Files), the boot program
-(target 41) done, and the desktop painted with its terminal ([linen.fast_paint] ...
-remote_ready, the person can type). Each boot's timeline, in milestone order, is printed so
+(target 41) done, and the desktop's console drawn ([spindle.ready]: Whorl has painted its
+first screen and takes keys). Each boot's timeline, in milestone order, is printed so
 a CI log shows which service the desktop waited for. It fails only if a boot never reaches
 the desktop. Numbers are TCG wall time unless SEXOS_GATE_ACCEL=kvm: compare runs on the
 same runner and the same core count, not with real hardware."""
@@ -29,7 +29,7 @@ MILESTONES=[
  ('drive_serving',r'\[sexdrive\.boot\.serving\]'),
  ('files_ready',r'\[sexfiles\.ready\]'),
  ('boot_program_done',r'\[app\.private\.retired\] target=41 '),
- ('desktop_ready',r'\[linen\.fast_paint\] sid=200[^\n]*reason=remote_ready'),
+ ('desktop_ready',r'\[spindle\.ready\]'),
 ]
 COMPILED=[(name,re.compile(pattern)) for name,pattern in MILESTONES]
 def main():

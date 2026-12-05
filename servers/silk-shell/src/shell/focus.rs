@@ -161,7 +161,6 @@ pub(crate) unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool
         SURFACE_ID_MESH => "Mesh",
         SURFACE_ID_COLLAR => "Collar",
         SURFACE_ID_BELL_PLACEHOLDER => "Bell",
-        SURFACE_ID_LINEN => "Linen",
         SURFACE_ID_SPINDLE => "Whorl",
         _ => "App",
     });
@@ -190,7 +189,6 @@ pub(crate) unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool
         else if sid == SURFACE_ID_MESH { label_str = "Mesh"; role_str = "AppPlaceholder"; }
         else if sid == SURFACE_ID_COLLAR { label_str = "Collar"; role_str = "AppPlaceholder"; }
         else if sid == SURFACE_ID_BELL_PLACEHOLDER { label_str = "Bell"; role_str = "AppPlaceholder"; }
-        else if sid == SURFACE_ID_LINEN { label_str = "Linen"; role_str = "AppPlaceholder"; }
         else if sid == SURFACE_ID_APP { label_str = "App"; role_str = "Frame"; }
         else if sid == SURFACE_ID_STATIC { label_str = "Test2"; role_str = "Frame"; }
         else if sid == SURFACE_ID_TEST3 { label_str = "Test3"; role_str = "Frame"; }

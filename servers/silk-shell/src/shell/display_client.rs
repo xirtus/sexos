@@ -28,7 +28,6 @@ pub(crate) fn shell_draw_text(sid: u64, text: &[u8], color: u64) -> (usize, bool
     (offset, offset > 0)
 }
 
-static mut LINEN_REPAINT_AFTER_CREATE: bool = false;
 
 pub(crate) unsafe fn document_view_poll() {
     if let Some((slot, target, action, sequence)) = DOCUMENT_POINTER {
@@ -119,7 +118,6 @@ pub(crate) fn pdx_call(slot:u64, opcode:u64, arg0:u64, arg1:u64, arg2:u64)->(u64
             error=>linen_text_delivery::Admission::Rejected(error)};
         unsafe {
             DESKTOP_STATES.observe(linen_text_delivery::Operation {opcode,surface:arg0,packed:arg1,control:arg2},admission);
-            if arg0==SURFACE_ID_LINEN && opcode==0xEC && !matches!(admission,linen_text_delivery::Admission::Rejected(_)) {LINEN_REPAINT_AFTER_CREATE=true;}
         }
     }
     result
@@ -279,7 +277,6 @@ pub(crate) unsafe fn display_came_back() {
     for view in SPINDLE_VIEWS.iter_mut() { view.refresh(); }
     for view in DOCUMENT_VIEWS.iter_mut() { view.refresh(); }
     let shown = lay_out_windows_again();
-    linen_paint_surface();
     if FOCUSED_SURFACE_ID != 0 { pdx_call(SLOT_DISPLAY, 0xED, FOCUSED_SURFACE_ID, 0, 0); }
     sex_pdx::serial_record!("[shell.display.back] times={} windows={} focus={}", COMEBACKS, shown, FOCUSED_SURFACE_ID);
 }
@@ -295,11 +292,7 @@ pub(crate) unsafe fn spindle_view_poll(){
     }
 }
 
-static mut LINEN_TEXT: linen_text_delivery::Outbox = linen_text_delivery::Outbox::atomic(SURFACE_ID_LINEN);
 
-pub(crate) unsafe fn linen_queue_text(text: &[u8], color: u32, metadata: linen_text_delivery::Metadata) {
-    assert!(LINEN_TEXT.queue(text,color,metadata), "Linen text exceeds fixed buffer");
-}
 fn display_admit(op: linen_text_delivery::Operation) -> linen_text_delivery::Admission {
     let (status,_) = pdx_call(SLOT_DISPLAY,op.opcode,op.surface,op.packed,op.control);
     match status {
@@ -308,45 +301,13 @@ fn display_admit(op: linen_text_delivery::Operation) -> linen_text_delivery::Adm
         error => linen_text_delivery::Admission::Rejected(error),
     }
 }
-pub(crate) unsafe fn linen_text_can_progress() -> bool {
-    (LINEN_TEXT.pending() || LINEN_REPAINT_AFTER_CREATE) && desktop_state_validate(linen_text_delivery::Operation {
-        opcode:0xEC,surface:SURFACE_ID_LINEN,packed:0,control:0 }).is_some()
-}
 pub(crate) unsafe fn desktop_text_receive(msg:&sex_pdx::PdxMessage)->bool {
     if msg.type_id!=1 {return false;}
-    if let Some(receipt)=LINEN_TEXT.receive(msg.caller_pd,msg.arg0) {
-        let m=receipt.metadata;
-        sex_pdx::serial_record!("[linen.text.present] count={} first={} rows={} selected={} bytes={} committed_view=1 admitted=1 applied=1 pixels=unconfirmed",m.count,m.first,m.rows,m.selected,receipt.bytes);
-        return true;
-    }
     if let Some(receipt)=PALETTE_TEXT.receive(msg.caller_pd,msg.arg0) {
         sex_pdx::serial_record!("[launcher.text.admitted] complete=1 selected={} bytes={} applied=1 pixels=unconfirmed",receipt.metadata.selected,receipt.bytes);
         return true;
     }
     false
-}
-pub(crate) unsafe fn linen_text_poll() {
-    // No admission receipt for text directed at an absent/minimized surface.
-    // A restored slot has lost its payload; repaint the latest published view
-    // only after create AND current chrome have both entered the display FIFO.
-    if DESKTOP_STATES.pending_surface(SURFACE_ID_LINEN) || desktop_state_validate(linen_text_delivery::Operation {
-        opcode:0xEC,surface:SURFACE_ID_LINEN,packed:0,control:0 }).is_none() {return;}
-    if LINEN_REPAINT_AFTER_CREATE {
-        LINEN_REPAINT_AFTER_CREATE=false;
-        LINEN_TEXT.cancel();
-        linen_paint_surface_fast();
-        if DESKTOP_STATES.pending_surface(SURFACE_ID_LINEN) {return;}
-    }
-    match LINEN_TEXT.poll(4,display_admit) {
-        linen_text_delivery::Poll::Complete(receipt) => {
-            let m=receipt.metadata;
-            sex_pdx::serial_record!("[linen.text.present] count={} first={} rows={} selected={} bytes={} committed_view=1 admitted=1",m.count,m.first,m.rows,m.selected,receipt.bytes);
-        }
-        linen_text_delivery::Poll::Rejected(error) => {
-            sex_pdx::serial_record!("[linen.text.rejected] status={:#x} admitted=0",error);
-        }
-        _ => {}
-    }
 }
 pub(crate) unsafe fn palette_text_poll() {
     if !COMMAND_PALETTE_OPEN || PALETTE_VISIBILITY.pending() {return;}
@@ -370,122 +331,18 @@ pub(crate) unsafe fn palette_visibility_poll() {
     }
 }
 
-/// Queue refresh; transport is serviced once per main-loop pass.
-unsafe fn linen_fetch_remote_snapshot() {
-    if !LINEN_ASYNC.busy() {
-        LINEN_ASYNC.refresh(false);
-        LINEN_REMOTE_FETCHED = true;
-        sex_pdx::serial_record!("[linen.remote.snapshot.begin] async=1");
-    }
-}
-pub(crate) unsafe fn linen_queue_open(object: u64, choice: u64) {
-    let queued = LINEN_ASYNC.queue_open(object, choice);
-    sex_pdx::serial_record!("[linen.open.queued] id={} accepted={}", object, queued as u8);
-}
 
-/// An invalidation carries no selected object authority. Bind its request to
-/// the immutable app/task catalog; actual liveness is checked before effects.
+/// Programs still say when a saved name changes. Nothing in the Shell lists
+/// workspace objects any more (the old Linen list is gone), so the notice is taken
+/// and dropped.
+/// An invalidation carries no selected object authority. Only a catalog
+/// member's stamped task may send it; with the Linen list retired there is no
+/// list to refresh, so an accepted notice is recorded and absorbed.
 pub(crate) unsafe fn workspace_refresh_receive(msg:&sex_pdx::PdxMessage)->bool {
     if msg.type_id!=sex_pdx::document_view::WORKSPACE_CHANGED {return false;}
-    let Some(index)=APP_CUSTODY.iter().position(|entry|entry.as_ref().map_or(false,|e|e.target==msg.caller_pd && e.allows_operation(msg.caller_task,msg.type_id,[msg.arg0,msg.arg1,msg.arg2]))) else {return true;};
-    WORKSPACE_REFRESH_PENDING[index]=true;
-    workspace_refresh_poll();
-    true
-}
-/// At most one query per pending catalog member per turn. Transient custody
-/// contention retains the read-only invalidation; Close/death cancels it.
-pub(crate) unsafe fn workspace_refresh_poll() {
-    for index in 0..WORKSPACE_REFRESH_PENDING.len() {
-        if !WORKSPACE_REFRESH_PENDING[index]{continue;}
-        let Some(entry)=APP_CUSTODY[index].as_ref().filter(|e|!e.dead&&!e.close_pending) else {WORKSPACE_REFRESH_PENDING[index]=false;continue;};
-        match sex_pdx::app_lifecycle::info(entry.slot) {
-            Err(sex_pdx::app_lifecycle::LIVE)=>{
-                WORKSPACE_REFRESH_PENDING[index]=false;
-                LINEN_ASYNC.refresh(true);
-                sex_pdx::serial_record!("[linen.workspace.changed] target={} task={} refresh=queued read_only=1",entry.target,entry.task);
-            }
-            Err(sex_pdx::app_lifecycle::RETRY)=>{}
-            _=>WORKSPACE_REFRESH_PENDING[index]=false,
-        }
-    }
-}
-pub(crate) unsafe fn linen_async_poll() {
-    // The BOOT Linen list is dormant on the physical desktop: nothing would answer.
-    if sex_pdx::display_boot::quiet_desktop() { return; }
-    if let Some(request) = LINEN_ASYNC.request() {
-        if pdx_call_checked(sex_pdx::SLOT_LINEN, request.opcode, request.args[0], request.args[1], request.args[2]).is_ok() {
-            LINEN_ASYNC.sent();
-        }
-    }
-}
-/// A complete staged table is published once, retaining the latest HID selection.
-pub(crate) unsafe fn linen_async_reply(msg: &sex_pdx::PdxMessage) -> bool {
-    if msg.type_id != 1 { return false; }
-    if msg.caller_pd != 7 {
-        if LINEN_ASYNC.busy() { sex_pdx::serial_record!("[linen.snapshot.foreign_reply] caller={} ignored=1",msg.caller_pd); }
-        return false;
-    }
-    match LINEN_ASYNC.reply(msg.caller_pd, msg.type_id, msg.arg0) {
-        linen_async::Reply::Published => {
-            let mut next = [None; LINEN_MAX_OBJECTS];
-            for (i, row) in LINEN_ASYNC.objects.iter().enumerate() {
-                if let Some(o) = row {
-                    next[i] = Some(LinenObject { object_id:o.id,
-                        kind:if o.kind==1 {LinenObjectKind::Project}else{LinenObjectKind::Document},
-                        state:LinenObjectState::Saved,parent_id:0,project_id:0,grant_ref:0,
-                        linked_surface_id:0,flags:0,display_name:"[linen.remote]",
-                        name:o.name,name_len:o.len,disk_path:o.disk });
-                    sex_pdx::serial_record!("[linen.remote.entry] slot={} id={} kind={} name_len={}", i,o.id,o.kind,o.len);
-                }
-            }
-            LINEN_REMOTE_REAL = LINEN_ASYNC.count != 0;
-            if !LINEN_REMOTE_REAL {
-                for (i,o) in LINEN_SEED_OBJECTS.iter().enumerate().take(LINEN_MAX_OBJECTS) { next[i]=Some(*o); }
-            }
-            let previous_selection = SELECTED_LINEN_OBJECT_ID;
-            LINEN_OBJECTS = next;
-            LINEN_REMOTE_FETCHED = true;
-            if !LINEN_OBJECTS.iter().flatten().any(|o|o.object_id==previous_selection) { linen_select_first_valid_object(); }
-            sex_pdx::serial_record!("[linen.remote.snapshot.ok] count={} unique=1 complete=1 selection_preserved={}", LINEN_ASYNC.count, (SELECTED_LINEN_OBJECT_ID==previous_selection && previous_selection!=0) as u8);
-            linen_paint_surface_fast();
-        }
-        linen_async::Reply::Rejected => {
-            LINEN_REMOTE_FETCHED = false;
-            sex_pdx::serial_record!("[linen.remote.snapshot.rejected] preserve_view=1 async=1");
-        }
-        linen_async::Reply::OpenComplete(status) => { sex_pdx::serial_record!("[linen.open.complete] status={}",status); }
-        _ => {}
-    }
+    let Some(_index)=APP_CUSTODY.iter().position(|entry|entry.as_ref().map_or(false,|e|e.target==msg.caller_pd && e.allows_operation(msg.caller_task,msg.type_id,[msg.arg0,msg.arg1,msg.arg2]))) else {return true;};
+    sex_pdx::serial_record!("[shell.workspace.changed] target={}",msg.caller_pd);
     true
 }
 
-/// Paint the current complete view and schedule a bounded asynchronous refresh.
-/// An empty initial session can retry on a later paint event.
-pub(crate) unsafe fn linen_paint_surface() {
-    // Startup FIFO dispatch precedes initiating storage refreshes.
-    if !startup_messages_pending() && (!LINEN_REMOTE_FETCHED || !LINEN_REMOTE_REAL) {
-        LINEN_REMOTE_FETCHED = true;
-        linen_fetch_remote_snapshot();
-    }
-    if linen_object_count() == 0 {
-        linen_render_static_ui();
-    } else {
-        linen_render_object_list();
-    }
-}
 
-/// Fast paint path: renders from current LINEN_OBJECTS (seeds or remote) without
-/// blocking fetch. Safe for all dispatch paths (keyboard, mesh, palette).
-/// Falls through to render helpers which are pure pdx_call fire-and-forget.
-/// No linen_sync_reply(), no linen_fetch_remote_snapshot().
-pub(crate) unsafe fn linen_paint_surface_fast() {
-    let remote = LINEN_REMOTE_FETCHED;
-    let count = linen_object_count();
-    serial_println!("[linen.fast_paint] sid=200 objects={} ok=1 reason={}",
-        count, if remote { "remote_ready" } else { "seeds_only" });
-    if count == 0 {
-        linen_render_static_ui();
-    } else {
-        linen_render_object_list();
-    }
-}

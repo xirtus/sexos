@@ -89,7 +89,7 @@ def main():
   def focus(sid):return focus_surface(sid,text,key)
   if a.resolution=='1024x768':
    wait(r'SexOS compact 1024x768',timeout=10);q.key('down');q.key('ret')
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[linen.disk.publish.done\]')
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1')
   focus(201)
   from check_desktop_pixels import font_from_source
   from check_quil_ui_pixels import verify,view,wait_view

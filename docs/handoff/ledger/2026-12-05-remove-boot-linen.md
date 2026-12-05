@@ -1,0 +1,40 @@
+# 2026-12-05 Remove the BOOT Linen service (stage 1 of 3)
+
+Thread "Remove the old boot apps". Follows #1075 (quiet boot: Linen, Quil and
+the browser reader stayed dormant on real hardware) and #1119 (Shell split).
+Stages: Linen (this change), then BOOT Quil, then the browser reader (dom 15).
+Each stage is proven on the x17 before the next.
+
+## What went
+
+- `servers/linen` (the old text file list, domain 7, Shell surface 200) and
+  its build entries (workspace member, Cargo.lock, sexos_build_spec.toml,
+  limine.cfg module, sexbuild/entrypoint marker checks).
+- Kernel: module slot 7 is an empty name and is skipped, so later BOOT domain
+  ids do not move. No Linen service id, observer grants or successor route.
+- sex-pdx: `Svc::Linen` and its 4 routes; `SLOT_LINEN` (slot 13 stays unused);
+  Linen native label/indicator in desktop_style.
+- Whorl: `linen-*` and `object-*` commands, Linen bridge/workflow proofs.
+- Shell: surface 200 frame, list panel (linen_panel.rs), async client
+  (linen_async.rs), document_policy.rs, J/K list keys, workspace refresh
+  queue. Files actions (palette, launcher, menus, Super panel, OPEN_LINEN from
+  document apps) open Loom. Shell still admits WORKSPACE_CHANGED only from a
+  catalog member's stamped task and absorbs it (`[shell.workspace.changed]`).
+- Seed workspace objects (shell/objects.rs) stay for the Quil stage.
+- Display: chrome/title/indicator entries for 200.
+
+## Gates
+
+- Desktop ready is no longer `[linen.disk.publish.done]`; QEMU gates wait for
+  Spindle/Shell markers (boot_time_gate uses `[spindle.ready]`).
+- Deleted Linen-only gates/tests (linen_* host gates, desktop_content host
+  gate, document_policy, workspace_refresh). linen_text_delivery_gate now
+  covers palette/desktop-state delivery only.
+- Shell lifecycle capacity: 16 BOOT surfaces (was 17).
+- ABI pins: desktop_style.rs and sex-pdx lib.rs re-pinned. Self-wait pins
+  added for sex-pdx lib.rs and kernel init.rs.
+
+## Owed
+
+x17 proof: boot reaches Spindle with no Linen domain, Files opens Loom, no
+`[linen.` records. Then stage 2 (Quil).

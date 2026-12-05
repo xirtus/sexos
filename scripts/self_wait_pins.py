@@ -12,6 +12,10 @@ place; to retire a pin, delete its line. Order within a kind does not matter.
       a reviewed whole kernel Rust tree digest, kept as a review receipt
 """
 PINS = (
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:372de64a34c16989a1e1f4e02841647f1d6adca637e5cce5b56335a0ce4a635a'),  # SLOT_LINEN constant removed with the Linen service (no wait change), 2026-12-05
+
+    ('timed', 'kernel/src/init.rs', 'fn-v1:8ab7c22dd8852fd3034b1b6891aa838510d6998d3182a13edcd5f3fdb6c80b10'),  # Linen no longer spawned, routed or given observer grants (no wait change), 2026-12-05
+
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:040dfefd9ff3163af5a35fbc10384f844f220b78b354636c1ff80c869ab91cd6'),  # pixel pages commit on first touch beside service stacks, merged with K1e part 1 (no wait change), 2026-12-03
 
     ('timed', 'servers/sexnet/src/main.rs', '3ac29a9aab2ba98dfa43170eb3e278842abcfc6df2dc7f6816d617bff9d334f7'),  # keychain grant words from Files (NET_OP) handled in the receive loop; two-tick envelope unchanged (PR 1087), 2026-12-04

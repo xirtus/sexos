@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 INITIAL = [(100, 'Allocated'), (101, 'Allocated'), (102, 'Allocated'),
-           (103, 'Allocated'), (200, 'Visible'), (201, 'Visible'),
+           (103, 'Allocated'), (201, 'Visible'),
            (202, 'Visible'), (203, 'Visible'), (204, 'Visible'),
            (153, 'Visible'), (144, 'Mapped'), (146, 'Allocated'),
            (147, 'Allocated'), (148, 'Allocated'), (149, 'Allocated'),
@@ -131,7 +131,7 @@ def fixture(actual, native, roster=None):
 static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 macro_rules! serial_println {($($a:tt)*) => {LOG.lock().unwrap().push(format!($($a)*));}}
 ''' + actual + f'''
-const INITIAL_GOLD: [(u64,LifecycleState);17] = [{initial}];
+const INITIAL_GOLD: [(u64,LifecycleState);16] = [{initial}];
 const NATIVE_GOLD: &[u64] = &{native!r};
 const ROSTER_GOLD: Option<&[(u32,u64,usize)]> = {roster_gold};
 ''' + r'''
@@ -154,8 +154,8 @@ unsafe fn fill() {
     reset();
     assert_eq!(snapshot(), INITIAL_GOLD.iter().map(|&(sid,s)|(sid,s,1)).collect::<Vec<_>>());
     let log=LOG.lock().unwrap();
-    assert!(log.iter().any(|s|s=="[silk.lifecycle.init] ok=1 surfaces=17 states=Visible|Mapped|Allocated"));
-    assert!(log.iter().any(|s|s=="[silk.lifecycle.surface.live] ok=1 surfaces=17"));
+    assert!(log.iter().any(|s|s=="[silk.lifecycle.init] ok=1 surfaces=16 states=Visible|Mapped|Allocated"));
+    assert!(log.iter().any(|s|s=="[silk.lifecycle.surface.live] ok=1 surfaces=16"));
 }}
 #[test] fn complete_catalog_frames_fit_and_next_sid_is_refused() { unsafe {
     // Select by already-recorded frame IDs, independently of the production
@@ -169,7 +169,7 @@ unsafe fn fill() {
     assert_eq!(actual,NATIVE_GOLD);
     fill(); // In a fixed32 mutant, future rows must fail real registration here.
     assert_eq!(native_lifecycle_surface_count(),NATIVE_GOLD.len());
-    assert_eq!(LIFECYCLE_MAX_SURFACES,17+NATIVE_GOLD.len());
+    assert_eq!(LIFECYCLE_MAX_SURFACES,16+NATIVE_GOLD.len());
     assert_eq!(snapshot().len(),LIFECYCLE_MAX_SURFACES);
     let last=*NATIVE_GOLD.last().unwrap();
     assert_eq!(lifecycle_state(last),Some(LifecycleState::Visible));
@@ -188,7 +188,7 @@ unsafe fn fill() {
     let entries=snapshot();assert_eq!(entries.len(),LIFECYCLE_MAX_SURFACES);
     assert_eq!(entries.iter().filter(|r|r.0==sid).count(),1);
     assert_eq!(entries.last(),Some(&(sid,LifecycleState::Mapped,1)));
-    assert_eq!(&entries[..17],&INITIAL_GOLD.map(|(sid,s)|(sid,s,1)));
+    assert_eq!(&entries[..16],&INITIAL_GOLD.map(|(sid,s)|(sid,s,1)));
 }}
 #[test] fn tombstones_keep_identity_and_generation_without_freeing_capacity() { unsafe {
     fill();let sid=*NATIVE_GOLD.last().unwrap();let mut previous=surface_generation(sid).unwrap();
@@ -258,15 +258,15 @@ def check(root, out):
     passed+=run_case(out,'future',actual,future,future_native,roster=future_roster)
     fixed=re.sub(r'^const LIFECYCLE_MAX_SURFACES:.*?;', 'const LIFECYCLE_MAX_SURFACES: usize = 32;',actual,flags=re.M)
     run_case(out,'fixed32-mutant',fixed,future,future_native,'complete_catalog_frames_fit_and_next_sid_is_refused',roster=future_roster)
-    omitted=actual.replace('[(u64, LifecycleState); 17]','[(u64, LifecycleState); 16]',1)
+    omitted=actual.replace('[(u64, LifecycleState); 16]','[(u64, LifecycleState); 15]',1)
     omitted=omitted.replace('    (SURFACE_ID_APP, LifecycleState::Allocated),\n','',1)
     if omitted==actual:raise ValueError('initial omission mutant not constructed')
     run_case(out,'omitted-initial-mutant',omitted,catalog,native,'initial_inventory_states',roster=roster)
     wrong=actual.replace('(SURFACE_ID_APP, LifecycleState::Allocated)', '(SURFACE_ID_APP, LifecycleState::Visible)',1)
     if wrong==actual:raise ValueError('initial state mutant not constructed')
     run_case(out,'wrong-initial-state-mutant',wrong,catalog,native,'initial_inventory_states',roster=roster)
-    return dict(ok=True,source_catalog_rows=count,tests=passed,compiled_mutants_rejected=3,boot_surfaces=17,
-                native_frames=len(native),capacity=17+len(native),future_capacity=17+len(future_native),
+    return dict(ok=True,source_catalog_rows=count,tests=passed,compiled_mutants_rejected=3,boot_surfaces=16,
+                native_frames=len(native),capacity=16+len(native),future_capacity=16+len(future_native),
                 scope='actual_shell_retained_metadata_host_not_guest_authority',evidence=str(out))
 
 

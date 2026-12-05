@@ -26,7 +26,7 @@ class HostSourceWiring(unittest.TestCase):
             shutil.copyfile(ROOT / 'scripts/shell_source.py', root / 'scripts/shell_source.py')
             for relative in ('sexos_contract.toml', 'crates/sex-pdx/src/display_ready.rs', 'crates/sex-pdx/src/boot_routes.rs',
                              'servers/sexdisplay/src/main.rs', 'servers/silk-shell/src/main.rs',
-                             'servers/silk-shell/src/linen_async.rs', 'servers/silkbar/src/main.rs',
+                             'servers/silkbar/src/main.rs',
                              'kernel/src/init.rs'):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -57,8 +57,7 @@ class HostSourceWiring(unittest.TestCase):
     def test_every_original_poll_and_order_remain_required(self):
         calls = ('shell_registration_reply_poll', 'clipboard_intake_poll', 'clipboard_poll',
                  'app_input_poll', 'desktop_state_poll', 'launcher_focus_poll', 'spindle_view_poll',
-                 'document_view_poll', 'palette_visibility_poll', 'palette_text_poll',
-                 'linen_text_poll', 'linen_async_poll')
+                 'document_view_poll', 'palette_visibility_poll', 'palette_text_poll')
         for call in calls:
             with self.subTest(call=call):
                 self.assertNotEqual(self.validate('linen_text_delivery_gate.sh', lambda s: s.replace(call + '();', ''), broker_fixture=True), 0)

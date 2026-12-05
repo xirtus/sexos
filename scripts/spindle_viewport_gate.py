@@ -136,7 +136,7 @@ def main():
         if (int(recovered[0]),int(recovered[1]),recovered[2],recovered[4])!=(expected['generation'],expected['size'],expected['fingerprint'],expected['data_hash']):raise RuntimeError('wrong durable source')
         loaded=wait(r'\[spindle.history.receipt\] target=12 task=12 kind=loaded handle=(\d+) bytes=(\d+) count=(\d+) hash=(0x[0-9a-f]+) error=0').groups()
         if not int(loaded[0])or loaded[1:3]!=(str(expected['size']),str(expected['count'])):raise RuntimeError('wrong owned load')
-        wait(r'\[shell.app.registered.reply\] target=15 task=\d+ surface=300 committed=1');wait(r'\[linen.disk.publish.done\]')
+        wait(r'\[shell.app.registered.reply\] target=15 task=\d+ surface=300 committed=1')
         key('scroll_lock',r'\[shell.focus.set\] id=153');wait(r'\[spindle.view.accepted\] target=12 ')
         key('up',r'\[spindle.history.nav\] dir=up idx=0 len=14 ok=1');capture('small-recalled','> echo spindle17',True)
         if not args.scroll and not args.history and not args.controls:

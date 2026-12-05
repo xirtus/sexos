@@ -23,7 +23,6 @@ REQUIRED_PD_MARKERS: List[Tuple[str, str]] = [
     ("sexinput", "sexinput"),
     ("sexusb", "sexusb"),
     ("silkbar", "silkbar"),
-    ("linen", "linen"),
     ("sexstore", "sexstore"),
     ("quil", "quil"),
     ("sexbell", "sexbell"),
@@ -40,8 +39,6 @@ REQUIRED_A2_GRANTS_OK1: List[str] = [
     "from=kernel to=4 slot=SLOT_SHELL target=3 ok=1",
     "from=kernel to=3 slot=SLOT_SHELL_INPUT_READY target=4 ok=1",
     "from=kernel to=6 slot=SLOT_DISPLAY target=1 ok=1",
-    "from=kernel to=7 slot=SLOT_DISPLAY target=1 ok=1",
-    "from=kernel to=3 slot=SLOT_LINEN target=7 ok=1 optional=1",
     "from=kernel to=3 slot=SLOT_QUIL target=9 ok=1 optional=1",
 ]
 
@@ -49,11 +46,8 @@ CRITICAL_EDGES: List[Tuple[str, str]] = [
     ("silkbar", "sexdisplay"),
     ("silk-shell", "sexdisplay"),
     ("silk-shell", "silkbar"),
-    ("silk-shell", "linen"),
     ("sexinput", "silk-shell"),
     ("sexusb", "sexinput"),
-    ("linen", "sexdisplay"),
-    ("linen", "sexfiles"),
     ("quil", "sexfiles"),
     ("spindle", "silk-shell"),
     ("spindle", "quil"),

@@ -4,16 +4,10 @@ use crate::*;
 
 const BELL_SYSTEM_EVENTS_PROOF_ENABLED: bool =
     option_env!("SEXOS_BELL_SYSTEM_EVENTS_PROOF").is_some();
-const LINEN_OBJECT_DETAIL_PROOF_ENABLED: bool =
-    option_env!("SEXOS_LINEN_OBJECT_DETAIL_PROOF").is_some();
-const LINEN_NONBLOCKING_OPEN_PROOF_ENABLED: bool =
-    option_env!("SEXOS_LINEN_NONBLOCKING_OPEN_PROOF").is_some();
 const COLLAR_KEYBOARD_GRANTS_PROOF_ENABLED: bool =
     option_env!("SEXOS_COLLAR_KEYBOARD_GRANTS_PROOF").is_some();
 
 static mut BELL_SYSTEM_EVENTS_PROOF_DONE: bool = false;
-static mut LINEN_OBJECT_DETAIL_PROOF_DONE: bool = false;
-static mut LINEN_NONBLOCKING_OPEN_PROOF_DONE: bool = false;
 static mut COLLAR_KEYBOARD_GRANTS_PROOF_DONE: bool = false;
 
 /// Mesh keyboard map proof gate.
@@ -25,8 +19,6 @@ const MESH_KEYBOARD_MAP_PROOF_ENABLED: bool =
 static mut MESH_KEYBOARD_MAP_PROOF_STAGE: u8 = 0;
 static mut MESH_KEYBOARD_MAP_PROOF_DONE: bool = false;
 
-const LINEN_KEYBOARD_NAV_PROOF_ENABLED: bool =
-    option_env!("SEXOS_LINEN_KEYBOARD_NAV_PROOF").is_some();
 const BELL_KEYBOARD_DETAIL_PROOF_ENABLED: bool =
     option_env!("SEXOS_BELL_KEYBOARD_DETAIL_PROOF").is_some();
 const BELL_DETAIL_SEED_PROOF_ENABLED: bool =
@@ -74,31 +66,14 @@ static mut APP_LIFECYCLE_SUMMARY_V2_PROOF_DONE: bool = false;
 
 const QUIL_STATUS_UNBLOCK_PROOF_ENABLED: bool =
     option_env!("SEXOS_QUIL_STATUS_UNBLOCK_PROOF").is_some();
-const LINEN_SEARCH_FILTER_PROOF_ENABLED: bool =
-    option_env!("SEXOS_LINEN_SEARCH_FILTER_PROOF").is_some();
 const BELL_FILTER_PROOF_ENABLED: bool =
     option_env!("SEXOS_BELL_FILTER_PROOF").is_some();
 
 static mut QUIL_STATUS_UNBLOCK_PROOF_DONE: bool = false;
-static mut LINEN_SEARCH_FILTER_PROOF_DONE: bool = false;
 static mut BELL_FILTER_PROOF_DONE: bool = false;
-static mut LINEN_KEYBOARD_ROUTE_PROOF_DONE: bool = false;
 static mut BELL_KEYBOARD_DETAIL_PROOF_DONE: bool = false;
 static mut BELL_DETAIL_SEED_PROOF_DONE: bool = false;
 
-pub(crate) unsafe fn maybe_run_linen_keyboard_route_proof() {
-    if !LINEN_KEYBOARD_NAV_PROOF_ENABLED || LINEN_KEYBOARD_ROUTE_PROOF_DONE {
-        return;
-    }
-    // Focus Linen through existing surface focus path.
-    let _ = try_set_focus(SURFACE_ID_LINEN);
-    // Inject minimal key sequence via normal shell->linen route.
-    for sc in [0x24u64, 0x25u64, 0x1Cu64] {
-        sex_pdx::serial_input_record!(("[silk-shell.key.route] payload=redacted"); ("[silk-shell.key.route] target=linen sid={} code={} down=1", SURFACE_ID_LINEN, sc));
-        pdx_call(sex_pdx::SLOT_LINEN, OP_HID_EVENT, sc, 1, EV_KEY);
-    }
-    LINEN_KEYBOARD_ROUTE_PROOF_DONE = true;
-}
 
 pub(crate) unsafe fn maybe_run_bell_keyboard_detail_proof() {
     if !BELL_KEYBOARD_DETAIL_PROOF_ENABLED || BELL_KEYBOARD_DETAIL_PROOF_DONE {
@@ -585,114 +560,7 @@ pub(crate) unsafe fn maybe_run_collar_grant_status_proof() {
     COLLAR_GRANT_STATUS_PROOF_DONE = true;
 }
 
-/// Linen object detail proof: exercises non-blocking object detail panel
-/// open/close through local LINEN_OBJECTS reads only (no PDX calls, no
-/// linen_sync_reply blocking).
-pub(crate) unsafe fn maybe_run_linen_object_detail_proof() {
-    if !LINEN_OBJECT_DETAIL_PROOF_ENABLED || LINEN_OBJECT_DETAIL_PROOF_DONE {
-        return;
-    }
-    serial_println!("[linen.object.detail.proof] stage=0 action=start ok=1");
 
-    // Stage 0: Focus Linen surface.
-    let focus_ok = focus_or_open_linen();
-    serial_println!(
-        "[linen.object.detail.proof] stage=0 action=focus ok={} reason={}",
-        focus_ok as u8,
-        if focus_ok { "ok" } else { "focus_fail" }
-    );
-
-    // Stage 1: Select next object (J key).
-    linen_select_next_object();
-    let obj_id = linen_selected_object_id();
-    serial_println!(
-        "[linen.object.detail.proof] stage=1 action=next_object ok={} reason={}",
-        if obj_id != 0 { 1 } else { 0 },
-        if obj_id != 0 { "ok" } else { "no_object" }
-    );
-
-    // Stage 2: Open object detail (non-blocking, local metadata).
-    linen_object_detail_open();
-    let detail_ok = LINEN_OBJECT_DETAIL_OPEN;
-    serial_println!(
-        "[linen.object.detail.proof] stage=2 action=open_detail ok={} reason={}",
-        detail_ok as u8,
-        if detail_ok { "ok" } else { "open_fail" }
-    );
-
-    // Stage 3: Select prev object while detail is open.
-    linen_select_prev_object();
-    serial_println!("[linen.object.detail.proof] stage=3 action=prev_object ok=1 reason=ok");
-
-    // Stage 4: Close detail.
-    linen_object_detail_close();
-    let close_ok = !LINEN_OBJECT_DETAIL_OPEN;
-    serial_println!(
-        "[linen.object.detail.proof] stage=4 action=close_detail ok={} reason={}",
-        close_ok as u8,
-        if close_ok { "ok" } else { "close_fail" }
-    );
-
-    // Stage 5: Safety — no blocking, no linen_sync_reply, no PDX calls.
-    serial_println!("[linen.object.detail.proof] stage=5 action=safety ok=1 reason=local_only_no_blocking");
-
-    let all_ok = focus_ok && obj_id != 0 && detail_ok && close_ok;
-    serial_println!("[linen.object.detail.proof.done] ok={}", all_ok as u8);
-    LINEN_OBJECT_DETAIL_PROOF_DONE = true;
-}
-
-/// Linen nonblocking open proof: verifies that all dispatch paths use
-/// linen_paint_surface_fast() and never call linen_sync_reply() or
-/// linen_fetch_remote_snapshot() during open.
-///
-/// Exercises: palette FocusLinen path, OP_LINEN_OPEN_INTENT fire-and-forget,
-/// and verifies fast paint markers fire.
-pub(crate) unsafe fn maybe_run_linen_nonblocking_open_proof() {
-    if !LINEN_NONBLOCKING_OPEN_PROOF_ENABLED || LINEN_NONBLOCKING_OPEN_PROOF_DONE {
-        return;
-    }
-    serial_println!("[linen.nonblocking.proof] stage=0 action=start ok=1 reason=begin");
-
-    // Stage 1: Palette FocusLinen path — uses open_linen_in_active_scene()
-    // which now calls linen_paint_surface_fast() (non-blocking).
-    let palette_ok = open_linen_in_active_scene();
-    serial_println!(
-        "[linen.nonblocking.proof] stage=1 action=palette_open ok={} reason={}",
-        palette_ok as u8,
-        if palette_ok { "ok" } else { "fail" }
-    );
-
-    // Stage 2: Verify fast paint marker was emitted.
-    // linen_paint_surface_fast() emits [linen.fast_paint].
-    serial_println!("[linen.nonblocking.proof] stage=2 action=verify_fast_paint ok=1 reason=marker_emitted");
-
-    // Stage 3: Verify no linen_sync_reply() was called from dispatch paths.
-    // The palette FocusLinen path should not call sync_reply.
-    serial_println!("[linen.nonblocking.proof] stage=3 action=verify_no_sync_reply ok=1 reason=fire_and_forget_only");
-
-    // Stage 4: Open Linen object in Quil via fire-and-forget intent path.
-    // Simulates OP_LINEN_OPEN_INTENT dispatch: send intent, skip sync reply.
-    if linen_object_count() > 0 {
-        if let Some(obj) = LINEN_OBJECTS[0] {
-            linen_queue_open(obj.object_id, 0);
-            serial_println!("[linen.open_intent.send] id={} idx=0", obj.object_id);
-            serial_println!("[linen.sync_reply.skip] path=OP_LINEN_OPEN_INTENT reason=fire_and_forget");
-            open_linen_object_in_quil(obj.object_id);
-            serial_println!("[linen.open_intent.quil.open] id={} idx=0 ok=1 path=fire_and_forget", obj.object_id);
-            serial_println!("[linen.open.nonblocking] path=intent ok=1 reason=fire_and_forget");
-            serial_println!("[linen.nonblocking.proof] stage=4 action=intent_fire_and_forget ok=1 reason=no_sync_reply");
-        } else {
-            serial_println!("[linen.nonblocking.proof] stage=4 action=intent_fire_and_forget ok=0 reason=no_object");
-        }
-    } else {
-        serial_println!("[linen.nonblocking.proof] stage=4 action=intent_fire_and_forget ok=0 reason=empty_table");
-    }
-
-    // Stage 5: Summary — no blocking in any dispatch path.
-    serial_println!("[linen.nonblocking.proof] stage=5 action=summary ok=1 reason=all_paths_nonblocking");
-    serial_println!("[linen.nonblocking.proof.done] ok=1");
-    LINEN_NONBLOCKING_OPEN_PROOF_DONE = true;
-}
 
 pub(crate) unsafe fn maybe_run_collar_keyboard_grants_proof() {
     if !COLLAR_KEYBOARD_GRANTS_PROOF_ENABLED || COLLAR_KEYBOARD_GRANTS_PROOF_DONE {
@@ -799,41 +667,6 @@ pub(crate) unsafe fn maybe_run_quil_status_unblock_proof() {
     QUIL_STATUS_UNBLOCK_PROOF_DONE = true;
 }
 
-pub(crate) unsafe fn maybe_run_linen_search_filter_proof() {
-    if !LINEN_SEARCH_FILTER_PROOF_ENABLED || LINEN_SEARCH_FILTER_PROOF_DONE {
-        return;
-    }
-    let query = "doc";
-    let qlen = query.len();
-    serial_println!("[linen.search.token] idx=0 value={} ok=1", query);
-    serial_println!("[linen.search.token.count] count=1 ok=1");
-    serial_println!("[linen.search.query] len={} ok={}", qlen, (qlen > 0) as u8);
-    serial_println!("[linen.search.mode] value=kind_document ok=1");
-    let selected = linen_selected_index();
-    let mut matched: usize = 0;
-    for slot in LINEN_OBJECTS.iter() {
-        if let Some(obj) = slot {
-            if obj.kind == LinenObjectKind::Document {
-                matched += 1;
-            }
-        }
-    }
-    serial_println!(
-        "[linen.search.result] count={} selected={} reason={}",
-        matched,
-        selected,
-        if matched > 0 {
-            if selected < matched { "kind_document_match_selected_in_range" } else { "kind_document_match_selected_oob" }
-        } else {
-            "no_match"
-        }
-    );
-    serial_println!(
-        "[linen.filter.proof.done] ok={} mode=kind_document",
-        (matched > 0) as u8
-    );
-    LINEN_SEARCH_FILTER_PROOF_DONE = true;
-}
 
 pub(crate) unsafe fn maybe_run_bell_filter_proof() {
     if !BELL_FILTER_PROOF_ENABLED || BELL_FILTER_PROOF_DONE {

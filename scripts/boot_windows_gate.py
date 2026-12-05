@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def run(iso,disk,out,tag,cpu,quiet):
  os.environ['SEXOS_GATE_CPU']=cpu
- g=boot(iso,disk,out,tag,'1280x800',ready_pattern=r'\[silkshell.ready\]',disk_pattern=None if quiet else r'\[linen.disk.publish.done\]')
+ g=boot(iso,disk,out,tag,'1280x800',ready_pattern=r'\[silkshell.ready\]',disk_pattern=None)
  try:
   timer=g['wait'](r'\[timer\.source\] source=(\w+) per_ms=(\d+)',0,60)
   windows=g['wait'](r'\[shell\.boot\.windows\] [^\n]*',0,120)

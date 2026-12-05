@@ -216,7 +216,6 @@ const fn native_family(surface:u64)->Option<crate::app_catalog::App>{
     None
 }
 pub const fn native_label(surface:u64)->Option<&'static str>{
-    if surface==200{return Some("Linen");}
     use crate::app_catalog::App;
     match native_family(surface) {
         Some(App::Quil)=>Some("Quil"),
@@ -227,7 +226,6 @@ pub const fn native_label(surface:u64)->Option<&'static str>{
     }
 }
 pub const fn native_indicator(surface:u64)->Option<u32>{
-    if surface==200{return Some(0x00A6E3A1);}
     use crate::app_catalog::App;
     match native_family(surface) {
         Some(App::Quil)=>Some(0x00CBA6F7),

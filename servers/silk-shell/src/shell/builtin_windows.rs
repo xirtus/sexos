@@ -2,57 +2,6 @@
 //! Frames of the built-in apps: open, focus and toggle.
 use crate::*;
 
-/// Ensure a ShellFrame exists for Linen in an empty FRAMES slot, assigned to
-/// the active scene. Returns the frame_id if created/found, or 0 if no slot.
-/// Does NOT change visibility or tiling — caller decides that.
-pub(crate) unsafe fn ensure_linen_frame() -> Option<u32> {
-    // Check if Linen frame already exists.
-    for f in FRAMES.iter() {
-        if let Some(frame) = f {
-            if frame.frame_id == LINEN_FRAME_ID {
-                return Some(LINEN_FRAME_ID);
-            }
-        }
-    }
-    // Find an empty slot.
-    for (slot_idx, slot) in FRAMES.iter_mut().enumerate() {
-        if slot.is_none() {
-            *slot = Some(ShellFrame {
-                frame_id: LINEN_FRAME_ID,
-                active_tab: 0,
-                tab_count: 1,
-                tabs: {
-                    let mut t: [Option<ShellTab>; MAX_TABS_PER_FRAME as usize] =
-                        [None; MAX_TABS_PER_FRAME as usize];
-                    t[0] = Some(ShellTab {
-                        surface_id: SURFACE_ID_LINEN,
-                        title_id: 0,
-                        flags: 0,
-                    });
-                    t
-                },
-                scene_id: ACTIVE_SCENE_IDX,
-                flags: FRAME_FLAG_TOP_BAR, // top bar ON by default
-                normal_x: LINEN_BOOT_X,
-                normal_y: LINEN_BOOT_Y,
-                normal_w: LINEN_BOOT_W,
-                normal_h: LINEN_BOOT_H,
-            });
-            serial_println!("[linen.placeholder.attach.frame] frame={} scene={} slot={}", LINEN_FRAME_ID, ACTIVE_SCENE_IDX, slot_idx);
-            serial_println!("[linen.placeholder.attach.tab] frame={} tab=0 surface={}", LINEN_FRAME_ID, SURFACE_ID_LINEN);
-            send_frame_tab_info(LINEN_FRAME_ID);
-            static mut LINEN_CREATE_BUDGET: u32 = 4;
-            let b = &mut LINEN_CREATE_BUDGET;
-            if *b > 0 { *b -= 1; serial_println!("[shell.linen.frame.create] frame={} slot={}", LINEN_FRAME_ID, slot_idx); }
-            return Some(LINEN_FRAME_ID);
-        }
-    }
-    // No empty slot — log and fail.
-    static mut LINEN_NOSLOT_BUDGET: u32 = 4;
-    let b = &mut LINEN_NOSLOT_BUDGET;
-    if *b > 0 { *b -= 1; serial_println!("[shell.linen.frame.reject] reason=no_slot"); }
-    None
-}
 
 /// The physical desktop's file-manager shortcut opens the installed Loom program.
 pub(crate) unsafe fn open_loom() -> bool {
@@ -63,159 +12,9 @@ pub(crate) unsafe fn open_loom() -> bool {
     focused || started
 }
 
-/// Open Linen in the active scene: ensure frame exists, un-minimize, position,
-/// focus, and tile. If Linen is already visible in the active scene, focuses it.
-/// Returns true if Linen became visible/focused.
-pub(crate) unsafe fn open_linen_in_active_scene() -> bool {
-    // The physical desktop's file manager is Loom; the BOOT Linen list stays dormant.
-    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
-    // Coalesce refreshes and consume the rescan acknowledgment before metadata.
-    // Input and lifecycle traffic continue through the ordinary dispatcher.
-    LINEN_ASYNC.refresh(true);
-    LINEN_REMOTE_FETCHED = true;
-    serial_println!("[shell.linen.rescan.sent] ok=1");
-    // Paint the previous complete table immediately; completion repaints once.
-    linen_paint_surface();
-    // D1: duplicate guard — if Linen already visible in active scene, reject open.
-    for f in FRAMES.iter() {
-        if let Some(frame) = f {
-            if frame.frame_id == LINEN_FRAME_ID
-                && frame.scene_id == ACTIVE_SCENE_IDX
-                && (frame.flags & FRAME_FLAG_MINIMIZED) == 0
-            {
-                serial_println!("[linen.placeholder.reject.duplicate] frame={} scene={}", LINEN_FRAME_ID, ACTIVE_SCENE_IDX);
-                // Focus existing Linen instead.
-                if let Some(sid) = active_surface_for_frame(LINEN_FRAME_ID) {
-                    if try_set_focus(sid) {
-                        serial_println!("[linen.placeholder.focus] frame={} sid={}", LINEN_FRAME_ID, sid);
-                    }
-                }
-                linen_paint_surface_fast();
-                serial_println!("[linen.open.nonblocking] path=duplicate_focus ok=1 reason=fast_paint");
-                return true;
-            }
-        }
-    }
 
-    let fid = match ensure_linen_frame() {
-        Some(f) => f,
-        None => return false,
-    };
 
-    // Update frame scene to current active scene.
-    for f in FRAMES.iter_mut() {
-        if let Some(frame) = f {
-            if frame.frame_id == fid {
-                frame.scene_id = ACTIVE_SCENE_IDX;
-                break;
-            }
-        }
-    }
 
-    if frame_is_minimized(fid) {
-        // Restore (un-minimize) to make visible.
-        if !restore_minimized_frame(fid) {
-            return false;
-        }
-    } else if frame_is_zoomed(fid) {
-        // Already visible and zoomed — just ensure focus.
-    } else {
-        // Already visible in tiling — ensure focus and re-tile.
-        let sid = match active_surface_for_frame(fid) {
-            Some(s) => s,
-            None => return false,
-        };
-        // Ensure surface is shown on display (0xEC upsert).
-        if surface_is_alive(sid) {
-            pdx_call(SLOT_DISPLAY, 0xEC, sid,
-                (LINEN_BOOT_Y as u64) << 32 | LINEN_BOOT_X as u64,
-                (LINEN_BOOT_H as u64) << 32 | LINEN_BOOT_W as u64);
-        }
-        tile_active_scene_frames();
-        try_set_focus(sid);
-    }
-
-    // Focus Linen's surface.
-    if let Some(sid) = active_surface_for_frame(fid) {
-        try_set_focus(sid);
-        serial_println!("[linen.placeholder.focus] frame={} sid={}", fid, sid);
-    }
-
-    serial_println!("[linen.placeholder.open] frame={}", fid);
-    serial_println!("[linen.object_table.ready] count={}", linen_object_count());
-    linen_paint_surface_fast();
-    serial_println!("[linen.open.nonblocking] path=open_scene ok=1 reason=fast_paint");
-    snap_capture_layout();
-    static mut LINEN_OPEN_BUDGET: u32 = 4;
-    let b = &mut LINEN_OPEN_BUDGET;
-    if *b > 0 { *b -= 1; serial_println!("[shell.linen.open] frame={}", fid); }
-    true
-}
-
-/// Focus Linen if it is already open (frame exists and not minimized in active
-/// scene). If Linen is not open, call open_linen_in_active_scene().
-/// Returns true if focus was set.
-pub(crate) unsafe fn focus_or_open_linen() -> bool {
-    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
-    // Check if Linen frame exists and is visible in active scene.
-    for f in FRAMES.iter() {
-        if let Some(frame) = f {
-            if frame.frame_id == LINEN_FRAME_ID
-                && frame.scene_id == ACTIVE_SCENE_IDX
-                && (frame.flags & FRAME_FLAG_MINIMIZED) == 0
-            {
-                if let Some(sid) = active_surface_for_frame(LINEN_FRAME_ID) {
-                    if try_set_focus(sid) {
-                        static mut LINEN_FOCUS_BUDGET: u32 = 4;
-                        let b = &mut LINEN_FOCUS_BUDGET;
-                        if *b > 0 { *b -= 1; serial_println!("[shell.linen.focus] frame={}", LINEN_FRAME_ID); }
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    // Not visible — open it.
-    open_linen_in_active_scene()
-}
-
-/// Toggle Linen visibility in the active scene. If Linen frame exists and is
-/// not minimized, minimize it. Otherwise open/un-minimize it.
-/// Returns true if state changed.
-pub(crate) unsafe fn toggle_linen() -> bool {
-    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
-    for f in FRAMES.iter() {
-        if let Some(frame) = f {
-            if frame.frame_id == LINEN_FRAME_ID
-                && frame.scene_id == ACTIVE_SCENE_IDX
-                && (frame.flags & FRAME_FLAG_MINIMIZED) == 0
-            {
-                // Linen visible — minimize it.
-                if minimize_frame(LINEN_FRAME_ID) {
-                    static mut LINEN_TOGGLE_BUDGET: u32 = 4;
-                    let b = &mut LINEN_TOGGLE_BUDGET;
-                    if *b > 0 { *b -= 1; serial_println!("[shell.linen.toggle.minimize] frame={}", LINEN_FRAME_ID); }
-                    return true;
-                }
-                return false;
-            }
-        }
-    }
-    // Linen not visible — open it.
-    open_linen_in_active_scene()
-}
-
-/// Return Linen's frame_id, if its frame exists.
-unsafe fn linen_frame_id() -> Option<u32> {
-    for f in FRAMES.iter() {
-        if let Some(frame) = f {
-            if frame.frame_id == LINEN_FRAME_ID {
-                return Some(LINEN_FRAME_ID);
-            }
-        }
-    }
-    None
-}
 
 /// Ensure a ShellFrame exists for Quil in an empty FRAMES slot, assigned to
 /// the active scene. Returns the frame_id if created/found, or 0 if no slot.
@@ -276,7 +75,7 @@ pub(crate) unsafe fn ensure_quil_frame() -> Option<u32> {
 /// Dispatch app open by surface ID. Used by OP_SHELL_LAUNCH_REQUEST handler.
 pub(crate) unsafe fn open_app_in_active_scene_by_sid(sid: u64) {
     match sid {
-        SURFACE_ID_LINEN => { focus_or_open_linen(); }
+        200 => { open_loom(); }
         201 => { open_quil_in_active_scene();   }
         202 => {
             // WebStub placeholder — no surface exists yet

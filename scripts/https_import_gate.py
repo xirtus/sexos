@@ -146,7 +146,7 @@ def source_contract(root):
  if not default or not all(state in labels and state in hints for state in('Naming','Saved','Exists'))or 'pub bytes:[u8;512]'not in view or '.min(32)'not in view:raise ValueError('source-bound standalone import renderer changed')
  if 'w::END=>'not in client or 'self.finish(View::Saved,0)'not in client or 'create_new'not in service or 'app_catalog::is_browser(caller)'not in service or 'DOCUMENT_TARGETS'not in service:raise ValueError('source-bound create-only import/journal client changed')
  contract['import_labels']=labels;contract['import_hints']=hints;contract['import_default_hint']=ast.literal_eval('b"'+default[1]+'"')
- for name in('scripts/https_import_gate.py','scripts/tests/test_https_import_gate.py','apps/kaleidoscope/src/document_import.rs','apps/kaleidoscope/src/import_view.rs','servers/sexfiles/src/document.rs','servers/sexfiles/src/document_journal.rs','servers/sexfiles/src/vfs.rs',*shell_source.files(root),'servers/silk-shell/src/document_policy.rs','crates/sex-pdx/src/document.rs','crates/sex-pdx/src/document_view.rs','scripts/check_document_disk.py','scripts/check_quil_ui_pixels.py','scripts/check_desktop_pixels.py','crates/sex-pdx/src/app_catalog.rs'):
+ for name in('scripts/https_import_gate.py','scripts/tests/test_https_import_gate.py','apps/kaleidoscope/src/document_import.rs','apps/kaleidoscope/src/import_view.rs','servers/sexfiles/src/document.rs','servers/sexfiles/src/document_journal.rs','servers/sexfiles/src/vfs.rs',*shell_source.files(root),'crates/sex-pdx/src/document.rs','crates/sex-pdx/src/document_view.rs','scripts/check_document_disk.py','scripts/check_quil_ui_pixels.py','scripts/check_desktop_pixels.py','crates/sex-pdx/src/app_catalog.rs'):
   contract['source_sha256'][name]=hashlib.sha256((root/name).read_bytes()).hexdigest()
  return contract
 
@@ -280,7 +280,7 @@ def run_boot(root,iso,binding,seed,out,contract,model,resolution_text,recovery=F
    time.sleep(.02)
   q=QMP(sock)
   if resolution_text=='1024x768':wait(r'SexOS compact 1024x768',timeout=10);q.key('down');q.key('ret')
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[linen.disk.publish.done\]');start=len(text());q.cmd('input-send-event',{'events':[{'type':'abs','data':{'axis':'x','value':32700}},{'type':'abs','data':{'axis':'y','value':30000}}]});wait(r'\[shell.abs.normalize\] raw_x=32700 raw_y=30000 .*reason=(?:ok|duplicate_sample)',start);focus_surface(300,text,key)
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');start=len(text());q.cmd('input-send-event',{'events':[{'type':'abs','data':{'axis':'x','value':32700}},{'type':'abs','data':{'axis':'y','value':30000}}]});wait(r'\[shell.abs.normalize\] raw_x=32700 raw_y=30000 .*reason=(?:ok|duplicate_sample)',start);focus_surface(300,text,key)
   if recovery:
    open_linen();select_and_open(meta['object']);collision=collision_disk(seed.read_bytes(),disk.read_bytes(),meta['object'])
   else:

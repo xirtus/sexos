@@ -200,7 +200,7 @@ def source_manifest(root,bindings):
     for directory in ("kernel/src", "tests", "scripts/tests", "crates/sex-pdx/src", "servers/sexfiles/src", "servers/quil/src",
                       "sex-rt/src", "sex-src/lib/libsys/src", "crates/sex-tls", "crates/sex-trust-config", "apps/sexdrive/src", "servers/sexusb/src", "servers/sexnet/src",
                       "servers/sext/src", "apps/kaleidoscope/src", "apps/spindle/src", "servers/sexbell/src",
-                      "servers/silk-shell/src", "servers/linen/src", "servers/sexdisplay/src"):
+                      "servers/silk-shell/src", "servers/sexdisplay/src"):
         for path in (root / directory).rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts and (path.suffix in (".rs", ".py") or path.is_relative_to(root/"tests")):
                 files.add(path.relative_to(root).as_posix())

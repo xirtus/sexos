@@ -519,7 +519,7 @@ fn glyph_footprint_covers_all_actual_ink_and_erases_empty_or_shorter_replacement
   }
   if row.shell_surface.is_some(){assert_eq!(desktop_style::native_canvas(row.target,row.frame()),None);}
  }
- assert_eq!(desktop_style::native_label(200),Some("Linen"));assert_eq!(desktop_style::native_indicator(200),Some(0x00a6e3a1));
+ assert_eq!(desktop_style::native_label(200),None);assert_eq!(desktop_style::native_indicator(200),None);
  for sid in [0,100,152,999,u64::MAX]{assert_eq!(desktop_style::native_label(sid),None);assert_eq!(desktop_style::native_indicator(sid),None);}
 }
 

@@ -67,7 +67,7 @@ def same(a,b):
  n=len(x)//(3*7);return sum(1 for i in range(0,len(x),3*7) if x[i:i+3]==y[i:i+3])/n
 
 def desktop(g,s=0):
- g['wait'](r'\[shell.app.registered.reply\] target=15 .*committed=1',s,240);g['wait'](r'\[linen.disk.publish.done\]',s,240)
+ g['wait'](r'\[shell.app.registered.reply\] target=15 .*committed=1',s,240)
  g['wait'](r'\[app.private.retired\] target=41 ',s,240);time.sleep(2)
 
 def chord(g,keys,action):

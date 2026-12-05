@@ -260,12 +260,12 @@ pub(crate) struct SceneAppearanceState {
 pub(crate) enum SurfaceAction {
     MoveLeft, MoveRight, MoveUp, MoveDown,
     FocusToggle,
-    Focus100, Focus101, Focus102, Focus103, Focus200,
+    Focus100, Focus101, Focus102, Focus103,
     DestroyFocused,
     RecreateFocused,
     RestoreMinimized,
     ToggleTopBar,
-    ToggleLinen,       // F8 — open/focus/toggle Linen surface
+    OpenFiles,         // F8 — open/focus Loom, the file manager
     ToggleQuil,        // F9 — open/focus/toggle Quil surface
     ToggleMesh,        // F12 — open/focus/toggle Mesh placeholder
     ToggleCollar,      // Insert — open/focus/toggle Collar placeholder
@@ -281,11 +281,6 @@ pub(crate) enum SurfaceAction {
     SnapHome, SnapEnd,
     ShrinkWidth, GrowWidth, ShrinkHeight, GrowHeight,
     LegacyFocusToggle,
-    // K4: Cycle Linen object selection forward (J) / backward (K).
-    SelectNextLinenObject,
-    SelectPrevLinenObject,
-    // J4: Open selected Linen object into a Quil buffer.
-    OpenObjectInQuil,
     // D3: Accessibility keyboard actions using semantic node tree.
     AccessFocusNext,
     AccessFocusPrev,
