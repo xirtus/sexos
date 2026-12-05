@@ -56,3 +56,14 @@ evaluation stopped (`take_last_error_site`: method + byte offset) and every fail
 Decoded from the v333 dump: MDBG (the firmware's debug print, called from PGON/PGOF's helpers) stores
 `Acquire (MMUT, 0x3E8)` in Local0 and compares it at byte 78. The interpreter's Acquire produced no result.
 Fixed; test `acquire_answers_whether_it_timed_out` in crates/sex-laptop/tests/dgpu_aml.rs (fails before).
+
+## v335: `\MDBG+137`, then a host test with the x17's own bytes
+
+v335 failed at `\MDBG+137` (`Mid (Local1, 0, 31, AAAA)`: "Mid on String"). Instead of another round trip per
+gap, crates/sex-laptop/tests/x17_dgpu_power_aml.rs now runs the laptop's real method bytes (dumped by
+`gpu nvidia aml`, pages 0-2 and 32-33: PG00._ON/_OFF, PGON, PGOF, CCHK, GPPR, SGPO/SGPI, SGOV/GGOV, SPCO, MCUI,
+IPCS, MDBG, RTDS, RTEN, DIWK, ...) over a support table with the values `[sexacpi.gpu.fw]` reported. It
+reproduced the x17 error exactly and then found two more behind it: a String could not be stored into a field
+(MDBG's 256-bit debug line), and `LNot` was started with two operands (`If (!IBSY || ...)` in IPCS). With the
+fixes the test cycles off/on four times and checks the power and reset GPIO pads, PG00._STA, the EC flag, the
+subsystem ID write-back and MDBG's debug line. tests/aml_ops.rs covers the operator families generally.
