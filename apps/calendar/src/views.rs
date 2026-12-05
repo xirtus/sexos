@@ -370,15 +370,28 @@ fn wave(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
         let frame = if day == app.selected { Some(ACCENT) } else if day == app.today { Some(TODAY) } else { None };
         card(c, x, y, w, h, fill, frame);
         // The kin on the left: tone over sign.
-        let side = (h - 10).min(w * 2 / 5).max(8);
+        // A small window: a bigger share for the sign, the date in short words.
+        let narrow = w < 150;
+        let side = (h - 10).min(if narrow { w / 2 } else { w * 2 / 5 }).max(8);
         maya::kin_cell(c, &mut f.glyphs, kin, x + 6, y + 5, side, true, TEXT, 255);
         let tx = x + side + 12;
         let tw = x + w - tx - 4;
-        c.text(&mut f.small, tx, y + 4, &short_date(day), if day == app.today { TODAY } else { TEXT }, tw);
-        let mut ty = y + 4 + sh;
-        let tone = format!("{} {}", t, maya::dreamspell::TONES[t as usize - 1]);
+        let (date, face) = if narrow {
+            (format!("{} {}", day.day, &MONTH_NAMES[day.month as usize - 1][..3]), &mut f.tiny)
+        } else { (short_date(day), &mut f.small) };
+        let line_h = face.h as i32;
+        c.text(face, tx, y + 4, &date, if day == app.today { TODAY } else { TEXT }, tw);
+        let mut ty = y + 4 + line_h;
+        let tone = if narrow { format!("{t} {}", &WEEKDAY_NAMES[day.weekday() as usize]) } else { format!("{} {}", t, maya::dreamspell::TONES[t as usize - 1]) };
         c.text(&mut f.tiny, tx, ty, &tone, DIM, tw);
         ty += th;
+        if narrow {
+            // No room for titles: one dot per event in its calendar's colour.
+            for (i, e) in app.cal.on_day(day).iter().take(4).enumerate() {
+                fill_rounded_rect(c.px, c.w, c.h, tx + i as i32 * 7, (ty + th + 2).min(y + h - 8), 5, 5, 2, color_of(app, e));
+            }
+            continue;
+        }
         if gate && ty + th <= y + h { c.text(&mut f.tiny, tx, ty, "gate", maya::mix(CELL, maya::wave_colour(first), 230), tw); ty += th; }
         let events = app.cal.on_day(day);
         let fit = ((y + h - 4 - ty) / th).max(0) as usize;
@@ -403,15 +416,20 @@ fn wave(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
         c.centred(face, ix, *y, iw, face.h as i32, text, color);
         *y += face.h as i32 + 2;
     };
-    line(c, &mut f.small, &mut y, &format!("{} wave spell", first.seal_name()), TEXT, );
+    let title = format!("{} wave spell", first.seal_name());
+    if fits(&f.small, &title, iw) { line(c, &mut f.small, &mut y, &title, TEXT); } else { line(c, &mut f.tiny, &mut y, &title, TEXT); }
     let last = maya::date_of(Kin::new(first.number() + 12).unwrap_or(first), day1);
     line(c, &mut f.tiny, &mut y, &format!("{} - {}", short_date(day1), short_date(last)), DIM);
-    line(c, &mut f.tiny, &mut y, &format!("Wave {} of 20 · {}", k.wave_number(), first.castle()), DIM);
+    let castle = format!("Wave {} of 20 · {}", k.wave_number(), first.castle());
+    let castle = if fits(&f.tiny, &castle, iw) { castle } else { String::from(first.castle()) };
+    line(c, &mut f.tiny, &mut y, &castle, DIM);
     y += 6;
     // The four gates: purpose, challenge, service, transcendence.
     for (t, power) in [(1u8, "purpose"), (5, "challenge"), (9, "service"), (13, "transcendence")] {
         let Some(g) = Kin::new(first.number() + t as u16 - 1) else { continue };
-        line(c, &mut f.tiny, &mut y, &format!("{t:>2} {power}: {}", g.seal_name()), maya::mix(BACK, maya::colour(g.colour()), 200));
+        let gate = format!("{t:>2} {power}: {}", g.seal_name());
+        let gate = if fits(&f.tiny, &gate, iw) { gate } else { format!("{t:>2} {}", g.seal_parts().1) };
+        line(c, &mut f.tiny, &mut y, &gate, maya::mix(BACK, maya::colour(g.colour()), 200));
     }
 }
 
@@ -463,6 +481,9 @@ fn module(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
         if !app.cal.on_day(day).is_empty() { fill_rounded_rect(c.px, c.w, c.h, x + 3, y + m.ch - 6, 4, 4, 2, ACCENT); }
     }
 }
+
+/// Whether `text` fits `w` pixels in `face`.
+fn fits(face: &Face, text: &str, w: i32) -> bool { (text.chars().count() * face.w) as i32 <= w }
 
 /// "1st", "2nd", "13th".
 fn ordinal(n: u32) -> String {
@@ -637,15 +658,34 @@ fn day_kin(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces, mut y: i32) -> 
     let k = maya::kin(app.selected);
     let big = 56;
     maya::kin_cell(c, &mut f.glyphs, k, x0, y, big, true, TEXT, 255);
-    c.text(&mut f.small, x0 + big + 10, y + 2, &maya::kin_name(k), maya::mix(PANEL, maya::colour(k.colour()), 255), w - big - 10);
+    let name = maya::kin_name(k);
+    let tw = w - big - 10;
     let portal = if layout::is_portal(k.number()) { " · portal" } else { "" };
-    c.text(&mut f.tiny, x0 + big + 10, y + 4 + sh, &format!("Kin {} · day {} of 13{portal}", k.number(), k.wave_day()), DIM, w - big - 10);
-    c.text(&mut f.tiny, x0 + big + 10, y + 4 + sh + th, &format!("{} wave spell", k.wave_spell().seal_name()), DIM, w - big - 10);
+    let colour = maya::mix(PANEL, maya::colour(k.colour()), 255);
+    if fits(&f.small, &name, tw) {
+        c.text(&mut f.small, x0 + big + 10, y + 2, &name, colour, tw);
+        c.text(&mut f.tiny, x0 + big + 10, y + 4 + sh, &format!("Kin {} · day {} of 13{portal}", k.number(), k.wave_day()), DIM, tw);
+        c.text(&mut f.tiny, x0 + big + 10, y + 4 + sh + th, &format!("{} wave spell", k.wave_spell().seal_name()), DIM, tw);
+    } else {
+        // A narrow panel: the name a word a line beside the sign.
+        let (colour_word, animal) = k.seal_parts();
+        for (i, word) in [colour_word, k.tone_name(), animal].into_iter().enumerate() {
+            c.text(&mut f.small, x0 + big + 10, y + i as i32 * sh, word, colour, tw);
+        }
+        y += 3 * sh - big + 2;
+        c.text(&mut f.tiny, x0, y + big, &format!("Kin {} · {}/13{portal}", k.number(), k.wave_day()), DIM, w);
+        y += th;
+    }
     y += big + 8;
     if let Some(m) = maya::maya(app.selected) {
         c.text(&mut f.small, x0, y, &format!("{}", m.long_count), ACCENT, w);
         y += sh;
-        c.text(&mut f.tiny, x0, y, &format!("Tzolk'in {} · Haab' {}", m.tzolkin, m.haab), DIM, w);
+        let round = format!("Tzolk'in {} · Haab' {}", m.tzolkin, m.haab);
+        if fits(&f.tiny, &round, w) { c.text(&mut f.tiny, x0, y, &round, DIM, w); } else {
+            c.text(&mut f.tiny, x0, y, &format!("Tzolk'in {}", m.tzolkin), DIM, w);
+            y += th;
+            c.text(&mut f.tiny, x0, y, &format!("Haab' {}", m.haab), DIM, w);
+        }
         y += th + 8;
     }
     // The oracle cross on the left, the wave spell's U on the right.
