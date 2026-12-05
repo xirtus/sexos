@@ -79,11 +79,11 @@ impl State {
         let rows = px.len() / stride;
         let mut pen = 0i32;
         for c in s.chars() {
-            let Some(g) = font.glyph(c as u32).or_else(|| font.glyph('?' as u32)) else { continue };
-            let adv = font.advance(g, SIZE);
+            let Some((gf, g, gn)) = sex_font::stack::pick(&font, c, false) else { continue };
+            let adv = gf.advance(g, SIZE);
             if (pen + adv) / 256 > max as i32 { break; }
             let (whole, frac) = (pen / 256, pen % 256);
-            if c != ' ' && font.draw(g, SIZE, 2 * 256 + frac, 15 * 256, GLYPH_W, GLYPH_H, acc, cover) {
+            if c != ' ' && gf.draw(g, SIZE, 2 * 256 + frac, 15 * 256, GLYPH_W, GLYPH_H, acc, cover) {
                 for gy in 0..GLYPH_H {
                     let py = y + gy;
                     if py >= rows { break; }

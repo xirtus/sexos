@@ -394,6 +394,28 @@ fn seed_store_programs(disk: &mut RawDisk, store_first: u64, store_sectors: u64)
     if fs.mkdir(b"/bin", now).is_err() || fs.commit().is_err() {
         return None;
     }
+    // The grafted system starts in the language, formats, keyboard and time zone the
+    // person picked here; its setup assistant still asks everything else.
+    {
+        use sex_pdx::config::schema::{id, Config, TEXT_MAX};
+        let mut carried = Config::new();
+        for key in [id::LANGUAGE, id::FORMATS, id::LAYOUT, id::ZONE, id::HOUR24] {
+            let _ = carried.set(key, crate::config_store::value(key));
+        }
+        let mut text = alloc_vec(TEXT_MAX, 0u8)?;
+        let path = crate::config_store::PATH;
+        let wrote = carried.write(&mut text).is_some_and(|n| {
+            if fs.mkdir(b"/system", now).is_err() { return false; }
+            let Ok(f) = fs.create(path, now) else { return false };
+            let mut put = 0;
+            while put < n {
+                match fs.write(f, put as u64, &text[put..n], now) { Ok(0) | Err(_) => return false, Ok(k) => put += k }
+            }
+            fs.commit().is_ok()
+        });
+        if !wrote { let _ = fs.rollback(); }
+        sex_pdx::serial_record!("[files.install.settings] carried={} language={}", wrote as u8, crate::config_store::value(id::LANGUAGE));
+    }
 
     let mut chunk = alloc_vec(64 * 1024, 0u8)?;
     let reserve_blocks = (fs.statfs().total / 8).clamp(4096, 16384);

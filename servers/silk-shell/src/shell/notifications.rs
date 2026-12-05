@@ -35,7 +35,8 @@ pub(crate) unsafe fn notify_panel(text: &[u8]) -> bool {
 pub(crate) unsafe fn keyboard_preedit_notice() -> bool {
     let mut text = [0u8; 160];
     let n = keyboard_layout::preedit_line(&mut text);
-    n != 0 && notify_panel(&text[..n])
+    // An empty line ends the notice: the pre-edit was committed or dropped.
+    notify_panel(&text[..n])
 }
 /// The panel names the keyboard layout just chosen, e.g. "Keyboard: DE  German".
 pub(crate) unsafe fn keyboard_layout_notice(label: &str, title: &str) -> bool {

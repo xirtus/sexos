@@ -120,8 +120,10 @@ impl Pen {
     fn glyph(&mut self, c: char) -> &Glyph {
         if !self.glyphs.contains_key(&c) {
             let size = self.size * 64;
-            let id = self.font.glyph(c as u32).or_else(|| self.font.glyph('?' as u32));
-            let advance = id.map_or(0, |g| self.font.advance(g, size));
+            // Characters the face lacks come from the shared stack (`sex_font::stack`).
+            let picked = sex_font::stack::pick(&self.font, c, false);
+            let id = picked.map(|p| p.1);
+            let advance = picked.map_or(0, |(f, g, _)| f.advance(g, size));
             // A box from one em above the baseline to half an em below, with a margin.
             let s = self.size as usize;
             let (w, h) = (s * 2 + 4, s * 2);
@@ -129,7 +131,8 @@ impl Pen {
             let mut cover = vec![0u8; w * h];
             if let Some(g) = id.filter(|_| !c.is_whitespace()) {
                 self.acc.resize(sex_font::raster::scratch_len(w, h), 0);
-                self.font.draw(g, size, -left * 256, -top * 256, w, h, &mut self.acc, &mut cover);
+                let f = picked.map_or(&self.font, |p| p.0);
+                f.draw(g, size, -left * 256, -top * 256, w, h, &mut self.acc, &mut cover);
             }
             self.glyphs.insert(c, Glyph { left, top, w, h, advance, cover });
         }

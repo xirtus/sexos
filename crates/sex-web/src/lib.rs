@@ -350,10 +350,18 @@ pub fn measure(text: &str, font: FontKey) -> i32 {
     (pen - bold + 255) / 256
 }
 
+/// Face codes from here up are faces of the shared stack (`sex_font::stack`).
+const STACK: u8 = 200;
+
 impl<'a> Faces<'a> {
     /// A face by its code: SANS, MONO, or 2 + a web font's index.
     fn face(&self, code: u8) -> &'a Font<'static> {
-        match code { SANS => self.sans, MONO => self.mono, n => self.web.get(n as usize - 2).unwrap_or(self.sans) }
+        match code {
+            SANS => self.sans,
+            MONO => self.mono,
+            STACK.. => sex_font::stack::picked(code - STACK).unwrap_or(self.sans),
+            n => self.web.get(n as usize - 2).unwrap_or(self.sans),
+        }
     }
 
     /// The face a key draws with first.
@@ -370,7 +378,11 @@ impl<'a> Faces<'a> {
         for f in [first, a, b] {
             if let Some(g) = self.face(f).glyph(c as u32) { return Some((f, g)); }
         }
-        None
+        // Scripts the built-in faces lack (Georgian, Greek, Hebrew, CJK): the shared stack.
+        match sex_font::stack::pick(self.sans, c, font.bold) {
+            Some((_, g, n)) if n > 0 => Some((STACK + n, g)),
+            _ => None,
+        }
     }
 
     /// Pen advances, in 1/256 pixel, for each character of `text`: what layout measures

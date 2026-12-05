@@ -220,6 +220,31 @@ const MAX_GLYPH_H: usize = 32;
 const GLYPH_SLOTS: usize = 192;
 const GLYPH_ARENA: usize = 192 * 18 * 20;
 
+/// A line's characters in the order they are shown, left to right: Hebrew and other
+/// right-to-left runs reversed by the Unicode Bidirectional Algorithm (sex-shape,
+/// no heap), with brackets mirrored inside them.
+struct VisualLine { chars: [char; sex_shape::bidi::MAX], order: [u16; sex_shape::bidi::MAX], levels: [u8; sex_shape::bidi::MAX], n: usize, reordered: bool }
+
+impl VisualLine {
+    fn new(s: &str) -> Self {
+        let mut v = VisualLine { chars: ['\0'; sex_shape::bidi::MAX], order: [0; sex_shape::bidi::MAX], levels: [0; sex_shape::bidi::MAX], n: 0, reordered: false };
+        for c in s.chars() { if v.n == v.chars.len() { break; } v.chars[v.n] = c; v.n += 1; }
+        if sex_shape::bidi::needs_reorder(s) && s.chars().count() <= v.chars.len() {
+            if let (Some(n), Some(_)) = (sex_shape::bidi::visual_order_into(s, &mut v.order), sex_shape::bidi::levels_into(s, &mut v.levels)) {
+                v.reordered = n == v.n;
+            }
+        }
+        v
+    }
+    fn chars(&self) -> impl Iterator<Item = char> + '_ {
+        (0..self.n).map(move |k| {
+            if !self.reordered { return self.chars[k]; }
+            let i = self.order[k] as usize;
+            if self.levels[i] % 2 == 1 { sex_shape::bidi::mirror(self.chars[i]) } else { self.chars[i] }
+        })
+    }
+}
+
 /// Zero-heap proportional Geist Sans + Geist Mono glyph cache.
 pub struct Glyphs {
     sans_reg: Option<Font<'static>>,
@@ -231,9 +256,36 @@ pub struct Glyphs {
     cover: [u8; MAX_GLYPH_W * MAX_GLYPH_H],
     icon_acc: [i32; scratch_len(20, 20)],
     icon_mask: [u8; 20 * 20],
+    /// Right-to-left frames: text runs held back until the frame is mirrored.
+    mirror: Option<alloc::vec::Vec<TextOp>>,
 }
 
+/// A text run held back while a right-to-left frame is drawn.
+struct TextOp { x: i32, y: i32, max_w: i32, px_h: i32, kind: u8, text: alloc::vec::Vec<u8>, color: u32 }
+
 impl Glyphs {
+    /// Starts a right-to-left frame: shapes draw as usual, text is held back.
+    pub fn begin_mirror(&mut self) { self.mirror = Some(alloc::vec::Vec::new()); }
+
+    /// Ends a right-to-left frame: flips columns `x0..x1` of every row, so the layout
+    /// reads from the right, then draws each held text run at its mirrored place,
+    /// unflipped (letters are never mirrored; a run that was left-aligned is now
+    /// right-aligned). Returns the mirror of an x span, for hit regions.
+    pub fn end_mirror(&mut self, buf: &mut [u32], bw: usize, bh: usize, x0: i32, x1: i32) {
+        let Some(ops) = self.mirror.take() else { return };
+        let (a, b) = (x0.clamp(0, bw as i32) as usize, x1.clamp(0, bw as i32) as usize);
+        if a < b && buf.len() >= bw * bh {
+            for row in buf.chunks_exact_mut(bw).take(bh) { row[a..b].reverse(); }
+        }
+        for op in ops {
+            let tw = self.measure(op.kind, op.px_h, &op.text).min(op.max_w).max(0);
+            let nx = x0 + x1 - op.x - tw;
+            self.draw_text(buf, bw, bh, nx, op.y, tw + 2, op.px_h, op.kind, &op.text, op.color);
+        }
+    }
+
+    pub fn mirroring(&self) -> bool { self.mirror.is_some() }
+
     pub const fn new() -> Self {
         Self {
             sans_reg: None,
@@ -245,6 +297,7 @@ impl Glyphs {
             cover: [0; MAX_GLYPH_W * MAX_GLYPH_H],
             icon_acc: [0; scratch_len(20, 20)],
             icon_mask: [0; 20 * 20],
+            mirror: None,
         }
     }
 
@@ -269,23 +322,29 @@ impl Glyphs {
     /// Measures pixel width of UTF-8/ASCII bytes in Geist Sans/Mono at `px_h`.
     pub fn measure(&mut self, kind: u8, px_h: i32, text: &[u8]) -> i32 {
         let s = core::str::from_utf8(text).unwrap_or("");
-        let Some(font) = self.font_ref(kind) else {
+        self.ensure_fonts();
+        let primary = match kind {
+            1 => self.sans_bold.as_ref().or(self.sans_reg.as_ref()),
+            2 => self.mono.as_ref().or(self.sans_reg.as_ref()),
+            _ => self.sans_reg.as_ref(),
+        };
+        let Some(primary) = primary else {
             return (text.len() as i32) * (px_h * 6 / 10);
         };
         let size = (px_h.max(9) as u32) * 64;
         let mut pen = 0i32;
         let mut prev = None;
         for ch in s.chars() {
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else {
+            let Some((font, id, fi)) = sex_app::fonts::pick(primary, ch, kind == 1) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
-            if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+            if let Some((p, pf)) = prev {
+                if pf == fi { pen += font.kerning(p, id, size); }
             }
             pen += font.advance(id, size);
-            prev = Some(id);
+            prev = Some((id, fi));
         }
         (pen + FX - 1) / FX
     }
@@ -308,40 +367,45 @@ impl Glyphs {
         if max_w <= 4 || text.is_empty() || buf.len() < bw.saturating_mul(bh) {
             return;
         }
+        if let Some(ops) = self.mirror.as_mut() {
+            ops.push(TextOp { x, y, max_w, px_h, kind, text: text.to_vec(), color });
+            return;
+        }
         self.ensure_fonts();
         let font_opt = match kind {
             1 => self.sans_bold.as_ref().or(self.sans_reg.as_ref()),
             2 => self.mono.as_ref().or(self.sans_reg.as_ref()),
             _ => self.sans_reg.as_ref(),
         };
-        let Some(font) = font_opt else { return };
+        let Some(primary) = font_opt else { return };
 
         let px_size = px_h.clamp(9, 26) as usize;
         let size = (px_size * 64) as u32;
-        let asc = font.ascender(size);
-        let desc = font.descender(size);
+        let asc = primary.ascender(size);
+        let desc = primary.descender(size);
         let line_h = (((asc - desc) / FX) + 2).clamp(px_size as i32, MAX_GLYPH_H as i32) as usize;
         let limit = (x + max_w).min(bw as i32);
         let pad = 2usize;
         let render = Render::ui_for(color);
         let k = contrast_for(color);
-        let font_key = kind * 2 + render.darken as u8;
 
         let s = core::str::from_utf8(text).unwrap_or("");
+        let line = VisualLine::new(s);
         let mut pen = x * FX;
         let mut prev = None;
 
-        for ch in s.chars() {
+        for ch in line.chars() {
             if pen / FX >= limit - 2 {
                 break;
             }
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else {
+            let Some((font, id, fi)) = sex_app::fonts::pick(primary, ch, kind == 1) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
-            if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+            let font_key = if fi == 0 { kind * 2 + render.darken as u8 } else { 8 + fi * 2 + render.darken as u8 };
+            if let Some((p, pf)) = prev {
+                if pf == fi { pen += font.kerning(p, id, size); }
             }
             let adv = font.advance(id, size);
             if (pen + adv) / FX > limit + 1 && pen > x * FX {
@@ -423,7 +487,7 @@ impl Glyphs {
                 }
             }
             pen += adv;
-            prev = Some(id);
+            prev = Some((id, fi));
         }
     }
 }
@@ -652,6 +716,8 @@ pub enum Icon {
     Desktop,
     /// A person (head and shoulders): Users & Accounts.
     Person,
+    /// A globe (meridian, equator, latitude lines): Language & Region.
+    Globe,
 }
 
 fn fast_sqrtf(x: f32) -> f32 {
@@ -868,6 +934,17 @@ pub fn draw_icon(
             fill_ring(&mut r, 7.0, 7.0, 5.2, 1.3);
             stroke_line(&mut r, 7.0, 7.0, 7.0, 3.8, 0.75);
             stroke_line(&mut r, 7.0, 7.0, 9.4, 8.4, 0.75);
+        }
+        Icon::Globe => {
+            fill_ring(&mut r, 7.0, 7.0, 5.4, 1.1);
+            stroke_line(&mut r, 1.8, 7.0, 12.2, 7.0, 0.7);
+            stroke_line(&mut r, 2.8, 4.4, 11.2, 4.4, 0.6);
+            stroke_line(&mut r, 2.8, 9.6, 11.2, 9.6, 0.6);
+            // The meridian as a lens: two arcs drawn as short strokes.
+            for (a, b) in [((7.0, 1.6), (5.0, 4.4)), ((5.0, 4.4), (4.6, 7.0)), ((4.6, 7.0), (5.0, 9.6)), ((5.0, 9.6), (7.0, 12.4)),
+                           ((7.0, 1.6), (9.0, 4.4)), ((9.0, 4.4), (9.4, 7.0)), ((9.4, 7.0), (9.0, 9.6)), ((9.0, 9.6), (7.0, 12.4))] {
+                stroke_line(&mut r, a.0, a.1, b.0, b.1, 0.7);
+            }
         }
         Icon::Accessibility => {
             fill_disc(&mut r, 7.0, 2.6, 1.4);

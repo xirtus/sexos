@@ -418,15 +418,17 @@ pub fn measure_noir_text(px_size: u16, weight: sex_font::Weight, text: &str) -> 
     let size = (px_size as u32).clamp(6, 28) * 64;
     let mut pen: i32 = 0;
     let mut prev = None;
+    let bold = weight.number() >= 600;
     for ch in text.chars() {
-        let Some(gid) = font.glyph(ch as u32) else {
+        // Characters Geist lacks come from the shared stack (`sex_font::stack`).
+        let Some((f, gid, n)) = sex_font::stack::pick(&font, ch, bold) else {
             continue;
         };
-        if let Some(p) = prev {
-            pen += font.kerning(p, gid, size);
+        if let Some((pn, p)) = prev {
+            if pn == n { pen += f.kerning(p, gid, size); }
         }
-        pen += font.advance(gid, size);
-        prev = Some(gid);
+        pen += f.advance(gid, size);
+        prev = Some((n, gid));
     }
     (pen + 255) >> 8
 }
@@ -465,17 +467,18 @@ pub fn draw_noir_text_weight(
     let mut pen: i32 = 0;
     let mut prev = None;
 
+    let bold = weight.number() >= 600;
     for ch in text.chars() {
-        let Some(gid) = font.glyph(ch as u32) else {
+        let Some((f, gid, n)) = sex_font::stack::pick(&font, ch, bold) else {
             continue;
         };
-        if let Some(p) = prev {
-            pen += font.kerning(p, gid, size);
+        if let Some((pn, p)) = prev {
+            if pn == n { pen += f.kerning(p, gid, size); }
         }
         let gx_px = pen >> 8;
         let frac_x = pen & 0xFF;
         let out_slice = &mut cov[..box_w * box_h];
-        if font.draw_humanized(
+        if f.draw_humanized(
             gid,
             size,
             frac_x + 256,
@@ -509,8 +512,8 @@ pub fn draw_noir_text_weight(
                 }
             }
         }
-        pen += font.advance(gid, size);
-        prev = Some(gid);
+        pen += f.advance(gid, size);
+        prev = Some((n, gid));
     }
     (pen + 255) >> 8
 }

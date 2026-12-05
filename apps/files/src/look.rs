@@ -328,10 +328,10 @@ impl Painter {
         let (mut pen, mut prev) = (0i32, None);
         for ch in s.chars() {
             if ch == '\u{2605}' { pen += (px + 2) * FX; prev = None; continue; }
-            let Some(g) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else { continue };
-            if let Some(p) = prev { pen += font.kerning(p, g, size); }
-            pen += font.advance(g, size);
-            prev = Some(g);
+            let Some((gf, g, gn)) = sex_font::stack::pick(&font, ch, false) else { continue };
+            if let Some(p) = prev { pen += (if gn == 0 { gf.kerning(p, g, size) } else { 0 }); }
+            pen += gf.advance(g, size);
+            prev = (gn == 0).then_some(g);
         }
         (pen + FX - 1) / FX
     }
@@ -372,9 +372,9 @@ impl Painter {
                 prev = None;
                 continue;
             }
-            let Some(g) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else { continue };
-            if let Some(p) = prev { pen += font.kerning(p, g, size); }
-            let adv = font.advance(g, size);
+            let Some((gf, g, gn)) = sex_font::stack::pick(&font, ch, false) else { continue };
+            if let Some(p) = prev { pen += (if gn == 0 { gf.kerning(p, g, size) } else { 0 }); }
+            let adv = gf.advance(g, size);
             if pen / FX >= right { break; }
             if ch != ' ' {
                 let pad = 2;
@@ -386,7 +386,7 @@ impl Painter {
                 let acc = &mut self.acc;
                 let bitmap = self.cache.get(key, |out| {
                     out.fill(0);
-                    font.draw_rendered(g, size, sub, asc + FX * (px / 6).max(1), gw, line_h, acc, out, Synthetic::NONE, render)
+                    gf.draw_rendered(g, size, sub, asc + FX * (px / 6).max(1), gw, line_h, acc, out, Synthetic::NONE, render)
                 });
                 if let Some(cov) = bitmap {
                     for row in 0..line_h {
@@ -404,7 +404,7 @@ impl Painter {
                 }
             }
             pen += adv;
-            prev = Some(g);
+            prev = (gn == 0).then_some(g);
         }
         let _ = &mut self.cover;
         (pen - x * FX + FX - 1) / FX
