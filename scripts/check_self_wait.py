@@ -256,7 +256,7 @@ ACPI_AUX_COHORTS=(
  # x17 v325 image: combined tree + megawave sexacpi helper mod lines (#1069) (wait loop unchanged), 2026-12-05
  ('f18a8cc87d5762486c629fb4c1c37ab7f743ef130794251d050955b092bb1387','0c9dc4076a2790ea903e4a51bf76a2affe558adf823a58ba7a20ebf0e6dacb12'),
  # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
- ('7e7919ae292a4387951bc6f13817b2ed3ccff1fa5fae23c47d3e7aeda92bc76c','f67374bb275f4204d767cd9d99be8e7df2222387fcb9902f6b2dc57901e21512'))
+ ('3940fc4490dd56e66f932fe37d56030e6590a0af4ced80553eb955d287f106eb','75589c4b35c3998eba7de59242db6bb051e4f74c343a5f9688c78f62cfed16c6'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
@@ -411,7 +411,7 @@ PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d65
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
  'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/app_resources.rs': '68e4be9fd608f787cc8d7ae12ae1462f39daf053b262137034d5df5ea6c85f53',  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/service_restart.rs': '5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/service_restart.rs': 'a30c87b51d8cb59e2069a541e61a8f5608c323da8d5f0e3d34a95086445dfa10',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
 

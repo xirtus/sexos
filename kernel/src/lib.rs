@@ -96,6 +96,7 @@ pub(crate) mod nic_boot;
 #[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar3-page"))]
 mod gpu_bar3_page;
 pub(crate) mod device_lease;
+pub(crate) mod lease_handover;
 pub mod device_irq;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod boot_frame_reservations;

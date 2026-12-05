@@ -317,6 +317,7 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
         crate::gpu_bar3_page::reserve(pd, slot, dev);
     }
     if first { crate::boot_memory::class_dma(pd.id, kind); }
+    crate::lease_handover::enroll(pd, slot, dev, &view);
     if first && kind == crate::device_lease::Kind::Hda { crate::boot_memory::hda_dsp(pd, dev, view.length); }
     serial_println!("[kernel.cap.class.grant] pd={} slot={} kind={:?} bytes={}", pd.id, slot, kind, view.length);
     true

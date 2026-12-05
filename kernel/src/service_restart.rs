@@ -607,6 +607,7 @@ fn poll_one(index: usize) -> bool {
         close_run(s.pd, sex_pdx::endpoint::E_RESTARTED);
         crate::pci_command::quiesce(pd);
         crate::iommu::revoke(s.pd);
+        crate::lease_handover::holder_died(pd);
         let flr = resets_devices(s.pd) && crate::device_irq::reset_begin(s.pd);
         RESET_AT[index].store(now + if flr { 100 } else { 1 }, Ordering::Relaxed);
         return true;

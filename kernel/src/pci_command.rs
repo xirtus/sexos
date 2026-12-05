@@ -32,6 +32,8 @@ fn held(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64)->Option<(u32,w::Update)
 fn held_device(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64)->Option<(u32,w::Update,crate::capability::PciCapData)> {
     let slot=crate::capability_slot::decode_capability_slot(slot)?;
     let CapabilityData::Pci(device)=pd.find_capability(slot)?.data else {return None;};
+    // A lease that changes hands answers only while this domain holds it.
+    if !crate::lease_handover::held(pd.id,slot) {return None;}
     let update=w::authorize(device.command.as_ref(),pd.id,set,clear).ok()?;
     let g=update.grant();
     if (g.bus,g.device,g.function,g.vendor_id,g.device_id)!=(device.bus,device.dev,device.func,device.vendor_id,device.device_id) {return None;}
@@ -102,6 +104,9 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
         | sex_pdx::nvidia_gpu::QUERY_BAR3_PAGE_RELEASE | sex_pdx::nvidia_gpu::QUERY_BAR3_RESOURCE_BYTES)
     {
         return nvidia_bar3_page(pd, slot, a, b, c, d);
+    }
+    if matches!(a,w::LEASE_STATE|w::LEASE_CLAIM|w::LEASE_RELEASE) && d==0 {
+        return crate::capability_slot::decode_capability_slot(slot).map_or(fail,|slot|crate::lease_handover::call(pd,slot,a,b,c));
     }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
@@ -778,14 +783,14 @@ pub fn invoke(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64,reserved0:u64,rese
 
 /// When the kernel restarts a service, devices it held stop DMA first: the new run
 /// finds them idle, as at BOOT, and proves custody again before enabling them.
-pub fn quiesce(pd:&ProtectionDomain){
-    for slot in 0..1024u32 {
-        let Some(CapabilityData::Pci(device))=pd.find_capability(slot).map(|c|c.data)else{continue};
-        let Ok(update)=w::authorize(device.command.as_ref(),pd.id,0,w::BUS_MASTER as u64)else{continue};
-        match crate::hal::pci::apply_command(update) {
-            Ok(r)=>{crate::serial_println!("[pci.command.quiesce] pd={} slot={} before={} after={}",pd.id,slot,r.before,r.after);}
-            Err(error)=>{crate::serial_println!("[pci.command.quiesce] pd={} slot={} error={}",pd.id,slot,error);}
-        }
+pub fn quiesce(pd:&ProtectionDomain){ for slot in 0..1024u32 { quiesce_slot(pd,slot); } }
+/// One leased device stops DMA (also as its lease is parked).
+pub fn quiesce_slot(pd:&ProtectionDomain,slot:u32){
+    let Some(CapabilityData::Pci(device))=pd.find_capability(slot).map(|c|c.data)else{return};
+    let Ok(update)=w::authorize(device.command.as_ref(),pd.id,0,w::BUS_MASTER as u64)else{return};
+    match crate::hal::pci::apply_command(update) {
+        Ok(r)=>{crate::serial_println!("[pci.command.quiesce] pd={} slot={} before={} after={}",pd.id,slot,r.before,r.after);}
+        Err(error)=>{crate::serial_println!("[pci.command.quiesce] pd={} slot={} error={}",pd.id,slot,error);}
     }
 }
 
