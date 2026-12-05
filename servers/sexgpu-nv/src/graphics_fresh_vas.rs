@@ -1225,7 +1225,25 @@ fn probe_compute_child(
                                         log!("{} stopped phase={} reason={:?} backing=retained submission=shader_published",
                                             SHADER, phase, error);
                                         #[cfg(not(feature = "nvk-submit-service"))]
-                                        stop_mesa_shader(SHADER, phase, error, "shader_published");
+                                        {
+                                            // Read-only receipts for the triage table: the first RM
+                                            // fault notice, the ring indices and output words, and the
+                                            // raw channel state. These repeat reads the wait loop
+                                            // already makes; no RPC and no second submission.
+                                            log!("{} phase=stop_detail fault={:?} other_events={}",
+                                                SHADER, session.first_fault(), session.other_events);
+                                            log!("{} phase=stop_error_log {:?}", SHADER, session.first_error_log());
+                                            match launch.sample(bar0) {
+                                                Ok(sample) => log!("{} phase=stop_sample get={} put={} input={:#010x} output={:#010x} fence={:#010x} guard={:#010x}",
+                                                    SHADER, sample.gp_get, sample.gp_put, sample.input, sample.output, sample.fence, sample.guard),
+                                                Err(sample_error) => log!("{} phase=stop_sample error={:?}", SHADER, sample_error),
+                                            }
+                                            match route.ga104_channel_state(bar0, chip, super::compute_child::CHID) {
+                                                Ok(chram) => log!("{} phase=stop_chram chram={:#010x}", SHADER, chram),
+                                                Err(chram_error) => log!("{} phase=stop_chram error={:?}", SHADER, chram_error),
+                                            }
+                                            stop_mesa_shader(SHADER, phase, error, "shader_published");
+                                        }
                                     }
                                 }
                                 core::hint::black_box((&launch, &shader_scratch));

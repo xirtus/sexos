@@ -218,6 +218,37 @@ impl FaultNotice {
     }
 }
 
+/// First `rpc_os_error_log_v17_00` of this Session (open-gpu-kernel-modules
+/// 535.113.01 g_rpc-structures.h: NvU32 exceptType, runlistId, chid, then
+/// char errString[0x100]). `text` keeps the start of errString.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ErrorLog { pub exception: u32, pub runlist: u32, pub chid: u32, pub text: [u8; 120], pub text_len: u8 }
+
+impl ErrorLog {
+    fn decode(event: u32, body: &[u8]) -> Option<Self> {
+        if event != rpc::EV_OS_ERROR_LOG || body.len() < 12 { return None; }
+        let tail = &body[12..];
+        let len = tail.iter().position(|&b| b == 0).unwrap_or(tail.len()).min(120);
+        let mut text = [0; 120];
+        text[..len].copy_from_slice(&tail[..len]);
+        Some(Self { exception: rd32(body, 0)?, runlist: rd32(body, 4)?, chid: rd32(body, 8)?, text, text_len: len as u8 })
+    }
+
+    /// The printable start of errString; non-ASCII bytes end it.
+    pub fn text(&self) -> &str {
+        let bytes = &self.text[..self.text_len as usize];
+        let end = bytes.iter().position(|b| !(0x20..0x7f).contains(b)).unwrap_or(bytes.len());
+        core::str::from_utf8(&bytes[..end]).unwrap_or("")
+    }
+}
+
+impl core::fmt::Debug for ErrorLog {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "ErrorLog {{ exception: {}, runlist: {}, chid: {}, text: {:?} }}",
+            self.exception, self.runlist, self.chid, self.text())
+    }
+}
+
 /// The driver's half of the RPC channel after `GSP_INIT_DONE`.
 pub struct Session<'m, 'a> {
     mem: &'m mut Memory<'a>,
@@ -231,6 +262,7 @@ pub struct Session<'m, 'a> {
     /// Messages that were not the awaited reply (logs, notices, sequencer runs).
     pub other_events: u32,
     first_fault: Option<FaultNotice>,
+    first_error_log: Option<ErrorLog>,
 }
 
 impl<'m, 'a> Session<'m, 'a> {
@@ -250,12 +282,15 @@ impl<'m, 'a> Session<'m, 'a> {
         let resume = sequencer::Resume { libos_bus: mem.libos.bus, app_version };
         let mut q = Queues::new(msgq::shared_layout());
         q.seq = cmdq_seq;
-        Session { mem, q, resume, saved: [0; 8], awaiting_reply: false, polls: DEFAULT_POLLS, other_events: 0, first_fault: None }
+        Session { mem, q, resume, saved: [0; 8], awaiting_reply: false, polls: DEFAULT_POLLS, other_events: 0, first_fault: None, first_error_log: None }
     }
 
     /// This sticky record spans this Session only. No drain or health check is
     /// implied; the production owner must preserve observations across calls.
     pub fn first_fault(&self) -> Option<FaultNotice> { self.first_fault }
+
+    /// First firmware error-log event (Xid number and text) seen by this Session.
+    pub fn first_error_log(&self) -> Option<ErrorLog> { self.first_error_log }
 
     /// Service a bounded number of unsolicited GSP messages between RPCs.
     /// Reaching `limit` makes no claim about the rest of the queue. A timeout
@@ -291,6 +326,9 @@ impl<'m, 'a> Session<'m, 'a> {
         self.other_events = self.other_events.saturating_add(1);
         if self.first_fault.is_none() {
             self.first_fault = FaultNotice::decode(message.function, message.result, payload);
+        }
+        if self.first_error_log.is_none() {
+            self.first_error_log = ErrorLog::decode(message.function, payload);
         }
         if message.function == rpc::EV_GSP_RUN_CPU_SEQUENCER {
             sequencer::run(m, c, payload, &self.resume, &mut self.saved)?;
@@ -1675,4 +1713,24 @@ pub struct DisplayInfo {
     pub primary_vga: bool,
     pub i2c_port: u32,
     pub internal_active_mask: u32,
+}
+
+#[cfg(test)]
+mod error_log_tests {
+    use super::*;
+
+    #[test]
+    fn r535_os_error_log_layout() {
+        let mut body = [0u8; 12 + 0x100];
+        body[0..4].copy_from_slice(&13u32.to_le_bytes());
+        body[4..8].copy_from_slice(&0u32.to_le_bytes());
+        body[8..12].copy_from_slice(&8u32.to_le_bytes());
+        body[12..28].copy_from_slice(b"Graphics SM Warp");
+        let log = ErrorLog::decode(rpc::EV_OS_ERROR_LOG, &body).unwrap();
+        assert_eq!((log.exception, log.runlist, log.chid, log.text()), (13, 0, 8, "Graphics SM Warp"));
+        assert!(ErrorLog::decode(rpc::EV_RC_TRIGGERED, &body).is_none());
+        assert!(ErrorLog::decode(rpc::EV_OS_ERROR_LOG, &body[..8]).is_none());
+        let unterminated = [0x41u8; 12 + 0x100];
+        assert_eq!(ErrorLog::decode(rpc::EV_OS_ERROR_LOG, &unterminated).unwrap().text().len(), 120);
+    }
 }
