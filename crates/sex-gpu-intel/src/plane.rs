@@ -47,6 +47,32 @@ pub fn flip_done(m: &mut impl Mmio, p: u32, ggtt: u32) -> bool {
 
 pub fn frame_count(m: &mut impl Mmio, p: u32) -> u32 { m.read(pipe(p, FRMCOUNT)) }
 
+/// The refresh the pipe really runs at, in millihertz, from the engine's own
+/// clock: the frame time stamp (microseconds, latched at each vblank start)
+/// read `frames` frames apart. Needs no operating system timer, so nothing
+/// that wakes the caller early can skew it. None when the pipe does not count
+/// frames within `budget` reads or the time stamp does not move.
+pub fn measure_refresh_mhz(m: &mut impl Mmio, p: u32, frames: u32, budget: u32) -> Option<u32> {
+    let mut left = budget.max(1);
+    // Read the frame counter until it is `steps` past `from`.
+    let mut until = |m: &mut dyn Mmio, from: u32, steps: u32| -> Option<u32> {
+        loop {
+            let now = m.read(pipe(p, FRMCOUNT));
+            if now.wrapping_sub(from) >= steps { return Some(now); }
+            left -= 1;
+            if left == 0 { return None; }
+        }
+    };
+    let start = m.read(pipe(p, FRMCOUNT));
+    let f0 = until(m, start, 1)?;
+    let t0 = m.read(pipe(p, FRMTMSTMP));
+    let f1 = until(m, f0, frames.max(1))?;
+    let t1 = m.read(pipe(p, FRMTMSTMP));
+    let us = t1.wrapping_sub(t0) as u64;
+    if us == 0 { return None; }
+    Some((f1.wrapping_sub(f0) as u64 * 1_000_000_000 / us) as u32)
+}
+
 /// Wait for the pipe's frame counter to advance (one vblank).
 pub fn wait_vblank(m: &mut impl Mmio, p: u32, budget: u32) -> Result<u32, Error> {
     let start = frame_count(m, p);

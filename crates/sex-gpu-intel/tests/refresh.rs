@@ -226,3 +226,83 @@ fn combo_pll_readout_and_enable_sequence() {
     dpll::map_port(&mut r, 1, 1).unwrap();
     assert_eq!(dpll::port_pll(&mut r, 1), Some(1));
 }
+
+/// One 20-byte DisplayID detailed timing (every field stored minus one).
+fn did(clock: u32, ha: u16, hb: u16, hso: u16, hsw: u16, va: u16, vb: u16, vso: u16, vsw: u16, hpos: bool, vpos: bool) -> [u8; 20] {
+    let c = clock - 1;
+    let w = |v: u16| [(v - 1) as u8, ((v - 1) >> 8) as u8];
+    let mut d = [0u8; 20];
+    d[..3].copy_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8]);
+    d[3] = 0x80;
+    for (at, v) in [(4, ha), (6, hb), (8, hso), (10, hsw), (12, va), (14, vb), (16, vso), (18, vsw)] { d[at..at + 2].copy_from_slice(&w(v)); }
+    if hpos { d[9] |= 0x80; }
+    if vpos { d[17] |= 0x80; }
+    d
+}
+
+/// The shape of a 360 Hz laptop panel's EDID: a slow base-block mode whose
+/// clock fits a DTD, and the fast mode in a DisplayID extension (Type I
+/// timing, 10 kHz units) because 800 MHz does not fit 16 bits of 10 kHz.
+#[test]
+fn displayid_extension_lists_the_360_hz_mode() {
+    let mut e = vec![0u8; 256];
+    e[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+    // 533.28 MHz on 2000 x 4440: the 60 Hz mode the x17 panel's base block lists.
+    e[54..72].copy_from_slice(&dtd(533_280, 1920, 80, 48, 32, 1080, 3360, 10, 5));
+    e[126] = 1;
+    let b = &mut e[128..];
+    b[0] = 0x70; b[1] = 0x13; b[2] = 3 + 20 + 3 + 20; b[3] = 0; b[4] = 0;
+    b[5] = timing::DISPLAYID_TYPE_1; b[7] = 20;
+    b[8..28].copy_from_slice(&did(79_992, 1920, 80, 48, 32, 1080, 31, 10, 5, true, false));
+    b[28] = timing::DISPLAYID_TYPE_7; b[30] = 20;
+    b[31..51].copy_from_slice(&did(533_280, 1920, 80, 48, 32, 1080, 31, 10, 5, true, false));
+    let mut out = [Timing::default(); 8];
+    let n = timing::edid_timings(&e, &mut out);
+    assert_eq!(n, 3);
+    assert_eq!(out[1], Timing { clock_khz: 799_920, h: [1920, 1968, 2000, 2000], v: [1080, 1090, 1095, 1111], flags: 1 });
+    assert_eq!(out[1].refresh_mhz(), 360_000);
+    // Type VII: the clock is in kHz. Same raster as the 360 Hz mode, 240 Hz.
+    assert_eq!(out[2].clock_khz, 533_280);
+    assert_eq!(out[2].refresh_mhz(), 240_000);
+    assert!(out[2].same_raster(&out[1]));
+    // A block that claims more bytes than the section holds is not read.
+    e[128 + 30] = 200;
+    assert_eq!(timing::edid_timings(&e, &mut out), 2);
+    // Interlaced timings and counts past the transcoder's 13 bits are skipped.
+    let mut bad = did(79_992, 1920, 80, 48, 32, 1080, 31, 10, 5, true, false);
+    bad[3] |= 0x10;
+    assert!(timing::displayid_timing(&bad, false).is_none());
+    assert!(timing::displayid_timing(&did(79_992, 8000, 400, 48, 32, 1080, 31, 10, 5, true, false), false).is_none());
+}
+
+/// A pipe whose frame counter advances every 50 reads and stamps each frame
+/// start with a microsecond clock, as PIPE_FRMTMSTMP does.
+struct Running { reads: u32, frame_us: u32, stamps: bool }
+impl Mmio for Running {
+    fn read(&mut self, r: u32) -> u32 {
+        self.reads += 1;
+        let frame = self.reads / 50;
+        if r == pipe(0, FRMCOUNT) { frame }
+        else if r == pipe(0, FRMTMSTMP) && self.stamps { 0xffff_f000u32.wrapping_add(frame * self.frame_us) }
+        else { 0 }
+    }
+    fn write(&mut self, _: u32, _: u32) {}
+}
+
+#[test]
+fn refresh_is_measured_from_the_pipes_own_frame_time_stamps() {
+    use sex_gpu_intel::plane::measure_refresh_mhz;
+    // 2778 us a frame is 360 Hz; the stamp wraps 32 bits during the run.
+    let mhz = measure_refresh_mhz(&mut Running { reads: 0, frame_us: 2778, stamps: true }, 0, 16, 100_000).unwrap();
+    assert!(mhz.abs_diff(360_000) < 300, "{mhz}");
+    let mhz = measure_refresh_mhz(&mut Running { reads: 0, frame_us: 16_652, stamps: true }, 0, 16, 100_000).unwrap();
+    assert!(mhz.abs_diff(60_054) < 10, "{mhz}");
+    // A dead time stamp or a pipe that stops counting gives no answer, never a wrong one.
+    assert_eq!(measure_refresh_mhz(&mut Running { reads: 0, frame_us: 2778, stamps: false }, 0, 16, 100_000), None);
+    assert_eq!(measure_refresh_mhz(&mut Running { reads: 0, frame_us: 2778, stamps: true }, 0, 16, 300), None);
+    // Link M/N and the link rate give the stream's pixel clock (the x17 boot
+    // values: 0x7ebcc / 0x80000 of HBR3 is 802 MHz, of HBR2 534.7 MHz).
+    let mn = MN { tu: 64, data_m: 0x5f0d93, data_n: 0x800000, link_m: 0x7ebcc, link_n: 0x80000 };
+    assert_eq!(mn.pixel_khz(810_000), 802_009);
+    assert_eq!(mn.pixel_khz(540_000), 534_673);
+}
