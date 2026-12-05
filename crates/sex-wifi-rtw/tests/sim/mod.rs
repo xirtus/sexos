@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! A simulated RTL8852C for the host tests: a register file with the few
 //! behaviours the driver depends on (power-ready bits, the self-clearing
-//! MAC-on request, the XTAL SI side channel). Grows with each driver stage.
+//! MAC-on request, the XTAL SI side channel, the self-clearing CAM resets and
+//! init-done bits of the MAC init). Grows with each driver stage.
 #![allow(dead_code)]
 use sex_wifi_rtw::regs as r;
+use sex_wifi_rtw::init_regs as ir;
 use sex_wifi_rtw::Mmio;
 use sex_wifi_rtw::pcie::{self, Dma};
 use std::cell::RefCell;
@@ -65,6 +67,9 @@ pub struct SimChip {
     /// Status reads that report SWSI busy after each SWSI write.
     pub swsi_busy_reads: u32,
     swsi_left: u32,
+    /// Public flow-control pages the chip's accounting comes up short by
+    /// (0 = group 0 used + group 1 used + available adds up to the public max).
+    pub hfc_lost_pages: u32,
 }
 
 /// The two efuses. The main one ("DDV", 2048 cells behind EFUSE_CTRL's 11
@@ -131,7 +136,7 @@ impl SimChip {
             xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false,
             busy: BTreeMap::new(), ch12_budget: None,
             cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new(),
-            swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0 }
+            swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, hfc_lost_pages: 0 }
     }
 
     pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
@@ -375,6 +380,10 @@ impl SimChip {
                 self.efuse.ddv_pending = Some((addr, left));
                 self.regs.insert(off, value);
             }
+            // CAM resets complete at once: the address-CAM clear bit and the
+            // BA CAM reset field read back as 0.
+            ir::ADDR_CAM_CTRL => { self.regs.insert(off, value & !ir::ADDR_CAM_CLR); }
+            ir::RESPBA_CAM_CTRL => { self.regs.insert(off, value & !ir::BACAM_RST_MASK); }
             // SWSI data word (BB window + 0x370): the serial RF write.
             0x1_0370 => {
                 self.swsi.push((((value >> 28) & 7) as u8, (value >> 20) as u8, value & 0xfffff));
@@ -437,6 +446,13 @@ impl Mmio for SimChip {
                 let auto = if self.efuse.autoload { (r::AUTOLOAD_SUS as u32) << 16 } else { 0 };
                 self.reg(off) | auto
             }
+            // The station scheduler reports its init done once enabled.
+            ir::SS_CTRL => {
+                let v = self.reg(off);
+                if v & ir::SS_EN as u32 != 0 { v | ir::SS_INIT_DONE_1 } else { v }
+            }
+            // Nothing queued: every public page is available.
+            ir::PUB_PAGE_INFO2 => (self.reg(ir::PUB_PAGE_CTRL2) & ir::PG_MASK).saturating_sub(self.hfc_lost_pages),
             r::WDE_INI_STATUS | r::PLE_INI_STATUS => {
                 let f = self.reg(r::DMAC_FUNC_EN);
                 let c = self.reg(r::DMAC_CLK_EN);
