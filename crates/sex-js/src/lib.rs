@@ -24,7 +24,7 @@ mod wasm;
 mod worker;
 #[cfg(sexjs_native)]
 mod native;
-pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
+pub use document::{ClassicScript, Document, FetchAsk, HistoryRequest, PageHistory, WsAsk};
 pub use capture::{Capture, CaptureAsk, Decision};
 pub use recorder::Recorders;
 pub use code_cache::CodeCache;

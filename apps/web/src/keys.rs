@@ -59,7 +59,7 @@ impl Browser {
             0x49 => { let n = (self.active + self.strip_len() - 1) % self.strip_len(); self.show_tab(n); }
             0x02..=0x09 => { let i = (key.code - 0x02) as usize; if i < self.strip_len() { self.show_tab(i) } }
             0x0A => self.show_tab(self.strip_len() - 1),
-            0x26 => { self.editing = Some(self.url.clone()); self.suggestions.clear(); self.chosen = None; self.draw(); }
+            0x26 => { self.editing = Some(self.url.clone()); sex_web::select_omnibox(true); self.suggestions.clear(); self.chosen = None; self.draw(); }
             0x20 => {
                 let title = self.page.title.clone();
                 let url = self.url.clone();
