@@ -12,6 +12,9 @@ static mut SPINDLE_PENDING: bool = false;
 static mut SPINDLE_SINCE: u64 = 0;
 /// Spindle must have started by then, or Whorl (the recovery console) opens instead.
 const SPINDLE_GIVE_UP_TICKS: u64 = 20_000;
+/// When boot first owed Spindle, and whether the wait was reported.
+static mut WAIT_SINCE: u64 = 0;
+static mut WAIT_TOLD: bool = false;
 
 pub(super) unsafe fn initialize() {
     if !quiet() { return; }
@@ -36,8 +39,17 @@ unsafe fn spindle_running() -> bool {
 /// its first frame is in the saved theme, and once no other start holds the program
 /// store (a restored session's programs take turns with it).
 pub(super) unsafe fn poll() {
-    if !SPINDLE_PENDING || crate::lock::locked() || !crate::config_watch::current() { return; }
+    if !SPINDLE_PENDING { return; }
     let now = sex_pdx::get_ticks();
+    if WAIT_SINCE == 0 { WAIT_SINCE = now.max(1); }
+    // Once, if Spindle is still owed after a few seconds: what it waits for.
+    if !WAIT_TOLD && now.wrapping_sub(WAIT_SINCE) >= 5_000 {
+        WAIT_TOLD = true;
+        sex_pdx::serial_record!("[shell.boot.spindle.wait] locked={} config={} reading={} rebirth={} asker={} records={} free_row={} restricted={}",
+            crate::lock::locked() as u8, crate::config_watch::current() as u8, PROGRAM_READING as u8, PROGRAM_REBIRTH.is_some() as u8,
+            LAUNCH_ASKER.is_some() as u8, (RECORD_SPAWN_WANTED != 0) as u8, program_free_row().is_some() as u8, restricted_routes::busy() as u8);
+    }
+    if crate::lock::locked() || !crate::config_watch::current() { return; }
     if SPINDLE_SINCE == 0 { SPINDLE_SINCE = now.max(1); }
     // Someone already opened a window (or a restored session brought Spindle back).
     if (FOCUSED_SURFACE_ID != 0 && FOCUSED_SURFACE_ID != SURFACE_ID_SPINDLE) || spindle_running() {

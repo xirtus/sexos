@@ -29,7 +29,9 @@ def main():
   g['wait'](r'\[bootgraph\.boot\.dormant\] target=kaleidoscope id=15 reason=quiet_desktop',0,90)
   g['wait'](r'\[sexbell\.ready\]',0,90)
   # Boot opens Spindle, the terminal program; Whorl (the recovery console) stays hidden.
-  g['wait'](r'\[shell.boot.spindle\] open=1 program=spindle ',0,90)
+  try:g['wait'](r'\[shell.boot.spindle\] open=1 program=spindle ',0,90)
+  except TimeoutError:
+   print(*[l for l in g['text']().splitlines() if re.search(r'\[(?:shell\.boot|shell\.lock|files\.config|config)',l)][-40:],sep='\n',file=sys.stderr);raise
   g['wait'](r'\[term\.ready\] target=\d+ task=\d+ ',0,240)
   log=g['text']()
   assert re.search(r'\[launcher\.action\] target=12 [^\n]*frame=153 [^\n]*focused=1',log) is None,'Whorl opened at boot'
