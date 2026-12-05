@@ -279,11 +279,38 @@ impl Intel {
         if end > first {
             let row = self.layout.stride;
             let (from, to) = (self.buffer(1 - back) + first as u64 * row, self.buffer(back) + first as u64 * row);
-            unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, ((end - first) as u64 * row) as usize); }
+            // The copy engine moves the rows (stage G2); the CPU only drops
+            // its stale cached copies of them. CPU copy when there is none.
+            if !self.gpu_rows(back, first, end) {
+                unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, ((end - first) as u64 * row) as usize); }
+            }
             flush(to, (end - first) as u64 * row);
             self.behind = (0, 0);
         }
         Ok(self.buffer(back))
+    }
+
+    /// Copy rows `first..end` of the front buffer into buffer `back` on the
+    /// copy engine and wait for it. False (CPU copies) without a started
+    /// engine; a failed or slow job stops GPU use for good, with a receipt.
+    fn gpu_rows(&mut self, back: usize, first: usize, end: usize) -> bool {
+        let slot = unsafe { &mut *core::ptr::addr_of_mut!(BLITTER) };
+        let Some((b, mem, bar)) = slot.as_mut() else { return false };
+        let surf = |i: usize| Surface { gpu: self.layout.ggtt(i as u64), pitch: self.layout.stride as u32, width: self.width as u32, height: self.height as u32 };
+        let c0 = crate::decor::cycles_now();
+        let job = b.copy(&surf(back), 0, first as u32, &surf(1 - back), 0, first as u32, self.width as u32, (end - first) as u32)
+            .and_then(|_| b.submit(bar, mem));
+        let done = job.ok().and_then(|s| wait_fence(b, mem, s, 50));
+        let Some(cycles) = done else {
+            gpu_failed(b, bar, mem, "frame_rows");
+            *slot = None;
+            return false;
+        };
+        let n = b.submitted;
+        if n <= 4 || n % 1024 == 0 {
+            sex_pdx::serial_record!("[display.intel.gpu.rows] job={} rows={}..{} cycles={}", n, first, end, cycles.max(crate::decor::cycles_now().wrapping_sub(c0)));
+        }
+        true
     }
 
     /// Rows `first..end` of the back buffer are drawn: make them visible to
