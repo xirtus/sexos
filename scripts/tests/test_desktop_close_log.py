@@ -9,7 +9,7 @@ def fixture():
         for role,holder in [(1,3),(2,1),(4,11),(8,13),(16,10)]:
             mask|=role;lines.append(f'[app.service.ack] target={target} task={target} holder={holder} role={role} acked={mask} required=31')
         lines.extend([f'[app.private.retired] target={target} task={target} pages=2 bytes=8192 acked=31 required=31 all_flushed=1 pool_reusable=1 messages=0 signals=0 metadata=retained runtime_alloc=0',f'[sext.app.pool.ready] target={target} task={target} bytes=8192 zeroed=8192 workspace_records=1 reused=1 zero_owner=sext ok=1'])
-    lines.extend(['[linen.remote.entry] slot=0 id=1 kind=0 name_len=3','[linen.remote.entry] slot=1 id=2 kind=0 name_len=3','[linen.remote.snapshot.ok] count=2 unique=1 complete=1 selection_preserved=1','[shell.linen.rescan.sent] ok=1','[shell.action.select_next_linen] id=2','[linen.disk.rescan.skip] gen=3 reason=unchanged','[linen.remote.entry] slot=0 id=1 kind=0 name_len=3','[linen.remote.entry] slot=1 id=2 kind=0 name_len=3','[linen.remote.snapshot.ok] count=2 unique=1 complete=1 selection_preserved=1','[linen.object_select.current] id=2','[shell.action.select_next_linen] id=2'])
+    lines.append('[shell.palette.select] old=0 new=1')
     return '\n'.join(lines)+'\n'
 class Checks(unittest.TestCase):
     def test_valid_three_client_close(self):self.assertEqual(checker.check(fixture()),[])
@@ -28,7 +28,7 @@ class Checks(unittest.TestCase):
     def test_actual_fatal_prefix(self):self.assertTrue(checker.check(fixture()+'fault.kill [paging.fault.terminal] pd=3\n'))
     def test_ack_before_finish(self):lines=fixture().splitlines();index=next(i for i,l in enumerate(lines)if l.startswith('[app.service.ack]'));line=lines.pop(index);lines.insert(2,line);self.assertTrue(checker.check('\n'.join(lines)))
     def test_send_diagnostic_can_follow_receiver_accept(self):lines=fixture().splitlines();lines[2],lines[3]=lines[3],lines[2];self.assertEqual(checker.check('\n'.join(lines)),[])
-    def test_survivor_input_before_cleanup_insufficient(self):text=fixture();line='[shell.action.select_next_linen] id=2\n';self.assertTrue(checker.check(line+text.replace(line,'')))
+    def test_survivor_input_before_cleanup_insufficient(self):text=fixture();line='[shell.palette.select] old=0 new=1\n';self.assertTrue(checker.check(line+text.replace(line,'')))
     def test_nonzero_undeclared_pool_denied(self):self.assertTrue(checker.check(fixture().replace('zeroed=8192','zeroed=4096')))
     def test_dead_native_focus_rejected(self):self.assertTrue(checker.check(fixture().replace('surface=156 tabs=1 focus=200','surface=156 tabs=1 focus=156')))
     def test_ui_hide_can_retire_surface_before_attested_cleanup(self):self.assertEqual(checker.check(fixture().replace('removed=2','removed=0')),[])
@@ -41,12 +41,6 @@ class Checks(unittest.TestCase):
         text=fixture().replace('[app.close.accepted] target=9 task=9 coordinator=3','[app.close.accepted] task=9 coordinator=3[foreign.partial] target=9');self.assertTrue(checker.check(text))
     def test_identity_cannot_be_borrowed_from_foreign_prefix(self):
         text=fixture().replace('[app.close.accepted] target=9 task=9 coordinator=3','[foreign.partial] target=9[app.close.accepted] task=9 coordinator=3');self.assertTrue(checker.check(text))
-    def test_input_only_after_completion_is_not_responsiveness(self):
-        text=fixture().replace('[shell.linen.rescan.sent] ok=1\n[shell.action.select_next_linen] id=2','[shell.linen.rescan.sent] ok=1');self.assertTrue(checker.check(text))
-    def test_selection_must_remain_exact_old_view_object(self):
-        self.assertTrue(checker.check(fixture().replace('[linen.object_select.current] id=2','[linen.object_select.current] id=1')))
-    def test_real_backend_rescan_required(self):
-        self.assertTrue(checker.check(fixture().replace('[linen.disk.rescan.skip] gen=3 reason=unchanged','')))
     def test_malformed_fields_fail_without_crash(self):
         for before,after in [('task=15','task=x'),('bytes=8192','bytes=x'),('role=4','role=x'),('removed=2','removed=x')]:self.assertTrue(checker.check(fixture().replace(before,after)))
     def test_declined_unsaved_close_then_confirmed_close(self):

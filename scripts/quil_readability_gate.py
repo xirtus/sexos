@@ -55,9 +55,9 @@ def source_contract(root):
           metrics={k:constant(style,k)for k in('INSET','TEXT_TOP','GLYPH_WIDTH','GLYPH_HEIGHT','ADVANCE','LINE')},name_keys=inputs.name_keyboard(NAME,src[paths[3]]))
  for hint in c['command_hints']+[c['normal_hint'],c['compact_hint'],c['tiny_hint']]:
   if 'b"'+hint+'"'not in view:raise ValueError('actual complete hint differs')
- linen_source=(root/'servers/silk-shell/src/desktop_content.rs').read_text()
- c['linen_headers']=[ast.literal_eval(x).decode()for x in re.findall(r'out.line\((b"[^"\n]*"),cols\)',linen_source)[:2]]
- if len(c['linen_headers'])!=2 or 'cols.saturating_sub(1).min(80)'not in linen_source:raise ValueError('precise same-color Linen glyph model differs')
+ # The BOOT Linen list is retired (2026-12-05); its two header lines stay as a
+ # frozen model so older captures that still show it can be checked.
+ c['linen_headers']=['LINEN / FILES','J/K SELECT  ENTER OPEN']
  c['source_sha256'].update({name:sha(text.encode())for name,text in src.items()});return c
 
 def layout(w,h,c):
@@ -328,7 +328,7 @@ def main():
    time.sleep(.02)
   q=QMP(sock)
   if a.resolution=='1024x768':wait(r'SexOS compact 1024x768',timeout=15);key('down');key('ret')
-  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[linen.disk.publish.done\]');focus();start=len(text());key('ctrl','n');wait(r'\[quil.new.ok\] bytes=0',start);typing(BODY);picture('edited')
+  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');focus();start=len(text());key('ctrl','n');wait(r'\[quil.new.ok\] bytes=0',start);typing(BODY);picture('edited')
   toolbar(4,r'\[quil.name.mode\] on=1 save_as=1')
   for k in c['name_keys']:key(k)
   picture('naming');start=len(text());key('ret');saved=wait(rf'\[quil.persist.save.ok\] bytes={len(BODY)} hash={hex(fnv(BODY))} doc=(\d+)',start);object_id=int(saved[1]);wait(r'\[quil.document.saved\].*dirty=0',start);wait(r'\[linen.list.label\] id=\d+ row=\d+ text='+NAME+r'(?:\s|$)',start);picture('saved')

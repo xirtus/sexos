@@ -8,30 +8,6 @@ def records_from(text):
     return [(m.start(),m[1],dict(re.findall(r'([a-z_]+)=([^\s]+)',m[2])))
         for m in re.finditer(r'\[([A-Za-z0-9_.]+)\] ([^\[\r\n]*)',text)]
 
-def responsiveness(text,after=0):
-    records=records_from(text)
-    starts=[i for i,n,f in records if n=='shell.linen.rescan.sent' and i>after]
-    evidence=[]
-    for offset,start in enumerate(starts):
-        end=starts[offset+1] if offset+1<len(starts) else len(text)
-        previous_ids=set();staged=set()
-        for i,n,f in records:
-            if i>=start:break
-            if n=='linen.remote.entry':staged.add(f.get('id'))
-            if n=='linen.remote.snapshot.ok':previous_ids=staged;staged=set()
-        backend=[i for i,n,f in records if start<i<end and n in {'linen.disk.rescan.ok','linen.disk.rescan.skip'}]
-        if not backend:continue
-        commits=[(i,f) for i,n,f in records if backend[0]<i<end and n=='linen.remote.snapshot.ok']
-        if not commits:continue
-        commit,fields=commits[0]
-        actions=[(i,f) for i,n,f in records if start<i<commit and n=='shell.action.select_next_linen']
-        currents=[(i,f) for i,n,f in records if commit<i<end and n=='linen.object_select.current']
-        if not actions or not currents:continue
-        selected=actions[-1][1].get('id')
-        if selected not in previous_ids or fields.get('selection_preserved')!='1' or currents[0][1].get('id')!=selected:continue
-        evidence.append({'start':start,'backend':backend[0],'action':actions[-1][0],'commit':commit,'selected':selected,'current':currents[0][0]})
-    return evidence
-
 def check(text, include_successor=False, include_spindle_successor=False, include_third_quil=False, additional_quil=(), additional_spindle=()):
     errors=[]
     records=records_from(text)
@@ -110,10 +86,10 @@ def check(text, include_successor=False, include_spindle_successor=False, includ
             if name=='shell.app_surface.accept' and fields.get('caller')==str(target):errors.append(f'target{target}: retired app registered again')
         final_pool=max(final_pool,pool[0])
     # Survivor liveness must occur after every native app has retired.
-    snapshots=[i for i,n,f in records if n=='linen.remote.snapshot.ok' and f.get('complete')=='1' and f.get('unique')=='1' and f.get('count','0').isdigit() and int(f['count'])>0 and i>final_pool]
-    selections=[i for i,n,f in records if n=='shell.action.select_next_linen' and f.get('id','0').isdigit() and int(f['id'])>0 and i>final_pool]
-    if not snapshots or not selections or max(selections)<=min(snapshots):errors.append('missing surviving Linen refresh + input selection after all cleanup')
-    if not responsiveness(text,final_pool):errors.append('no input progressed during a real rescan with old-view selection preserved')
+    # The surviving desktop still takes input once every native app has retired
+    # (the retired Linen list's refresh used to be the witness).
+    live=[i for i,n,f in records if i>final_pool and (n in {'shell.palette.select','shell.wm.action'} or (n=='shell.focus.set' and f.get('id','0').isdigit() and int(f['id'])>0))]
+    if not live:errors.append('missing surviving Shell input after all cleanup')
     return errors
 
 def main():

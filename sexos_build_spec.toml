@@ -37,7 +37,6 @@ crates = [
   "servers/sexusb/Cargo.toml",
   "purple-scanout/Cargo.toml",
   "servers/silkbar/Cargo.toml",
-  "servers/linen/Cargo.toml",
   "servers/quil/Cargo.toml",
   "servers/sexstore/Cargo.toml",
   "servers/sexfiles/Cargo.toml",
@@ -207,13 +206,6 @@ action = "cargo_manifest"
 manifest = "servers/silkbar/Cargo.toml"
 source_artifact = "target/x86_64-sex/release/silkbar"
 dest_artifact = "iso_root/servers/silkbar"
-
-[[stage]]
-id = "build_linen"
-action = "cargo_manifest"
-manifest = "servers/linen/Cargo.toml"
-source_artifact = "target/x86_64-sex/release/linen"
-dest_artifact = "iso_root/servers/linen"
 
 [[stage]]
 id = "build_quil"

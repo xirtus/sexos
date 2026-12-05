@@ -45,24 +45,6 @@ pub(crate) static mut COMMAND_PALETTE_DAILY_PROOF_ACTIVE: bool = false;
 /// Indexed linearly; searched by object_id on access.
 pub(crate) static mut LINEN_OBJECTS: [Option<LinenObject>; LINEN_MAX_OBJECTS] = [None; LINEN_MAX_OBJECTS];
 
-/// Shell-local selection state for Linen objects.
-/// 0 = unset (repaired to first valid on first access via linen_selected_object_id()).
-/// Only meaningful when Linen surface is focused (FOCUSED_SURFACE_ID == SURFACE_ID_LINEN).
-pub(crate) static mut SELECTED_LINEN_OBJECT_ID: u64 = 0;
-/// Linen object detail panel open flag (non-blocking, local metadata only).
-pub(crate) static mut LINEN_OBJECT_DETAIL_OPEN: bool = false;
-
-/// Set to true after the first successful remote snapshot fetch from Linen PD.
-/// Prevents re-fetch on every paint; fetch is one-shot per boot.
-pub(crate) static mut LINEN_REMOTE_FETCHED: bool = false;
-/// LINEN_DISK_OBJECTS_V1: true once a snapshot returned real session
-/// entries (not the seed fallback); gates the per-paint re-fetch.
-pub(crate) static mut LINEN_REMOTE_REAL: bool = false;
-pub(crate) static mut LINEN_UI_SELECTED: u8 = 0;
-/// Linen surface height sized to fit all visual row rects without clipping.
-/// = HEADER_H + ACCENT_BARS * (ROW_H + ROW_GAP) + 10px margin = 28 + 5*26 + 10 = 168.
-const LINEN_SURFACE_VISUAL_H: u32 =
-    LINEN_LIST_HEADER_H + LINEN_LIST_ACCENT_BARS as u32 * (LINEN_LIST_ROW_H + LINEN_LIST_ROW_GAP) + 10;
 
 pub(crate) static mut DOCUMENT_VIEWS:[sex_pdx::document_view::Delivery;app_catalog::DOCUMENT_COUNT]=[const{sex_pdx::document_view::Delivery::new()};app_catalog::DOCUMENT_COUNT];
 pub(crate) static mut DOCUMENT_POINTER_SEQUENCE:u64=0;
@@ -79,8 +61,6 @@ pub(crate) static mut ADOPTED: [bool; sex_pdx::app_lifecycle::SLOTS.len()] = [fa
 pub(crate) static mut PALETTE_TEXT: linen_text_delivery::Outbox = linen_text_delivery::Outbox::atomic(SURFACE_ID_COMMAND_PALETTE);
 pub(crate) static mut PALETTE_VISIBILITY: linen_text_delivery::LatestOperation = linen_text_delivery::LatestOperation::new();
 
-pub(crate) static mut LINEN_ASYNC: linen_async::Snapshot = linen_async::Snapshot::new();
-pub(crate) static mut WORKSPACE_REFRESH_PENDING:[bool;sex_pdx::app_lifecycle::SLOTS.len()]=[false;sex_pdx::app_lifecycle::SLOTS.len()];
 
 /// In-memory Quil buffer table. No heap, no filesystem, no storage.
 /// Indexed linearly; searched by buffer_id on access.
@@ -249,11 +229,6 @@ pub(crate) static mut SCENE_SETTINGS_ACTIVE: bool = false;
 // until release is observed.
 pub(crate) static mut F9_TOGGLE_DOWN: bool = false;
 
-// Linen surface 200 position tracking (stable — linen never moves)
-pub(crate) static mut SURFACE_200_X: i32 = 900;
-pub(crate) static mut SURFACE_200_Y: i32 = 500;
-pub(crate) static mut SURFACE_200_W: u32 = 300;
-pub(crate) static mut SURFACE_200_H: u32 = LINEN_SURFACE_VISUAL_H;
 // Quil surface 201 position tracking
 pub(crate) static mut SURFACE_201_X: i32 = 100;
 pub(crate) static mut SURFACE_201_Y: i32 = 100;

@@ -9,8 +9,6 @@ mod desktop_recording;
 mod app_custody;
 /// The BOOT incarnation catalog, at crate root for app_custody.
 use sex_pdx::app_catalog;
-mod document_policy;
-mod linen_async;
 mod desktop_content;
 mod linen_text_delivery;
 mod launcher;
@@ -280,13 +278,10 @@ pub extern "C" fn _start() -> ! {
         serial_println!("[tab.core.attach] frame=1 tab=0 surface={}", SURFACE_ID_APP);
         serial_println!("[tab.core.attach] frame=1 tab=1 surface={}", SURFACE_ID_STATIC);
 
-        // Ensure boot-visible Quil/Linen surfaces have frame ownership mappings.
+        // Ensure boot-visible Quil surfaces have frame ownership mappings.
         // Without this, focused surface 201 can exist without frame_for_surface() resolving.
         if let Some(fid) = ensure_quil_frame() {
             serial_println!("[shell.frame.surface.map] frame={} sid={} kind=boot_attach active=1", fid, SURFACE_ID_QUIL);
-        }
-        if let Some(fid) = ensure_linen_frame() {
-            serial_println!("[shell.frame.surface.map] frame={} sid={} kind=boot_attach active=1", fid, SURFACE_ID_LINEN);
         }
 
         // A3: Initialize lifecycle metadata for all known surfaces.
@@ -300,14 +295,14 @@ pub extern "C" fn _start() -> ! {
         // B1: Initialize scene metadata array from FRAMES state.
         scene_init_all();
 
-        // J1: Initialize Linen object table with seed objects.
-        linen_object_table_init();
-
-        // J3: Initialize Quil buffer table with seed buffers.
+        // J1/J3: Quil buffers for the old demo panels. The seed workspace objects
+        // (the retired Linen list's) only feed VM reference-desktop proofs; a real
+        // desktop has none. They go with the BOOT Quil panel.
         quil_buffer_table_init();
-
-        // K2C: Synchronize Linen linked_surface_id for seed pre-links.
-        linen_quil_seed_coherence_init();
+        if !sex_pdx::display_boot::quiet_desktop() {
+            linen_object_table_init();
+            linen_quil_seed_coherence_init();
+        }
 
         // C2: Initialize Collar auto-grants for seed objects.
         collar_init_grants();
@@ -420,8 +415,8 @@ pub extern "C" fn _start() -> ! {
         );
     }
 
-    // Dynamic non-overlapping tiled demo layout for boot:
-    // Quil = left/main tile, Linen = right/secondary tile.
+    // Reference layout for VMs: Quil keeps the left/main tile it had beside the
+    // retired Linen tile, so Quil's own gates see the same geometry.
     let gutter: u32 = 16;
     let min_w = chrome_metrics().px(P.min_width) as u32;
     let min_h = chrome_metrics().px(P.min_height) as u32;
@@ -434,24 +429,16 @@ pub extern "C" fn _start() -> ! {
     let boot_quil_y = content_y;
     let boot_quil_w = main_w;
     let boot_quil_h = tile_h;
-    let boot_linen_x = content_x + boot_quil_w as i32 + gutter as i32;
-    let boot_linen_y = content_y;
-    let linen_w: u32 = side_w;
-    let linen_h: u32 = tile_h;
 
     unsafe {
         SURFACE_201_X = boot_quil_x;
         SURFACE_201_Y = boot_quil_y;
         SURFACE_201_W = boot_quil_w;
         SURFACE_201_H = boot_quil_h;
-        SURFACE_200_X = boot_linen_x;
-        SURFACE_200_Y = boot_linen_y;
-        SURFACE_200_W = linen_w;
-        SURFACE_200_H = linen_h;
     }
 
     if sex_pdx::display_boot::quiet_desktop() {
-        sex_pdx::serial_record!("[shell.boot.windows] first_frame=hidden surfaces=200,201,300");
+        sex_pdx::serial_record!("[shell.boot.windows] first_frame=hidden surfaces=201,300");
         sex_pdx::serial_record!("[boot.firstpaint.shell_ready] ok=1");
     } else {
     sex_pdx::serial_record!("[shell.boot.windows] reference_layout=1");
@@ -473,32 +460,11 @@ pub extern "C" fn _start() -> ! {
     }
     serial_println!("[shell.surface.chrome.info.send] surface={} owner=quil top_bar=1 chrome_visible=1", SURFACE_ID_QUIL);
 
-    pdx_call(SLOT_DISPLAY, 0xEC, SURFACE_ID_LINEN,
-        (boot_linen_y as u64) << 32 | boot_linen_x as u64,
-        (linen_h as u64) << 32 | linen_w as u64);
-    serial_println!("[silk-shell] Boot 0xEC surface 200 (Linen) created");
-    serial_println!("[silk-shell.boot.surface.create] sid={} owner=linen", SURFACE_ID_LINEN);
-    // Send startup chrome metadata immediately, including close_allowed bit.
-    {
-        let close_allowed = unsafe { is_closeable_surface(SURFACE_ID_LINEN) };
-        let chrome_flags: u64 = 1u64 | (1u64 << 1) | ((close_allowed as u64) << 5);
-        let arg2 = 0u64 | (chrome_flags << 8);
-        pdx_call(SLOT_DISPLAY, OP_SURFACE_TAB_INFO, SURFACE_ID_LINEN, 1, arg2);
-        serial_println!(
-            "[shell.frame.light.startup.seed] frame={} sid={} close_allowed={} sent=1",
-            LINEN_FRAME_ID, SURFACE_ID_LINEN, close_allowed as u8
-        );
-    }
-    serial_println!("[shell.surface.chrome.info.send] surface={} owner=linen top_bar=1 chrome_visible=1", SURFACE_ID_LINEN);
-    // Deferred: linen_paint_surface() moved to after main loop starts
-    // to prevent linen_sync_reply() from dropping OP_HID_EVENT messages.
-    serial_println!("[silk-shell.linen.paint.defer] reason=avoid_input_drop");
-    serial_println!("[silk-shell.ui.ready] surfaces=2");
+    serial_println!("[silk-shell.ui.ready] surfaces=1");
     serial_println!("[boot.firstpaint.shell_ready] ok=1");
-    serial_println!("[silk-shell.boot.layout.tiled] mode=2pane main_sid={} side_sid={} gutter={}",
-        SURFACE_ID_QUIL, SURFACE_ID_LINEN, gutter);
+    serial_println!("[silk-shell.boot.layout.tiled] mode=1pane main_sid={} gutter={}", SURFACE_ID_QUIL, gutter);
 
-    // Deterministic boot-readiness proof for Linen/Quil visibility ordering.
+    // Deterministic boot-readiness proof for Quil visibility.
     unsafe {
         static mut UI_BOOT_PROOF_BUDGET: u32 = 1;
         if UI_BOOT_PROOF_BUDGET > 0 {
@@ -511,29 +477,13 @@ pub extern "C" fn _start() -> ! {
             } else {
                 serial_println!("[silk-shell.boot.reject] sid={} reason=zero_bounds", SURFACE_ID_QUIL);
             }
-            if linen_w > 0 && linen_h > 0 {
-                serial_println!("[silk-shell.boot.surface.bounds] sid={} x={} y={} w={} h={}",
-                    SURFACE_ID_LINEN, boot_linen_x, boot_linen_y, linen_w, linen_h);
-            } else {
-                serial_println!("[silk-shell.boot.reject] sid={} reason=zero_bounds", SURFACE_ID_LINEN);
-            }
 
             // composition truth: sexdisplay composites non-focused first, then focused on top.
             serial_println!("[silk-shell.compose.order] focused_top=1 focus={}", SURFACE_ID_QUIL);
 
             // visibility/liveness checks
             let q_visible = surface_is_alive(SURFACE_ID_QUIL) && !is_tombstoned(SURFACE_ID_QUIL);
-            let l_visible = surface_is_alive(SURFACE_ID_LINEN) && !is_tombstoned(SURFACE_ID_LINEN);
             serial_println!("[silk-shell.boot.surface.visible] sid={} visible={}", SURFACE_ID_QUIL, if q_visible { 1 } else { 0 });
-            serial_println!("[silk-shell.boot.surface.visible] sid={} visible={}", SURFACE_ID_LINEN, if l_visible { 1 } else { 0 });
-
-            // Visible boot stack truth: focused Quil is top, Linen remains visible (non-overlap).
-            if q_visible && l_visible {
-                serial_println!("[silk-shell.boot.zorder] visible_count=2 first={} second={}", SURFACE_ID_QUIL, SURFACE_ID_LINEN);
-            } else {
-                serial_println!("[silk-shell.boot.zorder.reject] reason=boot_pair_not_visible q={} l={}",
-                    if q_visible { 1 } else { 0 }, if l_visible { 1 } else { 0 });
-            }
         }
     }
 
@@ -599,8 +549,8 @@ pub extern "C" fn _start() -> ! {
         // Held keys: the repeat goes ahead of the queue drain below.
         unsafe { key_repeat_poll(); }
         unsafe { access_glue::poll(); }
-        unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); }
-        unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); autofill_routes::poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); tray_tick(); laptop_poll(); }
+        unsafe { shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); notification_poll(); }
+        unsafe { shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); autofill_routes::poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); notification_poll(); tray_tick(); laptop_poll(); }
         bt_panel::poll();
         unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); meta_hub_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); boot_windows::poll(); picker_glue::poll(); }
         unsafe { sound_panel_poll(); share_poll(); }
@@ -625,9 +575,6 @@ pub extern "C" fn _start() -> ! {
         unsafe { maybe_run_visible_focus_topbar_proof(); }
         unsafe { maybe_run_keyboard_safe_close_proof(); }
         unsafe { maybe_run_spindle_real_keyboard_focus_proof(); }
-        unsafe { maybe_run_linen_keyboard_route_proof(); }
-        unsafe { maybe_run_linen_object_detail_proof(); }
-        unsafe { maybe_run_linen_nonblocking_open_proof(); }
         unsafe { maybe_run_atlas_scene_keyboard_proof(); }
         unsafe { maybe_run_atlas_theme_visual_proof(); }
         unsafe { maybe_run_atlas_theme_presets_proof(); }
@@ -703,13 +650,11 @@ pub extern "C" fn _start() -> ! {
         unsafe { maybe_run_mesh_keyboard_map_proof(); }
         unsafe { maybe_run_palette_rejects_app_open_batch_proof(); }
         unsafe { maybe_run_command_palette_status_proof(); }
-        unsafe { maybe_run_command_palette_linen_status_proof(); }
         unsafe { maybe_run_quil_status_unblock_proof(); }
         unsafe { maybe_run_command_palette_daily_proof(); }
         unsafe { maybe_run_app_launcher_proof(); }
         unsafe { maybe_run_app_launcher_multi_exec_proof(); }
         unsafe { maybe_run_app_launcher_help_proof(); }
-        unsafe { maybe_run_linen_search_filter_proof(); }
         unsafe { maybe_run_bell_filter_proof(); }
         unsafe { maybe_run_atlas_preview_proof(); }
         unsafe { maybe_run_atlas_phase_a_state_model_proof(); }
@@ -775,23 +720,6 @@ pub extern "C" fn _start() -> ! {
         }
 
         // Ordinary and lifecycle messages stay in the main FIFO dispatcher.
-
-        // Deferred linen paint: run once after main loop starts.
-        // Skip during synthetic input proofs to avoid linen_sync_reply
-        // consuming OP_HID_EVENT before the main dispatch.
-        unsafe {
-            static mut LINEN_PAINT_RUN: bool = false;
-            if !LINEN_PAINT_RUN {
-                LINEN_PAINT_RUN = true;
-                // Skip if synthetic input gate is active (sexusb sends events early).
-                if option_env!("SEXUSB_SYNTHETIC_SLOT2").is_some() {
-                    serial_println!("[silk-shell.linen.paint.skip] reason=synthetic_gate_active");
-                } else {
-                    serial_println!("[silk-shell.linen.paint.begin]");
-                    linen_paint_surface();
-                }
-            }
-        }
 
         // Runtime containment: park without syscall while null-jump root cause is isolated.
         if !SHELL_USB_MOUSE_RECEIVE_UNPARK_PROOF_V1 {
@@ -1085,10 +1013,11 @@ pub extern "C" fn _start() -> ! {
                         5 => {
                             // Unknown app surface denied.
                             let prev = FOCUSED_SURFACE_ID;
-                            FOCUSED_SURFACE_ID = SURFACE_ID_LINEN;
-                            let d = collar_check_operation(CollarOperation::AccessBell, SURFACE_ID_LINEN, 0);
+                            const UNKNOWN_SURFACE: u64 = 200;
+                            FOCUSED_SURFACE_ID = UNKNOWN_SURFACE;
+                            let d = collar_check_operation(CollarOperation::AccessBell, UNKNOWN_SURFACE, 0);
                             FOCUSED_SURFACE_ID = prev;
-                            serial_println!("[collar.enforce.proof.unknown.deny] sid={} ok={}", SURFACE_ID_LINEN, (d != CollarDecision::Allow) as u8);
+                            serial_println!("[collar.enforce.proof.unknown.deny] sid={} ok={}", UNKNOWN_SURFACE, (d != CollarDecision::Allow) as u8);
                         }
                         _ => {}
                     }
@@ -1286,7 +1215,7 @@ pub extern "C" fn _start() -> ! {
                 unsafe { flush_pending_cursor_send(); }
                 // A full input ring may recover while the shell has no work.
                 // Return to the publisher instead of blocking in listen.
-                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || (LINEN_ASYNC.can_send() && !sex_pdx::display_boot::quiet_desktop()) || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
+                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
                     sys_yield();
                     continue;
                 }
@@ -1340,14 +1269,13 @@ pub extern "C" fn _start() -> ! {
             if program_end_receive(&msg) { continue; }
             if display_scale_receive(&msg) { continue; }
             if desktop_text_receive(&msg) { continue; }
-            if linen_async_reply(&msg) { continue; }
             if APP_CUSTODY.iter().flatten().any(|e| e.target == msg.caller_pd && !e.allows_operation(msg.caller_task,msg.type_id, [msg.arg0,msg.arg1,msg.arg2])) {
                 sex_pdx::serial_record!("[shell.app.stale] target={} opcode={:#x} rejected=1", msg.caller_pd, msg.type_id);
                 continue;
             }
         }
         if msg.type_id==sex_pdx::document_view::READY{unsafe{if let Some(e)=APP_CUSTODY.iter().flatten().find(|e|document_view_sender(e,&msg)){let view=app_catalog::by_target(e.target).unwrap();let frame=view.frame();DOCUMENT_VIEWS[app_catalog::document_view_index(e.target).unwrap()].refresh();if let Some((x,y,w,h))=get_surface_bounds(frame){native_child_geometry(frame,x,y,w,h);}}}continue;}
-        if msg.type_id==sex_pdx::document_view::OPEN_LINEN{unsafe{if APP_CUSTODY.iter().flatten().any(|e|document_view_sender(e,&msg)){focus_or_open_linen();sex_pdx::serial_record!("[shell.document.open] target={} linen=200",msg.caller_pd);}}continue;}
+        if msg.type_id==sex_pdx::document_view::OPEN_LINEN{unsafe{if APP_CUSTODY.iter().flatten().any(|e|document_view_sender(e,&msg)){open_loom();sex_pdx::serial_record!("[shell.document.open] target={} linen=200",msg.caller_pd);}}continue;}
         match msg.type_id {
                 OP_AUTODEMO_TICK => {
                     unsafe { maybe_run_cursor_autodemo(); }
@@ -1696,22 +1624,6 @@ pub extern "C" fn _start() -> ! {
                                 }
                                 pdx_call(SLOT_QUIL, OP_HID_EVENT, scancode as u64, value, EV_KEY);
                                 mutated = true;
-                            } else if !reserved_ui_key && FOCUSED_SURFACE_ID == SURFACE_ID_LINEN {
-                                unsafe {
-                                    static mut KEY_ROUTE_BUDGET_LINEN: u32 = 16;
-                                    let b = &mut KEY_ROUTE_BUDGET_LINEN;
-                                    if *b > 0 {
-                                        *b -= 1;
-                                        sex_pdx::serial_input_record!(("[silk-shell.key.route] payload=redacted"); ("[silk-shell.key.route] owner=linen sid={} scancode={:#x}", SURFACE_ID_LINEN, scancode));
-                                    }
-                                }
-                                // AP9: key route liveness guard
-                                {
-                                    let live = surface_is_alive(SURFACE_ID_LINEN) as u8;
-                                    surface_input_lifetime_mark_key_route(SURFACE_ID_LINEN, live, 1, live);
-                                }
-                                pdx_call(sex_pdx::SLOT_LINEN, OP_HID_EVENT, scancode as u64, value, EV_KEY);
-                                mutated = true;
                             }
 
                             // ── Scene Settings panel key intercept ──────────────
@@ -1881,25 +1793,7 @@ pub extern "C" fn _start() -> ! {
                                         };
                                         serial_println!("[mesh.node.detail] idx={} node_id={} ok={} reason={}", idx, node_id, ok, reason);
                                         // N8: Emit detail proof markers.
-                                        if mesh_emit_selected_fact_detail_proof() {
-                                            // N11: Focus Linen at selected fact after successful proof.
-                                            if let Some(fact) = mesh_selected_fact_snapshot() {
-                                                mesh_focus_linen_at_selected_fact(&fact);
-                                            }
-                                        }
-                                    }
-                                    // N14: Open selected fact's linked object in Quil via PrintScreen.
-                                    // Reuses existing open_linen_object_in_quil() which contains the
-                                    // Collar gate (LinkObjectToBuffer → grant table lookup). Mesh cannot bypass
-                                    // Collar because the gate is inside the callee, not at the call site.
-                                    0x59 => {
-                                        serial_println!("[mesh.node.detail] idx={} node_id={} ok={} reason={}",
-                                            MESH_SELECTED_ROW,
-                                            mesh_selected_fact_snapshot().map(|f| f.fact_id).unwrap_or(0),
-                                            1, "open_in_quil");
-                                        if let Some(fact) = mesh_selected_fact_snapshot() {
-                                            open_linen_object_in_quil(fact.subject_id);
-                                        }
+                                        let _ = mesh_emit_selected_fact_detail_proof();
                                     }
                                     // ── Escape / F11 / Backspace: close/back ──
                                     // Minimize/close the Mesh surface.
@@ -2031,38 +1925,6 @@ pub extern "C" fn _start() -> ! {
                                 }
                                 pdx_call(SLOT_QUIL, OP_HID_EVENT, scancode as u64, value, EV_KEY);
                                 mutated = true;
-                            // ── Linen focused-surface: Enter/Space → OpenIntent → Quil ──
-                            // FOCUS_NAV_LIVE_V1: dropped !reserved_ui_key guard — Enter (0x1C)
-                            // is reserved (AccessActivate), so the Enter path was dead live and
-                            // only Space worked. Linen-focused Enter now opens the selected
-                            // object instead of AccessActivate.
-                            } else if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN
-                                && (scancode == 0x1C || scancode == 0x39)
-                            {
-                                let obj_id = linen_selected_object_id();
-                                if obj_id != 0 {
-                                    let mut idx: usize = 0;
-                                    for (i, slot) in LINEN_OBJECTS.iter().enumerate() {
-                                        if let Some(obj) = slot {
-                                            if obj.object_id == obj_id {
-                                                idx = i;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    linen_queue_open(obj_id, idx as u64);
-                                    serial_println!("[linen.open_intent.send] id={} idx={}", obj_id, idx);
-                                    serial_println!("[linen.sync_reply.skip] path=OP_LINEN_OPEN_INTENT reason=fire_and_forget");
-
-                                    // Fire-and-forget: Linen always replies 0 (accepted).
-                                    // Route accepted intent to Quil directly without blocking.
-                                    open_linen_object_in_quil(obj_id);
-                                    serial_println!("[linen.open_intent.quil.open] id={} idx={} ok=1 path=fire_and_forget", obj_id, idx);
-                                    serial_println!("[linen.open.nonblocking] path=intent ok=1 reason=fire_and_forget");
-                                } else {
-                                    serial_println!("[linen.open_intent.skip] reason=no_object");
-                                }
-                                mutated = true;
                             } else if let Some(action) = reserved_ui_action {
                                 let kbd_ui_focus_old = FOCUSED_SURFACE_ID;
                                 let kbd_ui_frame = frame_for_surface(kbd_ui_focus_old).unwrap_or(0);
@@ -2085,10 +1947,7 @@ pub extern "C" fn _start() -> ! {
                                         } else if current == SURFACE_ID_TEST3 && try_set_focus(SURFACE_ID_TEST4) {
                                             mutated = true;
                                             serial_println!("[silk-shell] Focus switched to surface {}", FOCUSED_SURFACE_ID);
-                                        } else if current == SURFACE_ID_TEST4 && try_set_focus(SURFACE_ID_LINEN) {
-                                            mutated = true;
-                                            serial_println!("[silk-shell] Focus switched to surface {}", FOCUSED_SURFACE_ID);
-                                        } else if current == SURFACE_ID_LINEN && try_set_focus(SURFACE_ID_APP) {
+                                        } else if current == SURFACE_ID_TEST4 && try_set_focus(SURFACE_ID_APP) {
                                             mutated = true;
                                             serial_println!("[silk-shell] Focus switched to surface {}", FOCUSED_SURFACE_ID);
                                         }
@@ -2235,12 +2094,6 @@ pub extern "C" fn _start() -> ! {
                                         }
                                     }
 
-                                    SurfaceAction::Focus200 => {
-                                        if try_set_focus(SURFACE_ID_LINEN) {
-                                            mutated = true;
-                                            serial_println!("[silk-shell] Focus switched to surface 200");
-                                        }
-                                    }
 
                                     SurfaceAction::RecreateFocused => {
                                         if FOCUSED_SURFACE_ID == SURFACE_ID_APP && !SURFACE_100_ALIVE {
@@ -2312,10 +2165,10 @@ pub extern "C" fn _start() -> ! {
                                         }
                                     }
 
-                                    SurfaceAction::ToggleLinen => {
-                                        if toggle_linen() {
+                                    SurfaceAction::OpenFiles => {
+                                        if open_loom() {
                                             mutated = true;
-                                            serial_println!("[shell.action.linen] toggle");
+                                            serial_println!("[shell.action.files] open");
                                         }
                                     }
 
@@ -2360,64 +2213,8 @@ pub extern "C" fn _start() -> ! {
                                         }
                                     }
 
-                                    // K9: Open selected Linen object into a Quil buffer — scoped to Linen focus.
-                                    SurfaceAction::OpenObjectInQuil => {
-                                        if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN {
-                                            let obj_id = linen_selected_object_id();
-                                            if obj_id == 0 {
-                                                serial_println!("[linen.quil.open.reject.no_selection]");
-                                            } else if open_linen_object_in_quil(obj_id) {
-                                                mutated = true;
-                                                serial_println!("[shell.action.open_object_in_quil] object_id={}", obj_id);
-                                            }
-                                        } else {
-                                            serial_println!("[linen.quil.open.reject] reason=not_focused");
-                                        }
-                                    }
 
-                                    // K4: Cycle Linen selection forward — gated to Linen-focused state.
-                                    SurfaceAction::SelectNextLinenObject => {
-                                        if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN {
-                                            if linen_object_count() == 0 {
-                                                if LINEN_UI_SELECTED + 1 < LINEN_UI_ROW_COUNT as u8 {
-                                                    LINEN_UI_SELECTED += 1;
-                                                } else {
-                                                    LINEN_UI_SELECTED = 0;
-                                                }
-                                                serial_println!("[linen.ui.select] index={}", LINEN_UI_SELECTED);
-                                                linen_render_static_ui();
-                                            } else {
-                                                linen_select_next_object();
-                                                linen_render_object_list();
-                                                sex_pdx::serial_record!("[shell.action.select_next_linen] id={}", SELECTED_LINEN_OBJECT_ID);
-                                            }
-                                            mutated = true;
-                                        } else {
-                                            serial_println!("[linen.object_select.reject] reason=not_focused");
-                                        }
-                                    }
 
-                                    // K4: Cycle Linen selection backward — gated to Linen-focused state.
-                                    SurfaceAction::SelectPrevLinenObject => {
-                                        if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN {
-                                            if linen_object_count() == 0 {
-                                                if LINEN_UI_SELECTED > 0 {
-                                                    LINEN_UI_SELECTED -= 1;
-                                                } else {
-                                                    LINEN_UI_SELECTED = (LINEN_UI_ROW_COUNT - 1) as u8;
-                                                }
-                                                serial_println!("[linen.ui.select] index={}", LINEN_UI_SELECTED);
-                                                linen_render_static_ui();
-                                            } else {
-                                                linen_select_prev_object();
-                                                linen_render_object_list();
-                                                serial_println!("[shell.action.select_prev_linen] id={}", SELECTED_LINEN_OBJECT_ID);
-                                            }
-                                            mutated = true;
-                                        } else {
-                                            serial_println!("[linen.object_select.reject] reason=not_focused");
-                                        }
-                                    }
 
                                     SurfaceAction::ToggleAtlas => {
                                         unsafe { atlas_toggle(); }
@@ -2785,19 +2582,6 @@ pub extern "C" fn _start() -> ! {
                             }
                             let (cx, cy) = clamp_position(SURFACE_103_X, SURFACE_103_Y, SURFACE_103_W, SURFACE_103_H);
                             SURFACE_103_X = cx; SURFACE_103_Y = cy;
-                        } else if focused == SURFACE_ID_LINEN && value == 1 {
-                            match scancode {
-                                0x4B => { SURFACE_200_X -= step; mutated = true; }
-                                0x4D => { SURFACE_200_X += step; mutated = true; }
-                                0x48 => { SURFACE_200_Y -= step; mutated = true; }
-                                0x50 => { SURFACE_200_Y += step; mutated = true; }
-                                _ => {}
-                            }
-                            if mutated {
-                                let (cx, cy) = clamp_position(SURFACE_200_X, SURFACE_200_Y, SURFACE_200_W, SURFACE_200_H);
-                                SURFACE_200_X = cx; SURFACE_200_Y = cy;
-                                serial_println!("[shell.linen.move] x={} y={}", SURFACE_200_X, SURFACE_200_Y);
-                            }
                         } else if value == 1
                             && (focused == SURFACE_ID_QUIL || focused == SURFACE_ID_MESH
                                 || focused == SURFACE_ID_COLLAR || focused == SURFACE_ID_BELL_PLACEHOLDER)

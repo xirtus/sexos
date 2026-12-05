@@ -449,7 +449,7 @@ pub(crate) fn palette_item_status(cmd: Command) -> (bool, &'static str, &'static
         Command::ShutDown | Command::Restart => power_launcher_status(cmd),
         Command::BrightnessUp | Command::BrightnessDown | Command::PowerSaver | Command::PowerBalanced | Command::PowerPerformance | Command::Sleep | Command::ChargeStandard | Command::ChargeAdaptive | Command::ChargeLimit => laptop_launcher_status(cmd),
         Command::FocusLinen => {
-            (true, "nonblocking_ready", "linen_fast_paint_nonblocking")
+            (true, "ready", "loom_program")
         }
         Command::FocusAtlas => {
             (true, "overlay_available", "atlas_overlay_available_even_if_old_exec_rejected")
@@ -542,21 +542,7 @@ pub(crate) unsafe fn palette_execute_selected() -> bool {
             sex_pdx::serial_record!("[shell.palette.focus.result] target=PROGRAM ok={}",open_ok as u8);
             open_ok
         }
-        Command::FocusLinen => {
-            if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
-            // Proof guard removed: linen_paint_surface_fast() is non-blocking.
-            let open_ok = open_linen_in_active_scene();
-            let sid = if open_ok { SURFACE_ID_LINEN } else { 0 };
-            serial_println!(
-                "[shell.palette.focus.result] target=LINEN sid={} ok={}",
-                sid,
-                open_ok as u8
-            );
-            if open_ok {
-                serial_println!("[linen.launch.route.ok]");
-            }
-            open_ok
-        }
+        Command::FocusLinen => open_loom(),
         Command::FocusAtlas => {
             atlas_toggle();
             let ok = try_set_focus(SURFACE_ID_ATLAS_OVERLAY);

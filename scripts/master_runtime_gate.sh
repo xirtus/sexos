@@ -2,7 +2,7 @@
 # master_runtime_gate.sh — SexOS Master Runtime Proof Gate V1.
 #
 # Builds, boots QEMU, captures serial log, and scans for:
-#   - All 6 PDs spawn and run (sexdisplay, sexdrive, silk-shell, sexinput, silkbar, linen)
+#   - All 5 PDs spawn and run (sexdisplay, sexdrive, silk-shell, sexinput, silkbar)
 #   - Clock/silkbar liveness marker
 #   - No fault.kill, no panic, no #PF/#GP
 #   - Scheduler round-robins all PDs (task.running for each)
@@ -455,7 +455,6 @@ PD_LIST=(
     "silk-shell"
     "sexinput"
     "silkbar"
-    "linen"
 )
 
 MISSING_PD=""
@@ -490,14 +489,13 @@ echo ""
 # --- SCHED GATE: all PDs must have task.running evidence ---
 echo "--- SCHEDULER CHECK ---"
 # PD ID mapping: sexdisplay=1, sexdrive=2, silk-shell=3, sexinput=4,
-#                 sexusb=5(bonus), silkbar=6, linen=7
+#                 sexusb=5(bonus), silkbar=6 (7 was the retired Linen)
 PD_ID_MAP=(
     "1:sexdisplay"
     "2:sexdrive"
     "3:silk-shell"
     "4:sexinput"
     "6:silkbar"
-    "7:linen"
 )
 MISSING_RUNNING=""
 for entry in "${PD_ID_MAP[@]}"; do

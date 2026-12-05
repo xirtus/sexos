@@ -78,7 +78,7 @@ pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
 use sex_pdx::{
     pdx_call, serial_println,
     OP_WINDOW_CREATE, SLOT_DISPLAY, SLOT_STORAGE,
-    SLOT_BELL, SLOT_LINEN, SLOT_SHELL, OP_BELL_NOTIFY,
+    SLOT_BELL, SLOT_SHELL, OP_BELL_NOTIFY,
 };
 use sex_graphics::{WindowBuffer, font};
 mod history_persistence;
@@ -131,9 +131,6 @@ struct WindowCreateParams {
     pfn_base: u64,
 }
 
-// ── Linen opcodes (local; match linen server definitions) ───
-const OP_LINEN_LIST_OBJECTS: u64 = 0x42;
-const OP_LINEN_OPEN_INTENT: u64 = 0x46;
 
 // ── RamFS opcodes (local; defined in servers/sexfiles/src/messages.rs) ────
 const OP_RAMFS_OPEN: u64 = 0x30;
@@ -985,32 +982,26 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             serial_println!("[spindle.help.command] name=ls ok=1");
 
             // ── section: bridges ──
-            serial_println!("[spindle.help.section] name=bridges commands=7");
+            serial_println!("[spindle.help.section] name=bridges commands=5");
             sb.push(b"--- Bridges (AsyncEnqueue) ---");
             sb.push(b"  bell         Bell bridge status");
             sb.push(b"  bell-test    send test Bell notification");
             sb.push(b"  bell-status  Bell notification config");
             sb.push(b"  notify <msg> send Bell notification");
             sb.push(b"  files        SexFiles storage status");
-            sb.push(b"  linen-status Linen object bridge status");
-            sb.push(b"  linen-list   list Linen objects (async-limited)");
             serial_println!("[spindle.help.command] name=bell ok=1");
             serial_println!("[spindle.help.command] name=bell_test ok=1");
             serial_println!("[spindle.help.command] name=bell_status ok=1");
             serial_println!("[spindle.help.command] name=notify ok=1");
             serial_println!("[spindle.help.command] name=files ok=1");
-            serial_println!("[spindle.help.command] name=linen_status ok=1");
-            serial_println!("[spindle.help.command] name=linen_list ok=1");
 
             // ── section: daily_driver ──
-            serial_println!("[spindle.help.section] name=daily_driver commands=4");
+            serial_println!("[spindle.help.section] name=daily_driver commands=3");
             sb.push(b"--- Daily Driver ---");
             sb.push(b"  session      full session summary");
-            sb.push(b"  linen-open   open Linen object by id (async)");
             sb.push(b"  launch <app> request app surface (V1: pending)");
             sb.push(b"  proof <kind> Spindle proof gates (boot/input/display/storage)");
             serial_println!("[spindle.help.command] name=session ok=1");
-            serial_println!("[spindle.help.command] name=linen_open ok=1");
             serial_println!("[spindle.help.command] name=launch ok=1");
             serial_println!("[spindle.help.command] name=proof ok=1");
 
@@ -1204,7 +1195,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"");
             sb.push(b"--- Keyboard App Readiness ---");
             sb.push(b"  Spindle  PASS   terminal/commands/history/files");
-            sb.push(b"  Linen    PASS   keyboard nav / open blocking risk doc");
             sb.push(b"  Bell     PASS   detail seed + notify bridge");
             sb.push(b"  Atlas    PASS   scene/accent nav + theme apply");
             sb.push(b"  Collar   PASS   keyboard grants nav");
@@ -1215,12 +1205,10 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"--- Bridges ---");
             sb.push(b"  SexFiles  active  SLOT_STORAGE (AsyncEnqueue)");
             sb.push(b"  Bell      active  SLOT_BELL (AsyncEnqueue)");
-            sb.push(b"  Linen     active  SLOT_LINEN (AsyncEnqueue)");
             sb.push(b"");
             sb.push(b"Type 'blockers' for known limitations.");
             serial_println!("[spindle.status.panel] command=status ok=1 bytes=~750");
             serial_println!("[spindle.status.item] name=Spindle status=PASS reason=terminal_commands");
-            serial_println!("[spindle.status.item] name=Linen status=PASS reason=keyboard_nav_open_blocking_doc");
             serial_println!("[spindle.status.item] name=Bell status=PASS reason=detail_seed_notify_bridge");
             serial_println!("[spindle.status.item] name=Atlas status=PASS reason=scene_accent_theme_apply");
             serial_println!("[spindle.status.item] name=Collar status=PASS reason=keyboard_grants_nav");
@@ -1237,7 +1225,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  PD  4  sexinput       input router");
             sb.push(b"  PD  5  sexusb         USB host");
             sb.push(b"  PD  6  silkbar        status bar");
-            sb.push(b"  PD  7  linen          object browser");
             sb.push(b"  PD  8  sexstore       key-value store");
             sb.push(b"  PD  9  quil           app launcher");
             sb.push(b"  PD 10  sexbell        notifications");
@@ -1248,7 +1235,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         b"servers" => {
             sb.push(b"Known servers (baseline):");
             sb.push(b"  sexdisplay  sexdrive  silk-shell  sexinput");
-            sb.push(b"  sexusb      silkbar   linen       sexstore");
+            sb.push(b"  sexusb      silkbar   sexstore");
             sb.push(b"  quil        sexbell   sexfiles    spindle");
             true
         }
@@ -1272,7 +1259,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         b"apps" => {
             sb.push(b"App keyboard readiness (proven paths):");
             sb.push(b"  Spindle  PASS   commands/history/files");
-            sb.push(b"  Linen    PASS   keyboard nav/open/workflow");
             sb.push(b"  Bell     PASS   detail open/close/lane cycle");
             sb.push(b"  Atlas    PASS   scene/accent nav/theme apply");
             sb.push(b"  Collar   PASS   grant table nav/detail");
@@ -1285,7 +1271,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             // ── App command markers ──
             serial_println!("[spindle.app.command] name=apps ok=1 reason=list_rendered");
             serial_println!("[spindle.app.row] app=Spindle status=PASS launch=active");
-            serial_println!("[spindle.app.row] app=Linen status=PASS launch=palette_owned");
             serial_println!("[spindle.app.row] app=Bell status=PASS launch=palette_owned");
             serial_println!("[spindle.app.row] app=Atlas status=PASS launch=palette_owned");
             serial_println!("[spindle.app.row] app=Collar status=PASS launch=palette_owned");
@@ -1313,7 +1298,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         }
         b"blockers" => {
             sb.push(b"Known blockers (Spindle V1):");
-            sb.push(b"  Linen open      sync readback blocked (AsyncEnqueue)");
             sb.push(b"  Quil delivery   PROVEN (stash/replay done)");
             sb.push(b"  Pointer/mouse   USB slot2 deferred");
             sb.push(b"  App relaunch    finite BOOT reserve");
@@ -1334,7 +1318,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  Bell     F8 toggle, J/K nav, Enter detail, Esc close");
             sb.push(b"  Collar   arrows nav, Enter detail, Esc back");
             sb.push(b"  Mesh     arrows nav, Enter detail, Esc/Backspace close");
-            sb.push(b"  Linen    J/K nav, Enter select, A open intent");
             sb.push(b"  Palette  backtick toggle, J/K nav, Enter execute");
             sb.push(b"  Spindle  keyboard input via SLOT_SPINDLE HID route");
             sb.push(b"  Frame    Alt+F4 close, Alt+Z zoom, Alt+M minimize");
@@ -1347,7 +1330,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             let known = match args {
                 b"spindle" => Some((0, "active")),
                 b"quil" => Some((1, "palette_owned")),
-                b"linen" => Some((2, "palette_owned")),
                 b"bell" => Some((3, "palette_owned")),
                 b"atlas" => Some((4, "palette_owned")),
                 b"collar" => Some((5, "palette_owned")),
@@ -1378,7 +1360,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             let info = match args {
                 b"spindle" => Some((0, "Spindle", "terminal", "keyboard control center", "active")),
                 b"quil" => Some((1, "Quil", "editor", "text edit buffer / app launcher", "keyboard_nav_ready")),
-                b"linen" => Some((2, "Linen", "object_browser", "create/tag/search objects", "nonblocking_ready")),
                 b"bell" => Some((3, "Bell", "notifications", "event ring / detail nav", "detail_seed_ready")),
                 b"atlas" => Some((4, "Atlas", "settings", "theme/scene/chrome manager", "theme_apply_ready")),
                 b"collar" => Some((5, "Collar", "security", "grant table / capability nav", "grants_nav_ready")),
@@ -1399,7 +1380,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             } else if args.is_empty() {
                 serial_println!("[spindle.app.command] name=app-info ok=0 reason=no_target");
                 sb.push(b"app-info: specify an app name.");
-                sb.push(b"Known: spindle quil linen bell atlas collar mesh");
+                sb.push(b"Known: spindle quil bell atlas collar mesh");
             } else {
                 serial_println!("[spindle.app.command] name=app-info ok=0 reason=unknown");
                 sb.push(b"app-info: unknown app. Use 'apps' to list.");
@@ -1410,7 +1391,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"App Status Summary:");
             sb.push(b"  Total known: 7");
             sb.push(b"  Active:      1 (Spindle)");
-            sb.push(b"  Ready:       6 (Quil Linen Bell Atlas Collar Mesh)");
+            sb.push(b"  Ready:       5 (Quil Bell Atlas Collar Mesh)");
             sb.push(b"  Deferred:    1 (Pointer)");
             sb.push(b"  Launch:      all palette-owned except Spindle");
             sb.push(b"  Cross-PD:    unavailable (kernel spawn required)");
@@ -1451,7 +1432,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
                 sb.push(b"  scrollback: yes (1024 lines)");
                 sb.push(b"  history:   active (SexFiles RamFS, bounded pdx_call)");
                 sb.push(b"  events:    local (Bell bridge pending)");
-                sb.push(b"  session:   local (Linen bridge pending)");
                 sb.push(b"  launch:    unavailable (4 targets, kernel spawn needed)");
                 sb.push(b"  faults:    0 observed");
                 sb.push(b"Proof commands: proof boot/input/display/storage");
@@ -1465,8 +1445,8 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(if instance_pd()==17 {b"  pd:      Domain 17, PKU 12"}else{b"  pd:      Domain 12, PKU 12"});
             sb.push(b"  surface: 0x99 via silk-shell");
             sb.push(b"  session: SpindleSession (.spn)");
-            sb.push(b"  bridges: SexFiles + Bell + Linen (all AsyncEnqueue)");
-            sb.push(b"  proofs:  FILES / BELL / LINEN bridge proven");
+            sb.push(b"  bridges: SexFiles + Bell (all AsyncEnqueue)");
+            sb.push(b"  proofs:  FILES / BELL bridge proven");
             true
         }
         b"route" => {
@@ -1712,7 +1692,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         b"launch-outcomes" => {
             sb.push(b"App Launch Outcomes (Bell Bridge Phase 2):");
             sb.push(b"  Quil:    route=SLOT_SHELL outcome=ok launch_exec=1");
-            sb.push(b"  Linen:   route=SLOT_SHELL outcome=ok launch_exec=1");
             sb.push(b"  WebStub: route=SLOT_SHELL outcome=placeholder focusable=0");
             sb.push(b"  Atlas:   outcome=deferred (nonfocusable overlay)");
             sb.push(b"  Bell/Collar/Mesh: outcome=deferred (not launched)");
@@ -1760,7 +1739,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"    Spindle->shell: SLOT_SHELL launch (cross-PD)");
             sb.push(b"    shell->Quil/Linen: open/focus route");
             sb.push(b"    Spindle->WebStub: placeholder launch");
-            sb.push(b"    Linen->Scene0: metadata link (authority=0)");
             sb.push(b"    Bell_Bridge->LaunchOutcomes: marker only (ipc=0)");
             sb.push(b"  Denied: Bell->Focus (shell owns focus)");
             sb.push(b"  Deferred: Collar->CapGrants (not spawned)");
@@ -1812,66 +1790,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             serial_println!("[spindle.collar.command] name=authority-status ok=1 reason=authority_truth");
             true
         }
-        b"linen-status" => {
-            sb.push(b"Linen object bridge status:");
-            sb.push(b"  slot:     SLOT_LINEN=11 (PD 7: linen)");
-            sb.push(b"  edge:     AsyncEnqueue (fire-and-forget)");
-            sb.push(b"  blocking: none -- pdx_call returns immediately");
-            sb.push(b"  commands: linen-status / linen-list / linen-open");
-            sb.push(b"  note:     sync readback unavailable (AsyncEnqueue)");
-            serial_println!("[spindle.linen.audit] slot=11 safe=1 reason=fire_and_forget_async_enqueue");
-            serial_println!("[spindle.linen.command] name=linen-status ok=1 reason=status_report");
-            true
-        }
-        b"linen-list" => {
-            // OP_LINEN_LIST_OBJECTS uses AsyncEnqueue edge -- fire-and-forget.
-            // Server reply arrives asynchronously via type=0x1 message.
-            // Synchronous listing unavailable without blocking readback.
-            let (status, _) = unsafe { pdx_call(SLOT_LINEN, OP_LINEN_LIST_OBJECTS, 0, 0, 0) };
-            sb.push(b"Linen list request sent (async).");
-            sb.push(b"Synchronous listing unavailable: AsyncEnqueue edge.");
-            sb.push(b"Server reply arrives as type=0x1 in main listen loop.");
-            sb.push(b"Use silk-shell Linen surface for live object browser.");
-            serial_println!(
-                "[spindle.linen.send] op=list id=0 status={} err={}",
-                status, if status == 0 { 0 } else { status as i64 }
-            );
-            serial_println!("[spindle.linen.command] name=linen-list ok=1 reason=async_limited_static_fallback");
-            true
-        }
-        b"linen-open" => {
-            if args.is_empty() {
-                sb.push(b"linen-open: specify object id.");
-                sb.push(b"Usage: linen-open <id>");
-                serial_println!("[spindle.linen.command] name=linen-open ok=0 reason=missing_id");
-            } else {
-                // Parse numeric id from args (simple ASCII-to-int conversion).
-                let mut obj_id: u64 = 0;
-                for &b in args {
-                    if b >= b'0' && b <= b'9' {
-                        obj_id = obj_id.saturating_mul(10).saturating_add((b - b'0') as u64);
-                    } else {
-                        break;
-                    }
-                }
-                if obj_id == 0 {
-                    sb.push(b"linen-open: invalid id (must be numeric, nonzero).");
-                    serial_println!("[spindle.linen.command] name=linen-open ok=0 reason=invalid_id");
-                } else {
-                    // OP_LINEN_OPEN_INTENT -- fire-and-forget, Linen replies immediately.
-                    let (status, _) = unsafe { pdx_call(SLOT_LINEN, OP_LINEN_OPEN_INTENT, obj_id, 0, 0) };
-                    sb.push(b"Linen open request sent (async).");
-                    sb.push(b"Object open intent dispatched to Linen server.");
-                    sb.push(b"Use silk-shell Linen surface to view result.");
-                    serial_println!(
-                        "[spindle.linen.send] op=open id={} status={} err={}",
-                        obj_id, status, if status == 0 { 0 } else { status as i64 }
-                    );
-                    serial_println!("[spindle.linen.command] name=linen-open ok=1 reason=fire_and_forget");
-                }
-            }
-            true
-        }
         b"session" => {
             sb.push(b"Spindle V1 Session Summary");
             sb.push(b"  session id:  1 (local)");
@@ -1880,13 +1798,11 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  bridges:");
             sb.push(b"    SexFiles   active  save/load/ls (SLOT_STORAGE)");
             sb.push(b"    Bell       active  notify/bell-test (SLOT_BELL)");
-            sb.push(b"    Linen      active  linen-open/list (SLOT_LINEN)");
             sb.push(b"  storage:     SexFiles RamFS, AsyncEnqueue edge");
             sb.push(b"  semantics:   no blocking, no unbounded waits, no POSIX");
             sb.push(b"  proofs:");
             sb.push(b"    files      SEXOS_SPINDLE_FILES_COMMANDS_PROOF");
             sb.push(b"    bell       SEXOS_SPINDLE_BELL_BRIDGE_PROOF");
-            sb.push(b"    linen      SEXOS_SPINDLE_LINEN_BRIDGE_PROOF");
             serial_println!("[spindle.status.panel] command=session ok=1 bytes=~600");
             true
         }
@@ -1904,7 +1820,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"");
             sb.push(b"-- App Keyboard Readiness --");
             sb.push(b"  Spindle  PASS   terminal/commands/history/files");
-            sb.push(b"  Linen    PASS   keyboard nav / open (nonblocking done)");
             sb.push(b"  Bell     PASS   detail seed + notify bridge");
             sb.push(b"  Atlas    PASS   scene/accent nav + theme apply");
             sb.push(b"  Collar   PASS   keyboard grants nav");
@@ -1914,7 +1829,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  Palette  22     command palette entries");
             summary_bytes += 380;
             serial_println!("[spindle.daily.item] name=Spindle status=PASS reason=terminal_commands_history_files");
-            serial_println!("[spindle.daily.item] name=Linen status=PASS reason=keyboard_nav_open_nonblocking_done");
             serial_println!("[spindle.daily.item] name=Bell status=PASS reason=detail_seed_notify_bridge");
             serial_println!("[spindle.daily.item] name=Atlas status=PASS reason=scene_accent_theme_apply");
             serial_println!("[spindle.daily.item] name=Collar status=PASS reason=keyboard_grants_nav");
@@ -1925,11 +1839,9 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"");
             sb.push(b"-- Bridges (AsyncEnqueue, nonblocking) --");
             sb.push(b"  Bell      active  SLOT_BELL=12, fire-and-forget notify");
-            sb.push(b"  Linen     active  SLOT_LINEN=11, open/list (async)");
             sb.push(b"  SexFiles  active  own history save/load receipts");
             summary_bytes += 220;
             serial_println!("[spindle.daily.item] name=Bell_bridge status=ACTIVE reason=SLOT_BELL_async_enqueue");
-            serial_println!("[spindle.daily.item] name=Linen_bridge status=ACTIVE reason=SLOT_LINEN_async_enqueue");
             serial_println!("[spindle.daily.item] name=SexFiles_bridge status=ACTIVE reason=SLOT_STORAGE_async_enqueue");
             sb.push(b"");
             sb.push(b"-- Blockers / Deferred --");
@@ -1955,7 +1867,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  PD 12, PKU 12, 20+ built-in commands");
             sb.push(b"  History: 128 entries, SexFiles RamFS backed");
             sb.push(b"  Scrollback: 1024 lines, 80 KiB BSS");
-            sb.push(b"  Proofs: FILES / BELL / LINEN / STATUS / DAILY");
+            sb.push(b"  Proofs: FILES / BELL / STATUS / DAILY");
             summary_bytes += 190;
             serial_println!("[spindle.daily.summary] ok=1 bytes={}", summary_bytes);
             true
@@ -1979,34 +1891,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
                 }
                 sb.push(b"Bell bridge pending (capability grant pending).");
             }
-            true
-        }
-        // ── Linen workflow commands ──────────────────────────────────────────
-        b"object-new" => {
-            sb.push(b"Linen object create: cannot cross-PD from Spindle.");
-            sb.push(b"Spindle has SLOT_LINEN for fire-and-forget PDX calls,");
-            sb.push(b"but Linen has no OP_LINEN_CREATE_OBJECT_ASYNC handler.");
-            sb.push(b"Blocked: needs new Linen opcode or kernel spawn.");
-            sb.push(b"Use silk-shell Linen surface (Alt+digit) to create objects.");
-            serial_println!("[spindle.linen.workflow.command] name=object-new ok=0 reason=no_async_create_opcode_cross_pd_blocked");
-            true
-        }
-        b"object-tag" => {
-            sb.push(b"Linen object tag: cannot cross-PD from Spindle.");
-            sb.push(b"Tag table is local to Linen server (static BSS).");
-            sb.push(b"No PDX opcode for remote tag assignment exists.");
-            sb.push(b"Blocked: needs OP_LINEN_TAG_OBJECT opcode.");
-            sb.push(b"Use Linen surface (Alt+digit) for keyboard tag workflow.");
-            serial_println!("[spindle.linen.workflow.command] name=object-tag ok=0 reason=no_tag_opcode_local_tag_table_only");
-            true
-        }
-        b"object-search" => {
-            sb.push(b"Linen object search: cannot cross-PD from Spindle.");
-            sb.push(b"Search is local in-memory scan (linen_search_by_token).");
-            sb.push(b"No PDX opcode for remote search query exists.");
-            sb.push(b"Blocked: needs OP_LINEN_SEARCH_OBJECTS opcode.");
-            sb.push(b"Use Linen surface for keyboard search workflow.");
-            serial_println!("[spindle.linen.workflow.command] name=object-search ok=0 reason=no_search_opcode_local_scan_only");
             true
         }
         // ── Quil workflow / editor commands ──────────────────────────────────
@@ -2128,7 +2012,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  app     sid   focus  state   launch_mode   launch_exec");
             sb.push(b"  Spindle 0     yes    running active        yes (self)");
             sb.push(b"  Quil    201   yes    ready   palette_owned no (no slot)");
-            sb.push(b"  Linen   200   yes    ready   palette_owned no (no slot)");
             sb.push(b"  Bell    0     yes    ready   palette_owned no (no slot)");
             sb.push(b"  Atlas   0     no     ready   palette_owned no (overlay)");
             sb.push(b"  Collar  0     yes    ready   palette_owned no (no slot)");
@@ -2172,7 +2055,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  network=0 html=0 css=0 js=0 engine=0");
             sb.push(b"  readback=0 durable=0 surface=0");
             sb.push(b"  No storage readback, no POSIX paths, no HTTP.");
-            sb.push(b"  Future: Linen object status, proven SexFiles readback.");
             sb.push(b"  Use browser-localdoc-status for summary.");
             serial_println!("[browser.localdoc.command] name=browser-localdoc ok=1 reason=localdoc_stub_status");
             true
@@ -2238,7 +2120,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         b"frame-chrome" => {
             sb.push(b"Frame Chrome Model: Scene->Frame->Tab->Surface");
             sb.push(b"  Silk chrome state: hidden/rim_only/tab_visible/tab_strip/minimized_card/zoomed");
-            sb.push(b"  Current: tab_visible (Spindle, Quil, Linen)");
+            sb.push(b"  Current: tab_visible (Spindle, Quil)");
             sb.push(b"  close_allowed=0 (core apps not disposable)");
             sb.push(b"  Hover tab: deferred until pointer stability");
             sb.push(b"  Visual rim: future Phase 3");
@@ -2283,7 +2165,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"Frame Rim -- model/proof only (no visual render):");
             sb.push(b"  Frame 0 Spindle: rim=focused intensity=2 (active)");
             sb.push(b"  Frame 1 Quil:    rim=dim intensity=1 (background)");
-            sb.push(b"  Frame 2 Linen:   rim=dim intensity=1 (background)");
             sb.push(b"  render_allowed=0 (future Phase 3)");
             sb.push(b"  Rim states: hidden/dim/focused/urgent/minimized/zoomed");
             sb.push(b"  No pointer hover. No alpha/blur/shadow.");
@@ -2295,7 +2176,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  active=1  frames=3");
             sb.push(b"  Frame 0: Spindle (focused)");
             sb.push(b"  Frame 1: Quil");
-            sb.push(b"  Frame 2: Linen");
             sb.push(b"Chrome: tab_visible on all frames.");
             serial_println!("[spindle.frame.chrome.command] name=scene-status ok=1 reason=scene_summary");
             true
@@ -2393,12 +2273,10 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  Quil stats:    bytes/lines/words/cursor (V11)");
             sb.push(b"  Quil word:     word-left/right nav (V11)");
             sb.push(b"  Quil mod:      shift tracking, lowercase (V11)");
-            sb.push(b"  Linen search:  ABI-blocked (OP_LINEN_SEARCH_OBJECTS=0x47)");
-            sb.push(b"See: object-search, linen-search, edit-help, edit-status.");
-            serial_println!("[spindle.editor.polish.help] ok=1 commands=8");
+            sb.push(b"See: edit-help, edit-status.");
+            serial_println!("[spindle.editor.polish.help] ok=1 commands=7");
             true
         }
-        // ── Linen search from Spindle audit ──────────────────────────────────
         b"fastfetch" | b"neofetch" => {
             tui_commands::run_fetch(|line| sb.push(line));
             true
@@ -2409,28 +2287,6 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         }
         b"btop" => {
             tui_commands::run_btop(|line| sb.push(line));
-            true
-        }
-        b"linen-search" => {
-            // OP_LINEN_SEARCH_OBJECTS = 0x47 — fire-and-forget search bridge
-            if args.is_empty() {
-                sb.push(b"linen-search: specify a search token.");
-                serial_println!("[spindle.linen.search.send] token= status=0 err=no_token");
-            } else {
-                // Pack token into arg0 (bytes 0-7) and arg1 (bytes 8-15)
-                let mut a0: u64 = 0; let mut a1: u64 = 0;
-                for (i, &b) in args.iter().take(16).enumerate() {
-                    if i < 8 { a0 |= (b as u64) << (i * 8); }
-                    else { a1 |= (b as u64) << ((i - 8) * 8); }
-                }
-                let token_str = core::str::from_utf8(args).unwrap_or("?");
-                let (status, _) = unsafe { pdx_call(SLOT_LINEN, 0x47, a0, a1, 0) };
-                sb.push(b"Linen search sent (OP_LINEN_SEARCH_OBJECTS=0x47).");
-                sb.push(b"Fire-and-forget -- check Linen markers for results.");
-                serial_println!("[spindle.linen.search.send] token={} status={} err={}",
-                    token_str, status, if status == 0 { 0 } else { status as i64 });
-            }
-            serial_println!("[spindle.linen.workflow.command] name=linen-search ok=1 reason=fire_and_forget_op47");
             true
         }
         other => { ev.push(EvKind::CmdUnknown, other); false }
@@ -2615,15 +2471,6 @@ pub extern "C" fn _start() -> ! {
 
     sex_pdx::serial_record!("[spindle.persist.audit] target={} correlated=1 owner_private=1 transport=existing_boot_storage_edge durability=boot_granted_journal",instance_pd());
     unsafe{restore_history(hist);}
-    // LINEN_ZERO_NAME_CREATE_STORM_V1: the old best-effort .spn create sent
-    // OP_LINEN_CREATE_OBJECT with all-zero args, so Linen correctly rejected
-    // name_len=0 and the async edge replayed it into a reject storm.
-    serial_println!("[linen.zero_name_storm.begin]");
-    serial_println!(
-        "[linen.zero_name_storm.source] caller=12 server=spindle reason=stale_spn_boot_create_zero_args"
-    );
-    serial_println!("[linen.zero_name_storm.fixed] invalid_sends_before=1 invalid_sends_after=0");
-    serial_println!("[linen.zero_name_storm.ok]");
     serial_println!("[spindle.fb.proof.disabled] surface=0x99 route=silk-shell fb=gated_proof_only");
     if CMD_HISTORY_PROOF_ENABLED {
         run_command_history_proof(sb, hist, &mut ev);
@@ -2642,11 +2489,6 @@ pub extern "C" fn _start() -> ! {
         option_env!("SEXOS_SPINDLE_BELL_BRIDGE_PROOF").is_some();
     if BELL_BRIDGE_PROOF_ENABLED {
         run_bell_bridge_proof(sb, hist, &mut ev);
-    }
-    const LINEN_BRIDGE_PROOF_ENABLED: bool =
-        option_env!("SEXOS_SPINDLE_LINEN_BRIDGE_PROOF").is_some();
-    if LINEN_BRIDGE_PROOF_ENABLED {
-        run_linen_bridge_proof(sb, hist, &mut ev);
     }
     const STATUS_PANEL_PROOF_ENABLED: bool =
         option_env!("SEXOS_SPINDLE_STATUS_PANEL_PROOF").is_some();
@@ -2683,7 +2525,6 @@ pub extern "C" fn _start() -> ! {
         let _ = dispatch(b"app-status", sb, hist, &mut ev);
         let _ = dispatch(b"app-info spindle", sb, hist, &mut ev);
         let _ = dispatch(b"launch quil", sb, hist, &mut ev);
-        let _ = dispatch(b"launch linen", sb, hist, &mut ev);
         let _ = dispatch(b"launch browser", sb, hist, &mut ev);
         serial_println!("[spindle.app.proof.done] ok=1");
     }
@@ -2691,7 +2532,7 @@ pub extern "C" fn _start() -> ! {
         option_env!("SEXOS_SPINDLE_APP_LAUNCH_EXEC_PROOF").is_some();
     if SPINDLE_LAUNCH_EXEC_PROOF_ENABLED {
         // Audit: Can Spindle actually launch apps?
-        // Spindle caps: SLOT_DISPLAY(5), SLOT_STORAGE(10), SLOT_BELL(12), SLOT_LINEN(8)
+        // Spindle caps: SLOT_DISPLAY(5), SLOT_STORAGE(10), SLOT_BELL(12)
         // Spindle does NOT have: SLOT_SHELL, kernel spawn capability, launch opcode.
         // The "launch" command already honestly reports palette-owned status.
         // Real cross-PD launch requires: kernel spawn + SLOT_SHELL grant + launch PDX opcode.
@@ -2703,7 +2544,6 @@ pub extern "C" fn _start() -> ! {
         // Honest audit: launch is NOT executable from Spindle.
         serial_println!("[spindle.launch.exec] app=spindle ok=1 reason=already_active_self");
         serial_println!("[spindle.launch.exec] app=quil ok=0 reason=palette_owned_no_cross_pd_spawn");
-        serial_println!("[spindle.launch.exec] app=linen ok=0 reason=palette_owned_no_cross_pd_spawn");
         serial_println!("[spindle.launch.exec] app=bell ok=0 reason=palette_owned_no_cross_pd_spawn");
         serial_println!("[spindle.launch.exec] app=atlas ok=0 reason=palette_owned_no_cross_pd_spawn");
         serial_println!("[spindle.launch.exec] app=collar ok=0 reason=palette_owned_no_cross_pd_spawn");
@@ -2733,23 +2573,12 @@ pub extern "C" fn _start() -> ! {
         // sid = surface_id (0=none, 201=Quil, 200=Linen, etc.)
         serial_println!("[app.registry.row] id=0 name=Spindle sid=0 status=PASS launch=active");
         serial_println!("[app.registry.row] id=1 name=Quil sid=201 status=PASS launch=palette_owned");
-        serial_println!("[app.registry.row] id=2 name=Linen sid=200 status=PASS launch=palette_owned");
         serial_println!("[app.registry.row] id=3 name=Bell sid=0 status=PASS launch=palette_owned");
         serial_println!("[app.registry.row] id=4 name=Atlas sid=0 status=PASS launch=palette_owned");
         serial_println!("[app.registry.row] id=5 name=Collar sid=0 status=PASS launch=palette_owned");
         serial_println!("[app.registry.row] id=6 name=Mesh sid=0 status=PASS launch=palette_owned");
         serial_println!("[app.registry.row] id=7 name=Pointer sid=0 status=DEFER launch=none");
         serial_println!("[app.registry.proof.done] ok=1");
-    }
-    // ── Spindle Linen workflow commands proof ─────────────────────────────
-    const SPINDLE_LINEN_WORKFLOW_PROOF_ENABLED: bool =
-        option_env!("SEXOS_SPINDLE_LINEN_WORKFLOW_PROOF").is_some();
-    if SPINDLE_LINEN_WORKFLOW_PROOF_ENABLED {
-        let _ = dispatch(b"object-new test-doc", sb, hist, &mut ev);
-        let _ = dispatch(b"object-tag 1 work", sb, hist, &mut ev);
-        let _ = dispatch(b"object-search work", sb, hist, &mut ev);
-        let _ = dispatch(b"linen-search work", sb, hist, &mut ev);
-        serial_println!("[spindle.linen.workflow.proof.done] ok=1");
     }
     // ── Spindle Quil workflow commands proof ──────────────────────────────
     const SPINDLE_QUIL_WORKFLOW_PROOF_ENABLED: bool =
@@ -3560,55 +3389,6 @@ fn run_bell_bridge_proof(sb: &mut Scrollback, hist: &mut History, ev: &mut Event
     serial_println!("[spindle.bell.proof.done] ok={}", all_ok as u8);
 }
 
-/// Spindle Linen bridge proof: exercises linen-status/linen-list/linen-open
-/// commands through the dispatch path. All Linen pdx_calls use AsyncEnqueue
-/// (fire-and-forget), no synchronous readback, no blocking.
-///
-/// Linen server handlers reply immediately (OP_LINEN_OPEN_INTENT replies
-/// synchronously server-side, but the Domain cap edge means pdx_call still
-/// returns (0,0) on the caller side). Async reply arrives via pdx_listen_raw
-/// in the main loop.
-fn run_linen_bridge_proof(sb: &mut Scrollback, hist: &mut History, ev: &mut EventRing) {
-    serial_println!("[spindle.linen.proof] stage=0 action=start ok=1 reason=linen_bridge_proof_begin");
-
-    // Stage 1: linen-status -- reports bridge configuration.
-    let status_ok = dispatch(b"linen-status", sb, hist, ev);
-    serial_println!(
-        "[spindle.linen.proof] stage=1 action=linen_status ok={} reason={}",
-        status_ok as u8,
-        if status_ok { "ok" } else { "dispatch_fail" }
-    );
-
-    // Stage 2: linen-list -- fire-and-forget, honest async-limited message.
-    let list_ok = dispatch(b"linen-list", sb, hist, ev);
-    serial_println!(
-        "[spindle.linen.proof] stage=2 action=linen_list ok={} reason={}",
-        list_ok as u8,
-        if list_ok { "ok" } else { "dispatch_fail" }
-    );
-
-    // Stage 3: linen-open with valid id -- fire-and-forget.
-    let open_ok = dispatch(b"linen-open 1", sb, hist, ev);
-    serial_println!(
-        "[spindle.linen.proof] stage=3 action=linen_open ok={} reason={}",
-        open_ok as u8,
-        if open_ok { "ok" } else { "dispatch_fail" }
-    );
-
-    // Stage 4: linen-open with missing id -- graceful reject.
-    let open_missing_ok = dispatch(b"linen-open", sb, hist, ev);
-    serial_println!(
-        "[spindle.linen.proof] stage=4 action=linen_open_missing ok={} reason={}",
-        open_missing_ok as u8,
-        if open_missing_ok { "ok" } else { "dispatch_fail" }
-    );
-
-    // Stage 5: safety audit -- no blocking.
-    serial_println!("[spindle.linen.proof] stage=5 action=safety ok=1 reason=no_blocking_async_enqueue_only");
-
-    let all_ok = status_ok && list_ok && open_ok && open_missing_ok;
-    serial_println!("[spindle.linen.proof.done] ok={}", all_ok as u8);
-}
 
 /// Spindle status panel proof: exercises status/apps/blockers/keys/session
 /// commands through the dispatch path. All are local-only (no PDX calls,

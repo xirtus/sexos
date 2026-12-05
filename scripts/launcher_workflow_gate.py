@@ -67,12 +67,11 @@ def source_contract(root):
  if not initial or 'native_canvas(owner,surface_id)'not in display or '0x00303860u32'not in display:raise ValueError('native canvas/Browser source binding differs')
  palette_ink=re.search(r'PALETTE_TEXT.queue\(&v.bytes\[\.\.v.len\],(0x[\da-fA-F]+),',shell)
  header=re.search(r'v.line\(b"","([^"]+)",cols\)',policy)
- linen=sources['servers/silk-shell/src/desktop_content.rs']
  slim='launcher::text_with_metrics('in shell
  compact=lambda text:re.sub(r'\s+','',text)
- layout_ok=('row_y:m.title()+m.px(8)+2*line_h'in compact(linen) and 'letline_h=9*scale;'in compact(linen)
-            and 'ViewMetrics{ui:m.scale(),top:body.y,inset:body.x}'in compact(shell))if slim else 'row_y:36 + 2*line_h'in linen
- if not palette_ink or not header or not layout_ok or 'out.line(b"",cols)'not in linen:raise ValueError('launcher/Linen header erasure source model differs')
+ # The Linen list that shared the launcher's text colour is retired.
+ layout_ok='ViewMetrics{ui:m.scale(),top:body.y,inset:body.x}'in compact(shell)if slim else True
+ if not palette_ink or not header or not layout_ok:raise ValueError('launcher header erasure source model differs')
  if slim:
   style=sources['crates/sex-pdx/src/desktop_style.rs']
   for key,value in(('BAR',28),('TITLE',26),('RESIZE',8),('TARGET',24)):
@@ -451,7 +450,7 @@ def main():
    time.sleep(.02)
   q=QMP(sock)
   if args.resolution=='1024x768':wait(r'SexOS compact 1024x768',timeout=15);key('down');key('ret')
-  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[linen.disk.publish.done\]');wait(r'\[spindle.display.batch.admitted\] target=12 ')
+  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[spindle.display.batch.admitted\] target=12 ')
   picture('boot-clean','boot')
   launcher(9,'Focus');start=len(text());key('ctrl','n');wait(r'\[quil.new.ok\] bytes=0',start)
   for index,char in enumerate(TARGETS[9]['marker'],1):

@@ -181,7 +181,7 @@ def main():
    time.sleep(.05)
   q=QMP(sock)
   if a.resolution=='1024x768':wait(r'SexOS compact 1024x768',timeout=10);q.key('down');q.key('ret')
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[linen.disk.publish.done\]');wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0')
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0')
   for target in (12,17):wait(rf'\[boot.spindle.net.route\] target={target} task={target} slot=18 service=13 fixed_peer=1 nic_metadata=0 runtime_mint=0')
   if a.mode=='contention':
    focus(300);start=len(text());q.key('h');wait(r'\[net.job.stream.drain\] owner=15 task=15 ticket=2 .*state_before=Receiving',start)

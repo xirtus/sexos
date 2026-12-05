@@ -26,7 +26,7 @@ def good_log():
     lines += ["[silkbar.clock.send]", "[silkbar.clock.send]", "[sexdisplay.clock.recv]",
               "[sexdisplay.clock.redraw]", "[sexdisplay.render.live.ok]"]
     for i, pd in [(1, "sexdisplay"), (2, "sexdrive"), (3, "silk-shell"),
-                  (4, "sexinput"), (6, "silkbar"), (7, "linen"), (11, "sexfiles"), (14, "sext")]:
+                  (4, "sexinput"), (6, "silkbar"), (11, "sexfiles"), (14, "sext")]:
         lines += [f"Spawned PD {pd}", f"task.running pd_id={i}"]
     return lines
 

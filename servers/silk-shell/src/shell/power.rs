@@ -129,8 +129,6 @@ pub(crate) unsafe fn launcher_command(name: &str) -> bool {
         "Kaleidoscope" | "Open Kaleidoscope" | "Open Browser" => Some(spotlight_glue::start_program("kaleidoscope")),
         "Open Mesh" => Some(spotlight_glue::start_program("mesh") || open_mesh_in_active_scene()),
         "Open Loom" => Some(open_loom()),
-        "Open Linen" => Some(if sex_pdx::display_boot::quiet_desktop() { open_loom() }
-                            else { spotlight_glue::start_program("loom") || open_linen_in_active_scene() }),
         "Open Collar" => Some(spotlight_glue::start_program("tatami")),
         _ => None,
     };

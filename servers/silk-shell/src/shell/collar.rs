@@ -69,11 +69,7 @@ pub(crate) unsafe fn collar_check_operation(
                 if let Some(grant) = slot {
                     if grant.state != CollarGrantState::Active { continue; }
                     if grant.subject_id != caller_sid { continue; }
-                    if grant.object_id != target_id {
-                        let workspace=grant.object_id==document_policy::WORKSPACE_SCOPE&&LINEN_OBJECTS.iter().flatten().any(|o|document_policy::allows(caller_sid,op as u8,target_id,o.object_id,o.disk_path,LINEN_REMOTE_REAL,grant.state==CollarGrantState::Active,explicit_denial));
-                        if !workspace{continue;}
-                        sex_pdx::serial_record!("[collar.workspace.allow] subject={} object={} grant={} published=1 kernel_caps_minted=0",caller_sid,target_id,grant.grant_id);
-                    }
+                    if grant.object_id != target_id { continue; }
                     if (grant.operation_mask & (1 << (op as u64))) == 0 { continue; }
                     found_grant = true;
                     serial_println!("[collar.grant.match] grant_id={} subject={} object={} op={}",
@@ -114,7 +110,7 @@ pub(crate) unsafe fn collar_check_operation(
             // exist only behind proof envs), cap-killing the linen→quil open
             // chain and Bell toggle. Still audited.
             if matches!(caller_sid,
-                SURFACE_ID_SPINDLE | SURFACE_ID_LINEN | SURFACE_ID_QUIL
+                SURFACE_ID_SPINDLE | SURFACE_ID_QUIL
                 | SURFACE_ID_MESH | SURFACE_ID_COLLAR | SURFACE_ID_BELL_PLACEHOLDER)
             {
                 serial_println!("[collar.policy.allow] op={} object={} caller={} grant=0 reason=core_app",
@@ -236,22 +232,6 @@ pub(crate) unsafe fn collar_init_grants() {
             Some(o) => o,
             None => continue,
         };
-        // Auto-grant for Linen surface (SURFACE_ID_LINEN = 200).
-        let gen = COLLAR_GRANT_GENERATION;
-        COLLAR_GRANT_GENERATION = COLLAR_GRANT_GENERATION.wrapping_add(1);
-        let idx = (gen as usize).wrapping_sub(1) % COLLAR_GRANT_CAP;
-        COLLAR_GRANTS[idx] = Some(CollarGrant {
-            grant_id: gen,
-            subject_id: SURFACE_ID_LINEN,
-            object_id: obj.object_id,
-            operation_mask: 1 << (CollarOperation::LinkObjectToBuffer as u64),
-            generation: gen,
-            state: CollarGrantState::Active,
-        });
-        serial_println!("[collar.grant.auto] grant_id={} subject={} object={} op=LinkObjectToBuffer",
-            gen, SURFACE_ID_LINEN, obj.object_id);
-        count += 1;
-
         // Auto-grant for Mesh surface (SURFACE_ID_MESH = 202).
         // Mesh can open any linked object's Quil view.
         let gen2 = COLLAR_GRANT_GENERATION;
@@ -271,7 +251,6 @@ pub(crate) unsafe fn collar_init_grants() {
     }
     // Static shell restriction for documents already covered by its BOOT
     // storage route. Publication membership and object denials remain checked.
-    if let Some(next)=COLLAR_GRANT_GENERATION.checked_add(1){let gen=COLLAR_GRANT_GENERATION;let idx=(gen as usize-1)%COLLAR_GRANT_CAP;assert!(COLLAR_GRANTS[idx].is_none(),"WORKSPACE_POLICY_SLOT_OCCUPIED");COLLAR_GRANT_GENERATION=next;COLLAR_GRANTS[idx]=Some(CollarGrant{grant_id:gen,subject_id:SURFACE_ID_LINEN,object_id:document_policy::WORKSPACE_SCOPE,operation_mask:(1<<CollarOperation::OpenObject as u64)|(1<<CollarOperation::LinkObjectToBuffer as u64),generation:gen,state:CollarGrantState::Active});count+=1;sex_pdx::serial_record!("[collar.workspace.seed] subject=200 grant={} storage_boot_edge=1 kernel_caps_minted=0 revocable=1",gen);}
     serial_println!("[collar.grant.init] count={} generation={}", count, COLLAR_GRANT_GENERATION);
 }
 
@@ -361,7 +340,6 @@ pub(crate) unsafe fn collar_render_grants_text() {
         buf[base + 10] = b'O';
         buf[base + 11] = b'0' + ((g.object_id / 10) % 10) as u8;
         buf[base + 12] = b'0' + (g.object_id % 10) as u8;
-        if g.object_id==document_policy::WORKSPACE_SCOPE{buf[base+10]=b'W';buf[base+11]=b'S';buf[base+12]=b' ';}
         buf[base + 14] = b'A';
         row += 1;
         vis_idx += 1;

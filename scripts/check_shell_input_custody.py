@@ -47,7 +47,7 @@ def wiring(source):
     }'''
     if compact(function(source,'document_view_sender'))!=compact(expected):
         raise ValueError('document_view_sender must check exact stamped task, payload, family and live custody')
-    for name,lookup,effect in [('READY','find','DOCUMENT_VIEWS['),('OPEN_LINEN','any','focus_or_open_linen();')]:
+    for name,lookup,effect in [('READY','find','DOCUMENT_VIEWS['),('OPEN_LINEN','any','open_loom();')]:
         matches=re.findall(r'^\s*if msg\.type_id==sex_pdx::document_view::'+name+r'\{[^\n]+',source,re.M)
         if len(matches)!=1:raise ValueError('expected one actual '+name+' branch')
         body=compact(matches[0]);guard=lookup+'(|e|document_view_sender(e,&msg))'

@@ -35,7 +35,7 @@ def main():
     if ids and int(ids[-1])==sid:return
     key('tab',r'\[shell.focus.set\] id=\d+')
    raise RuntimeError('focus failed')
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[linen.disk.publish.done\]')
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1')
   focus(201)
   # Initial palette row0. Save a known normal document, then load while editing.
   key('down',r'\[quil.palette.selected\] row=1')

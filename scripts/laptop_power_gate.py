@@ -82,8 +82,6 @@ def launch(iso,disk,out,tag,thermal):
 
 def desktop(g):
  g['wait'](r'\[shell.app.registered.reply\] target=15 .*committed=1')
- g['wait'](r'\[linen.disk.publish.done\]')
-
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',type=Path);p.add_argument('--out',required=True,type=Path);a=p.parse_args()
  a.out.mkdir(parents=True,exist_ok=True);disk=a.out/'nvme.img'

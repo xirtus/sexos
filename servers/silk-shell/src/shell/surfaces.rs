@@ -25,18 +25,7 @@ pub(crate) struct AppSurfaceSpec {
 }
 
 /// Known OS-managed app surfaces. Validated at boot for duplicates.
-pub(crate) const APP_SURFACES: [AppSurfaceSpec; 8] = [
-    AppSurfaceSpec {
-        surface_id: SURFACE_ID_LINEN,
-        frame_id: LINEN_FRAME_ID,
-        name: "linen",
-        boot_x: LINEN_BOOT_X,
-        boot_y: LINEN_BOOT_Y,
-        boot_w: LINEN_BOOT_W,
-        boot_h: LINEN_BOOT_H,
-        closeable: true,
-        focusable: true,
-    },
+pub(crate) const APP_SURFACES: [AppSurfaceSpec; 7] = [
     AppSurfaceSpec {
         surface_id: SURFACE_ID_QUIL,
         frame_id: QUIL_FRAME_ID,
@@ -244,8 +233,6 @@ pub(crate) fn emit_snapshot() {
         if SURFACE_103_ALIVE {
             pdx_call(SLOT_DISPLAY, OP_SURFACE_UPDATE, SURFACE_ID_TEST4, SURFACE_103_X as u64, SURFACE_103_Y as u64);
         }
-        // Linen surface 200 position update
-        pdx_call(SLOT_DISPLAY, OP_SURFACE_UPDATE, SURFACE_ID_LINEN, SURFACE_200_X as u64, SURFACE_200_Y as u64);
         // Quil surface 201 position update
         pdx_call(SLOT_DISPLAY, OP_SURFACE_UPDATE, SURFACE_ID_QUIL, SURFACE_201_X as u64, SURFACE_201_Y as u64);
         // Mesh surface 202 position update
@@ -269,7 +256,6 @@ pub(crate) unsafe fn get_surface_bounds(sid: u64) -> Option<(i32, i32, u32, u32)
         SURFACE_ID_STATIC => Some((SURFACE_101_X, SURFACE_101_Y, SURFACE_101_W, SURFACE_101_H)),
         SURFACE_ID_TEST3  => Some((SURFACE_102_X, SURFACE_102_Y, SURFACE_102_W, SURFACE_102_H)),
         SURFACE_ID_TEST4  => Some((SURFACE_103_X, SURFACE_103_Y, SURFACE_103_W, SURFACE_103_H)),
-        SURFACE_ID_LINEN  => Some((SURFACE_200_X, SURFACE_200_Y, SURFACE_200_W, SURFACE_200_H)),
         SURFACE_ID_QUIL   => Some((SURFACE_201_X, SURFACE_201_Y, SURFACE_201_W, SURFACE_201_H)),
         SURFACE_ID_MESH   => Some((SURFACE_202_X, SURFACE_202_Y, SURFACE_202_W, SURFACE_202_H)),
         SURFACE_ID_COLLAR => Some((SURFACE_203_X, SURFACE_203_Y, SURFACE_203_W, SURFACE_203_H)),
@@ -300,7 +286,6 @@ pub(crate) fn point_in_surface(px: i32, py: i32, sid: u64) -> bool {
             SURFACE_ID_STATIC => (SURFACE_101_X, SURFACE_101_Y, SURFACE_101_W, SURFACE_101_H),
             SURFACE_ID_TEST3  => (SURFACE_102_X, SURFACE_102_Y, SURFACE_102_W, SURFACE_102_H),
             SURFACE_ID_TEST4  => (SURFACE_103_X, SURFACE_103_Y, SURFACE_103_W, SURFACE_103_H),
-            SURFACE_ID_LINEN  => (SURFACE_200_X, SURFACE_200_Y, SURFACE_200_W, SURFACE_200_H),
             SURFACE_ID_QUIL   => (SURFACE_201_X, SURFACE_201_Y, SURFACE_201_W, SURFACE_201_H),
             SURFACE_ID_MESH   => (SURFACE_202_X, SURFACE_202_Y, SURFACE_202_W, SURFACE_202_H),
             SURFACE_ID_COLLAR => (SURFACE_203_X, SURFACE_203_Y, SURFACE_203_W, SURFACE_203_H),
@@ -338,7 +323,6 @@ pub(crate) fn surface_is_alive(sid: u64) -> bool {
         SURFACE_ID_STATIC   => unsafe { SURFACE_101_ALIVE },
         SURFACE_ID_TEST3    => unsafe { SURFACE_102_ALIVE },
         SURFACE_ID_TEST4    => unsafe { SURFACE_103_ALIVE },
-        SURFACE_ID_LINEN    => true,  // linen never destroys its surface
         SURFACE_ID_QUIL     => true,  // quil never destroys its surface
         SURFACE_ID_MESH     => true,  // mesh never destroys its surface
         SURFACE_ID_COLLAR   => true,  // collar never destroys its surface
@@ -433,7 +417,7 @@ pub(crate) unsafe fn clear_focus_if_dead() {
             serial_println!("[focus.ref.clear] id={} reason=not_focusable lifecycle={:?}",
                 focused, lifecycle_state(focused));
         }
-        let z_order = [SURFACE_ID_QUIL, SURFACE_ID_MESH, SURFACE_ID_COLLAR, SURFACE_ID_BELL_PLACEHOLDER, SURFACE_ID_LINEN, SURFACE_ID_TEST4,
+        let z_order = [SURFACE_ID_QUIL, SURFACE_ID_MESH, SURFACE_ID_COLLAR, SURFACE_ID_BELL_PLACEHOLDER, SURFACE_ID_TEST4,
                        SURFACE_ID_TEST3, SURFACE_ID_STATIC, SURFACE_ID_APP];
         let mut found = false;
         for &sid in &z_order {
@@ -709,7 +693,6 @@ pub(crate) fn is_focusable_surface(sid: u64) -> bool {
     unsafe { if let Some(e) = APP_CUSTODY.iter().flatten().find(|e| e.surface == sid || e.is_successor_frame(sid)) { return !e.dead && e.bounds.is_some(); } }
     sid == SURFACE_ID_APP || sid == SURFACE_ID_STATIC
     || sid == SURFACE_ID_TEST3 || sid == SURFACE_ID_TEST4
-    || sid == SURFACE_ID_LINEN  // client surface managed as WM placeholder
     // Registry lookup: app surfaces use their focusable field
     || app_surface_spec(sid).map_or(false, |s| s.focusable)
 }
@@ -734,7 +717,7 @@ pub(crate) unsafe fn surface_in_active_scene(sid: u64) -> bool {
     // Surface not found in any frame.
     // Panels (0x90-0x96) and cursor are always visible regardless of scene.
     // Frame-owned surfaces (Linen, Quil) are NOT visible without a frame.
-    if sid == SURFACE_ID_LINEN || sid == SURFACE_ID_QUIL || sid == SURFACE_ID_MESH
+    if sid == SURFACE_ID_QUIL || sid == SURFACE_ID_MESH
         || sid == SURFACE_ID_COLLAR || sid == SURFACE_ID_BELL_PLACEHOLDER {
         return false;
     }

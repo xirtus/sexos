@@ -122,26 +122,22 @@ rustc --edition=2021 --test tests/display_text_transaction.rs -o "$TEST_DIR/text
 "$TEST_DIR/text-transaction"
 rustc --edition=2021 --test tests/quil_view.rs -o "$TEST_DIR/quil-view"
 "$TEST_DIR/quil-view"
-python3 - "$TEST_DIR/workspace-refresh.rs" <<'PYWORKSPACE'
+python3 - <<'PYWORKSPACE'
+# The Linen list that consumed WORKSPACE_CHANGED is retired. Shell still
+# admits the notice only from a catalog member's stamped task, then absorbs it.
 from pathlib import Path
-import re,sys
+import re
 import sys;sys.path.insert(0,'scripts');import shell_source
 s=shell_source.flat('.')
-parts=[]
-for name in ['workspace_refresh_receive','workspace_refresh_poll']:
- f=re.findall(r'^unsafe fn '+name+r'\b.*?^}',s,re.M|re.S);assert len(f)==1
- parts.append(f[0])
-Path(sys.argv[1]).write_text('\n'.join(parts))
-assert 'unsafe { workspace_refresh_poll(); shell_lifecycle_poll();' in s
-assert 'WORKSPACE_REFRESH_PENDING.iter().any(|p|*p)' in s
+f=re.sub(r'\s+','',shell_source.function('workspace_refresh_receive','.'))
+assert 'e.target==msg.caller_pd&&e.allows_operation(msg.caller_task,msg.type_id,[msg.arg0,msg.arg1,msg.arg2])' in f
 assert 'if workspace_refresh_receive(&msg) { continue; }' in s
+assert 'WORKSPACE_REFRESH_PENDING' not in s
 q=Path('servers/quil/src/main.rs').read_text()
 saved=q.index('if event.outcome == document_exchange::Outcome::Saved {');assert q.index('DOCUMENT_WORKSPACE.changed();',saved)<q.index('} else if',saved)
 assert 'DOCUMENT_WORKSPACE.close();DOCUMENT_IO.close();' in q
 assert 'DOCUMENT_WORKSPACE.pending()' in q and 'DOCUMENT_WORKSPACE.poll(' in q
 PYWORKSPACE
-WORKSPACE_REFRESH_SOURCE="$TEST_DIR/workspace-refresh.rs" rustc --edition=2021 --test tests/workspace_refresh.rs -o "$TEST_DIR/workspace-refresh"
-"$TEST_DIR/workspace-refresh"
 rustc --edition=2021 --test tests/boot_display.rs -o "$TEST_DIR/boot-display"
 rustc --edition=2021 --test tests/display_boot_scale.rs -o "$TEST_DIR/display-boot-scale"
 "$TEST_DIR/display-boot-scale"
@@ -163,13 +159,9 @@ from pathlib import Path
 import sys;sys.path.insert(0,'scripts');import shell_source
 s=shell_source.flat('.')
 p=shell_source.function('collar_check_operation','.')
-assert p.index('if explicit_denial')<p.index('document_policy::allows(')
+assert 'if explicit_denial' in p and 'document_policy' not in p
 assert 'grant.state != CollarGrantState::Active' in p
-f=shell_source.function('open_linen_object_in_quil','.')
-assert f.index('obj.disk_path!=0&&obj.disk_path<3')<f.index('collar_check_operation(')
 PYPOLICY
-rustc --edition=2021 --test tests/document_policy.rs -o "$TEST_DIR/document-policy"
-"$TEST_DIR/document-policy"
 python3 - "$TEST_DIR/sector_write.rs" <<'PYSECTOR'
 import re,sys
 from pathlib import Path
@@ -322,7 +314,7 @@ assert viewport.index('Notice::decode(')<viewport.index('DOCUMENT_DISPLAY.rebind
 restore=s[s.index('unsafe fn restore_minimized_frame('):s.index('unsafe fn native_child_geometry(')]
 assert restore.index('DOCUMENT_VIEWS[index].refresh();')<restore.index('set_frame_minimized(frame_id, false);')
 pending=s[s.index('if shell_ready_publisher.is_pending()'):s.index('pdx_listen_raw(0)',s.index('if shell_ready_publisher.is_pending()'))]
-for required in ['CURSOR_SEND_PENDING','WORKSPACE_REFRESH_PENDING.iter().any(|p|*p)','linen_text_can_progress()','APP_INPUT.pending()','CLIPBOARD_INTAKE.pending()','CLIPBOARD.pending()']:
+for required in ['CURSOR_SEND_PENDING','APP_INPUT.pending()','CLIPBOARD_INTAKE.pending()','CLIPBOARD.pending()']:
  assert required in pending,required
 PYCURSOR
 CURSOR_DELIVERY_SOURCE="$TEST_DIR/cursor.rs" CURSOR_STATUS_SOURCE="$TEST_DIR/cursor_status.rs" rustc --edition=2021 --test tests/desktop_cursor_delivery.rs -o "$TEST_DIR/cursor"

@@ -736,6 +736,12 @@ fn document_event(event: document_exchange::Event, palette_active:&mut bool) {
             QUIL_BUFFER[..DOCUMENT_IO.len].copy_from_slice(&DOCUMENT_IO.bytes[..DOCUMENT_IO.len]);
             QUIL_BUFFER_LEN = DOCUMENT_IO.len;
             QUIL_CURSOR_POS = QUIL_BUFFER_LEN;
+            // Load closes the menu; erase its panel as Esc does, or the
+            // loaded document shows under a stale menu picture.
+            if *palette_active {
+                pdx_call(SLOT_DISPLAY, 0xEF, quil_content_sid(), (QUIL_PANEL_Y << 32) | QUIL_PANEL_X,
+                    (QUIL_LINE_BG << 32) | (QUIL_PANEL_H << 16) | QUIL_PANEL_W);
+            }
             *palette_active=false;
             QUIL_DOC_ID = event.object as u64;
             QUIL_LAST_DOC_ID = QUIL_DOC_ID;

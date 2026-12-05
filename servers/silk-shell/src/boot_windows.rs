@@ -20,7 +20,7 @@ pub(super) unsafe fn initialize() {
     sex_pdx::serial_record!("[shell.boot.quiet] desktop={} restarts={}",
         sex_pdx::display_boot::quiet_desktop() as u8, sex_pdx::crash_log::restarts());
     if !quiet() { return; }
-    for sid in [SURFACE_ID_LINEN, SURFACE_ID_QUIL] {
+    for sid in [SURFACE_ID_QUIL] {
         if let Some(frame) = frame_for_surface(sid) {
             set_frame_minimized(frame, true);
             set_lifecycle_state(sid, LifecycleState::Minimized);

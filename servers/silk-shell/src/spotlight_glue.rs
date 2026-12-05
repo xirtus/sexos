@@ -222,11 +222,7 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Files => {
-            if sex_pdx::display_boot::quiet_desktop() {
-                let _ = crate::open_loom();
-            } else if !launch_named_program("loom", false) {
-                let _ = crate::open_linen_in_active_scene();
-            }
+            let _ = crate::open_loom();
         }
         LaunchTarget::Settings => {
             if !launch_named_program("tatami", true) {
