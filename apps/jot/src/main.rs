@@ -212,6 +212,11 @@ struct Jot {
     hits: Vec<HitBox>,
     hover: Option<HitId>,
     popup: Option<PopupMenu>,
+    /// The system menu (Ruffle) showing: its token and each id's action (id - 1), and
+    /// the same menu for the window to draw itself if the Shell refuses it.
+    ruffle: Option<(u32, Vec<PopupAction>, PopupMenu)>,
+    /// Where the caret was last drawn (window pixels), for the Menu key.
+    caret_at: (i32, i32),
 }
 
 /// What a key or click asked for that needs the window.
@@ -382,6 +387,7 @@ impl Jot {
             self.follow();
         }
         self.hits.clear();
+        let mut caret_at: Option<(i32, i32)> = None;
         let (w, h) = (self.width, self.height);
         let wi = w as i32;
         let hi = h as i32;
@@ -564,6 +570,7 @@ impl Jot {
                     let vis = if self.wrap { display_col(text, row.start, cur) } else { display_col(text, line_start, cur) };
                     if vis >= t.left && vis <= t.left + cols {
                         let x0 = text_x0 + (vis - t.left) * cw;
+                        caret_at = Some((x0 as i32, (y0 + ch) as i32));
                         for y in 2..ch.saturating_sub(2) {
                             if x0 + 1 < w && y0 + y < h {
                                 pixels[(y0 + y) * w + x0] = ROSE;
@@ -574,6 +581,8 @@ impl Jot {
                 }
             }
         }
+
+        if let Some(c) = caret_at { self.caret_at = c; }
 
         // 4. Find / Replace Bar
         let mut by = hi - STATUS_H as i32;
@@ -843,7 +852,7 @@ impl Jot {
         Some(at)
     }
 
-    fn open_context_menu(&mut self, px: i32, py: i32) {
+    fn open_context_menu(&mut self, px: i32, py: i32, keyboard: bool) {
         let mut items = Vec::new();
         if let Some(at) = self.pointer_to_offset(px, py) {
             let tab = &mut self.tabs[self.active];
@@ -880,7 +889,50 @@ impl Jot {
         items.push(PopupItem { label: "Copy".into(), action: PopupAction::Copy, accent: false });
         items.push(PopupItem { label: "Paste".into(), action: PopupAction::Paste, accent: false });
         items.push(PopupItem { label: "Select All".into(), action: PopupAction::SelectAll, accent: false });
-        self.popup = Some(PopupMenu { x: px, y: py, w: 176, items });
+        let menu = PopupMenu { x: px, y: py, w: 176, items };
+        match self.show_system_menu(menu, keyboard) {
+            Ok(n) => sex_pdx::serial_record!("[jot.menu] shown=1 rows={} keyboard={}", n, keyboard as u8),
+            Err(menu) => { sex_pdx::serial_record!("[jot.menu] shown=0"); self.popup = Some(menu); }
+        }
+    }
+
+    /// Shows the text menu through the system's menu (Ruffle): spelling fixes in bold
+    /// under a "Spelling" header, then Cut, Copy and Paste, then Select All, in Jot's
+    /// Rose. Gives the menu back when the Shell would not take it.
+    fn show_system_menu(&mut self, menu: PopupMenu, keyboard: bool) -> Result<usize, PopupMenu> {
+        use sex_app::menu::{icon, Anchor, Menu, TOP};
+        let anchor = if keyboard { Anchor::rect(menu.x, menu.y - self.cell_h as i32, 1, self.cell_h as u32) } else { Anchor::point(menu.x, menu.y) };
+        let mut m = Menu::new().at(anchor).accent(ROSE);
+        let mut actions = Vec::new();
+        let has_sel = !self.tabs[self.active].doc.selected().is_empty();
+        if menu.items.iter().any(|i| matches!(i.action, PopupAction::SpellFix { .. })) {
+            m.header(TOP, "Spelling");
+        }
+        for it in &menu.items {
+            actions.push(it.action.clone());
+            let id = actions.len() as u16;
+            match &it.action {
+                PopupAction::SpellFix { to, .. } => { let _ = m.item(id, to).default(); }
+                PopupAction::Cut => { m.separator(TOP); let _ = m.item(id, "Cut").hint("Ctrl+X").icon(icon::CUT).enabled(has_sel); }
+                PopupAction::Copy => { let _ = m.item(id, "Copy").hint("Ctrl+C").icon(icon::COPY).enabled(has_sel); }
+                PopupAction::Paste => { let _ = m.item(id, "Paste").hint("Ctrl+V").icon(icon::PASTE); }
+                PopupAction::SelectAll => { m.separator(TOP); let _ = m.item(id, "Select All").hint("Ctrl+A"); }
+            }
+        }
+        let token = sex_app::menu::show(&mut m);
+        if token == 0 { return Err(menu); }
+        if let Some((old, ..)) = self.ruffle.take() { let _ = sex_app::menu::close(old); }
+        let n = m.count as usize;
+        self.ruffle = Some((token, actions, menu));
+        Ok(n)
+    }
+
+    /// The text menu for the word at the caret, opened from the keyboard.
+    fn open_context_menu_at_caret(&mut self, x: i32, y: i32) {
+        let cell = self.cell_h as i32;
+        // pointer_to_offset puts the caret where it points: aim inside the caret's cell.
+        self.open_context_menu(x + 1, y - cell / 2, true);
+        if let Some(m) = self.popup.as_mut() { m.y = y; }
     }
 
     fn toggle_preview(&mut self) {
@@ -1239,6 +1291,47 @@ fn preview_rows(blocks: &[markdown::Block], cols: usize) -> Vec<PreviewRow> {
 #[no_mangle]
 pub extern "C" fn _start() -> ! { main() }
 
+/// Does what a text menu row says (the in-window popup's or the system menu's).
+fn run_popup(window: &mut Window, jot: &mut Jot, action: PopupAction) {
+    match action {
+        PopupAction::SpellFix { start, end, from, to, others } => {
+            let tab = jot.tab();
+            tab.doc.seal();
+            tab.doc.replace(start, end, to.as_bytes());
+            tab.doc.seal();
+            tab.hl.invalidate(0);
+            sex_pdx::serial_record!("[jot.spell.fixed] from={} to={} others={}", from, to, others);
+            jot.status = format!("{} -> {}", from, to);
+        }
+        PopupAction::Cut => {
+            jot.clipboard = jot.tab().doc.cut();
+            let _ = handle_ask(window, jot, Ask::Copy);
+        }
+        PopupAction::Copy => {
+            jot.clipboard = jot.tab().doc.selected().to_vec();
+            let _ = handle_ask(window, jot, Ask::Copy);
+        }
+        PopupAction::Paste => { let _ = handle_ask(window, jot, Ask::Paste); }
+        PopupAction::SelectAll => jot.tab().doc.select_all(),
+    }
+}
+
+/// The answer to the system text menu ([`Event::Menu`]).
+fn menu_answer(window: &mut Window, jot: &mut Jot, e: sex_app::menu::Event) {
+    let Some((token, actions, fallback)) = jot.ruffle.take() else { return };
+    if e.token() != token { jot.ruffle = Some((token, actions, fallback)); return; }
+    match e {
+        sex_app::menu::Event::Chosen { id, .. } => {
+            if let Some(a) = actions.get((id as usize).wrapping_sub(1)).cloned() {
+                sex_pdx::serial_record!("[jot.menu] chose={}", id);
+                run_popup(window, jot, a);
+            }
+        }
+        sex_app::menu::Event::Dismissed { .. } => sex_pdx::serial_record!("[jot.menu] dismissed=1"),
+        sex_app::menu::Event::Refused { .. } => { sex_pdx::serial_record!("[jot.menu] refused=1"); jot.popup = Some(fallback); }
+    }
+}
+
 fn handle_ask(window: &mut Window, jot: &mut Jot, ask: Ask) -> bool {
     match ask {
         Ask::Nothing => {}
@@ -1360,6 +1453,8 @@ extern "C" fn main() -> ! {
         hits: Vec::new(),
         hover: None,
         popup: None,
+        ruffle: None,
+        caret_at: (0, 0),
     };
     let mut restored = restore_session(&mut window, &mut jot.tabs);
     if restored == 0 {
@@ -1406,10 +1501,10 @@ extern "C" fn main() -> ! {
                         jot.scrolled = true;
                     }
                     PKind::Down { button: 2 } => {
-                        jot.open_context_menu(px, py);
+                        jot.open_context_menu(px, py, false);
                     }
                     PKind::Down { button: 0 } if (p.mods & CONTROL) != 0 && py >= jot.doc_top() as i32 => {
-                        jot.open_context_menu(px, py);
+                        jot.open_context_menu(px, py, false);
                     }
                     PKind::Down { button: 0 } => {
                         if let Some(hit) = jot.hit_test(px, py) {
@@ -1417,27 +1512,7 @@ extern "C" fn main() -> ! {
                                 HitId::PopupItem(idx) => {
                                     if let Some(menu) = jot.popup.take() {
                                         if let Some(item) = menu.items.get(idx) {
-                                            match &item.action {
-                                                PopupAction::SpellFix { start, end, from, to, others } => {
-                                                    let tab = jot.tab();
-                                                    tab.doc.seal();
-                                                    tab.doc.replace(*start, *end, to.as_bytes());
-                                                    tab.doc.seal();
-                                                    tab.hl.invalidate(0);
-                                                    sex_pdx::serial_record!("[jot.spell.fixed] from={} to={} others={}", from, to, others);
-                                                    jot.status = format!("{} -> {}", from, to);
-                                                }
-                                                PopupAction::Cut => {
-                                                    jot.clipboard = jot.tab().doc.cut();
-                                                    let _ = handle_ask(&mut window, &mut jot, Ask::Copy);
-                                                }
-                                                PopupAction::Copy => {
-                                                    jot.clipboard = jot.tab().doc.selected().to_vec();
-                                                    let _ = handle_ask(&mut window, &mut jot, Ask::Copy);
-                                                }
-                                                PopupAction::Paste => { let _ = handle_ask(&mut window, &mut jot, Ask::Paste); }
-                                                PopupAction::SelectAll => jot.tab().doc.select_all(),
-                                            }
+                                            run_popup(&mut window, &mut jot, item.action.clone());
                                         }
                                     }
                                 }
@@ -1511,6 +1586,7 @@ extern "C" fn main() -> ! {
                     _ => continue,
                 }
             }
+            Event::Menu(m) => menu_answer(&mut window, &mut jot, m),
             Event::DragEnded { .. } | Event::KeyUp(_) => continue,
             Event::Drop { kind, .. } => {
                 let bytes = sex_app::dnd::dropped().to_vec();
@@ -1528,6 +1604,11 @@ extern "C" fn main() -> ! {
                     tab.doc.seal();
                     sex_pdx::serial_record!("[jot.dropped] kind=text bytes={}", bytes.len());
                 }
+            }
+            Event::Key(key) if (key.code == 0x5D || key.code == 0x44 && key.shift) && !key.control && !jot.tabs[jot.active].preview && jot.bar == Bar::None => {
+                // The Menu key and Shift+F10: the text menu at the caret.
+                let (x, y) = jot.caret_at;
+                jot.open_context_menu_at_caret(x, y);
             }
             Event::Key(key) => {
                 jot.scrolled = false;

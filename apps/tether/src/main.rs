@@ -1624,6 +1624,12 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                Event::Menu(m) => {
+                    // The chat field's right-click menu (Ruffle).
+                    if app.input.handle_menu(&mut window, m).handled {
+                        app.sync_input_mode();
+                    }
+                }
                 Event::Key(key) if key.code == 0x58 => {
                     // F12 hardware kill switch
                     app.toggle_kill_switch(&mut window);

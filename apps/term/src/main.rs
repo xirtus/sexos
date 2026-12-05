@@ -2494,6 +2494,9 @@ struct Spindle {
     dragging: Option<Divider>,
     /// Resize mode (Ctrl+Shift+R): arrows move the focused pane's dividers.
     resizing: bool,
+    /// The right-click menu showing (Ruffle): its token and the key chord each row
+    /// (id - 1) stands for, run as if typed.
+    menu: Option<(u32, Vec<sex_pdx::app_key::Key>)>,
     title: String,
     status_sig: String,
     painter: Painter,
@@ -2524,7 +2527,7 @@ impl Spindle {
         let (cw, ch) = cell_for_height(14);
         let mut s = Spindle {
             panes: BTreeMap::new(), tabs: Tabs::new(1), next_id: 2, width: width.max(64), height: height.max(64), cell_h,
-            clipboard: Vec::new(), relayout: true, dragging: None, resizing: false, title: String::new(), status_sig: String::new(), painter: painter(cw, ch),
+            clipboard: Vec::new(), relayout: true, dragging: None, resizing: false, menu: None, title: String::new(), status_sig: String::new(), painter: painter(cw, ch),
             config: Default::default(), theme: sex_vt::theme::NOIR, config_stamp: None, config_checked: 0,
         };
         let area = s.area();
@@ -2663,9 +2666,73 @@ impl Spindle {
         self.relayout = true;
     }
 
+    /// Opens the pane menu at window point (`x`, `y`) through the system's menu
+    /// (Ruffle), Konsole's way: Copy and Paste, Find, tabs and panes, text size.
+    /// Each row stands for its key chord, so it does just what the keys do.
+    fn open_menu(&mut self, x: usize, y: usize, keyboard: bool) {
+        use sex_app::menu::{icon, Anchor, Menu, TOP};
+        use sex_pdx::app_key::Key;
+        let selected = self.focused().screen.selection().is_some();
+        let (count, zoomed) = { let t = self.tabs.current(); (t.count(), t.zoomed) };
+        let anchor = if keyboard { Anchor::rect(x as i32, y as i32, 1, self.cell_h as u32) } else { Anchor::point(x as i32, y as i32) };
+        let mut m = Menu::new().at(anchor).accent(0x5C3B26);
+        let mut keys: Vec<Key> = Vec::new();
+        let mut add = |m: &mut Menu, parent: u8, label: &str, hint: &str, ic: u8, code: u8, on: bool| {
+            keys.push(Key::new(code, true, true));
+            let id = keys.len() as u16;
+            let row = if parent == TOP { m.item(id, label) } else { m.child(parent, id, label) };
+            let _ = row.hint(hint).icon(ic).enabled(on);
+        };
+        add(&mut m, TOP, "Copy", "Ctrl+Shift+C", icon::COPY, 0x2E, selected);
+        add(&mut m, TOP, "Paste", "Ctrl+Shift+V", icon::PASTE, 0x2F, true);
+        m.separator(TOP);
+        add(&mut m, TOP, "Find\u{2026}", "Ctrl+Shift+F", icon::SEARCH, 0x21, true);
+        add(&mut m, TOP, "Select by Hints", "Ctrl+Shift+Space", icon::LINK, 0x39, true);
+        m.separator(TOP);
+        add(&mut m, TOP, "New Tab", "Ctrl+Shift+T", icon::TAB, 0x14, true);
+        add(&mut m, TOP, "Split Side by Side", "Ctrl+Shift+E", icon::SPLIT, 0x12, true);
+        add(&mut m, TOP, "Split Top and Bottom", "Ctrl+Shift+O", icon::SPLIT, 0x18, true);
+        add(&mut m, TOP, if zoomed { "Unzoom Pane" } else { "Zoom Pane" }, "Ctrl+Shift+Enter", icon::GRID, 0x1C, count > 1);
+        add(&mut m, TOP, "Close Pane", "Ctrl+Shift+W", icon::CLOSE, 0x11, true);
+        m.separator(TOP);
+        let size = m.submenu(TOP, "Text Size").icon(icon::FONT).index();
+        keys.push(Key::new(0x0D, false, true));
+        let _ = m.child(size, keys.len() as u16, "Bigger").hint("Ctrl++").icon(icon::PLUS);
+        keys.push(Key::new(0x0C, false, true));
+        let _ = m.child(size, keys.len() as u16, "Smaller").hint("Ctrl+-").icon(icon::MINUS);
+        let token = sex_app::menu::show(&mut m);
+        sex_pdx::serial_record!("[term.menu] shown={} rows={} keyboard={}", (token != 0) as u8, m.count, keyboard as u8);
+        if token != 0 {
+            if let Some((old, _)) = self.menu.take() { let _ = sex_app::menu::close(old); }
+            self.menu = Some((token, keys));
+        }
+    }
+
+    /// The answer to the pane menu: the chosen row's chord, as if typed.
+    fn menu_answer(&mut self, window: &mut Window, e: sex_app::menu::Event) {
+        let Some((token, keys)) = self.menu.take() else { return };
+        if e.token() != token { self.menu = Some((token, keys)); return; }
+        if let sex_app::menu::Event::Chosen { id, .. } = e {
+            if let Some(k) = keys.get((id as usize).wrapping_sub(1)).copied() {
+                sex_pdx::serial_record!("[term.menu] chose={} code={:#x}", id, k.code);
+                if !self.key(window, k) { if let Some(t) = self.focused().key(window, k) { self.clipboard = t; } }
+            }
+        } else {
+            sex_pdx::serial_record!("[term.menu] dismissed=1");
+        }
+    }
+
     /// The window's own keys; false when the key belongs to the focused pane.
     fn key(&mut self, window: &mut Window, key: sex_pdx::app_key::Key) -> bool {
         let area = self.area();
+        // The Menu key and Shift+F10: the pane menu at the focused pane's top left.
+        if (key.code == 0x5D || key.code == 0x44 && key.shift) && !key.control && !key.alt && !self.resizing {
+            let id = self.tabs.focus();
+            if let Some(r) = self.tabs.current().rect_of(id, area, GAP).map(|r| self.inner(r)) {
+                self.open_menu(r.x + 16, r.y + self.cell_h, true);
+                return true;
+            }
+        }
         if self.resizing {
             let toward = match sex_app::nav(key) { Some(Nav::Left) => Some(Toward::Left), Some(Nav::Right) => Some(Toward::Right), Some(Nav::Up) => Some(Toward::Up), Some(Nav::Down) => Some(Toward::Down), _ => None };
             match toward {
@@ -2771,6 +2838,8 @@ impl Spindle {
         let Some(id) = target else { return };
         if matches!(p.kind, Kind::Down { .. }) && id != self.tabs.focus() { self.tabs.current_mut().focus = id; self.relayout = true; }
         let Some(r) = self.tabs.current().rect_of(id, area, GAP).map(|r| self.inner(r)) else { return };
+        // The right button: the pane's menu (Ruffle), as in Konsole.
+        if let Kind::Down { button: 2 } = p.kind { self.open_menu(x, y, false); return; }
         p.x = x.saturating_sub(r.x) as i32 as _;
         p.y = y.saturating_sub(r.y) as i32 as _;
         let clip = self.clipboard.clone();
@@ -3025,6 +3094,7 @@ extern "C" fn main() -> ! {
             Some(Event::Resize { width, height }) => { spindle.width = width.max(64); spindle.height = height.max(64); spindle.relayout = true; }
             Some(Event::Key(key)) => if !spindle.key(&mut window, key) { if let Some(t) = spindle.focused().key(&mut window, key) { spindle.clipboard = t; } },
             Some(Event::Pointer(p)) => spindle.pointer(p),
+            Some(Event::Menu(m)) => spindle.menu_answer(&mut window, m),
             Some(Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_)) => {}
             None => {}
         }

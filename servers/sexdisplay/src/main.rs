@@ -149,6 +149,7 @@ mod lock_screen;
 mod bt_panel;
 mod window_menu;
 mod silkbar_menus;
+mod ruffle;
 mod wifi_popover;
 mod spotlight;
 mod meta_hub;
@@ -2834,6 +2835,8 @@ fn glass_panels(w:usize,h:usize,scene:&scene::SceneSnapshot)->frost::Shown{
     add(frost::Panel::Spotlight,spotlight::glass_rect(w,h,bar,scale).or_else(||spotlight::center_glass_rect(w,h,bar,scale)));
     add(frost::Panel::MetaHub,meta_hub::glass_rect(w,h,bar,scale));
     add(frost::Panel::BgApps,bg_apps::glass_rect(&scene.bar,w,h,scale,bar));
+    // Ruffle, the context menu, is drawn last: above every other popup.
+    for item in ruffle::glass_rects(w,h,scale).into_iter().flatten(){add(item.0,Some(item.1));}
     shown
 }
 
@@ -2967,6 +2970,7 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
         spotlight::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         spotlight::draw_center(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         meta_hub::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        ruffle::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         draw_screenshot_ui(fb,w,h,total,scene);
         draw_screen_share(fb,w,h,total,scene);
         draw_frame_meter_hud(fb,w,h,total,scene);
@@ -5693,6 +5697,7 @@ pub extern "C" fn _start() -> ! {
                 sex_pdx::desktop_widgets::OP_DESKTOP_WIDGETS => { if desktop_widgets::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
                 sex_pdx::desktop_widgets::OP_WEATHER => desktop_widgets::weather(msg.caller_pd, msg.arg0, msg.arg1),
                 sex_pdx::window_menu::OP_WINDOW_MENU => { if window_menu::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
+                sex_pdx::ruffle::OP_RUFFLE_VIEW => { if ruffle::receive(msg.caller_pd, [msg.arg0, msg.arg1, msg.arg2]) { needs_full_redraw = true; } }
                 sex_pdx::silkbar_menus::OP_SILKBAR_MENU => { if silkbar_menus::receive(msg.caller_pd, msg.arg0, msg.arg1) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
                 sex_pdx::wifi_popover::OP_WIFI_POPOVER => { if wifi_popover::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
                 sex_pdx::bg_apps::OP_BG_APPS => { if bg_apps::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; needs_top_strip_redraw = true; } }

@@ -12,7 +12,7 @@ use crate::input::{Key, Nav};
 use crate::menu::{Menu, MenuItem};
 use crate::text::Face;
 use crate::theme::Color;
-use crate::ui::{DialogId, DialogKind, DialogState, LayerKind, OpenMenu, PaletteState, Toast, Ui};
+use crate::ui::{DialogId, DialogKind, DialogState, LayerKind, NativeMenu, NativeRow, OpenMenu, PaletteState, Toast, Ui};
 use crate::widget::*;
 use crate::{DialogValue, Response};
 
@@ -30,6 +30,17 @@ impl Ui {
 
     pub(crate) fn open_menu(&mut self, menu: Menu, anchor: Rect, below: bool, target: Option<Id>, bar: Option<(Id, usize)>, tab: Option<usize>) {
         if menu.items.is_empty() { return; }
+        if self.native_menus && self.menus.is_empty() && bar.is_none() {
+            // A context menu: the system shows it (above every window, never clipped).
+            self.context_target = target;
+            let s = self.theme.scale;
+            let at = Rect::new(anchor.x * s, anchor.y * s, anchor.w * s, anchor.h * s);
+            let mut rows = Vec::new();
+            self.native_rows(&menu, None, &mut rows);
+            self.native_wanted = Some(NativeMenu { at, rows, target, tab });
+            self.hide_tooltip();
+            return;
+        }
         if self.menus.is_empty() { self.context_target = target; }
         let layer = self.open_layer(LayerKind::Menu, anchor, below, Layout::column().padding(4.0).min_width(180.0), Fill::Surface);
         let index = self.menus.len();
@@ -42,7 +53,7 @@ impl Ui {
                 MenuItem::Command(id) => match self.commands.get(id) {
                     Some(c) => {
                         st.label = c.label.clone();
-                        st.shortcut = c.shortcut.map(|s| s.label()).unwrap_or_default();
+                        st.shortcut = c.shortcut.map(|s| s.label()).unwrap_or_else(|| edit_hint(id).into());
                         st.icon = c.icon.clone();
                         st.check = c.checked;
                         st.enabled = c.enabled;
@@ -54,6 +65,79 @@ impl Ui {
         }
         self.menus.push(OpenMenu { layer, menu, hot: None, rows, target, bar, tab });
         self.hide_tooltip();
+    }
+
+    fn native_rows(&self, menu: &Menu, parent: Option<usize>, rows: &mut Vec<NativeRow>) {
+        for item in &menu.items {
+            let mut r = NativeRow { parent, label: String::new(), shortcut: String::new(), icon: None, check: None, enabled: true, separator: false, command: None };
+            match item {
+                MenuItem::Separator => { r.separator = true; r.enabled = false; rows.push(r); }
+                MenuItem::Submenu(m) => {
+                    r.label = m.title.clone();
+                    let at = rows.len();
+                    rows.push(r);
+                    self.native_rows(m, Some(at), rows);
+                }
+                MenuItem::Command(id) => {
+                    match self.commands.get(id) {
+                        Some(c) => {
+                            r.label = c.label.clone();
+                            r.shortcut = c.shortcut.map(|s| s.label()).unwrap_or_else(|| edit_hint(id).into());
+                            r.icon = c.icon.clone();
+                            r.check = c.checked;
+                            r.enabled = c.enabled;
+                        }
+                        None => { r.label = id.clone(); r.enabled = false; }
+                    }
+                    r.command = Some(id.clone());
+                    rows.push(r);
+                }
+            }
+        }
+    }
+
+    /// Context menus go to the system's menu instead of a layer in the window: the
+    /// glue shows what [`Ui::take_native_menu`] gives and answers with
+    /// [`Ui::native_chosen`] or [`Ui::native_dismissed`].
+    pub fn set_native_menus(&mut self, on: bool) { self.native_menus = on; if !on { self.native_wanted = None; self.native_open = None; } }
+
+    /// The context menu waiting to be shown, if one was asked for since the last call.
+    pub fn take_native_menu(&mut self) -> Option<NativeMenu> {
+        let m = self.native_wanted.take()?;
+        self.native_open = Some(m.clone());
+        Some(m)
+    }
+
+    /// Row `row` of the shown context menu was chosen: runs its command.
+    pub fn native_chosen(&mut self, row: usize) -> Vec<Response> {
+        if let Some(m) = self.native_open.take() {
+            if let Some(cmd) = m.rows.get(row).and_then(|r| r.enabled.then(|| r.command.clone()).flatten()) {
+                let tab = match (m.target, m.tab) { (Some(t), Some(i)) => Some((t, i)), _ => None };
+                self.run_command(&cmd, tab);
+            }
+        }
+        self.layout();
+        core::mem::take(&mut self.out)
+    }
+
+    /// The command of row `row` of the shown context menu, for logs.
+    pub fn native_command(&self, row: usize) -> Option<&str> {
+        self.native_open.as_ref()?.rows.get(row)?.command.as_deref()
+    }
+
+    /// The shown context menu went away unchosen.
+    pub fn native_dismissed(&mut self) { self.native_open = None; }
+
+    /// The system would not show the menu: show it in the window after all.
+    pub fn native_refused(&mut self) {
+        let Some(m) = self.native_open.take() else { return };
+        let s = self.theme.scale;
+        let menu = native_to_menu(&m.rows, None);
+        let was = self.native_menus;
+        self.native_menus = false;
+        self.close_menus(0);
+        self.open_menu(menu, Rect::new(m.at.x / s, m.at.y / s, m.at.w / s, m.at.h / s), false, m.target, None, m.tab);
+        self.native_menus = was;
     }
 
     /// Closes open menus from `from` up.
@@ -1163,5 +1247,30 @@ mod tests {
         let filtered = reg.layout(wide, "Atlas Overview");
         assert_eq!(filtered.columns, 1);
         assert!(filtered.total_matches >= 1);
+    }
+}
+
+/// The rows under `parent` back as a [`Menu`] (for the in-window fallback).
+fn native_to_menu(rows: &[NativeRow], parent: Option<usize>) -> Menu {
+    let mut m = Menu::new(parent.and_then(|p| rows.get(p)).map_or("", |r| r.label.as_str()));
+    for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.parent == parent) {
+        if r.separator { m = m.separator(); }
+        else if let Some(c) = &r.command { m = m.command(c); }
+        else { m = m.submenu(native_to_menu(rows, Some(i))); }
+    }
+    m
+}
+
+/// The keys of the editing commands fields take themselves (they have no
+/// shortcut of their own in the command list), as KDE Plasma names them.
+fn edit_hint(id: &str) -> &'static str {
+    match id {
+        "weft.cut" => "Ctrl+X",
+        "weft.copy" => "Ctrl+C",
+        "weft.paste" => "Ctrl+V",
+        "weft.select-all" => "Ctrl+A",
+        "weft.undo" => "Ctrl+Z",
+        "weft.redo" => "Ctrl+Shift+Z",
+        _ => "",
     }
 }

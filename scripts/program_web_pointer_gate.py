@@ -61,6 +61,10 @@ def main():
   g['wait'](rf'\[shell.program.pointer\] pd={target} task={task} ',s,10)
   s=len(t());move(ox+120,oy+70);button('right',True);button('right',False)
   g['wait'](r'\[web.console\] level=0 mouse menu 2',s,60)
+  # The page did not take the right click: the browser's menu shows through the
+  # system's menu (Ruffle); Esc closes it before the wheel.
+  g['wait'](r'\[web.menu\] shown=1 rows=\d+',s,60);g['wait'](r'\[shell.ruffle\] open=1 owner=program ',s,30)
+  s=len(t());q.key('esc');g['wait'](r'\[web.menu\] dismissed=1',s,30)
   s=len(t());button('wheel-up',True);button('wheel-up',False)
   g['wait'](r'\[web.console\] level=0 mouse wheel -100',s,60)
   # The link sits in the paragraph under the canvas: 100 + 8 px down, a few px in.

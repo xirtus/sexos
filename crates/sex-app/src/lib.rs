@@ -68,6 +68,9 @@ pub enum Event {
     Drop { kind: u8, x: i16, y: i16 },
     /// A drag this window started is over: `target` is the row that took it, 0 if none.
     DragEnded { target: u32 },
+    /// What became of a context menu shown with [`menu::show`]: a row chosen, or
+    /// the menu closed (or was refused) with nothing chosen.
+    Menu(sex_pdx::ruffle::Event),
 }
 
 /// Retries only while the service queue is full; anything else ends the program.
@@ -385,6 +388,8 @@ impl Window {
             if let Some(p) = sex_pdx::app_pointer::Pointer::decode(m.arg0, m.arg1, m.arg2) { return Some(Event::Pointer(p)); }
         }
         if m.type_id == sex_pdx::dnd::OP_DROP { return dnd::receive(m); }
+        // A context menu's answer (Ruffle).
+        if m.type_id == sex_pdx::ruffle::OP_RUFFLE_EVENT { return sex_pdx::ruffle::Event::decode([m.arg0, m.arg1, m.arg2]).map(Event::Menu); }
         // Tray items and notification answers wait for `tray::take` or `next_any`.
         if m.type_id == sex_pdx::program_tray::OP_TRAY_EVENT { tray::receive(m); return None; }
         // Voyeur's questions wait for `search::asked` and `search::activated`.
@@ -522,6 +527,59 @@ pub mod screen_share {
         #[cfg(not(target_os = "none"))]
         { None }
     }
+}
+
+/// Context menus (Ruffle, [`sex_pdx::ruffle`]): the one right-click menu of SexOS.
+/// Build a [`menu::Menu`], anchor it where the person right-clicked (or at the
+/// caret for the Menu key and Shift+F10) and [`menu::show`] it. The system draws
+/// it above every window in the shared look, with the program's accent colour,
+/// and keeps it on screen; the answer comes back as [`Event::Menu`]. A menu is
+/// shown only right after the person clicked or pressed a key in the window.
+///
+/// ```ignore
+/// let mut m = menu::Menu::new().at(menu::Anchor::point(x, y)).accent(0xD6336C);
+/// m.item(CUT, "Cut").icon(menu::icon::CUT).hint("Ctrl+X").enabled(has_selection);
+/// m.item(COPY, "Copy").icon(menu::icon::COPY).hint("Ctrl+C");
+/// m.separator(menu::TOP);
+/// let more = m.submenu(menu::TOP, "Transform").index();
+/// m.child(more, UPPER, "Make Upper Case");
+/// menu::show(&mut m);
+/// // later: Event::Menu(menu::Event::Chosen { id, .. }) => run(id)
+/// ```
+pub mod menu {
+    pub use sex_pdx::ruffle::{icon, Anchor, Event, Menu, Row, DANGER, DEFAULT, DISABLED, TOP};
+    use sex_pdx::ruffle as rf;
+
+    static mut NEXT: u32 = 1;
+
+    fn send(w: [u64; 3]) -> bool {
+        for _ in 0..1000 {
+            match sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, rf::OP_RUFFLE, w[0], w[1], w[2]) {
+                Ok(_) => return true,
+                Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    /// Shows `m` (anchor in the window's pixel area) and returns its token, the
+    /// one [`Event::token`] carries back; 0 when it could not be sent. A menu still
+    /// showing from this program is replaced.
+    pub fn show(m: &mut Menu) -> u32 {
+        let token = unsafe {
+            let t = NEXT;
+            NEXT = NEXT.wrapping_add(1).max(1);
+            t
+        };
+        m.token = token;
+        m.finish();
+        if !m.valid() { return 0; }
+        if rf::calls(m, send) { token } else { 0 }
+    }
+
+    /// Takes back the menu shown with `token`, if it still shows.
+    pub fn close(token: u32) -> bool { send(rf::close_call(token)) }
 }
 
 /// Tray items and notification actions (slice S2): a program puts a small item

@@ -17,8 +17,8 @@ use crate::desk_theme::current as desk;
 
 /// The popups that are glass, for receipts and for their once-per-show log.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Panel { TrayItemsMenu, TrayItemsTip, TrayItemsCard, TrayMenu, Bluetooth, Switcher, WindowMenu, SilkBarMenu, Spotlight, BgApps, MetaHub }
-const PANELS: usize = 11;
+pub enum Panel { TrayItemsMenu, TrayItemsTip, TrayItemsCard, TrayMenu, Bluetooth, Switcher, WindowMenu, SilkBarMenu, Spotlight, BgApps, MetaHub, Ruffle, RuffleSub, RuffleSub2 }
+const PANELS: usize = 14;
 impl Panel {
     pub const fn name(self) -> &'static str {
         match self {
@@ -26,6 +26,7 @@ impl Panel {
             Panel::TrayItemsCard => "tray_items_card", Panel::TrayMenu => "tray_menu", Panel::Bluetooth => "bt_panel",
             Panel::Switcher => "switcher", Panel::WindowMenu => "window_menu", Panel::SilkBarMenu => "silkbar_menu",
             Panel::Spotlight => "spotlight", Panel::BgApps => "bg_apps", Panel::MetaHub => "meta_hub",
+            Panel::Ruffle => "ruffle", Panel::RuffleSub => "ruffle_sub", Panel::RuffleSub2 => "ruffle_sub2",
         }
     }
     const fn index(self) -> usize { self as usize }

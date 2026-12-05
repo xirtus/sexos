@@ -4,7 +4,9 @@
 `run abacus` paints its window with Weft. Typed digits go to its expression line, a
 click on the keypad's + key adds to it and Enter works it out; keypad clicks alone
 work out 7 × 6; a division by zero shows an error; Ctrl+Shift+P opens the command
-palette, where typing finds Radians and Enter runs it. Each step is read back from the
+palette, where typing finds Radians and Enter runs it; the Menu key opens the
+expression field's menu through Ruffle (Select All chosen by keys) and a right click
+opens it again. Each step is read back from the
 program's serial record, and a screenshot is kept."""
 import argparse,re,shutil,time
 from pathlib import Path
@@ -61,6 +63,24 @@ def main():
   q.cmd('input-send-event',{'events':[{'type':'key','data':{'down':dn,'key':{'type':'qcode','data':x}}}for dn,ks in((True,('ctrl','shift','p')),(False,('p','shift','ctrl')))for x in ks]});time.sleep(.5)
   keys(['r','a','d','i']);q.key('ret')
   g['wait'](r'\[abacus.command\] id=abacus.radians\n',s,60)
+  time.sleep(1)
+  # Ruffle, the system's right-click menu: the expression field's menu from the Menu
+  # key (Select All, then typing replaces the text), then from a right click (Esc).
+  g['focus'](surface);time.sleep(.3)
+  s=len(t());q.key('compose')
+  m=g['wait'](r'\[weft.menu\] shown=1 rows=(\d+) x=(-?\d+) y=(-?\d+)\n',s,60);fx,fy=int(m[2]),int(m[3])
+  g['wait'](r'\[shell.ruffle\] open=1 owner=program rows=\d+ token=\d+ ',s,60)
+  g['wait'](r'\[display.ruffle.draw\] depth=1 lit=-?\d+ panel=\d+x\d+',s,60)
+  time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'field-menu.ppm')});time.sleep(.3)
+  s=len(t());q.key('end');time.sleep(.3);q.key('ret')
+  g['wait'](r'\[weft.menu\] chose=\d+ command=weft.select-all\n',s,60)
+  s=len(t());time.sleep(.3);keys(['5']);q.key('ret')
+  g['wait'](r'\[abacus.result\] expr=5 value=5\n',s,60)
+  s=len(t());move(ox+fx,oy+fy-8);button('right',True);button('right',False)
+  g['wait'](r'\[weft.menu\] shown=1 rows=\d+ ',s,60)
+  g['wait'](r'\[shell.ruffle\] open=1 owner=program ',s,60)
+  s=len(t());q.key('esc')
+  g['wait'](r'\[weft.menu\] dismissed=1',s,60)
   time.sleep(1)
   path=a.out/'abacus.ppm';q.cmd('screendump',{'filename':str(path)});time.sleep(.5)
   n=len(colours(path.read_bytes(),tile));assert n>8,f'the window looks blank ({n} colours)'

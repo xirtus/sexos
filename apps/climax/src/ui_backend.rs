@@ -1254,6 +1254,8 @@ pub mod sexos {
             AppEvent::KeyUp(k) => Event::KeyUp(Key { code: k.code, shift: k.shift, control: k.control, text: None }),
             AppEvent::Drop { kind, x, y } => Event::Drop { kind, x, y },
             AppEvent::DragEnded { target } => Event::DragEnded { target },
+            // Context menu answers (Ruffle) are not used here yet: a key-up of no key.
+            AppEvent::Menu(_) => Event::KeyUp(Key { code: 0, shift: false, control: false, text: None }),
         }
     }
 

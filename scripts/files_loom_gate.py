@@ -10,7 +10,8 @@ stick:
 3. browses into `host.tar.gz`, made by another program;
 4. renames the files in `ren` by the mask `pic_[C:2]` (Ctrl+Shift+R), takes it back with
    Ctrl+Z, and renames again;
-5. rates the first renamed file 3 stars (Ctrl+3) and tags it (Ctrl+Shift+G);
+5. rates the first renamed file 3 stars (Ctrl+3) and tags it (Ctrl+Shift+G); then the Menu
+   key opens its right-click menu (Ruffle), where Rating > 5 Stars is chosen by keys;
 6. closes, starts again: the rating and tag are read back from `.loom-meta`; Ctrl+Shift+D
    finds the three duplicated files, Ctrl+U maps the disk usage;
 7. on a second stick, browses a CD image made by xorriso (Enter), copies a file and a
@@ -211,6 +212,19 @@ def main():
   cs('g');time.sleep(.5);keys('holiday')
   step(lambda:q.key('ret'),r'\[files.app.meta.tagged\] path=ren/pic_01.txt tags=holiday')
   g['wait'](r'\[files.app.meta.saved\] records=1',0,10)
+  # 5b. The same by the system's right-click menu (Ruffle): the Menu key opens the
+  # file's menu; R, R light Rename then Rating; Right opens its submenu; Enter takes
+  # its first row, 5 Stars. Then Ctrl+3 again, as step 6 expects.
+  m=step(lambda:q.key('compose'),r'\[files.app.menu\] shown=1 kind=item rows=(\d+) keyboard=1')
+  g['wait'](r'\[display.ruffle.draw\] depth=1 lit=-?\d+ ',0,30)
+  time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'menu.ppm')})
+  step(lambda:q.key('r'),r'\[display.ruffle.draw\] depth=1 lit=7 ',30)
+  step(lambda:q.key('r'),r'\[display.ruffle.draw\] depth=1 lit=10 ',30)
+  step(lambda:q.key('right'),r'\[display.ruffle.draw\] depth=2 ',30)
+  time.sleep(.5);q.cmd('screendump',{'filename':str(a.out/'menu-rating.ppm')})
+  step(lambda:q.key('ret'),r'\[files.app.meta.rated\] path=ren/pic_01.txt stars=5')
+  g['wait'](r'\[files.app.menu\] chose=\d+ cmd=Rate\(5\)',0,10)
+  step(lambda:ctrl('3'),r'\[files.app.meta.rated\] path=ren/pic_01.txt stars=3')
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'rated.ppm')})
   step(lambda:q.key('f11'),r'\[files.app.closed\]');time.sleep(1)
   # 6. Again: the rating is still there; duplicates and the usage map.

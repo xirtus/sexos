@@ -1292,6 +1292,7 @@ pub mod access_view;
 pub mod window_switcher;
 pub mod window_menu;
 pub mod silkbar_menus;
+pub mod ruffle;
 pub mod spotlight;
 pub mod wifi_popover;
 pub mod screenshot;

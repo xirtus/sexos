@@ -371,3 +371,52 @@ fn layout_hides_invisible_widgets_and_scroll_views_scroll() {
     ui.layout();
     assert!(ui.rect(last).bottom() <= ui.rect(sc).bottom() + 5.0, "focused widget scrolled into view");
 }
+
+#[test]
+fn context_menus_go_to_the_system_menu_when_asked() {
+    let mut ui = ui();
+    ui.set_native_menus(true);
+    ui.commands.add(Command::new("app.rename", "Rename…").shortcut("F2").icon("edit"));
+    ui.commands.add(Command::new("app.trash", "Move to Trash").icon("trash"));
+    ui.commands.add(Command::new("app.big", "Big").checked(true));
+    let root = ui.root();
+    let field = ui.field(root, "hello", "Name");
+    let label = ui.button(root, "File");
+    ui.set_context_menu(label, Menu::new("").command("app.rename").separator().submenu(Menu::new("View").command("app.big")).command("app.trash"));
+    ui.layout();
+    let s = ui.theme().scale;
+    // A right click on a field: Weft's own field menu, as rows for the system.
+    let c = ui.rect(field).center();
+    pointer(&mut ui, c.x * s, c.y * s, PointerKind::Down(Button::Right));
+    ui.layout();
+    assert_eq!(ui.find_kind("menurow").len(), 0, "no in-window menu");
+    let m = ui.take_native_menu().expect("a system menu");
+    assert!(ui.take_native_menu().is_none(), "taken once");
+    assert!((m.at.x - c.x * s).abs() < 0.5 && (m.at.y - c.y * s).abs() < 0.5);
+    let labels: Vec<&str> = m.rows.iter().map(|r| r.label.as_str()).collect();
+    assert!(labels.contains(&"Cut") && labels.contains(&"Select All"), "{labels:?}");
+    let cut = m.rows.iter().find(|r| r.label == "Cut").unwrap();
+    assert_eq!((cut.shortcut.as_str(), cut.icon.as_deref()), ("Ctrl+X", Some("cut")));
+    let all = m.rows.iter().position(|r| r.label == "Select All").unwrap();
+    assert!(ui.native_chosen(all).is_empty(), "Weft's own command acts in place");
+    assert_eq!(ui.focused(), Some(field));
+    // A widget's own menu: submenus flatten with their parent's row.
+    let c = ui.rect(label).center();
+    pointer(&mut ui, c.x * s, c.y * s, PointerKind::Down(Button::Right));
+    let m = ui.take_native_menu().expect("the label's menu");
+    let names: Vec<(&str, Option<usize>, bool)> = m.rows.iter().map(|r| (r.label.as_str(), r.parent, r.separator)).collect();
+    assert_eq!(names, vec![("Rename…", None, false), ("", None, true), ("View", None, false), ("Big", Some(2), false), ("Move to Trash", None, false)]);
+    assert_eq!(m.rows[3].check, Some(true));
+    assert_eq!(ui.native_chosen(4), vec![Response::Command("app.trash".into())]);
+    assert_eq!(ui.context_target(), Some(label));
+    // Dismissed runs nothing; refused falls back to the in-window menu.
+    pointer(&mut ui, c.x * s, c.y * s, PointerKind::Down(Button::Right));
+    ui.take_native_menu().unwrap();
+    ui.native_dismissed();
+    assert!(ui.native_chosen(0).is_empty());
+    pointer(&mut ui, c.x * s, c.y * s, PointerKind::Down(Button::Right));
+    ui.take_native_menu().unwrap();
+    ui.native_refused();
+    ui.layout();
+    assert_eq!(ui.find_kind("menurow").len(), 4, "the top level shows in the window");
+}

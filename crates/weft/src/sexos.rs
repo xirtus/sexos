@@ -24,7 +24,7 @@ pub fn now() -> u64 { sex_pdx::get_ticks() }
 /// end of a drag this window started, read with `sex_app::dnd`).
 pub fn event(e: AppEvent) -> Option<Event> {
     Some(match e {
-        AppEvent::Drop { .. } | AppEvent::DragEnded { .. } | AppEvent::KeyUp(_) => return None,
+        AppEvent::Drop { .. } | AppEvent::DragEnded { .. } | AppEvent::KeyUp(_) | AppEvent::Menu(_) => return None,
         AppEvent::Key(k) => Event::Key(Key { code: k.code, shift: k.shift, control: k.control, text: k.char() }),
         AppEvent::Close => Event::Close,
         AppEvent::Resize { width, height } => Event::Resize { width: width as u32, height: height as u32 },
@@ -56,6 +56,8 @@ pub struct App {
     /// The settings generation the theme was last read at, and when to look again.
     settings_seen: Option<u64>,
     theme_look: u64,
+    /// The token of the context menu the system shows for this window (0 = none).
+    menu_token: u32,
 }
 
 impl App {
@@ -75,8 +77,10 @@ impl App {
         let theme = match core::str::from_utf8(&first[..n]) { Ok(name) if theme.app_accent.is_none() => theme.for_app(name), _ => theme };
         let theme = match sex_app::settings::appearance() { Ok((t, a)) => theme.with_settings(t, a), Err(_) => theme };
         sex_icons::set_dark(theme.mode == crate::theme::Mode::Dark);
-        let ui = Ui::new(w as u32, h as u32, theme, strings);
-        App { window, ui, frames: 0, tray: Vec::new(), settings_seen, theme_look: now().saturating_add(THEME_LOOK_MS) }
+        let mut ui = Ui::new(w as u32, h as u32, theme, strings);
+        // Context menus are the system's (Ruffle): above every window, never clipped.
+        ui.set_native_menus(true);
+        App { window, ui, frames: 0, tray: Vec::new(), settings_seen, theme_look: now().saturating_add(THEME_LOOK_MS), menu_token: 0 }
     }
 
     /// Follows a theme or accent change in Settings, looking at most every
@@ -120,6 +124,8 @@ impl App {
     pub fn next_within(&mut self, ms: u64) -> Vec<Response> { self.next_capped(Some(ms.max(1))) }
 
     fn next_capped(&mut self, cap: Option<u64>) -> Vec<Response> {
+        // A menu the program opened itself (`Ui::popup_menu`) since the last call.
+        self.show_menu();
         self.present();
         self.a11y_send();
         let mut wait = self.ui.tick(now());
@@ -131,16 +137,50 @@ impl App {
         self.ui.tick(now());
         let mut out = Vec::new();
         if let Some(e) = e {
-            if let Some(e) = event(e) { out.extend(self.ui.handle(e)); }
+            self.feed(e, &mut out);
             // Take whatever else is already waiting before painting again.
             for _ in 0..64 {
                 let Some(e) = self.window.poll() else { break };
-                if let Some(e) = event(e) { out.extend(self.ui.handle(e)); }
+                self.feed(e, &mut out);
             }
         }
+        self.show_menu();
         self.present();
         self.a11y_send();
         out
+    }
+
+    /// One window event into the interface (menu answers included).
+    fn feed(&mut self, e: AppEvent, out: &mut Vec<Response>) {
+        if let AppEvent::Menu(m) = e {
+            if self.menu_token == 0 || m.token() != self.menu_token { return; }
+            self.menu_token = 0;
+            match m {
+                sex_app::menu::Event::Chosen { id, .. } => {
+                    let row = (id as usize).wrapping_sub(1);
+                    sex_pdx::serial_record!("[weft.menu] chose={} command={}", id, self.ui.native_command(row).unwrap_or("-"));
+                    out.extend(self.ui.native_chosen(row));
+                }
+                sex_app::menu::Event::Dismissed { .. } => { sex_pdx::serial_record!("[weft.menu] dismissed=1"); self.ui.native_dismissed() }
+                sex_app::menu::Event::Refused { .. } => { sex_pdx::serial_record!("[weft.menu] refused=1"); self.ui.native_refused() }
+            }
+            return;
+        }
+        if let Some(e) = event(e) { out.extend(self.ui.handle(e)); }
+        self.show_menu();
+    }
+
+    /// Shows the context menu the interface asked for, through the system.
+    fn show_menu(&mut self) {
+        let Some(nm) = self.ui.take_native_menu() else { return };
+        let m = &mut menu_for(&nm, self.ui.theme());
+        if self.menu_token != 0 { let _ = sex_app::menu::close(self.menu_token); }
+        self.menu_token = sex_app::menu::show(m);
+        sex_pdx::serial_record!("[weft.menu] shown={} rows={} x={} y={}", (self.menu_token != 0) as u8, nm.rows.len(), nm.at.x as i32, nm.at.y as i32);
+        if self.menu_token == 0 {
+            // No system menu (an older Shell): the window shows its own.
+            self.ui.native_refused();
+        }
     }
 
     /// The next window event, or `None` once `ms` passed or a tray event came in
@@ -179,3 +219,22 @@ const THEME_LOOK_MS: u64 = 1000;
 
 /// How often a window looks for Shell's "a reader is on" while none is (ms).
 const A11Y_LOOK_MS: u64 = 500;
+
+/// A Weft context menu as the system's (`sex_pdx::ruffle`); row `i` gets id `i + 1`.
+pub fn menu_for(nm: &crate::ui::NativeMenu, theme: &Theme) -> sex_app::menu::Menu {
+    use sex_app::menu::{Anchor, Menu, TOP};
+    let a = nm.at;
+    let anchor = if a.w <= 0.0 && a.h <= 0.0 { Anchor::point(a.x as i32, a.y as i32) } else { Anchor::rect(a.x as i32, a.y as i32, a.w.max(1.0) as u32, a.h.max(1.0) as u32) };
+    let accent = theme.app_accent.unwrap_or(theme.accent).0 & 0xFF_FFFF;
+    let mut m = Menu::new().at(anchor).accent(accent);
+    for (i, r) in nm.rows.iter().enumerate() {
+        let parent = r.parent.map_or(TOP, |p| p.min(0xFE) as u8);
+        if r.separator { m.separator(parent); continue; }
+        let id = (i + 1).min(u16::MAX as usize) as u16;
+        let row = if r.command.is_none() { m.submenu(parent, &r.label) } else if parent == TOP { m.item(id, &r.label) } else { m.child(parent, id, &r.label) };
+        let icon = r.icon.as_deref().map_or(0, sex_pdx::ruffle::icon::by_name);
+        let row = row.hint(&r.shortcut).icon(icon).enabled(r.enabled);
+        let _ = match r.check { Some(on) => row.checked(on), None => row };
+    }
+    m
+}

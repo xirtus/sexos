@@ -210,6 +210,10 @@ pub(crate) unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
     if media_keys::is_player_key(code){if value==1{player_key(code);}return true;}
     if FOCUSED_SURFACE_ID==SURFACE_ID_BELL_PLACEHOLDER&&sound_panel_key(code,value){return true;}
     let modifier=APP_MODIFIERS.observe(code,value)|keyboard_layout::observe(code,value);
+    // The open context menu takes keys; Menu/Shift+F10 open the desktop's.
+    if ruffle_glue::key(code,value) {return true;}
+    // Shift+F10 reaches the focused program as the Menu key.
+    let code=if ruffle_glue::menu_key(code){0x5D}else{code};
     if screenshot_key(code,value) {return true;}
     if notify_center_glue::key(code,value) {return true;}
     if spotlight_glue::key(code,value) {return true;}

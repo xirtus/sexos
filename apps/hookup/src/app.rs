@@ -1257,7 +1257,7 @@ pub fn main() {
         let mut redraw = drain(&mut app, &rx);
         match window.next_within(100) {
             Some(Event::Close) => break,
-            Some(Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_)) => {}
+            Some(Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_)) => {}
             Some(Event::Resize { .. }) => redraw = true,
             Some(Event::Key(k)) => {
                 app.key(k);

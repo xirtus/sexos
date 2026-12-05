@@ -2165,6 +2165,18 @@ pub extern "C" fn _start() -> ! {
                 }
                 continue;
             }
+            Event::Menu(m) => {
+                // The Add Repository fields' right-click menus (Ruffle).
+                for k in 0..3 {
+                    let fe = view.form.fields[k].handle_menu(&mut window, m);
+                    if fe.handled {
+                        view.form.focus = Some(k);
+                        break;
+                    }
+                }
+                view.render(&mut window, None);
+                continue;
+            }
             _ => continue,
         };
 

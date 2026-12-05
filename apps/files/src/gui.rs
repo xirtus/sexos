@@ -54,6 +54,10 @@ struct PlaceRow { label: String, path: Vec<u8>, icon: &'static str, section: &'s
 
 struct MenuState { x: i32, y: i32, rows: Vec<(String, &'static str, Option<Cmd>, bool, bool)> }
 
+/// A menu the system shows (Ruffle): its token, the command of each id (id - 1), and
+/// the same menu for the window to show itself if the Shell refuses it.
+struct SystemMenu { token: u32, cmds: Vec<Cmd>, fallback: MenuState }
+
 pub struct Gui {
     painter: Painter,
     layout: Layout,
@@ -74,6 +78,7 @@ pub struct Gui {
     follow: bool,
     hover: Option<Hit>,
     menu: Option<MenuState>,
+    ruffle: Option<SystemMenu>,
     press: Option<(i32, i32, Option<Hit>)>,
     last_click: (u64, Option<Hit>),
     /// The text field being typed into: its caret and the other end of its selection.
@@ -99,12 +104,43 @@ pub struct Gui {
 
 fn key(code: u8, shift: bool, control: bool) -> Key { Key::new(code, shift, control) }
 
+/// The Menu key (Shift+F10 opens the context menu too).
+const MENU_KEY: u8 = 0x5D;
+
+/// The icon of a menu row's command (`sex_pdx::ruffle::icon`).
+fn menu_icon(cmd: Cmd) -> u8 {
+    use sex_app::menu::icon;
+    match cmd {
+        Cmd::Open => icon::FOLDER_OPEN,
+        Cmd::Cut => icon::CUT,
+        Cmd::Copy => icon::COPY,
+        Cmd::Paste => icon::PASTE,
+        Cmd::Rename | Cmd::BatchRename => icon::EDIT,
+        Cmd::Trash | Cmd::EmptyTrash => icon::TRASH,
+        Cmd::DeleteForever => icon::CLOSE,
+        Cmd::NewFolder => icon::FOLDER,
+        Cmd::Properties => icon::INFO,
+        Cmd::Compress => icon::DOWNLOAD,
+        Cmd::Extract => icon::UPLOAD,
+        Cmd::Tags => icon::STAR,
+        Cmd::Restore | Cmd::Undo => icon::UNDO,
+        Cmd::Eject => icon::ARROW_UP,
+        Cmd::ShowHidden => icon::EYE,
+        Cmd::Reload => icon::REFRESH,
+        Cmd::Find => icon::SEARCH,
+        Cmd::Network => icon::GLOBE,
+        Cmd::LockHome => icon::LOCK,
+        Cmd::Disks => icon::SAVE,
+        _ => icon::NONE,
+    }
+}
+
 impl Gui {
     pub fn new() -> Self {
         Gui {
             painter: Painter::new(), layout: Layout::default(), view: View::Details, sidebar: true, preview: true, hidden: false,
             sort: (Sort::Name, true), back: Vec::new(), forward: Vec::new(), stepping: false, last_cwd: Vec::new(), sel: BTreeSet::new(),
-            anchor: 0, scroll: 0, follow: true, hover: None, menu: None, press: None, last_click: (0, None), caret: 0, mark: None,
+            anchor: 0, scroll: 0, follow: true, hover: None, menu: None, ruffle: None, press: None, last_click: (0, None), caret: 0, mark: None,
             field_live: false, places: Vec::new(), places_at: 0, columns: Vec::new(), mtimes: BTreeMap::new(), space: String::new(),
             accent: look::ROSE, typed: (Vec::new(), 0), queue: VecDeque::new(), clip: Vec::new(), ask_delete: None, drop_target: None, drawn: false,
         }
@@ -453,6 +489,14 @@ impl App {
             return true;
         }
         if self.typing() { return self.field_key(k); }
+        // The Menu key and Shift+F10: the menu of the item under the cursor (or of the
+        // folder when it is empty), as a right click there would open it.
+        if (k.code == MENU_KEY || k.code == F10 && k.shift) && !k.control && !k.alt && self.confirm.is_none() && !self.loom.places.active() && !self.tool_open() {
+            let item = (self.cursor < self.entries.len()).then_some(Hit::Item(self.cursor));
+            let r = item.and_then(|h| self.gui.layout.rect(h)).or_else(|| self.gui.layout.rect(Hit::Content)).unwrap_or_default();
+            let (x, y) = if item.is_some() { (r.x + 24, r.y + r.h) } else { (r.x + r.w / 2, r.y + 40) };
+            return self.context_menu(window, x, y, item.or(Some(Hit::Content)), true);
+        }
         // A network place's form and lists take every key themselves.
         if self.loom.places.active() { return false; }
         if self.tool_open() || self.disk_ask.is_some() && matches!(k.code, crate::KEY_Y | crate::KEY_N) && !k.control { return false; }
@@ -645,7 +689,7 @@ impl App {
                 if matches!(self.input, Some((Input::Search | Input::Location, _))) && !matches!(hit, Some(Hit::Field) | Some(Hit::Search)) {
                     self.key(window, key(ESC, false, false));
                 }
-                if button == 2 { return self.context_menu(window, x, y, hit); }
+                if button == 2 { return self.context_menu(window, x, y, hit, false); }
                 if button != 0 { return false; }
                 let now = sex_pdx::get_ticks();
                 let double = self.gui.last_click.1 == hit && hit.is_some() && now.saturating_sub(self.gui.last_click.0) <= DOUBLE_MS;
@@ -687,7 +731,7 @@ impl App {
             Hit::Search => if self.input.is_none() { self.key(window, key(crate::KEY_F, false, true)); },
             Hit::More => {
                 let r = self.gui.layout.rect(Hit::More).unwrap_or_default();
-                self.context_menu(window, r.x, r.y + r.h + 4, Some(Hit::Content));
+                self.context_menu(window, r.x, r.y + r.h + 4, Some(Hit::Content), false);
             }
             Hit::Item(i) => {
                 if i >= self.entries.len() { return; }
@@ -799,7 +843,7 @@ impl App {
         true
     }
 
-    fn context_menu(&mut self, window: &mut Window, x: i32, y: i32, hit: Option<Hit>) -> bool {
+    fn context_menu(&mut self, window: &mut Window, x: i32, y: i32, hit: Option<Hit>, keyboard: bool) -> bool {
         let _ = window;
         let mut rows: Vec<(String, &'static str, Option<Cmd>, bool, bool)> = Vec::new();
         let sep = |rows: &mut Vec<(String, &'static str, Option<Cmd>, bool, bool)>| rows.push((String::new(), "", None, false, false));
@@ -875,8 +919,69 @@ impl App {
         let mut clean: Vec<(String, &'static str, Option<Cmd>, bool, bool)> = Vec::new();
         for r in rows { if r.0.is_empty() && clean.last().map_or(true, |l| l.0.is_empty()) { continue; } clean.push(r); }
         while clean.last().map_or(false, |l| l.0.is_empty()) { clean.pop(); }
-        self.gui.menu = Some(MenuState { x, y, rows: clean });
+        let kind = if matches!(hit, Some(Hit::Item(_))) { "item" } else { "folder" };
+        let menu = MenuState { x, y, rows: clean };
         self.gui.hover = None;
+        match self.show_system_menu(menu, keyboard) {
+            Ok(n) => sex_pdx::serial_record!("[files.app.menu] shown=1 kind={} rows={} keyboard={}", kind, n, keyboard as u8),
+            Err(menu) => { sex_pdx::serial_record!("[files.app.menu] shown=0 kind={}", kind); self.gui.menu = Some(menu); }
+        }
+        true
+    }
+
+    /// Shows `menu` through the system's menu (Ruffle): ratings and views become
+    /// submenus, the default action is bold, trash rows are red. Gives the menu back
+    /// when the Shell would not take it.
+    fn show_system_menu(&mut self, menu: MenuState, keyboard: bool) -> Result<usize, MenuState> {
+        use sex_app::menu::{icon, Anchor, Menu as Sys, TOP};
+        let anchor = if keyboard { Anchor::rect(menu.x, menu.y - 22, 1, 22) } else { Anchor::point(menu.x, menu.y) };
+        let mut m = Sys::new().at(anchor).accent(self.gui.accent & 0xFF_FFFF);
+        let mut cmds: Vec<Cmd> = Vec::new();
+        let (mut rating, mut views) = (None, None);
+        for r in &menu.rows {
+            let Some(cmd) = r.2 else { m.separator(TOP); continue };
+            cmds.push(cmd);
+            let id = cmds.len() as u16;
+            match cmd {
+                Cmd::Rate(n) => {
+                    let p = *rating.get_or_insert_with(|| m.submenu(TOP, "Rating").icon(icon::STAR).index());
+                    let label = match n { 0 => "No Rating", 1 => "1 Star", 2 => "2 Stars", 3 => "3 Stars", 4 => "4 Stars", _ => "5 Stars" };
+                    let _ = m.child(p, id, label).hint(r.1).enabled(r.3);
+                }
+                Cmd::ViewAs(v) => {
+                    let p = *views.get_or_insert_with(|| m.submenu(TOP, "View As").icon(icon::GRID).index());
+                    let label = r.0.strip_prefix("View as ").unwrap_or(&r.0);
+                    let _ = m.child(p, id, label).hint(r.1).radio(v == self.gui.view);
+                }
+                _ => {
+                    let row = m.item(id, &r.0).hint(r.1).icon(menu_icon(cmd)).enabled(r.3);
+                    let row = if r.4 { row.danger() } else { row };
+                    let _ = if cmd == Cmd::Open { row.default() } else { row };
+                }
+            }
+        }
+        let token = sex_app::menu::show(&mut m);
+        if token == 0 { return Err(menu); }
+        if let Some(old) = self.gui.ruffle.take() { let _ = sex_app::menu::close(old.token); }
+        let n = m.count as usize;
+        self.gui.ruffle = Some(SystemMenu { token, cmds, fallback: menu });
+        Ok(n)
+    }
+
+    /// The answer to the system menu ([`sex_app::Event::Menu`]). True when the window
+    /// should be drawn again.
+    pub(crate) fn gui_menu_event(&mut self, window: &mut Window, e: sex_app::menu::Event) -> bool {
+        let Some(sm) = self.gui.ruffle.take() else { return false };
+        if e.token() != sm.token { self.gui.ruffle = Some(sm); return false; }
+        match e {
+            sex_app::menu::Event::Chosen { id, .. } => {
+                let Some(cmd) = sm.cmds.get((id as usize).wrapping_sub(1)).copied() else { return false };
+                sex_pdx::serial_record!("[files.app.menu] chose={} cmd={:?}", id, cmd);
+                self.command(window, cmd);
+            }
+            sex_app::menu::Event::Dismissed { .. } => sex_pdx::serial_record!("[files.app.menu] dismissed=1"),
+            sex_app::menu::Event::Refused { .. } => { sex_pdx::serial_record!("[files.app.menu] refused=1"); self.gui.menu = Some(sm.fallback); }
+        }
         true
     }
 

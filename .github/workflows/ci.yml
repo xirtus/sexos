@@ -118,6 +118,8 @@ jobs:
       run: bash scripts/acp_host_gate.sh
     - name: Intel audio DSP lease (sex_pdx::audio_dsp slots, regions, firmware names) on the host
       run: cargo test --locked -p sex-pdx --test audio_dsp
+    - name: Ruffle, the shared context menu (wire, layout, keyboard and pointer navigation) on the host
+      run: cargo test --locked -p sex-pdx --test ruffle
     - name: Driver SDK (Harness), its edu template driver, fuzz hooks and the hardware list on the host
       run: bash scripts/driver_sdk_host_gate.sh
     - name: USB isochronous endpoints and UVC camera detection on the host
@@ -1284,6 +1286,10 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/decor-source.img"
         python3 scripts/window_decorations_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/decor-source.img" --out "$RUNNER_TEMP/sexos-desktop/decorations"
+    - name: Ruffle context menu (desktop right-click, hover, arrows, Esc, Menu key, Shift+F10, a row chosen)
+      run: |
+        truncate -s 256M "$RUNNER_TEMP/ruffle-source.img"
+        python3 scripts/ruffle_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/ruffle-source.img" --out "$RUNNER_TEMP/sexos-desktop/ruffle"
     - name: Program tray items (a menu row reaches the program) and a notification's inline reply
       run: |
         truncate -s 256M "$RUNNER_TEMP/tray-items-source.img"

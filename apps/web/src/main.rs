@@ -388,6 +388,11 @@ struct Browser {
     last_selftest_failed: Option<usize>,
     /// Open floating frosted lavender context / browser menu, if any.
     context_menu: Option<sex_web::ContextMenu>,
+    /// The system's menu (Ruffle) showing for this window: its token and each id's
+    /// action (id - 1); the in-window menu above is the fallback.
+    ruffle: Option<(u32, Vec<WebMenuAct>, i32, i32)>,
+    /// What the next menu is about: a link's and a picture's address under the pointer.
+    menu_target: (Option<String>, Option<String>),
     /// Whether the optional clickable bookmarks bar is shown beneath the Helium top bar.
     show_bookmarks_bar: bool,
 }
@@ -864,7 +869,89 @@ impl Browser {
             m.x = m.x.clamp(4, (self.surface.w - mw - 4).max(4));
             m.y = m.y.clamp(4, (self.surface.h - mh - 4).max(4));
         }
+        let target = core::mem::take(&mut self.menu_target);
+        if let Some(m) = self.context_menu.take() {
+            match self.show_system_menu(&m, x, y, target) {
+                Some(rows) => sex_pdx::serial_record!("[web.menu] shown=1 rows={}", rows),
+                None => { sex_pdx::serial_record!("[web.menu] shown=0"); self.context_menu = Some(m); }
+            }
+        }
         self.draw();
+    }
+
+    /// The browser's menu through the system's menu (Ruffle), in Kaleidoscope's
+    /// Tangerine: a link's and a picture's own rows first (open in a new or private
+    /// tab, copy the address), then the page's. None when the Shell would not take it.
+    fn show_system_menu(&mut self, page: &sex_web::ContextMenu, x: i32, y: i32, target: (Option<String>, Option<String>)) -> Option<usize> {
+        use sex_app::menu::{icon, Anchor, Menu, TOP};
+        use sex_web::ContextAction as A;
+        let mut m = Menu::new().at(Anchor::point(x, y)).accent(0xEE8A1C);
+        let mut acts: Vec<WebMenuAct> = Vec::new();
+        let mut add = |m: &mut Menu, act: WebMenuAct, label: &str, hint: &str, ic: u8, on: bool| {
+            acts.push(act);
+            let _ = m.item(acts.len() as u16, label).hint(hint).icon(ic).enabled(on);
+        };
+        let private = self.jarbox == profile::Jarbox::Private;
+        if let Some(link) = target.0 {
+            add(&mut m, WebMenuAct::NewTab(link.clone()), "Open Link in New Tab", "", icon::TAB, true);
+            add(&mut m, WebMenuAct::PrivateTab(link.clone()), "Open Link in Private Tab", "", icon::LOCK, !private);
+            add(&mut m, WebMenuAct::Copy(link), "Copy Link Address", "", icon::LINK, true);
+            m.separator(TOP);
+        }
+        if let Some(img) = target.1 {
+            add(&mut m, WebMenuAct::NewTab(img.clone()), "Open Image in New Tab", "", icon::IMAGE, true);
+            add(&mut m, WebMenuAct::Copy(img), "Copy Image Address", "", icon::COPY, true);
+            m.separator(TOP);
+        }
+        for it in &page.items {
+            if it.separator_before { m.separator(TOP); }
+            let (hint, ic) = match it.action {
+                A::Back => ("", icon::ARROW_LEFT),
+                A::Forward => ("", icon::ARROW_RIGHT),
+                A::Reload => ("Ctrl+R", icon::REFRESH),
+                A::NewTab => ("Ctrl+T", icon::PLUS),
+                A::ToggleBookmark => ("Ctrl+D", icon::STAR),
+                A::ToggleBookmarksBar => ("", icon::LIST),
+                A::CopyUrl => ("", icon::LINK),
+                A::SelectAll => ("Ctrl+L", icon::NONE),
+                A::ToggleShields => ("Ctrl+Shift+S", icon::LOCK),
+                A::ToggleAgent => ("", icon::USER),
+            };
+            let label = match it.action { A::SelectAll => "Edit Address", A::ToggleShields => if self.shields.up(&self.url) { "Turn Shields Off for This Site" } else { "Turn Shields On for This Site" }, _ => it.label.as_str() };
+            add(&mut m, WebMenuAct::Page(it.action), label, hint, ic, it.enabled);
+        }
+        let token = sex_app::menu::show(&mut m);
+        if token == 0 { return None; }
+        if let Some((old, ..)) = self.ruffle.take() { let _ = sex_app::menu::close(old); }
+        let n = m.count as usize;
+        self.ruffle = Some((token, acts, x, y));
+        Some(n)
+    }
+
+    /// The answer to the system menu.
+    fn menu_answer(&mut self, e: sex_app::menu::Event) {
+        let Some((token, acts, x, y)) = self.ruffle.take() else { return };
+        if e.token() != token { self.ruffle = Some((token, acts, x, y)); return; }
+        match e {
+            sex_app::menu::Event::Chosen { id, .. } => {
+                let Some(act) = acts.get((id as usize).wrapping_sub(1)).cloned() else { return };
+                sex_pdx::serial_record!("[web.menu] chose={}", id);
+                match act {
+                    WebMenuAct::Page(a) => self.run_context_action(a),
+                    WebMenuAct::NewTab(url) => { let b = self.jarbox; let current = self.active; self.new_tab(Some(&url), b); self.show_tab(current); }
+                    WebMenuAct::PrivateTab(url) => self.new_tab(Some(&url), profile::Jarbox::Private),
+                    WebMenuAct::Copy(text) => { let _ = sex_app::clipboard::copy(&mut self.window, &text); }
+                }
+            }
+            sex_app::menu::Event::Dismissed { .. } => sex_pdx::serial_record!("[web.menu] dismissed=1"),
+            sex_app::menu::Event::Refused { .. } => {
+                // The in-window menu, for the page alone.
+                sex_pdx::serial_record!("[web.menu] refused=1");
+                self.context_menu = Some(sex_web::build_context_menu(x, y, self.surface.w, self.surface.h, !self.history.is_empty(), !self.forward.is_empty(),
+                    self.profile.bookmarked(&self.url), self.show_bookmarks_bar, self.shields.up(&self.url)));
+                self.draw();
+            }
+        }
     }
 
     fn run_context_action(&mut self, action: sex_web::ContextAction) {
@@ -2926,6 +3013,15 @@ impl Browser {
         match p.kind {
             Kind::Wheel { steps } if !kept => self.scroll_by(-steps as i32 * 40),
             Kind::Up { button: 2 } if !kept && y >= 0 && self.in_frame.is_none() => {
+                // A link's and a picture's own rows, resolved against the page.
+                let link_url = link.and_then(|n| self.page.links.iter().find(|l| l.node == n).map(|l| l.href.clone()))
+                    .filter(|h| !h.is_empty() && !h.starts_with("javascript:"))
+                    .and_then(|h| sex_html::url::resolve(&self.url, &h));
+                let img_url = self.doc.get().node_at(px, py).and_then(|n| {
+                    let dom = &self.doc.get().dom;
+                    (dom.tag(n) == Some("img")).then(|| dom.attr(n, "src").map(String::from)).flatten()
+                }).filter(|s| !s.is_empty()).and_then(|s| sex_html::url::resolve(&self.url, &s));
+                self.menu_target = (link_url, img_url);
                 self.open_context_menu(wx, wy);
             }
             Kind::Up { button: 0 } if !kept && y >= 0 => {
@@ -3110,7 +3206,7 @@ pub extern "C" fn _start() -> ! {
     let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures_asked: Vec::new(), pictures_waiting: Vec::new(), pictures_going: Vec::new(), pictures_scan: false, pictures_tried: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_at: 0, layout_ms: 0, layout_owed: false, in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
-        shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new(), agent: Default::default() };
+        shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, ruffle: None, menu_target: (None, None), show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new(), agent: Default::default() };
     b.profile = profile::Profile::load(&mut b.window, wall());
     b.vertical = profile::vertical_tabs(&mut b.window);
     b.view = b.page_view();
@@ -3201,6 +3297,7 @@ pub extern "C" fn _start() -> ! {
                 }
                 b.pointer(p);
             }
+            Event::Menu(m) => b.menu_answer(m),
             Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => {}
         }
     }
@@ -3227,4 +3324,13 @@ fn extension_url(base: &str, src: &str) -> Option<String> {
     }
     let path = sex_extensions::clean_path(&parts.join("/"))?;
     Some(alloc::format!("{}{}/{}", extensions::SCHEME, id, path))
+}
+
+/// What a row of the system menu does.
+#[derive(Clone)]
+enum WebMenuAct {
+    Page(sex_web::ContextAction),
+    NewTab(String),
+    PrivateTab(String),
+    Copy(String),
 }
