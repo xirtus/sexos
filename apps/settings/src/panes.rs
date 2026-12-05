@@ -417,10 +417,11 @@ fn render_row(
 /// What a choice is called on screen: languages by their own names, keyboard layouts
 /// by their titles, everything else [`pretty`].
 pub fn choice_label(key: u16, name: &str) -> PrettyName {
+    let same;
     let shown = match key {
         id::LANGUAGE | id::FORMATS => match sex_l10n::language(name) {
             Some(l) => l.native,
-            None if name == "same" => "Same as the language",
+            None if name == "same" => { same = crate::l10n::word("language-formats-follow", "Same as the language"); &*same }
             None => name,
         },
         id::LAYOUT => sex_keymap::layouts::by_name(name).map_or(name, |i| sex_keymap::layouts::ALL[i].title),

@@ -75,6 +75,14 @@ pub fn ui_id(english: &str) -> String {
     id
 }
 
+/// Catalogue text `id` in the language Tatami speaks; English shows `english` as is.
+pub fn word(id: &str, english: &'static str) -> alloc::borrow::Cow<'static, str> {
+    let lang = ui_language();
+    if lang == ENGLISH { return alloc::borrow::Cow::Borrowed(english); }
+    let s = strings(lang);
+    if s.has_local(id) { alloc::borrow::Cow::Owned(s.get(id)) } else { alloc::borrow::Cow::Borrowed(english) }
+}
+
 /// An English interface label in the language Tatami speaks. English costs nothing
 /// (the label itself); a label the language has no word for yet stays English.
 pub fn ui(english: &'static str) -> alloc::borrow::Cow<'static, str> {
