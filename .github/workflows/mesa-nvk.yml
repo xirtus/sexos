@@ -54,9 +54,10 @@ jobs:
         echo "${MESA_SHA256}  mesa.tar.xz" | sha256sum -c -
         tar -xf mesa.tar.xz
         cd "mesa-${MESA_VERSION}"
+        rm -rf .github   # Actions tokens may not push workflow files; nothing else is removed
         git init -q -b "vendor/mesa-${MESA_VERSION}"
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git add -A -f .
-        git commit -q -m "Mesa ${MESA_VERSION} release tree (sha256 ${MESA_SHA256}), unmodified"
+        git commit -q -m "Mesa ${MESA_VERSION} release tree (sha256 ${MESA_SHA256}), unmodified except .github removed"
         git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" "vendor/mesa-${MESA_VERSION}"
