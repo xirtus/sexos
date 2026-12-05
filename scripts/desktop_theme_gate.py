@@ -72,7 +72,7 @@ def main():
  finally:g['stop']()
  cpu=os.environ.get('SEXOS_GATE_CPU','max,+pku,+rdseed')+',hypervisor=off'
  with patch.dict(os.environ,{'SEXOS_GATE_CPU':cpu}):
-  g=boot(a.iso,disk,a.out,'theme-reboot',a.resolution,ready_pattern=r'\[silkshell.ready\]')
+  g=boot(a.iso,disk,a.out,'theme-reboot',a.resolution,ready_pattern=r'\[silkshell.ready\]',disk_pattern=None)
  t=g['text'];q=g['q']
  try:
   first=step(r'\[boot.firstpaint.display_surface\][^\n]*',0,120)
