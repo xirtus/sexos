@@ -224,9 +224,22 @@ impl Window {
             ) {
                 Ok(mut pending) => {
                     break loop {
+                        // Shell's reply may already be in the mailbox: another task of this
+                        // program (a network worker waiting for its own answer) can take it
+                        // off the inbox first and park it there. A blocking listen would
+                        // then wait for a reply that never comes again.
                         let m = match pending.take() {
                             Some(m) => m,
-                            None => sex_pdx::pdx_listen_raw(0),
+                            None => match mailbox::take(|m| m.type_id == 1 && m.caller_pd == SHELL) {
+                                Some(m) => m,
+                                None => match sex_pdx::pdx_try_listen_raw(0) {
+                                    Some(m) => m,
+                                    None => {
+                                        sex_pdx::sys_yield();
+                                        continue;
+                                    }
+                                },
+                            },
                         };
                         if m.type_id == 1 && m.caller_pd == SHELL {
                             break m.arg0 == surface;
