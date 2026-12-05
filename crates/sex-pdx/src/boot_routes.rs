@@ -6,11 +6,11 @@
 //! kernel's `init`.
 use core::fmt::{self, Write};
 
-/// A BOOT service, by its fixed domain id.
+/// A BOOT service, by its fixed domain id. Domain 7 (the retired Linen) stays empty.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Svc {
-    Display = 1, Drive = 2, Shell = 3, Input = 4, Usb = 5, Bar = 6, Linen = 7, Store = 8,
+    Display = 1, Drive = 2, Shell = 3, Input = 4, Usb = 5, Bar = 6, Store = 8,
     Quil = 9, Bell = 10, Files = 11, Spindle = 12, Net = 13, Sext = 14, Browser = 15,
 }
 /// Ids of the services that were spawned, indexed by `Svc`; 0 is "absent".
@@ -64,7 +64,7 @@ impl Route {
 }
 
 use Svc::*;
-use crate::{SLOT_BELL, SLOT_BLOCK, SLOT_DISPLAY, SLOT_INPUT, SLOT_LINEN, SLOT_NET, SLOT_QUIL, SLOT_SEXSTORE,
+use crate::{SLOT_BELL, SLOT_BLOCK, SLOT_DISPLAY, SLOT_INPUT, SLOT_NET, SLOT_QUIL, SLOT_SEXSTORE,
     SLOT_SHELL, SLOT_SILKBAR, SLOT_SPINDLE, SLOT_STORAGE};
 // Lines below spell these two slots out.
 const _: () = assert!(SLOT_BELL == 12 && SLOT_NET == 18);
@@ -98,18 +98,12 @@ pub static EARLY: [Route; 12] = [
 ];
 
 /// Made after devices are found and leased.
-pub static LATE: [Route; 21] = [
+pub static LATE: [Route; 17] = [
     // SilkBar reaches Display on its own, so its updates do not depend on the Shell.
     route(Bar, SLOT_DISPLAY, "SLOT_DISPLAY", Display, 0).before("✓ SilkBar v8: Capability SLOT_DISPLAY granted"),
     // SilkBar may only list Bell's notifications; Bell's own allowlist is the second check.
     route(Bar, SLOT_BELL, "SLOT_BELL", Bell, OPT).needs(&[Display])
         .before("[kernel.sexbell.cap.silkbar] silkbar→bell slot=12"),
-    route(Linen, SLOT_DISPLAY, "SLOT_DISPLAY", Display, 0)
-        .before("✓ Phase 25: Capability SLOT_DISPLAY granted to linen"),
-    route(Linen, SLOT_STORAGE, "SLOT_STORAGE", Files, OPT).needs(&[Display])
-        .before("[kernel.cap.storage.linen] slot={slot} target_pd={target}"),
-    route(Shell, SLOT_LINEN, "SLOT_LINEN", Linen, OPT).needs(&[Display])
-        .before("[kernel.cap.linen.route] shell->linen slot={slot}"),
     route(Shell, SLOT_QUIL, "SLOT_QUIL", Quil, OPT).before("[kernel.cap.quil.route] shell->quil slot={slot}"),
     route(Quil, SLOT_DISPLAY, "SLOT_DISPLAY", Display, 0).needs(&[Shell])
         .before("✓ Capability SLOT_DISPLAY granted to quil"),
@@ -131,11 +125,9 @@ pub static LATE: [Route; 21] = [
     route(Spindle, SLOT_STORAGE, "SLOT_STORAGE", Files, OPT)
         .before("[kernel.cap.storage.spindle] spindle->sexfiles slot={slot}"),
     route(Spindle, SLOT_BELL, "SLOT_BELL", Bell, OPT).before("[kernel.cap.bell.spindle] spindle->sexbell slot={slot}"),
-    route(Spindle, SLOT_LINEN, "SLOT_LINEN", Linen, OPT)
-        .before("[kernel.cap.linen.spindle] spindle->linen slot={slot}"),
     route(Spindle, SLOT_SHELL, "SLOT_SHELL", Shell, OPT)
         .before("[kernel.cap.shell.spindle] spindle->silkshell slot={slot}")
-        .after("[kernel.cap.spindle] storage=true bell=true linen=true shell=true"),
+        .after("[kernel.cap.spindle] storage=true bell=true shell=true"),
     // Files asks SexUSB for USB disks' sectors; SexUSB tells Files when a disk comes or
     // goes. Both are enqueues; neither side waits on the other's loop.
     route(Files, crate::usb_disk::SLOT, "", Usb, QUIET),

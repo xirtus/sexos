@@ -59,7 +59,6 @@ pub(crate) fn scancode_to_action(scancode: u8) -> Option<SurfaceAction> {
         0x03 => Some(SurfaceAction::Focus101),
         0x04 => Some(SurfaceAction::Focus102),
         0x05 => Some(SurfaceAction::Focus103),
-        0x06 => Some(SurfaceAction::Focus200),
         0x3D => Some(SurfaceAction::RecreateFocused),
         0x13 => Some(SurfaceAction::ResetAll),
         0x26 => Some(SurfaceAction::SnapLeft),
@@ -76,13 +75,12 @@ pub(crate) fn scancode_to_action(scancode: u8) -> Option<SurfaceAction> {
         0x40 => Some(SurfaceAction::CycleCustomTint),        // F6
         0x41 => Some(SurfaceAction::ToggleSceneSettingsPanel), // F7
         0x3B => Some(SurfaceAction::LegacyFocusToggle),
-        0x42 => Some(SurfaceAction::ToggleLinen),    // F8
+        0x42 => Some(SurfaceAction::OpenFiles),    // F8
         0x43 => Some(SurfaceAction::ToggleQuil),     // F9
         0x44 => Some(SurfaceAction::ToggleAtlas),    // F10
         0x46 => Some(SurfaceAction::ToggleSpindle),  // Scroll Lock
         0x57 => Some(SurfaceAction::AccessClose),    // F11
         0x58 => Some(SurfaceAction::ToggleMesh),    // F12
-        0x59 => Some(SurfaceAction::OpenObjectInQuil), // test trigger (not standard PS/2 key)
         0x52 => Some(SurfaceAction::ToggleCollar), // Insert
         0x51 => Some(SurfaceAction::ToggleBell),   // PageDown
 	        0x47 => Some(SurfaceAction::SnapHome),
@@ -91,9 +89,6 @@ pub(crate) fn scancode_to_action(scancode: u8) -> Option<SurfaceAction> {
 	        0x4D => Some(SurfaceAction::MoveRight),
 	        0x48 => Some(SurfaceAction::MoveUp),
 	        0x50 => Some(SurfaceAction::MoveDown),
-	        // K4: Linen selection cycling - gated to Linen-focused state in handler.
-	        0x24 => Some(SurfaceAction::SelectNextLinenObject), // J key
-	        0x25 => Some(SurfaceAction::SelectPrevLinenObject), // K key
 	        // K11: Command palette toggle - backtick/tilde.
 	        0x29 => Some(SurfaceAction::ToggleCommandPalette), // backtick
 	        _ => None,
@@ -108,7 +103,7 @@ pub(crate) fn action_name(action: SurfaceAction) -> &'static str {
         SurfaceAction::AccessClose => "AccessClose",
         SurfaceAction::AccessZoomToggle => "AccessZoomToggle",
         SurfaceAction::ToggleQuil => "ToggleQuil",
-        SurfaceAction::ToggleLinen => "ToggleLinen",
+        SurfaceAction::OpenFiles => "OpenFiles",
         SurfaceAction::ToggleSpindle => "ToggleSpindle",
         SurfaceAction::ToggleAtlas => "ToggleAtlas",
         SurfaceAction::ToggleBell => "ToggleBell",
@@ -470,37 +465,8 @@ pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                                 dispatched = try_set_focus(SURFACE_ID_APP);
                             }
                         }
-                        SurfaceAction::ToggleLinen => {
-                            dispatched = toggle_linen();
-                        }
-                        // BIG_APP_SPRINT_V2: parity with main dispatch — Linen
-                        // j/k selection + open-in-quil were main-path-only, so
-                        // events arriving via the drain lost selection nav.
-                        // Same Linen-focused gating and render calls as K4/K9.
-                        SurfaceAction::SelectNextLinenObject => {
-                            if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN && value == 1 {
-                                linen_select_next_object();
-                                linen_render_object_list();
-                                serial_println!("[linen.nav.select.ok] object={} path=drain", SELECTED_LINEN_OBJECT_ID);
-                                dispatched = true;
-                            }
-                        }
-                        SurfaceAction::SelectPrevLinenObject => {
-                            if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN && value == 1 {
-                                linen_select_prev_object();
-                                linen_render_object_list();
-                                serial_println!("[linen.nav.select.ok] object={} path=drain", SELECTED_LINEN_OBJECT_ID);
-                                dispatched = true;
-                            }
-                        }
-                        SurfaceAction::OpenObjectInQuil => {
-                            if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN && value == 1 {
-                                let obj_id = linen_selected_object_id();
-                                if obj_id != 0 && open_linen_object_in_quil(obj_id) {
-                                    serial_println!("[linen.quil.open.ok] object={} path=drain", obj_id);
-                                    dispatched = true;
-                                }
-                            }
+                        SurfaceAction::OpenFiles => {
+                            dispatched = open_loom();
                         }
                         SurfaceAction::ToggleQuil => {
                             if F9_TOGGLE_DOWN {
@@ -585,25 +551,6 @@ pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                 if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
                     sex_pdx::serial_input_record!(("[shell.interact.stage.key_route] payload=redacted"); ("[shell.interact.stage.key_route] key={} shell_consumed=0 focused={} routed=1 ok=1",
                         scancode, FOCUSED_SURFACE_ID));
-                    shell_interaction_contract_mark_stage(SHELL_INTERACTION_STAGE_KEY);
-                    shell_interaction_contract_try_done();
-                }
-            } else if FOCUSED_SURFACE_ID == SURFACE_ID_LINEN {
-                static mut KEY_ROUTE_DRAIN_BUDGET_LINEN: u32 = 32;
-                if KEY_ROUTE_DRAIN_BUDGET_LINEN > 0 {
-                    KEY_ROUTE_DRAIN_BUDGET_LINEN -= 1;
-                    sex_pdx::serial_input_record!(("[silk-shell.key.route] payload=redacted"); ("[silk-shell.key.route] owner=linen sid={} scancode={:#x}",
-                        SURFACE_ID_LINEN, scancode));
-                }
-                // AP9: key route liveness guard
-                {
-                    let live = surface_is_alive(SURFACE_ID_LINEN) as u8;
-                    surface_input_lifetime_mark_key_route(SURFACE_ID_LINEN, live, 1, live);
-                }
-                pdx_call(sex_pdx::SLOT_LINEN, OP_HID_EVENT, scancode as u64, value, EV_KEY);
-                if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
-                    sex_pdx::serial_input_record!(("[shell.interact.stage.key_route] payload=redacted"); ("[shell.interact.stage.key_route] key={} shell_consumed=0 focused={} routed=1 ok=1",
-                        scancode, SURFACE_ID_LINEN));
                     shell_interaction_contract_mark_stage(SHELL_INTERACTION_STAGE_KEY);
                     shell_interaction_contract_try_done();
                 }

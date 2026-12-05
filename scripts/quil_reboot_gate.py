@@ -35,7 +35,7 @@ def main():
     if ids and int(ids[-1])==sid:return
     key('tab',r'\[shell.focus.set\] id=\d+')
    raise RuntimeError('focus failed')
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[linen.disk.publish.done\]')
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1')
   focus(201)
   source_result=json.loads(a.boot_a.joinpath('result.json').read_text())
   if not source_result.get('ok') or source_result['iso_sha256']!=hashlib.sha256(iso.read_bytes()).hexdigest():raise RuntimeError('Boot A must pass with the same image')

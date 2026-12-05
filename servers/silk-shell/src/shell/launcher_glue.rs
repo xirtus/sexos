@@ -58,7 +58,7 @@ fn launcher_live_action(target:u32)->Option<launcher::LiveAction>{
     }
 }
 pub(crate) fn launcher_row_title(command:Command,fallback:&'static str)->&'static str{
-    if matches!(command, Command::FocusLinen) && sex_pdx::display_boot::quiet_desktop() { return "Open Loom"; }
+    if matches!(command, Command::FocusLinen) { return "Open Loom"; }
     if matches!(command,Command::FocusBrowser) && sex_pdx::display_boot::quiet_desktop() { return "Open Kaleidoscope"; }
     if matches!(command,Command::FocusBrowser) && app_catalog::count(app_catalog::App::Browser)==1 {
         return browser_active_frame().and_then(|(target,_)|launcher_live_action(target)).map_or(fallback,|a|a.browser_title());

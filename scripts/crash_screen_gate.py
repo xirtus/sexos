@@ -67,7 +67,7 @@ def same(a,b):
  n=len(x)//(3*7);return sum(1 for i in range(0,len(x),3*7) if x[i:i+3]==y[i:i+3])/n
 
 def desktop(g,s=0):
- g['wait'](r'\[shell.app.registered.reply\] target=15 .*committed=1',s,240);g['wait'](r'\[linen.disk.publish.done\]',s,240)
+ g['wait'](r'\[shell.app.registered.reply\] target=15 .*committed=1',s,240)
  g['wait'](r'\[app.private.retired\] target=41 ',s,240);time.sleep(2)
 
 def chord(g,keys,action):
@@ -149,9 +149,9 @@ def main():
   time.sleep(2);shot(g,a.out/'before-shell.ppm')
   s=len(g['text']());spindle(g,'crash shell',r'\[crash.probe.service\] pd=3')
   g['wait'](r'\[service.restarted\] pd=3 ',s,60);g['wait'](r'\[service.restarted\] pd=1 ',s,60)
-  m=g['wait'](r'\[shell.restarted\] restarts=1 adopted=(\d+) windows=(\d+)',s,60);assert int(m[1])>=1 and int(m[2])>=3,m[0]
+  m=g['wait'](r'\[shell.restarted\] restarts=1 adopted=(\d+) windows=(\d+)',s,60);assert int(m[1])>=1 and int(m[2])>=2,m[0] # the retired Linen frame was the third
   time.sleep(4);_,_,px=shot(g,a.out/'after-shell.ppm');assert frac(px,STOP_BG)<.01
-  r=g['wait'](r'\[shell.session.restored\] windows=(\d+) minimized=\d+ shown=(\d+) scene=0 ',s,60);assert int(r[1])>=3,r[0]
+  r=g['wait'](r'\[shell.session.restored\] windows=(\d+) minimized=\d+ shown=(\d+) scene=0 ',s,60);assert int(r[1])>=2,r[0] # same windows as above, without Linen
   g['wait'](r'\[shell.wm.layout\] scene=0 layout='+re.escape(layout)+' ',s,30)
   kept=round(same(a.out/'before-shell.ppm',a.out/'after-shell.ppm'),3);assert kept>.9,kept
   # Focus as the new Shell reports it, not the old run's last record.

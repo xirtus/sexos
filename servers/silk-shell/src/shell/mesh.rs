@@ -288,10 +288,9 @@ pub(crate) unsafe fn mesh_render_pd_graph() {
     };
 
     buf[0..11].copy_from_slice(b"PD GRAPH RO");
-    let rows: [(&[u8], u64); 5] = [
+    let rows: [(&[u8], u64); 4] = [
         (b"SPINDLE", SURFACE_ID_SPINDLE),
         (b"QUIL", SURFACE_ID_QUIL),
-        (b"LINEN", SURFACE_ID_LINEN),
         (b"MESH", SURFACE_ID_MESH),
         (b"BELL", SURFACE_ID_BELL_PLACEHOLDER),
     ];
@@ -406,17 +405,6 @@ pub(crate) unsafe fn mesh_emit_selected_fact_detail_proof() -> bool {
     true
 }
 
-/// N11: Focus Linen surface and select the object referenced by a Mesh fact.
-/// Only the subject_id (Linen object_id) from ObjectLinkedToBuffer facts is used.
-/// No buffer creation, no linking, no Collar gate.
-pub(crate) unsafe fn mesh_focus_linen_at_selected_fact(fact: &MeshFact) {
-    serial_println!("[mesh.action.focus_linen] subject_id={}", fact.subject_id);
-    open_linen_in_active_scene();
-    SELECTED_LINEN_OBJECT_ID = fact.subject_id;
-    // Redundant paint removed: open_linen_in_active_scene() already calls
-    // linen_paint_surface_fast() which renders the Linen surface.
-    serial_println!("[linen.open.nonblocking] path=mesh_detail ok=1 reason=no_redundant_paint");
-}
 
 /// Header bar height for the Mesh fact list, in pixels.
 const MESH_LIST_HEADER_H: u32 = 28;

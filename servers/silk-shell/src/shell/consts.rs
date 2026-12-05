@@ -57,7 +57,6 @@ pub const SURFACE_ID_APP: u64 = 100;
 pub const SURFACE_ID_STATIC: u64 = 101;
 pub const SURFACE_ID_TEST3: u64 = 102;
 pub const SURFACE_ID_TEST4: u64 = 103;
-pub const SURFACE_ID_LINEN: u64 = 200;
 pub const SURFACE_ID_QUIL: u64 = 201;
 pub const SURFACE_ID_MESH: u64 = 202;
 pub const SURFACE_ID_COLLAR: u64 = 203;
@@ -138,7 +137,7 @@ pub(crate) const LINEN_SEED_OBJECTS: [LinenObject; 6] = [
         parent_id: 1,
         project_id: 1,
         grant_ref: 0,
-        linked_surface_id: SURFACE_ID_LINEN,
+        linked_surface_id: 0,
         flags: 0,
         display_name: "Silk Shell main.rs",
         name: [0u8; 24],
@@ -189,20 +188,9 @@ pub(crate) const LINEN_SEED_OBJECTS: [LinenObject; 6] = [
     },
 ];
 
-/// Height of each object row in the list, in pixels.
-pub(crate) const LINEN_LIST_ROW_H: u32 = 24;
-/// Gap between rows.
-pub(crate) const LINEN_LIST_ROW_GAP: u32 = 2;
+/// Background of a Spindle frame's band between title bar and terminal pane.
+pub(crate) const PANE_BG_COLOR: u32 = 0x000C1420; // dark slate
 
-/// Header bar height.
-pub(crate) const LINEN_LIST_HEADER_H: u32 = 28;
-/// Number of rows with visual accent bars (rect_indices 3-7 within MAX_RECTS=8).
-pub(crate) const LINEN_LIST_ACCENT_BARS: u8 = 5;
-/// Background color for the Linen list area behind all rows.
-pub(crate) const LINEN_LIST_BG_COLOR: u32 = 0x000C1420; // dark slate
-
-// V1 static browser UI — rendered when LINEN_OBJECTS is empty.
-pub(crate) const LINEN_UI_ROW_COUNT: usize = 5;
 
 // ── J3: Quil Buffer Table ────────────────────────────────────────────────────
 // In-memory, static-only Quil buffer model. No editor, parser, compiler, build.
@@ -215,12 +203,11 @@ pub(crate) const COLLAR_GRANT_CAP: usize = 32;
 
 /// Initial Shell metadata, including legacy descriptors without a mapped
 /// display surface. This inventory describes state; it grants no authority.
-pub(crate) const BOOT_LIFECYCLE_SURFACES: [(u64, LifecycleState); 17] = [
+pub(crate) const BOOT_LIFECYCLE_SURFACES: [(u64, LifecycleState); 16] = [
     (SURFACE_ID_APP, LifecycleState::Allocated),
     (SURFACE_ID_STATIC, LifecycleState::Allocated),
     (SURFACE_ID_TEST3, LifecycleState::Allocated),
     (SURFACE_ID_TEST4, LifecycleState::Allocated),
-    (SURFACE_ID_LINEN, LifecycleState::Visible),
     (SURFACE_ID_QUIL, LifecycleState::Visible),
     (SURFACE_ID_MESH, LifecycleState::Visible),
     (SURFACE_ID_COLLAR, LifecycleState::Visible),
@@ -462,17 +449,7 @@ pub(crate) const FRAME_FLAG_SCRATCH: u32 = 1 << 4;
 /// Derived from silkbar-model::SILKBAR_WORKSPACE_COUNT.
 pub(crate) const WORKSPACE_COUNT: u8 = SILKBAR_WORKSPACE_COUNT as u8;
 
-// ── Linen Surface Control Helpers (LINEN_SURFACE_CONTROL_V1) ──────────────
-// Make Linen a first-class shell-managed surface under Scene/Frame/Tab/Tiling.
-// Linen frame is created lazily (not at boot) to preserve boot visual.
 
-/// Frame ID reserved for Linen's ShellFrame.
-pub(crate) const LINEN_FRAME_ID: u32 = 2;
-/// Boot geometry for Linen when first opened (matches Linen's hardcoded 0xEC args).
-pub(crate) const LINEN_BOOT_X: i32 = 900;
-pub(crate) const LINEN_BOOT_Y: i32 = 500;
-pub(crate) const LINEN_BOOT_W: u32 = 300;
-pub(crate) const LINEN_BOOT_H: u32 = 150;
 
 // ── Quil Surface Control Helpers ──────────────────────────────────────────
 // Quil is a first-class shell-managed app surface matching Linen control pattern.

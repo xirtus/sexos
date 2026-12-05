@@ -1,8 +1,0 @@
-[package]
-name = "linen"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-sex-pdx = { path = "../../crates/sex-pdx" }
-sex-object-model = { path = "../../crates/sex-object-model" }

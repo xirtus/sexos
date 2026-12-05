@@ -323,17 +323,6 @@ pub fn run_entrypoint(root: &Path) -> Result<(), String> {
     ];
     run_trace_inner(&canon_root, &spec_path, true, &sealed_env)?;
 
-    // 5) Build-time verification: staged `linen` must carry `linen.sexfiles100.audit.begin`
-    let linen_path = canon_root.join("iso_root/servers/linen");
-    let linen_bytes = fs::read(&linen_path)
-        .map_err(|_| "[FAIL] [SEXOS ENTRYPOINT] ERROR: staged linen missing".to_string())?;
-    let marker = b"linen.sexfiles100.audit.begin";
-    if !linen_bytes.windows(marker.len()).any(|w| w == marker) {
-        return Err(
-            "[FAIL] [SEXOS ENTRYPOINT] ERROR: staged linen missing sexfiles100 markers".to_string(),
-        );
-    }
-    println!("[SEXOS ENTRYPOINT] verification: staged linen markers present");
     println!("[SEXOS ENTRYPOINT] success");
     Ok(())
 }

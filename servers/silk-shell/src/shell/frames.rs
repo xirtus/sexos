@@ -723,9 +723,6 @@ pub(crate) unsafe fn restore_minimized_frame_inner(frame_id: u32, focus:bool) ->
             return false;
         }
     }
-    if surface_id == SURFACE_ID_LINEN && sex_pdx::display_boot::quiet_desktop() {
-        return focus && open_loom();
-    }
     // Recreated display slots scrub partial text. A fresh viewport sequence
     // lets the exact live client abandon its obsolete upload and repaint.
     for (index,frame) in app_catalog::document_views().map(|i|i.frame()).enumerate(){
@@ -1037,12 +1034,6 @@ pub(crate) unsafe fn update_local_geometry(surface_id: u64, x: i32, y: i32, w: u
         SURFACE_ID_TEST4 => {
             SURFACE_103_X = x; SURFACE_103_Y = y;
             SURFACE_103_W = w; SURFACE_103_H = h;
-        }
-        SURFACE_ID_LINEN => {
-            let resized=SURFACE_200_W!=w || SURFACE_200_H!=h;
-            SURFACE_200_X = x; SURFACE_200_Y = y;
-            SURFACE_200_W = w; SURFACE_200_H = h;
-            if resized && linen_object_count()!=0 { linen_render_object_list(); }
         }
         SURFACE_ID_QUIL => {
             SURFACE_201_X = x; SURFACE_201_Y = y;

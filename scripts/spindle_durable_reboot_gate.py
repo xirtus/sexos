@@ -142,7 +142,6 @@ def main():
         loaded=wait(rf"\[spindle.history.receipt\] target={original['target']} task={original['task']} kind=loaded handle=(\d+) bytes=(\d+) count=(\d+) hash=(0x[0-9a-f]+) error=0").groups()
         if int(loaded[0])==0 or (int(loaded[1]),int(loaded[2]),loaded[3])!=(expected['size'],expected['count'],recovered[3]):raise RuntimeError('fresh handle did not load owner-rebound snapshot')
         wait(r'\[shell.app.registered.reply\] target=15 task=\d+ surface=300 committed=1',timeout=180)
-        wait(r'\[linen.disk.publish.done\]',timeout=180)
         start=len(text());q.key('scroll_lock');wait(r'\[shell.focus.set\] id=153',start)
         # Use the real launcher window action to expose all six command rows.
         # Startup tiles can be too short; clipped glyphs never prove recall.

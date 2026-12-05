@@ -60,7 +60,6 @@ def main():
         # app's correlated request and the shell's queued geometry/chrome.
         wait(r'\[app.surface.presented\] target=15 surface=300 sequence=1 ok=1',timeout=180)
         wait(r'\[shell.app.registered.reply\] target=15 task=\d+ surface=300 committed=1',timeout=180)
-        wait(r'\[linen.disk.publish.done\]',timeout=180)
         font=font_from_source((pathlib.Path(__file__).resolve().parents[1]/'servers/sexdisplay/src/main.rs').read_text())
         startup_errors=['not rendered'];deadline=time.monotonic()+90
         while time.monotonic()<deadline:

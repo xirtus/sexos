@@ -567,7 +567,7 @@ def run_boot(root,iso,binding,seed,out,c,model,resolution_text,recovery=False,ex
   q=QMP(sock)
   if resolution_text=='1024x768':wait(r'SexOS compact 1024x768',timeout=15);q.key('down');q.key('ret')
   require_payload_proof(dict(text=text,wait=wait))
-  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[linen.disk.publish.done\]');wait(r'\[spindle.history.receipt\] target=12 task=12 kind=(?:loaded|missing) [^\n]*error=\d+')
+  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[spindle.history.receipt\] target=12 task=12 kind=(?:loaded|missing) [^\n]*error=\d+')
   if not recovery:
    focus(201);key('ctrl','n',pattern=r'\[quil.new.ok\] bytes=0');focus(300);key('g',pattern=r'\[browser.asset.authenticated\] ticket=2 ')
    deadline=time.monotonic()+30

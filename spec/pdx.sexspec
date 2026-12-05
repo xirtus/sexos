@@ -104,10 +104,6 @@
           "anchor": "[spindle.incarnation.start]"
         },
         {
-          "path": "servers/linen/src/main.rs",
-          "anchor": "fn linen_request_allowed"
-        },
-        {
           "path": "apps/spindle/src/history_persistence.rs",
           "anchor": "pub struct Client"
         },

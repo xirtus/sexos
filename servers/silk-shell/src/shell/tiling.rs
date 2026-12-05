@@ -78,10 +78,6 @@ pub(crate) unsafe fn apply_window_geometry(sid: u64, rx: i32, ry: i32, rw: u32, 
             SURFACE_103_X = rx; SURFACE_103_Y = ry;
             SURFACE_103_W = rw; SURFACE_103_H = rh;
         }
-        SURFACE_ID_LINEN => {
-            SURFACE_200_X = rx; SURFACE_200_Y = ry;
-            SURFACE_200_W = rw; SURFACE_200_H = rh;
-        }
         SURFACE_ID_QUIL => {
             SURFACE_201_X = rx; SURFACE_201_Y = ry;
             SURFACE_201_W = rw; SURFACE_201_H = rh;
@@ -117,7 +113,7 @@ pub(crate) unsafe fn apply_window_geometry(sid: u64, rx: i32, ry: i32, rw: u32, 
     // The band between a Spindle frame's title bar and its terminal pane.
     if app_catalog::spindle_views().any(|view|view.frame()==sid) && rw > 16 {
         pdx_call(SLOT_DISPLAY, 0xEF, sid, (28u64 << 32) | 8,
-            (LINEN_LIST_BG_COLOR as u64) << 32 | (8u64 << 16) | (rw as u64 - 16));
+            (PANE_BG_COLOR as u64) << 32 | (8u64 << 16) | (rw as u64 - 16));
     }
     // Quil visual placeholder: set distinctive fill rect after geometry update.
     if sid == SURFACE_ID_QUIL {

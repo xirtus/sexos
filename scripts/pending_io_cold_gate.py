@@ -282,7 +282,6 @@ def run(root, iso, binding, session, out, resolution, model, policy=None):
             q.key('down')
             q.key('ret')
         wait(r'\[shell.app.registered.reply\] target=15 .*committed=1')
-        wait(r'\[linen.disk.publish.done\]')
         for _ in range(20):
             focus(200)
             key('j', r'\[shell.action.select_next_linen\] id=\d+')

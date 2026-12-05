@@ -6,6 +6,8 @@ use crate::capabilities::engine::CapEngine;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 static NEXT_PD_ID: AtomicU64 = AtomicU64::new(1);
+/// A retired BOOT slot keeps its PD id unused, so catalog PD ids stay fixed.
+pub fn retire_boot_pd_id() { NEXT_PD_ID.fetch_add(1, Ordering::SeqCst); }
 const PD_CREATE_WATCHDOG_TICKS: u64 = 5_000_000; // temporary debug watchdog
 
 #[inline(always)]

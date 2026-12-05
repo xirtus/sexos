@@ -86,7 +86,6 @@ pub fn init() {
     let mut sexinput_id = 0;
     let mut sexusb_id = 0;
     let mut silkbar_id = 0;
-    let mut linen_id = 0;
     let mut sexstore_id = 0;
     let mut quil_id = 0;
     let mut sexbell_id = 0;
@@ -96,10 +95,12 @@ pub fn init() {
     let mut kaleido_id = 0;
     let mut sext_id = 0;
 
-    // Fixed Spawn Order (Deterministic IDs)
-    let module_paths = ["sexdisplay", "sexdrive", "silk-shell", "sexinput", "sexusb", "silkbar", "linen", "sexstore", "quil", "sexbell", "sexfiles", "spindle", "sexnet", "sext", "kaleidoscope"];
+    // Fixed Spawn Order (Deterministic IDs). Domain 7 (the retired Linen) stays empty.
+    let module_paths = ["sexdisplay", "sexdrive", "silk-shell", "sexinput", "sexusb", "silkbar", "", "sexstore", "quil", "sexbell", "sexfiles", "spindle", "sexnet", "sext", "kaleidoscope"];
     crate::app_resources::plan_boot_apps(&sex_pdx::app_catalog::TARGETS);
     for (i, target) in module_paths.iter().enumerate() {
+        // Retired slot (Linen): burn its PD id so every later PD keeps its id.
+        if target.is_empty() { crate::pd::create::retire_boot_pd_id(); continue; }
         let domain_id = (i + 1) as u8;
         for module in modules.modules() {
             let path = module.path();
@@ -142,8 +143,6 @@ pub fn init() {
                             sexusb_id = id;
                         } else if domain_id == 6 {
                             silkbar_id = id;
-                        } else if domain_id == 7 {
-                            linen_id = id;
                         } else if domain_id == 8 {
                             sexstore_id = id;
                             serial_println!("[kernel.sexstore.spawn] id={}", id);
@@ -232,7 +231,7 @@ pub fn init() {
         assert_eq!(sexinput_id, sex_pdx::shell_ready::INPUT_PD_ID, "SHELL_READY_INPUT_ID_MISMATCH");
     }
     let service_ids: sex_pdx::boot_routes::Ids = [0, sexdisp_id, sexdrive_id, silkshell_id, sexinput_id, sexusb_id,
-        silkbar_id, linen_id, sexstore_id, quil_id, sexbell_id, sexfiles_id, spindle_id, sexnet_id, sext_id, kaleido_id];
+        silkbar_id, 0, sexstore_id, quil_id, sexbell_id, sexfiles_id, spindle_id, sexnet_id, sext_id, kaleido_id];
     grant_routes(&sex_pdx::boot_routes::EARLY, &service_ids);
 
     // Discrete GPUs no driver owns yet are powered off before leases are made.
@@ -413,7 +412,7 @@ pub fn init() {
     for incarnation in sex_pdx::app_catalog::INCARNATIONS.iter().filter(|i|i.ordinal!=0||i.app==sex_pdx::app_catalog::App::Program) {
         let pd=crate::ipc::DOMAIN_REGISTRY.get(incarnation.target).unwrap();
         let spindle=incarnation.app==sex_pdx::app_catalog::App::Spindle;
-        for (slot,service) in [(sex_pdx::SLOT_DISPLAY,sexdisp_id),(sex_pdx::SLOT_STORAGE,sexfiles_id),(sex_pdx::SLOT_SHELL,silkshell_id),(sex_pdx::SLOT_LINEN,linen_id),(sex_pdx::SLOT_BELL,sexbell_id)].into_iter().take(if spindle{5}else{3}){
+        for (slot,service) in [(sex_pdx::SLOT_DISPLAY,sexdisp_id),(sex_pdx::SLOT_STORAGE,sexfiles_id),(sex_pdx::SLOT_SHELL,silkshell_id),(sex_pdx::SLOT_BELL,sexbell_id)].into_iter().take(if spindle{4}else{3}){
             // Every route slot must still be empty; nothing may collide.
             match pd.find_capability(slot as u32).map(|c|c.data) {
                 None=>{},
@@ -566,21 +565,12 @@ pub fn init() {
         let predecessor=sex_pdx::app_catalog::predecessor(incarnation).expect("BOOT_SUCCESSOR_PREDECESSOR");
         crate::app_resources::reserve_successor_from(predecessor.target,incarnation.target,silkshell_id,incarnation.activation_slot.expect("BOOT_SUCCESSOR_ACTIVATION_SLOT"),if incarnation.target==sex_pdx::desktop_recording::TARGET{recorder_source}else{None});
     }
-    // Linen serves Spindle's existing async list/open/search route. A read-only
-    // lifecycle observer fences queued requests after death without owning an ACK.
-    let linen=crate::ipc::DOMAIN_REGISTRY.get(linen_id).expect("BOOT_LINEN_MISSING");
     let mut history_participants=[sex_pdx::history_recovery::Participant::EMPTY;sex_pdx::app_catalog::SPINDLE_COUNT];
     for(index,row)in sex_pdx::app_catalog::spindle_views().enumerate(){
         let domain=crate::ipc::DOMAIN_REGISTRY.get(row.target).expect("BOOT_HISTORY_DOMAIN");
         let main=domain.main_task.load(core::sync::atomic::Ordering::Acquire);
         assert!(!main.is_null(),"BOOT_HISTORY_MAIN_TASK");
-        let task=unsafe{(*main).id};
-        history_participants[index]=sex_pdx::history_recovery::Participant{target:row.target,task};
-        assert!(linen.find_capability(row.lifecycle_slot as u32).is_none(),"BOOT_HISTORY_OBSERVER_COLLISION");
-        linen.grant_capability(row.lifecycle_slot as u64,crate::capability::CapabilityData::AppLifecycle(
-            crate::app_resource_state::LifecycleGrant{target_pd:row.target,task_id:task,holder_pd:linen_id,
-                rights:crate::app_resource_state::QUERY,ack_bit:0}));
-        serial_println!("[boot.app.observer] holder={} target={} task={} slot={} query=1 ack=0 retire=0",linen_id,row.target,task,row.lifecycle_slot);
+        history_participants[index]=sex_pdx::history_recovery::Participant{target:row.target,task:unsafe{(*main).id}};
     }
     let files=crate::ipc::DOMAIN_REGISTRY.get(sexfiles_id).expect("BOOT_HISTORY_FILES");
     assert!(files.find_capability(sex_pdx::history_recovery::SLOT as u32).is_none());
@@ -622,13 +612,13 @@ pub fn init() {
 
     serial_println!("init: Revoking kernel write access...");
 
-    // The old BOOT text apps (the diagnostic reader, Linen's object list, Quil's
+    // The old BOOT text apps (the diagnostic reader, Quil's
     // text console) keep their BOOT identity and grants on the physical desktop,
     // but their tasks stay dormant: no window, no boot proofs, no disk traffic
     // ahead of the Shell's settings read. Kaleidoscope, Loom and Quil run as programs.
     let quiet_desktop = sex_pdx::display_boot::quiet_desktop();
     for pd_id in 1..crate::program_records::BASE {
-        let dormant = [(kaleido_id, "kaleidoscope"), (linen_id, "linen"), (quil_id, "quil")];
+        let dormant = [(kaleido_id, "kaleidoscope"), (quil_id, "quil")];
         if let Some((_, name)) = dormant.iter().find(|(id, _)| quiet_desktop && *id != 0 && *id == pd_id) {
             serial_println!("[bootgraph.boot.dormant] target={} id={} reason=quiet_desktop", name, pd_id);
             continue;

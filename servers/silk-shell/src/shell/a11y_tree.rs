@@ -227,23 +227,6 @@ unsafe fn access_emit_shell_nodes(nodes: &mut [Option<AccessNode>; MAX_ACCESS_NO
         }
     }
 
-    // 4. Linen placeholder
-    if surface_is_alive(SURFACE_ID_LINEN) && !is_tombstoned(SURFACE_ID_LINEN) {
-        if idx < MAX_ACCESS_NODES {
-            let mut label = [0u8; 32];
-            access_copy_label(&mut label, if sex_pdx::display_boot::quiet_desktop() { b"Loom" } else { b"Linen" });
-            nodes[idx] = Some(AccessNode {
-                node_id: 0x3001,
-                role: AccessRole::AppPlaceholder,
-                state: ACCESS_VISIBLE,
-                actions: ACT_FOCUS | ACT_ACTIVATE,
-                target: AccessTargetRef { surface_id: SURFACE_ID_LINEN, frame_id: 0, scene_id: 0 },
-                label,
-            });
-            idx += 1;
-        }
-    }
-
     static mut ACCESS_EMIT_BUDGET: u32 = 8;
     let b = &mut ACCESS_EMIT_BUDGET;
     if *b > 0 { *b -= 1; serial_println!("[access.node.emit] count={}", idx); }

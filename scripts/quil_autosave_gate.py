@@ -132,7 +132,7 @@ def boot(iso,disk,out,tag,resolution,*,ready_pattern=r'\[shell.app.registered.re
    time.sleep(.05)
   q=QMP(sock)
   if resolution=='1024x768':wait(r'SexOS compact 1024x768',timeout=10,raw=True);q.key('down');q.key('ret')
-  wait(ready_pattern,timeout=180);wait(r'\[linen.disk.publish.done\]',timeout=180)
+  wait(ready_pattern,timeout=180)
  except BaseException:
   stop();raise
  def key(name,pattern):s=size();q.key(name);return wait(pattern,s)

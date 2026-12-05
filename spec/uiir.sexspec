@@ -83,7 +83,6 @@
         "shell_app_cleanup",
         "display_text_readability",
         "desktop_close_runtime",
-        "desktop_content",
         "display_surface_groups",
         "linen_text_delivery",
         "launcher",
@@ -151,39 +150,6 @@
       "depends_on": [
         "PDX_SOLE_AUTHORITY"
       ]
-    },
-    {
-      "id": "LINEN_VIEW_IDENTITY",
-      "requirement": "Linen refresh is bounded and asynchronous with one outstanding request; rescan/open ACKs cannot become metadata, and only a complete unique-ID snapshot publishes without erasing intervening selection.",
-      "status": "partial",
-      "sources": [
-        {
-          "path": "servers/silk-shell/src/shell/display_client.rs",
-          "anchor": "[linen.snapshot.foreign_reply]"
-        },
-        {
-          "path": "servers/silk-shell/src/linen_async.rs",
-          "anchor": "pub struct Snapshot"
-        },
-        {
-          "path": "servers/linen/src/main.rs",
-          "anchor": "unsafe fn handle_get_public_snapshot("
-        }
-      ],
-      "checks": [
-        "reply_sender",
-        "disk_persistence",
-        "linen_snapshot",
-        "linen_reply_delivery"
-      ],
-      "gaps": [
-        "One outstanding request and authenticated sender do not provide full per-invocation correlation, loss recovery or cross-service transactional generations.",
-        "An empty session retains the legacy seed fallback; polished loading/empty/error states and a coherent visual system remain planned."
-      ],
-      "depends_on": [
-        "PDX_AUTHENTICATED_REPLY",
-        "INPUT_STARTUP_ORDER"
-      ]
     }
   ],
   "transitions": [
@@ -212,23 +178,6 @@
         "In-place visible rendering outside epoch boundary."
       ],
       "checks": []
-    },
-    {
-      "event": "LINEN_VIEW_REFRESH",
-      "preconditions": [
-        "Actual Linen sender identity for snapshot replies; bounded metadata and complete names."
-      ],
-      "effects": [
-        "Stage a replacement with unique valid IDs, keep prior view during fetch and preserve a still-existing selection at publication."
-      ],
-      "forbidden": [
-        "Foreign reply becomes an object ID; publish half-built list; duplicate identities route Enter to the wrong document."
-      ],
-      "checks": [
-        "reply_sender",
-        "disk_persistence",
-        "linen_snapshot"
-      ]
     }
   ]
 }
