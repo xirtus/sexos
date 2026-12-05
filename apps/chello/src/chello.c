@@ -252,6 +252,42 @@ int main(int argc, char **argv) {
     check("gethostbyname", he && he->h_addrtype == AF_INET && he->h_length == 4 && he->h_addr_list[0] &&
           memcmp(he->h_addr_list[0], &sin.sin_addr, 4) == 0 && he->h_addr_list[1] == NULL);
     struct timeval tv;
+    // Folder descriptors name the folder itself: openat and its family walk down from it.
+    {
+        struct stat hs;
+        char hb[16] = {0};
+        mkdir("chello-held", 0755);
+        mkdir("chello-held/a", 0755);
+        int d = open("chello-held/a", O_RDONLY | O_DIRECTORY);
+        int f = openat(d, "note.txt", O_WRONLY | O_CREAT | O_EXCL, 0644);
+        check("openat creates once", d >= 0 && f >= 0 && openat(d, "note.txt", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST);
+        int moved = rename("chello-held/a", "chello-held/b") == 0 && mkdir("chello-held/a", 0755) == 0;
+        int wrote = write(f, "held", 4) == 4 && mkdirat(d, "sub", 0755) == 0;
+        check("a folder descriptor follows its rename", moved && wrote && stat("chello-held/b/note.txt", &hs) == 0 && hs.st_size == 4
+            && stat("chello-held/b/sub", &hs) == 0 && S_ISDIR(hs.st_mode) && stat("chello-held/a/note.txt", &hs) == -1);
+        check("fstatat and fstat of a folder", fstatat(d, "note.txt", &hs, 0) == 0 && S_ISREG(hs.st_mode) && hs.st_size == 4
+            && fstat(d, &hs) == 0 && S_ISDIR(hs.st_mode) && fstatat(d, "none", &hs, 0) == -1 && errno == ENOENT);
+        check("no way out of a folder descriptor", openat(d, "../a", O_RDONLY | O_DIRECTORY) == -1 && errno == EACCES
+            && openat(d, "sub/../../a", O_RDONLY | O_DIRECTORY) == -1 && unlinkat(d, "../b", AT_REMOVEDIR) == -1
+            && fstatat(d, "sub/../note.txt", &hs, 0) == 0);
+        int d2 = open("chello-held/a", O_RDONLY | O_DIRECTORY);
+        int r = renameat(d, "note.txt", d2, "moved.txt");
+        int back = openat(d2, "moved.txt", O_RDONLY);
+        check("renameat between folder descriptors", r == 0 && back >= 0 && read(back, hb, sizeof hb - 1) == 4 && strcmp(hb, "held") == 0
+            && fstatat(d, "note.txt", &hs, 0) == -1);
+        close(back);
+        int seen = 0;
+        DIR *list = fdopendir(dup(d));
+        for (struct dirent *e; list && (e = readdir(list));) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) seen += strcmp(e->d_name, "sub") == 0 ? 1 : 10;
+        if (list) closedir(list);
+        check("fdopendir lists the folder held", seen == 1);
+        check("unlinkat tells files from folders", unlinkat(d, "sub", 0) == -1 && unlinkat(d2, "moved.txt", AT_REMOVEDIR) == -1
+            && unlinkat(d, "sub", AT_REMOVEDIR) == 0 && unlinkat(d2, "moved.txt", 0) == 0);
+        check("a removed folder is gone for its descriptor", rmdir("chello-held/b") == 0 && mkdirat(d, "late", 0755) == -1
+            && openat(AT_FDCWD, "chello-held/a", O_RDONLY | O_DIRECTORY) >= 0);
+        close(f); close(d); close(d2);
+        rmdir("chello-held/a"); rmdir("chello-held");
+    }
     check("gettimeofday", gettimeofday(&tv, NULL) == 0 && tv.tv_sec > 1767225600);
     int net = argc >= 4 && strcmp(argv[1], "net") == 0;
     if (!net) {

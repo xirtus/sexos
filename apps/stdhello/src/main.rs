@@ -131,6 +131,36 @@ fn main() {
     let _ = std::fs::create_dir("stdhello-tree/empty");
     check("read_dir of an empty folder", sex_std::fs::read_dir("stdhello-tree/empty").is_ok_and(|v| v.is_empty()));
     check("remove_dir_all", sex_std::fs::remove_dir_all("stdhello-tree").is_ok() && std::fs::metadata("stdhello-tree").is_err());
+    // Open files and folders are handles: they name the thing itself, not its path.
+    let _ = std::fs::create_dir_all("stdhello-held/a");
+    let followed = std::fs::File::create("stdhello-held/a/log.txt").and_then(|mut f| {
+        f.write_all(b"before ")?;
+        sex_std::fs::rename("stdhello-held/a/log.txt", "stdhello-held/renamed.txt")?;
+        f.write_all(b"after")?;
+        f.metadata().map(|m| m.len())
+    });
+    check("an open file follows its rename", followed.is_ok_and(|n| n == 12) && std::fs::read("stdhello-held/renamed.txt").is_ok_and(|b| b == b"before after"));
+    let fresh = || std::fs::OpenOptions::new().write(true).create_new(true).open("stdhello-held/once.txt");
+    check("create_new makes it once", fresh().is_ok() && fresh().is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists));
+    let held = sex_std::fs::Dir::open("stdhello-held/a");
+    let moved = sex_std::fs::rename("stdhello-held/a", "stdhello-held/b").is_ok() && std::fs::create_dir("stdhello-held/a").is_ok();
+    let wrote_inside = held.as_ref().is_ok_and(|d| d.create("x.txt").and_then(|mut f| f.write_all(b"held")).is_ok() && d.create_dir("sub").is_ok());
+    check("a held folder follows its rename", moved && wrote_inside
+        && std::fs::read("stdhello-held/b/x.txt").is_ok_and(|b| b == b"held") && std::fs::metadata("stdhello-held/a/x.txt").is_err()
+        && held.as_ref().is_ok_and(|d| d.names().is_ok_and(|mut n| { n.sort(); n == ["sub", "x.txt"] })));
+    let denied = |r: std::io::Result<std::fs::File>| r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    check("no way out of a held folder", held.as_ref().is_ok_and(|d| denied(d.open_file("../renamed.txt")) && denied(d.open_file("sub/../../renamed.txt"))
+        && denied(d.open_file("/stdhello-held/renamed.txt")) && denied(d.create("../escaped.txt")) && d.open_file("sub/../x.txt").is_ok())
+        && std::fs::metadata("stdhello-held/escaped.txt").is_err());
+    let other = sex_std::fs::Dir::open("stdhello-held/a");
+    let across = held.as_ref().ok().zip(other.as_ref().ok()).is_some_and(|(d, o)| d.rename("x.txt", o, "y.txt").is_ok()
+        && o.kind_and_len("y.txt").is_ok_and(|k| k == (false, 4)) && d.kind_and_len("x.txt").is_err() && d.kind_and_len("").is_ok_and(|k| k.0)
+        && o.create_new("y.txt").is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+        && d.remove_file("sub").is_err() && d.remove_dir("sub").is_ok() && o.remove_dir("y.txt").is_err() && o.remove_file("y.txt").is_ok());
+    check("names move between held folders", across);
+    let gone = std::fs::remove_dir("stdhello-held/b").is_ok() && held.as_ref().is_ok_and(|d| d.create("late.txt").is_err() && d.names().is_err());
+    drop((held, other));
+    check("a removed folder is gone for its holder", gone && sex_std::fs::remove_dir_all("stdhello-held").is_ok());
     // Starting another program (sex_std::process; scripts/process_gate.py runs real ones).
     check("Command of a missing program", std::process::Command::new("no-such-program").status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
 

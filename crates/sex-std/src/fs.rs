@@ -24,6 +24,7 @@
 //! `remove_dir`, `remove_file`, `read_dir`, `metadata` (file type and length; modified
 //! time where the volume keeps one), `read`, `write`, `OpenOptions`.
 use std::io;
+use std::os::hermit::hermit_abi as abi;
 use std::path::{Path, PathBuf};
 
 /// Calls a negative-error-number function and makes its answer an `io::Result`.
@@ -96,6 +97,86 @@ pub fn canonical(path: &[u8]) -> io::Result<PathBuf> {
     let mut s = String::from("/");
     s.push_str(&String::from_utf8_lossy(&r));
     Ok(PathBuf::from(s))
+}
+
+/// A folder held open. It names the folder itself, not a path: it goes on naming it
+/// when the folder, or one above it, is renamed. Every path given to it is walked down
+/// from the folder, so it reaches only what is inside: `..` that would climb out and
+/// absolute paths are refused. Handing a `Dir` to a part of a program gives that part
+/// this folder and nothing else.
+///
+/// ```ignore
+/// let work = sex_std::fs::Dir::open("build")?;
+/// let mut out = work.create_new("result.o")?;   // made, or AlreadyExists, in one step
+/// work.rename("result.o", &work, "final.o")?;
+/// ```
+#[derive(Debug)]
+pub struct Dir(i32);
+
+fn inside(rel: &Path) -> io::Result<std::ffi::CString> {
+    let bytes = rel.as_os_str().as_encoded_bytes();
+    if bytes.first() == Some(&b'/') || bytes.first() == Some(&b'@') { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "a path in a held folder is relative")); }
+    c_path(rel)
+}
+fn fd(r: i32) -> io::Result<i32> { if r < 0 { Err(io::Error::from_raw_os_error(-r)) } else { Ok(r) } }
+
+impl Dir {
+    /// Holds the folder `path` names now.
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Dir> {
+        let p = c_path(path.as_ref())?;
+        fd(unsafe { crate::sys::sys_open(p.as_ptr(), abi::O_RDONLY | abi::O_DIRECTORY, 0) }).map(Dir)
+    }
+    fn open_with(&self, rel: &Path, flags: i32) -> io::Result<i32> {
+        let p = inside(rel)?;
+        fd(unsafe { crate::sys::sys_openat(self.0, p.as_ptr(), flags, 0o644) })
+    }
+    fn file(&self, rel: &Path, flags: i32) -> io::Result<std::fs::File> {
+        use std::os::hermit::io::FromRawFd;
+        self.open_with(rel, flags).map(|fd| unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+    /// A folder inside this one, held the same way.
+    pub fn open_dir(&self, rel: impl AsRef<Path>) -> io::Result<Dir> { self.open_with(rel.as_ref(), abi::O_RDONLY | abi::O_DIRECTORY).map(Dir) }
+    /// `File::open`: a file inside, to read.
+    pub fn open_file(&self, rel: impl AsRef<Path>) -> io::Result<std::fs::File> { self.file(rel.as_ref(), abi::O_RDONLY) }
+    /// `File::create`: a file inside, made or emptied, to write.
+    pub fn create(&self, rel: impl AsRef<Path>) -> io::Result<std::fs::File> { self.file(rel.as_ref(), abi::O_WRONLY | abi::O_CREAT | abi::O_TRUNC) }
+    /// `File::create_new`: makes the file, or fails with `AlreadyExists`; nothing can
+    /// take the name in between.
+    pub fn create_new(&self, rel: impl AsRef<Path>) -> io::Result<std::fs::File> { self.file(rel.as_ref(), abi::O_RDWR | abi::O_CREAT | abi::O_EXCL) }
+    /// A file inside, to add to its end; made if it is not there.
+    pub fn append(&self, rel: impl AsRef<Path>) -> io::Result<std::fs::File> { self.file(rel.as_ref(), abi::O_WRONLY | abi::O_CREAT | abi::O_APPEND) }
+    pub fn create_dir(&self, rel: impl AsRef<Path>) -> io::Result<()> {
+        let p = inside(rel.as_ref())?;
+        cvt(unsafe { crate::sys::sys_mkdirat(self.0, p.as_ptr(), 0o755) })
+    }
+    pub fn remove_file(&self, rel: impl AsRef<Path>) -> io::Result<()> {
+        let p = inside(rel.as_ref())?;
+        cvt(unsafe { crate::sys::sys_unlinkat(self.0, p.as_ptr(), 0) })
+    }
+    /// Removes an empty folder inside.
+    pub fn remove_dir(&self, rel: impl AsRef<Path>) -> io::Result<()> {
+        let p = inside(rel.as_ref())?;
+        cvt(unsafe { crate::sys::sys_unlinkat(self.0, p.as_ptr(), crate::sys::AT_REMOVEDIR) })
+    }
+    /// Moves `from` inside this folder to `to` inside `to_dir`, replacing a file there.
+    pub fn rename(&self, from: impl AsRef<Path>, to_dir: &Dir, to: impl AsRef<Path>) -> io::Result<()> {
+        let (a, b) = (inside(from.as_ref())?, inside(to.as_ref())?);
+        cvt(unsafe { crate::sys::sys_renameat(self.0, a.as_ptr(), to_dir.0, b.as_ptr()) })
+    }
+    /// Whether `rel` (empty: this folder) is a folder, and its length in bytes.
+    pub fn kind_and_len(&self, rel: impl AsRef<Path>) -> io::Result<(bool, u64)> {
+        let p = inside(rel.as_ref())?;
+        let mut st: abi::stat = unsafe { core::mem::zeroed() };
+        cvt(unsafe { crate::sys::sys_fstatat(self.0, p.as_ptr(), &mut st, 0) })?;
+        Ok((st.st_mode & abi::S_IFMT == abi::S_IFDIR, st.st_size as u64))
+    }
+    /// The names in this folder, as they are now.
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        crate::sys::names_in(self.0).map_err(|e| io::Error::from_raw_os_error(-e))
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) { crate::sys::sys_close(self.0); }
 }
 
 /// What `std::fs::File` cannot do on this target by itself.

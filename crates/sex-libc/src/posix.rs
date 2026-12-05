@@ -56,6 +56,11 @@ extern "C" {
     fn sys_usleep(usecs: u64);
     // SexOS additions to the interface (crates/sex-std).
     fn sys_rename(from: *const c_char, to: *const c_char) -> i32;
+    fn sys_openat(dirfd: i32, name: *const c_char, flags: i32, mode: i32) -> i32;
+    fn sys_mkdirat(dirfd: i32, name: *const c_char, mode: u32) -> i32;
+    fn sys_unlinkat(dirfd: i32, name: *const c_char, flags: i32) -> i32;
+    fn sys_fstatat(dirfd: i32, name: *const c_char, out: *mut HStat, flags: i32) -> i32;
+    fn sys_renameat(from_fd: i32, from: *const c_char, to_fd: i32, to: *const c_char) -> i32;
     fn sys_fsync(fd: i32) -> i32;
     fn sys_ftruncate(fd: i32, size: i64) -> i32;
     fn sys_pread(fd: i32, buf: *mut u8, len: usize, offset: i64) -> isize;
@@ -103,7 +108,7 @@ pub fn run(main: unsafe extern "C" fn(c_int, *mut *mut c_char) -> c_int, argv: &
 #[no_mangle]
 pub unsafe extern "C" fn open(path: *const c_char, flags: c_int, mut ap: ...) -> c_int {
     let mode = if flags & 0o100 != 0 { unsafe { ap.next_arg::<c_int>() } } else { 0 };
-    unsafe { open_path(c_str(path).to_vec(), flags, mode) }
+    ret(unsafe { sys_open(path, flags, mode) } as i64) as c_int
 }
 #[no_mangle]
 pub unsafe extern "C" fn creat(path: *const c_char, mode: c_int) -> c_int {
@@ -111,118 +116,40 @@ pub unsafe extern "C" fn creat(path: *const c_char, mode: c_int) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn close(fd: c_int) -> c_int {
-    folders::forget(fd);
     ret(unsafe { sys_close(fd) } as i64) as c_int
 }
 
 // ---- paths relative to an open folder (openat and friends) -----------------------------
-// SexOS paths are names, not inodes: a descriptor opened with O_DIRECTORY remembers the
-// path it was opened by, and `*at` calls join their relative path to it. AT_FDCWD
-// means the working folder, as usual.
+// A folder descriptor is a handle Files gave this run (`sex_pdx::fs::OPEN`): it names
+// the folder itself. The path of an `*at` call is walked down from that folder, so a
+// rename above it changes nothing and `..` cannot climb out of it (EACCES). AT_FDCWD
+// means the working folder, as usual; an absolute path ignores the descriptor.
 
 const O_DIRECTORY: c_int = 0o200000;
-const AT_FDCWD: c_int = -100;
-const AT_REMOVEDIR: c_int = 0x200;
-
-/// For `fcntl(F_DUPFD*)`: the duplicate names the same folder as `fd`.
-pub(crate) fn folder_dup(fd: c_int, dup: c_int) { folders::copy(fd, dup) }
-
-mod folders {
-    use super::{c_int, Vec};
-    use crate::pthread::spin_lock::Lock;
-    static LOCK: Lock = Lock::new();
-    static mut OPEN: Vec<(c_int, Vec<u8>)> = Vec::new();
-    pub fn remember(fd: c_int, path: Vec<u8>) {
-        let _held = LOCK.lock();
-        let open = unsafe { &mut *core::ptr::addr_of_mut!(OPEN) };
-        open.retain(|(f, _)| *f != fd);
-        open.push((fd, path));
-    }
-    pub fn forget(fd: c_int) {
-        let _held = LOCK.lock();
-        unsafe { (*core::ptr::addr_of_mut!(OPEN)).retain(|(f, _)| *f != fd) };
-    }
-    /// A duplicate `to` of the descriptor `from` names the same folder.
-    pub fn copy(from: c_int, to: c_int) {
-        if to < 0 { return; }
-        match path(from) { Some(p) => remember(to, p), None => forget(to) }
-    }
-    pub fn path(fd: c_int) -> Option<Vec<u8>> {
-        let _held = LOCK.lock();
-        unsafe { (*core::ptr::addr_of!(OPEN)).iter().find(|(f, _)| *f == fd).map(|(_, p)| p.clone()) }
-    }
-}
-
-/// `path` (no NUL) opened with `flags`; folders opened with O_DIRECTORY are remembered,
-/// by their full path: a later `chdir` must not move what the descriptor names.
-unsafe fn open_path(mut path: Vec<u8>, flags: c_int, mode: c_int) -> c_int {
-    path.push(0);
-    let fd = ret(unsafe { sys_open(path.as_ptr().cast(), flags, mode) } as i64) as c_int;
-    if fd >= 0 && flags & O_DIRECTORY != 0 {
-        path.pop();
-        folders::remember(fd, unsafe { anchored(path) });
-    }
-    fd
-}
-
-/// `path` made independent of the working folder: a relative path is joined to it.
-unsafe fn anchored(path: Vec<u8>) -> Vec<u8> {
-    if path.first() == Some(&b'/') || path.first() == Some(&b'@') { return path; }
-    let mut cwd = alloc::vec![0u8; 4096];
-    let n = unsafe { sys_sexos_getcwd(cwd.as_mut_ptr(), cwd.len()) };
-    if n < 0 { return path; }
-    cwd.truncate(cwd.iter().position(|&b| b == 0).unwrap_or(cwd.len()));
-    if cwd.is_empty() { return path; }
-    if !cwd.ends_with(b"/") { cwd.push(b'/'); }
-    cwd.extend_from_slice(&path);
-    cwd
-}
-
-/// `path` as seen from the folder `dirfd`, NUL-terminated; EBADF for a descriptor that
-/// is not an open folder.
-unsafe fn at_path(dirfd: c_int, path: *const c_char) -> Result<Vec<u8>, c_int> {
-    let p = unsafe { c_str(path) };
-    if p.first() == Some(&b'/') || p.first() == Some(&b'@') || dirfd == AT_FDCWD {
-        let mut v = p.to_vec();
-        v.push(0);
-        return Ok(v);
-    }
-    let mut base = folders::path(dirfd).ok_or(9)?;
-    if !base.ends_with(b"/") { base.push(b'/'); }
-    base.extend_from_slice(p);
-    base.push(0);
-    Ok(base)
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn openat(dirfd: c_int, path: *const c_char, flags: c_int, mut ap: ...) -> c_int {
     let mode = if flags & 0o100 != 0 { unsafe { ap.next_arg::<c_int>() } } else { 0 };
-    match unsafe { at_path(dirfd, path) } {
-        Ok(mut p) => { p.pop(); unsafe { open_path(p, flags, mode) } }
-        Err(e) => { set_errno(e); -1 }
-    }
+    ret(unsafe { sys_openat(dirfd, path, flags, mode) } as i64) as c_int
 }
 #[no_mangle]
 pub unsafe extern "C" fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
-    match unsafe { at_path(dirfd, path) } {
-        Ok(p) if flags & AT_REMOVEDIR != 0 => unsafe { rmdir(p.as_ptr().cast()) },
-        Ok(p) => unsafe { unlink(p.as_ptr().cast()) },
-        Err(e) => { set_errno(e); -1 }
-    }
+    ret(unsafe { sys_unlinkat(dirfd, path, flags) } as i64) as c_int
 }
 #[no_mangle]
 pub unsafe extern "C" fn mkdirat(dirfd: c_int, path: *const c_char, mode: u32) -> c_int {
-    match unsafe { at_path(dirfd, path) } {
-        Ok(p) => unsafe { mkdir(p.as_ptr().cast(), mode) },
-        Err(e) => { set_errno(e); -1 }
-    }
+    ret(unsafe { sys_mkdirat(dirfd, path, mode) } as i64) as c_int
 }
 #[no_mangle]
-pub unsafe extern "C" fn fstatat(dirfd: c_int, path: *const c_char, out: *mut stat, _flags: c_int) -> c_int {
-    match unsafe { at_path(dirfd, path) } {
-        Ok(p) => unsafe { stat(p.as_ptr().cast(), out) },
-        Err(e) => { set_errno(e); -1 }
-    }
+pub unsafe extern "C" fn fstatat(dirfd: c_int, path: *const c_char, out: *mut stat, flags: c_int) -> c_int {
+    let mut h: HStat = unsafe { core::mem::zeroed() };
+    let r = unsafe { sys_fstatat(dirfd, path, &mut h, flags) };
+    if r == 0 { to_musl(&h, out); }
+    ret(r as i64) as c_int
+}
+#[no_mangle]
+pub unsafe extern "C" fn renameat(from_fd: c_int, from: *const c_char, to_fd: c_int, to: *const c_char) -> c_int {
+    ret(unsafe { sys_renameat(from_fd, from, to_fd, to) } as i64) as c_int
 }
 #[no_mangle]
 pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize {
@@ -841,9 +768,7 @@ pub unsafe extern "C" fn pwrite(fd: c_int, buf: *const c_void, n: usize, offset:
 }
 #[no_mangle]
 pub unsafe extern "C" fn dup(fd: c_int) -> c_int {
-    let d = ret(unsafe { sys_dup(fd) } as i64) as c_int;
-    folders::copy(fd, d);
-    d
+    ret(unsafe { sys_dup(fd) } as i64) as c_int
 }
 #[no_mangle]
 pub unsafe extern "C" fn fdatasync(fd: c_int) -> c_int { unsafe { fsync(fd) } }
@@ -876,12 +801,10 @@ pub unsafe extern "C" fn getentropy(buf: *mut c_void, len: usize) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn dup2(old: c_int, new: c_int) -> c_int {
     if old == new { return new; }
-    folders::forget(new);
     unsafe { sys_close(new) };
     let d = unsafe { sys_dup(old) };
     if d < 0 { return ret(d as i64) as c_int; }
     if d != new { unsafe { sys_close(d) }; set_errno(16); return -1; }
-    folders::copy(old, new);
     new
 }
 /// File times are kept by the store, not set by programs.
