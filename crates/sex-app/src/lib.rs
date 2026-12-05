@@ -224,9 +224,22 @@ impl Window {
             ) {
                 Ok(mut pending) => {
                     break loop {
+                        // Shell's reply may already be in the mailbox: another task of this
+                        // program (a network worker waiting for its own answer) can take it
+                        // off the inbox first and park it there. A blocking listen would
+                        // then wait for a reply that never comes again.
                         let m = match pending.take() {
                             Some(m) => m,
-                            None => sex_pdx::pdx_listen_raw(0),
+                            None => match mailbox::take(|m| m.type_id == 1 && m.caller_pd == SHELL) {
+                                Some(m) => m,
+                                None => match sex_pdx::pdx_try_listen_raw(0) {
+                                    Some(m) => m,
+                                    None => {
+                                        sex_pdx::sys_yield();
+                                        continue;
+                                    }
+                                },
+                            },
                         };
                         if m.type_id == 1 && m.caller_pd == SHELL {
                             break m.arg0 == surface;
@@ -1618,6 +1631,12 @@ pub mod files {
         }
         /// Makes everything written so far durable.
         pub fn sync() -> Result<(), Error> { simple(w::SYNC, b"", 0) }
+        /// Sets when the file or folder was last modified: seconds since the Unix epoch.
+        pub fn set_modified(path: &[u8], seconds: u64) -> Result<(), Error> { simple(w::SET_TIME, path, seconds) }
+        /// An advisory lock on the file at `path` for the open file this run calls `token`
+        /// (`w::LOCK`): `op` is `w::LOCK_SHARED`, `w::LOCK_EXCLUSIVE` or `w::LOCK_RELEASE`.
+        /// Never waits: `Err(w::LOCKED)` while another holder is in the way.
+        pub fn lock(path: &[u8], token: u64, op: u64) -> Result<(), Error> { simple(w::LOCK, path, token << 8 | op & 0xFF) }
         /// Asks Files to hold a run of the program file `path` with argument line `args`,
         /// for Shell to start (`sex_pdx::launch`); answers its ticket. Files refuses
         /// grants in `args` this run does not hold itself.

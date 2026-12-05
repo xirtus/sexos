@@ -12,8 +12,11 @@
 //! BB/RF enable, DMAC/CMAC enables, normal-mode packet memory, flow control,
 //! CMAC0 and the error interrupt masks), and the rest of the start sequence in
 //! Linux's order (`start`: PCIe post-init, offload config, BB/RF reset, the
-//! tables, PPDU status, RTS threshold, interrupts, the late host commands;
-//! the PHY "dm init" calibrations are not there yet). It is `no_std`, never
+//! tables, PPDU status, RTS threshold, interrupts, the late host commands),
+//! with the plain parts of the PHY "dm init" (`dm`: thermal meter, RFE pin
+//! maps, CCX/IFS-CLM, PHY status bitmaps, DIG and CFO resets, EDCCA, TX power
+//! reference, factory trims; RF register reads and masked writes in `rf`);
+//! its RF calibrations and TX/RX path setup are not there yet. It is `no_std`, never
 //! allocates, and every piece is driven one bounded step at a time against a
 //! register trait, so the host tests run it against a simulated chip
 //! (`tests/sim`). The 802.11 frames,
@@ -27,6 +30,8 @@
 #![no_std]
 
 pub mod devices;
+pub mod dm;
+pub mod dm_regs;
 pub mod efuse;
 pub mod fw;
 pub mod h2c;
@@ -38,6 +43,7 @@ pub mod pcie;
 pub mod phy;
 pub mod power;
 pub mod regs;
+pub mod rf;
 pub mod seq;
 pub mod start;
 pub mod start_regs;

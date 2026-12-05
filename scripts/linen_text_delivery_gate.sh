@@ -8,7 +8,8 @@ rustc --edition=2021 --test "$ROOT_DIR/tests/linen_text_delivery.rs" -o "$TEST_D
 python3 - "$ROOT_DIR" "$TEST_DIR/production.rs" <<'PYCODE'
 from pathlib import Path
 import re,sys
-s=(Path(sys.argv[1])/'servers/silk-shell/src/main.rs').read_text()
+sys.path.insert(0,str(Path(sys.argv[1])/'scripts'));import shell_source
+s=shell_source.flat(sys.argv[1])
 def function(name):
     found=re.findall(r'^(?:unsafe )?fn '+name+r'\b.*?^\}',s,re.M|re.S)
     assert len(found)==1,name
