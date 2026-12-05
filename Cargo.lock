@@ -8480,6 +8480,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-wifi-mt76"
+version = "0.1.0"
+
+[[package]]
 name = "sex-wifi-rtw"
 version = "0.1.0"
 

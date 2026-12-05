@@ -471,6 +471,146 @@
    "vendor_name": "Samsung"
   },
   {
+   "device": "7961",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7921 Wi-Fi 6",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "0608",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7921K (AMD RZ608) Wi-Fi 6E",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7922",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7922 Wi-Fi 6E",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7922",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7922 Wi-Fi 6E",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "0b48",
+   "vendor_name": "Unknown vendor"
+  },
+  {
+   "device": "0616",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7922 (AMD RZ616) Wi-Fi 6E",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7920",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7920 Wi-Fi 6",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7925",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7925 Wi-Fi 7",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "0717",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7925 (AMD RZ717) Wi-Fi 7",
+   "seen": [],
+   "service": "Net",
+   "support": "InProgress",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7902",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7902 Wi-Fi 6E",
+   "seen": [],
+   "service": "Net",
+   "support": "Planned",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7927",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7927 Wi-Fi 7",
+   "seen": [],
+   "service": "Net",
+   "support": "Planned",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "6639",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7927 Wi-Fi 7",
+   "seen": [],
+   "service": "Net",
+   "support": "Planned",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "0738",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7927 Wi-Fi 7",
+   "seen": [],
+   "service": "Net",
+   "support": "Planned",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7928",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7928 Wi-Fi 7",
+   "seen": [],
+   "service": "Net",
+   "support": "Planned",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
+   "device": "7935",
+   "group": "(boot to firmware ready proven on a simulated chip; no card tried yet)",
+   "model": "MediaTek MT7928 Wi-Fi 7",
+   "seen": [],
+   "service": "Net",
+   "support": "Planned",
+   "vendor": "14c3",
+   "vendor_name": "MediaTek"
+  },
+  {
    "device": "2725",
    "group": "Intel Wi-Fi (iwlwifi family). Killer AX1675 is an AX210 or AX211 module",
    "model": "Wi-Fi 6E AX210 / Killer AX1675x",

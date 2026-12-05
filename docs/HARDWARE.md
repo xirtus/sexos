@@ -9,7 +9,7 @@ What SexOS drives today, device by device, and what real machines have shown. Tw
 
 Any device not named below falls under the class rules at the end. To add a device, add its row to `crates/sex-hwdb`; to write its driver, start from the driver SDK (`docs/sdk/DRIVER_SDK.md`).
 
-82 named devices, 50 of them working on master. 0 real machines reported.
+96 named devices, 50 of them working on master. 0 real machines reported.
 
 ## Support levels
 
@@ -87,11 +87,25 @@ No real-machine report yet. The first will come from the Alienware x17 R1 (`docs
 | Intel Wi-Fi 6E AX211 (Alder Lake CNVi) / Killer AX1675i | `8086:51f1` | in_progress |  |
 | Intel Wi-Fi 6E AX211 (Alder Lake-S CNVi) | `8086:7af0` | in_progress |  |
 | Intel Wi-Fi 7 BE200 | `8086:272b` | planned |  |
+| MediaTek MediaTek MT7902 Wi-Fi 6E | `14c3:7902` | planned |  |
+| MediaTek MediaTek MT7920 Wi-Fi 6 | `14c3:7920` | in_progress |  |
+| MediaTek MediaTek MT7921 Wi-Fi 6 | `14c3:7961` | in_progress |  |
+| MediaTek MediaTek MT7921K (AMD RZ608) Wi-Fi 6E | `14c3:0608` | in_progress |  |
+| MediaTek MediaTek MT7922 (AMD RZ616) Wi-Fi 6E | `14c3:0616` | in_progress |  |
+| MediaTek MediaTek MT7922 Wi-Fi 6E | `14c3:7922` | in_progress |  |
+| MediaTek MediaTek MT7925 (AMD RZ717) Wi-Fi 7 | `14c3:0717` | in_progress |  |
+| MediaTek MediaTek MT7925 Wi-Fi 7 | `14c3:7925` | in_progress |  |
+| MediaTek MediaTek MT7927 Wi-Fi 7 | `14c3:0738` | planned |  |
+| MediaTek MediaTek MT7927 Wi-Fi 7 | `14c3:6639` | planned |  |
+| MediaTek MediaTek MT7927 Wi-Fi 7 | `14c3:7927` | planned |  |
+| MediaTek MediaTek MT7928 Wi-Fi 7 | `14c3:7928` | planned |  |
+| MediaTek MediaTek MT7928 Wi-Fi 7 | `14c3:7935` | planned |  |
 | Realtek Killer E3000/E3100G 2.5GbE (RTL8125 family) | `10ec:3000` | driven |  |
 | Realtek RTL8111/8168 Gigabit | `10ec:8168` | driven |  |
 | Realtek RTL8125 2.5GbE | `10ec:8125` | driven |  |
 | Realtek RTL8139 Fast Ethernet | `10ec:8139` | none |  |
 | Realtek Realtek RTL8852CE Wi-Fi 6E | `10ec:c852` | planned |  |
+| Unknown vendor MediaTek MT7922 Wi-Fi 6E | `0b48:7922` | in_progress |  |
 | virtio network device | `1af4:1041` | driven |  |
 | virtio network device (legacy) | `1af4:1000` | planned |  |
 

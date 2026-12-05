@@ -135,6 +135,7 @@ members = [
     "crates/sex-rtp",
     "crates/sex-wifi",
     "crates/sex-wifi-rtw",
+    "crates/sex-wifi-mt76",
     "crates/sex-sof",
     "crates/sex-acp",
     "crates/sex-rt721",
