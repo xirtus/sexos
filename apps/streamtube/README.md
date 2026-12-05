@@ -47,7 +47,9 @@ The port includes discovery feeds, search and suggestions, public playlist links
 
 Full upstream parity remains open. Google sign-in and account sync, posting to live chat, picture-in-picture, independent tabs, customizable captions, and import/export are among the missing features. The public discovery topics use YouTube search and local subscriptions use public channel feeds.
 
-## Native YouTube preview
+## Standalone (native) mode
+
+Stream Tube works on its own; the Mac bridge is optional and being retired. Without a bridge it searches through YouTube's compact search service with further pages as you scroll (up to 400 results), loads thumbnails from YouTube's image host, shows search suggestions, reads video details, related videos and Top or Newest comments from the watch-next service, follows creators through their public upload feeds (all followed creators, newest first), shows Return YouTube Dislike votes, and loads English captions and transcripts from the player's caption track. Live chat, DeArrow titles, SponsorBlock cuts, live video and downloads still need the bridge.
 
 Use `run streamtube --native jNQXAC9IVRw` to try a watch URL or video ID while ignoring a saved bridge. Use `run streamtube --native animation` for native YouTube search. Fresh installations use this path by default. Explicitly configured bridges still provide the companion features.
 

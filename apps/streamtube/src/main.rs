@@ -106,6 +106,20 @@ impl Video {
         })
     }
 
+    fn from_found(row: native::Found) -> Self {
+        Self {
+            id: row.id,
+            title: row.title,
+            channel: row.channel,
+            duration: row.seconds,
+            channel_id: row.channel_id,
+            live: row.live,
+            short: row.short,
+            image: None,
+            thumb_attempted: false,
+        }
+    }
+
     fn copy_metadata(&self) -> Self {
         Self {
             id: self.id.clone(),
@@ -176,6 +190,8 @@ enum Auxiliary {
     Details,
     Captions,
     Transcript,
+    /// A page of comments, standalone only (the bridge sends them with the details).
+    Comments,
 }
 
 struct AuxiliaryRequest {
@@ -240,6 +256,14 @@ struct App {
     native_request: Option<NativeRequest>,
     /// The token for the next page of the current native search.
     search_more: Option<String>,
+    /// Standalone watch data kept from the details answer: related videos, the
+    /// comment pages for Top and Newest, and the English caption track per video.
+    native_related: Vec<native::Found>,
+    /// Followed creators whose feeds are still to fetch, and each upload's date.
+    feed_queue: Vec<String>,
+    feed_dates: Vec<(String, String)>,
+    comment_tokens: (Option<String>, Option<String>),
+    caption_url: Option<(String, String)>,
     thumb_request: Option<SideRequest>,
     suggest_request: Option<SideRequest>,
     pending: Option<PendingMedia>,
@@ -328,6 +352,11 @@ impl App {
             response: vec![0; 42_000],
             native_request: None,
             search_more: None,
+            native_related: Vec::new(),
+            feed_queue: Vec::new(),
+            feed_dates: Vec::new(),
+            comment_tokens: (None, None),
+            caption_url: None,
             thumb_request: None,
             suggest_request: None,
             pending: None,
@@ -383,7 +412,18 @@ impl App {
             Page::Shorts => self.load_feed(window, ui, "/search?q=YouTube%20Shorts"),
             Page::Subscriptions => {
                 let subscriptions = read_library(window, b"subscriptions");
-                if let Some(subscription) = subscriptions.first() {
+                if self.bridge.is_empty() && !subscriptions.is_empty() {
+                    self.status = "Looking up videos...".into();
+                    self.feed_queue = subscriptions
+                        .iter()
+                        .rev()
+                        .map(|s| s.channel_id.clone())
+                        .filter(|id| !id.is_empty())
+                        .take(40)
+                        .collect();
+                    self.feed_dates.clear();
+                    self.next_feed(window);
+                } else if let Some(subscription) = subscriptions.first() {
                     self.load_feed(window, ui, &format!("/channel/{}", subscription.channel_id));
                 } else {
                     self.status = "Ctrl+U follows the selected creator.".into();
@@ -788,6 +828,16 @@ impl App {
         self.request_native(window, native::SEARCH_URL, None, Some(body), 0, more.is_some());
     }
 
+    /// The next followed creator's public upload feed.
+    fn next_feed(&mut self, window: &mut Window) {
+        while let Some(channel) = self.feed_queue.pop() {
+            if let Some(url) = native::channel_feed_url(&channel) {
+                self.request_native(window, &url, None, None, 0, true);
+                return;
+            }
+        }
+    }
+
     /// Fetch the next page when the selection nears the end of the results.
     fn more_results(&mut self, window: &mut Window) -> bool {
         if !self.bridge.is_empty()
@@ -904,6 +954,7 @@ impl App {
                     match native::source(&html, &video.id, self.quality, self.audio_only) {
                         Ok(media) => {
                             video.title = media.title;
+                            self.caption_url = media.captions.map(|url| (video.id.clone(), url));
                             sex_pdx::serial_record!("[streamtube.native.source] id={}", video.id);
                             self.open_player(
                                 window,
@@ -925,6 +976,34 @@ impl App {
                         Err(e) => self.status = e.into(),
                     }
                 } else {
+                    if let Some(channel) = request.url.split_once("/feeds/videos.xml?channel_id=").map(|(_, c)| c) {
+                        let rows = native::channel_feed(&html, channel);
+                        sex_pdx::serial_record!("[streamtube.native.feed] count={}", rows.len());
+                        for row in rows {
+                            if !self.search_results.iter().any(|v| v.id == row.id) {
+                                self.feed_dates.push((row.id.clone(), row.published.clone()));
+                                self.search_results.push(Video::from_found(row));
+                            }
+                        }
+                        let dates = &self.feed_dates;
+                        let date = |id: &str| {
+                            dates.iter().find(|(v, _)| v == id).map_or("", |(_, d)| d.as_str())
+                        };
+                        let mut order: Vec<(String, usize)> = self
+                            .search_results
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| (String::from(date(&v.id)), i))
+                            .collect();
+                        order.sort_by(|a, b| b.0.cmp(&a.0));
+                        let mut old: Vec<Option<Video>> =
+                            core::mem::take(&mut self.search_results).into_iter().map(Some).collect();
+                        self.search_results = order.into_iter().filter_map(|(_, i)| old[i].take()).collect();
+                        self.filter_results(true);
+                        self.status.clear();
+                        self.next_feed(window);
+                        return true;
+                    }
                     let mut page = native::search_page(&html);
                     // Regular videos first, then Shorts, as YouTube's own shelf order
                     // would otherwise bury videos under a Shorts row.
@@ -933,17 +1012,7 @@ impl App {
                         .rows
                         .into_iter()
                         .filter(|row| !self.search_results.iter().any(|v| v.id == row.id))
-                        .map(|row| Video {
-                            id: row.id,
-                            title: row.title,
-                            channel: row.channel,
-                            duration: row.seconds,
-                            channel_id: row.channel_id,
-                            live: row.live,
-                            short: row.short,
-                            image: None,
-                            thumb_attempted: false,
-                        })
+                        .map(Video::from_found)
                         .collect();
                     sex_pdx::serial_record!(
                         "[streamtube.native.search] count={} append={} bytes={} ms={}",
@@ -1244,7 +1313,12 @@ impl App {
         self.detail_offset = 0;
         self.watch_details_loaded = false;
         self.detail_rows.retain(|(key, _)| key != "comment");
-        self.start_auxiliary(window, Auxiliary::Details);
+        if self.bridge.is_empty() {
+            self.watch_details_loaded = true;
+            self.start_auxiliary(window, Auxiliary::Comments);
+        } else {
+            self.start_auxiliary(window, Auxiliary::Details);
+        }
     }
 
     fn start_auxiliary(&mut self, window: &mut Window, kind: Auxiliary) {
@@ -1252,7 +1326,7 @@ impl App {
             return;
         };
         if self.bridge.is_empty() {
-            self.status = "The Mac bridge is required for this request.".into();
+            self.start_native_auxiliary(window, kind);
             return;
         }
         let id = video.id.clone();
@@ -1280,6 +1354,7 @@ impl App {
             Auxiliary::Details => format!("/details/{id}?comments={comments}"),
             Auxiliary::Captions => format!("/captions/{id}.srt?lang=en"),
             Auxiliary::Transcript => format!("/transcript/{id}.txt?lang=en"),
+            Auxiliary::Comments => return,
         };
         if let Some(mut request) = self.auxiliary.take() {
             request.exchange.cancel(window);
@@ -1313,6 +1388,113 @@ impl App {
         }
     }
 
+    /// The watch page's companion data straight from YouTube and the public
+    /// services the bridge used, answered in the bridge's own row format.
+    fn start_native_auxiliary(&mut self, window: &mut Window, kind: Auxiliary) {
+        let Some(video) = self.detail.and_then(|index| self.videos.get(index)) else {
+            return;
+        };
+        let id = video.id.clone();
+        let (url, body) = match kind {
+            Auxiliary::Metadata => (native::votes_url(&id), None),
+            Auxiliary::Related => {
+                self.related = core::mem::take(&mut self.native_related)
+                    .into_iter()
+                    .filter(|row| row.id != id)
+                    .take(16)
+                    .map(Video::from_found)
+                    .collect();
+                return;
+            }
+            Auxiliary::RelatedThumb(index) => match self.related.get(index) {
+                Some(related) => (native::thumbnail_url(&related.id), None),
+                None => return,
+            },
+            Auxiliary::Chat => {
+                self.chat_status = "Live chat is not available yet.".into();
+                return;
+            }
+            Auxiliary::Details => (native::NEXT_URL.into(), Some(native::next_body(&id, None))),
+            Auxiliary::Comments => {
+                let token = if self.comments_new {
+                    self.comment_tokens.1.clone()
+                } else {
+                    self.comment_tokens.0.clone()
+                };
+                let Some(token) = token else {
+                    return;
+                };
+                (native::NEXT_URL.into(), Some(native::next_body(&id, Some(&token))))
+            }
+            Auxiliary::Captions | Auxiliary::Transcript => {
+                match self.caption_url.as_ref().filter(|(video, _)| *video == id) {
+                    Some((_, url)) => (url.clone(), None),
+                    None => {
+                        self.status = if matches!(kind, Auxiliary::Captions) {
+                            "English captions are unavailable."
+                        } else {
+                            "An English transcript is unavailable."
+                        }
+                        .into();
+                        return;
+                    }
+                }
+            }
+        };
+        if let Some(mut request) = self.auxiliary.take() {
+            request.exchange.cancel(window);
+        }
+        let headers = [
+            ("Content-Type", "application/json"),
+            ("Accept-Language", "en-US"),
+            ("X-Youtube-Client-Name", native::WEB_CLIENT_NAME),
+            ("X-Youtube-Client-Version", native::WEB_CLIENT_VERSION),
+        ];
+        let request = sex_fetch::Request {
+            method: if body.is_some() { "POST" } else { "GET" },
+            url: &url,
+            headers: if body.is_some() { &headers } else { &[] },
+            body: body.as_deref().unwrap_or("").as_bytes(),
+            trusted_origin: false,
+            referrer: None,
+        };
+        let max = match kind {
+            Auxiliary::Details | Auxiliary::Comments => native::MAX_NEXT_DATA,
+            Auxiliary::Captions | Auxiliary::Transcript => 2 * 1024 * 1024,
+            _ => 64 * 1024,
+        };
+        match net::Exchange::start(window, &request, None, max) {
+            Ok(exchange) => {
+                self.auxiliary = Some(AuxiliaryRequest {
+                    exchange,
+                    kind,
+                    video_id: id,
+                })
+            }
+            Err(error) => {
+                self.watch_details_loaded |= matches!(kind, Auxiliary::Details);
+                self.status = String::from_utf8_lossy(net::message(error)).into_owned();
+            }
+        }
+    }
+
+    /// Turn a standalone answer into the rows the bridge would have sent.
+    fn native_rows(&mut self, kind: Auxiliary, body: &[u8]) -> Vec<u8> {
+        let text = String::from_utf8_lossy(body);
+        match kind {
+            Auxiliary::Details => {
+                let next = native::watch_next(&text);
+                self.native_related = next.related;
+                self.comment_tokens = (next.comments_top, next.comments_new);
+                next.details.into_bytes()
+            }
+            Auxiliary::Comments => native::comments(&text, 20).into_bytes(),
+            Auxiliary::Metadata => native::votes(&text).into_bytes(),
+            Auxiliary::Transcript => native::transcript(&text).into_bytes(),
+            _ => body.to_vec(),
+        }
+    }
+
     fn check_auxiliary(&mut self, window: &mut Window, ui: &Ui) -> bool {
         let Some(mut request) = self.auxiliary.take() else {
             self.plan_watch_data(window, ui);
@@ -1333,11 +1515,14 @@ impl App {
             return false;
         }
         self.watch_details_loaded |= matches!(request.kind, Auxiliary::Details);
-        let response = match response {
+        let mut response = match response {
             Ok(reply) if reply.head.status == 200 => reply,
             _ if matches!(
                 request.kind,
-                Auxiliary::Metadata | Auxiliary::Related | Auxiliary::RelatedThumb(_)
+                Auxiliary::Metadata
+                    | Auxiliary::Related
+                    | Auxiliary::RelatedThumb(_)
+                    | Auxiliary::Comments
             ) =>
             {
                 return false;
@@ -1356,7 +1541,19 @@ impl App {
                 return true;
             }
         };
+        if self.bridge.is_empty() {
+            response.body = self.native_rows(request.kind, &response.body);
+        }
         match request.kind {
+            Auxiliary::Comments => {
+                self.detail_rows.retain(|(key, _)| key != "comment");
+                self.detail_rows.extend(
+                    String::from_utf8_lossy(&response.body)
+                        .lines()
+                        .filter_map(|line| line.split_once('\t'))
+                        .map(|(key, value)| (key.into(), value.into())),
+                );
+            }
             Auxiliary::Metadata => {
                 for line in String::from_utf8_lossy(&response.body).lines() {
                     let Some((key, value)) = line.split_once('\t') else {
@@ -1419,6 +1616,9 @@ impl App {
                 if self.detail_tab != DetailTab::Video {
                     self.status.clear();
                 }
+                if self.bridge.is_empty() && !self.videos[index].live {
+                    self.start_auxiliary(window, Auxiliary::Comments);
+                }
             }
             Auxiliary::Captions => {
                 self.captions = captions::Captions::parse(&response.body);
@@ -1443,7 +1643,7 @@ impl App {
     }
 
     fn plan_watch_data(&mut self, window: &mut Window, ui: &Ui) {
-        if self.page != Page::Detail || self.bridge.is_empty() {
+        if self.page != Page::Detail {
             return;
         }
         let Some(video) = self.detail.and_then(|index| self.videos.get(index)) else {

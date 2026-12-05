@@ -155,5 +155,40 @@ fn public_search_capture() {
     println!("{} results; more={}", page.rows.len(), page.more.is_some());
 }
 
+#[test]
+fn counts_feeds_votes_and_transcripts() {
+    assert_eq!(native::count_text("4.3K"), 4300);
+    assert_eq!(native::count_text("416"), 416);
+    assert_eq!(native::votes(r#"{"likes":1234,"dislikes":56,"viewCount":1234567}"#),
+        "likes\t1,234\ndislikes\t56\nviews\t1,234,567\n");
+    let xml = "<feed><title>Chan &amp; Co</title><entry><yt:videoId>jNQXAC9IVRw</yt:videoId><title>Me at the zoo</title><published>2005-04-24T03:31:52+00:00</published></entry></feed>";
+    let rows = native::channel_feed(xml, "UC4QobU6STFB0P71PMvOGN5A");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].channel, "Chan & Co");
+    assert_eq!(rows[0].published, "2005-04-24T03:31:52+00:00");
+    let vtt = "WEBVTT\nKind: captions\nLanguage: en\n\n00:00:01.000 --> 00:00:02.000\nhello <c>there</c>\n\n00:00:02.000 --> 00:00:03.000\nhello there\nworld &amp; more\n";
+    assert_eq!(native::transcript(vtt), "hello there\nworld & more");
+    let player = json!({"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[
+        {"languageCode":"en","kind":"asr","baseUrl":"https://www.youtube.com/api/timedtext?v=a&kind=asr"},
+        {"languageCode":"en","baseUrl":"https://www.youtube.com/api/timedtext?v=a"}]}}});
+    assert_eq!(native::caption_url(&player).as_deref(), Some("https://www.youtube.com/api/timedtext?v=a&fmt=vtt"));
+}
+
+#[test]
+#[ignore = "requires fresh youtubei next captures"]
+fn public_watch_capture() {
+    let next = std::fs::read_to_string(std::env::var("STREAMTUBE_NEXT_CAPTURE").unwrap()).unwrap();
+    let watch = native::watch_next(&next);
+    println!("{}", watch.details.chars().take(600).collect::<String>());
+    println!("related {} top={} new={}", watch.related.len(), watch.comments_top.is_some(), watch.comments_new.is_some());
+    assert!(watch.details.contains("title\t"));
+    assert!(!watch.related.is_empty());
+    if let Ok(path) = std::env::var("STREAMTUBE_COMMENTS_CAPTURE") {
+        let rows = native::comments(&std::fs::read_to_string(path).unwrap(), 20);
+        print!("{rows}");
+        assert!(rows.lines().count() >= 5);
+    }
+}
+
 #[path = "../../../src/redirect.rs"]
 mod redirect;
