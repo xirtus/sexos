@@ -110,3 +110,36 @@ pub fn relocation(elf: &[u8], image: &Image, index: u64, base: u64) -> Option<(u
     let at = image.rela + index * RELA_BYTES;
     Some((u64_at(elf, at)? - image.bias, base + (u64_at(elf, at + 16)? - image.bias)))
 }
+impl Image {
+    /// Pages from the window's start to the end of the last segment.
+    pub fn pages(&self) -> u64 { self.segments[..self.count].iter().map(|s| (s.window + s.memory).div_ceil(PAGE)).max().unwrap_or(0) }
+    /// Whether window page `page` holds code.
+    pub fn executable(&self, page: u64) -> bool { self.segments[..self.count].iter().any(|s| s.executable && page >= s.window / PAGE && page < (s.window + s.memory).div_ceil(PAGE)) }
+}
+/// Which step of `fill` found no page to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill { Segment, Relocation }
+/// Writes the file's bytes, then its relocations for a window at `base`, into the image's
+/// pages. `put(page, inside, bytes)` writes within one window page and answers false when
+/// that page has no memory. One loader for programs, records and replaced services.
+pub fn fill(elf: &[u8], image: &Image, base: u64, mut put: impl FnMut(u64, usize, &[u8]) -> bool) -> Result<(), Fill> {
+    let mut write = |mut at: u64, mut bytes: &[u8]| {
+        while !bytes.is_empty() {
+            let inside = (at % PAGE) as usize;
+            let n = bytes.len().min(PAGE as usize - inside);
+            if !put(at / PAGE, inside, &bytes[..n]) { return false }
+            at += n as u64;
+            bytes = &bytes[n..];
+        }
+        true
+    };
+    for s in &image.segments[..image.count] {
+        let bytes = elf.get(s.offset as usize..(s.offset + s.file) as usize).ok_or(Fill::Segment)?;
+        if !write(s.window, bytes) { return Err(Fill::Segment) }
+    }
+    for index in 0..image.rela_count {
+        let (at, value) = relocation(elf, image, index, base).ok_or(Fill::Relocation)?;
+        if !write(at, &value.to_le_bytes()) { return Err(Fill::Relocation) }
+    }
+    Ok(())
+}

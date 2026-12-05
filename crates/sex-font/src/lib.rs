@@ -39,6 +39,7 @@ pub mod raster;
 pub mod shaper_fast;
 #[forbid(unsafe_code)]
 pub mod shared_pool;
+pub mod stack;
 #[cfg(any(feature = "alloc", test))]
 #[forbid(unsafe_code)]
 pub mod webfont_woff2;

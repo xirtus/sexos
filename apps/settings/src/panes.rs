@@ -148,6 +148,26 @@ pub const KEYBOARD: &[Group] = &[
     ] },
 ];
 
+pub const LANGUAGE: &[Group] = &[
+    Group { title: "", note: "Changes apply right away, without a reboot. Translations marked as drafts are being checked by native speakers.", rows: &[
+        row(id::LANGUAGE, "Language", "Menus, messages and apps", Ctl::Menu),
+        row(id::FORMATS, "Formats", "How dates, times and numbers are written", Ctl::Menu),
+    ] },
+    Group { title: "Keyboard", note: "", rows: &[
+        row(id::LAYOUT, "Keyboard layout", "Super+Ctrl+Space switches layouts", Ctl::Menu),
+    ] },
+];
+
+/// What the grafted system starts with (Storage, above Graft Now). The installer
+/// copies these into the new system; its setup assistant asks the rest.
+pub const GRAFT: &[Group] = &[
+    Group { title: "The Grafted System Starts With", note: "", rows: &[
+        row(id::LANGUAGE, "Language", "Menus, messages and apps", Ctl::Menu),
+        row(id::LAYOUT, "Keyboard layout", "", Ctl::Menu),
+        row(id::ZONE, "Time zone", "", Ctl::Menu),
+    ] },
+];
+
 pub const POWER: &[Group] = &[
     Group { title: "Lock Screen", note: "", rows: &[
         row(id::LOCK_ON_IDLE, "Lock when idle", "", Ctl::Toggle),
@@ -217,6 +237,7 @@ pub fn pane_of(key: u16) -> Option<SidebarView> {
             if gs.iter().any(|g| g.rows.iter().any(|r| r.key == key)) { return Some(item.view); }
         }
     }
+    if LANGUAGE.iter().any(|g| g.rows.iter().any(|r| r.key == key)) { return Some(SidebarView::Language); }
     None
 }
 
@@ -289,7 +310,7 @@ pub fn render_groups(
     let start = y;
     for grp in groups {
         if !grp.title.is_empty() {
-            draw_sans_bold(buf, w, h, g, x + 4, y, cw, 13, grp.title.as_bytes(), pal.text);
+            draw_sans_bold(buf, w, h, g, x + 4, y, cw, 13, crate::l10n::ui(grp.title).as_bytes(), pal.text);
             y += 24;
         }
         let card_h: i32 = grp.rows.iter().map(row_height).sum::<i32>().max(ROW_H);
@@ -303,7 +324,7 @@ pub fn render_groups(
         }
         y += card_h;
         if !grp.note.is_empty() {
-            draw_sans_sm(buf, w, h, g, x + 6, y + 8, cw - 12, grp.note.as_bytes(), pal.text_dim);
+            draw_sans_sm(buf, w, h, g, x + 6, y + 8, cw - 12, crate::l10n::ui(grp.note).as_bytes(), pal.text_dim);
             y += 26;
         }
         y += 22;
@@ -319,13 +340,13 @@ fn render_row(
     let Some(k) = sex_config::key(r.key) else { return };
     let rh = row_height(r);
     if divider { fill_solid(buf, w, h, x + 16, y, cw - 32, 1, pal.hairline); }
-    let title = if r.title.is_empty() { k.label } else { r.title };
+    let title = crate::l10n::ui(if r.title.is_empty() { k.label } else { r.title });
     if !matches!(r.ctl, Ctl::Set) {
         if r.sub.is_empty() {
             draw_sans(buf, w, h, g, x + 16, y + (rh - 16) / 2, (cw / 2).max(120), title.as_bytes(), pal.text);
         } else {
             draw_sans(buf, w, h, g, x + 16, y + 10, (cw / 2).max(120), title.as_bytes(), pal.text);
-            draw_sans_sm(buf, w, h, g, x + 16, y + 29, (cw / 2 + 40).max(140), r.sub.as_bytes(), pal.text_dim);
+            draw_sans_sm(buf, w, h, g, x + 16, y + 29, (cw / 2 + 40).max(140), crate::l10n::ui(r.sub).as_bytes(), pal.text_dim);
         }
     }
     let v = shown(gui, m, r.key);
@@ -373,7 +394,7 @@ fn render_row(
             let open = matches!(gui.menu, Some(mm) if mm.key == r.key);
             let st = if open { ButtonState::Pressed } else { gui.btn_state(act) };
             draw_candy_button(buf, w, h, mx, my, mw, 28, 7, ButtonStyle::Normal, st, pal);
-            draw_sans(buf, w, h, g, mx + 12, my + 6, mw - 36, pretty(name).as_bytes(), pal.text);
+            draw_sans(buf, w, h, g, mx + 12, my + 6, mw - 36, choice_label(r.key, name).as_bytes(), pal.text);
             draw_chevrons(buf, w, h, mx + mw - 20, my + 8, pal.text_dim);
             gui.push_hit(mx, my, mw, 28, act);
             gui.push_anchor(r.key, mx, my + 30, mw);
@@ -391,6 +412,28 @@ fn render_row(
             }
         }
     }
+}
+
+/// What a choice is called on screen: languages by their own names, keyboard layouts
+/// by their titles, everything else [`pretty`].
+pub fn choice_label(key: u16, name: &str) -> PrettyName {
+    let same;
+    let shown = match key {
+        id::LANGUAGE | id::FORMATS => match sex_l10n::language(name) {
+            Some(l) => l.native,
+            None if name == "same" => { same = crate::l10n::word("language-formats-follow", "Same as the language"); &*same }
+            None => name,
+        },
+        id::LAYOUT => sex_keymap::layouts::by_name(name).map_or(name, |i| sex_keymap::layouts::ALL[i].title),
+        _ => return pretty(name),
+    };
+    let mut p = PrettyName { buf: [0; 48], len: 0 };
+    // Whole characters only: a cut name never ends in half a letter.
+    let mut end = shown.len().min(48);
+    while !shown.is_char_boundary(end) { end -= 1; }
+    p.buf[..end].copy_from_slice(&shown.as_bytes()[..end]);
+    p.len = end;
+    p
 }
 
 /// Program store names and choice names, capitalised for people (`kaleidoscope` → `Kaleidoscope`).
@@ -422,6 +465,13 @@ pub fn draw_check(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u3
     for i in 0..7 { fill_solid(buf, w, h, x + 4 + i, y + 8 - i, 2, 2, color); }
 }
 
+/// [`draw_check`] drawn back to front, for frames that are mirrored afterwards
+/// (right-to-left): a check mark reads the same way in every language.
+pub fn draw_check_flipped(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u32) {
+    for i in 0..4 { fill_solid(buf, w, h, x + 11 - i, y + 5 + i, 2, 2, color); }
+    for i in 0..7 { fill_solid(buf, w, h, x + 7 - i, y + 8 - i, 2, 2, color); }
+}
+
 /// The open pop-up menu, over everything else.
 pub fn render_menu(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, m: &Model, pal: &CandyPalette) {
     let Some(menu) = gui.menu else { return };
@@ -449,7 +499,7 @@ pub fn render_menu(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mu
         if gui.hovered == Some(act) { fill_rounded_rect(buf, w, h, mx + 4, iy, mw - 8, item_h, 6, pal.accent); }
         let ink = if gui.hovered == Some(act) { pal.text_on_accent } else { pal.text };
         if i == cur { draw_check(buf, w, h, mx + 12, iy + 9, ink); }
-        draw_sans(buf, w, h, g, mx + 30, iy + 6, mw - 40, pretty(names[i]).as_bytes(), ink);
+        draw_sans(buf, w, h, g, mx + 30, iy + 6, mw - 40, choice_label(menu.key, names[i]).as_bytes(), ink);
         gui.push_hit(mx + 4, iy, mw - 8, item_h, act);
     }
     if max_scroll > 0 {

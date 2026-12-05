@@ -6,6 +6,14 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    // The loader refuses code holding WRPKRU/XRSTOR bytes; a displacement can hold them
+    // by chance. scripts/sexos_build_trace.sh then relinks with SEX_LAYOUT_SEED, which
+    // moves every section.
+    println!("cargo:rerun-if-env-changed=SEX_LAYOUT_SEED");
+    if let Some(seed) = std::env::var("SEX_LAYOUT_SEED").ok().filter(|s| !s.is_empty() && s != "0") {
+        println!("cargo:rustc-link-arg-bins=--shuffle-sections=.rodata*={seed}");
+        println!("cargo:rustc-link-arg-bins=--shuffle-sections=.text*={seed}");
+    }
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let cxx = env::var("SEXOS_LIBCXX").map(PathBuf::from).unwrap_or_else(|_| root.join("target/libcxx"));
     println!("cargo:rerun-if-env-changed=SEXOS_LIBCXX");

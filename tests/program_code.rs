@@ -26,6 +26,17 @@ use program_code::*;
         let mut s = Scan::primed([0x90, 0x90]);
         assert_eq!(s.feed(&[0x0F, 0xAE, 0x28], true), Some(0));
     }
+    /// Pages are checked in address order: an instruction split across two adjacent code
+    /// pages is found, and a page that holds no code between them breaks the run.
+    #[test]
+    fn scan_pages_joins_adjacent_code_and_stops_at_data() {
+        let (first, second) = ([0x90, 0x0F], [0x01, 0xEF]);
+        let pages: [Option<&[u8]>; 3] = [Some(&first), Some(&second), None];
+        assert_eq!(scan_pages(3, |i| pages[i as usize]), Some((1, 1)));
+        let apart: [Option<&[u8]>; 3] = [Some(&first), None, Some(&second)];
+        assert_eq!(scan_pages(3, |i| apart[i as usize]), None);
+        assert_eq!(scan_pages(1, |i| pages[i as usize]), None);
+    }
     /// The word skip finds exactly what a byte-at-a-time scan finds, at every split.
     #[test]
     fn word_skip_matches_the_byte_scan() {

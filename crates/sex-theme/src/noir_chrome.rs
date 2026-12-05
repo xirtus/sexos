@@ -114,11 +114,12 @@ impl Ink {
         let size = (px.clamp(6, 40) as u32) * 64;
         let mut pen = 0i32;
         let mut prev = None;
+        let bold = face == Face::SemiBold;
         for ch in text.chars() {
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else { pen += (px / 2) * FX; prev = None; continue };
-            if let Some(p) = prev { pen += font.kerning(p, id, size); }
-            pen += font.advance(id, size);
-            prev = Some(id);
+            let Some((f, id, n)) = sex_font::stack::pick(font, ch, bold) else { pen += (px / 2) * FX; prev = None; continue };
+            if let Some((pn, p)) = prev { if pn == n { pen += f.kerning(p, id, size); } }
+            pen += f.advance(id, size);
+            prev = Some((n, id));
         }
         (pen + FX - 1) / FX
     }
@@ -140,11 +141,12 @@ impl Ink {
         let mut pen = x * FX;
         let mut prev = None;
         let font = self.fonts[fi].as_ref().or(self.fonts[0].as_ref()).unwrap();
+        let bold = face == Face::SemiBold;
         for ch in text.chars() {
             if pen / FX >= limit - 1 { break; }
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else { pen += (px / 2) * FX; prev = None; continue };
-            if let Some(p) = prev { pen += font.kerning(p, id, size); }
-            let adv = font.advance(id, size);
+            let Some((f, id, n)) = sex_font::stack::pick(font, ch, bold) else { pen += (px / 2) * FX; prev = None; continue };
+            if let Some((pn, p)) = prev { if pn == n { pen += f.kerning(p, id, size); } }
+            let adv = f.advance(id, size);
             if (pen + adv) / FX > limit + 1 && pen > x * FX { break; }
             if ch != ' ' {
                 let gx0 = (pen / FX) - pad as i32;
@@ -156,7 +158,7 @@ impl Ink {
                 if !self.glyphs.contains_key(&key) {
                     let mut out = vec![0u8; gw * line_h];
                     self.acc.fill(0);
-                    if !font.draw_rendered(id, size, sub, asc + FX, gw, line_h, &mut self.acc, &mut out, Synthetic::NONE, render) { out.fill(0); }
+                    if !f.draw_rendered(id, size, sub, asc + FX, gw, line_h, &mut self.acc, &mut out, Synthetic::NONE, render) { out.fill(0); }
                     if self.glyphs.len() > 6000 { self.glyphs.clear(); }
                     self.glyphs.insert(key, out);
                 }
@@ -176,7 +178,7 @@ impl Ink {
                 }
             }
             pen += adv;
-            prev = Some(id);
+            prev = Some((n, id));
         }
         (pen + FX - 1) / FX
     }

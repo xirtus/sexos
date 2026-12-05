@@ -1,0 +1,3 @@
+# Merged from master #1137 (was KERNEL_CODE_BUDGET 31,000 -> 30,900).
+change = -100
+reason = "Lowered. Program move, slice 4b: programs, program records and replaced services each had their own copy of \"write the file's bytes, apply relocations, scan the code pages\". They now share `sex_pdx::program_image::fill` and `sex_pdx::program_code::scan_pages`, both host-tested. Kernel 30,929 to 30,855. No behaviour change."

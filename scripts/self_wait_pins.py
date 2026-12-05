@@ -21,6 +21,12 @@ which computes the fingerprint and inserts the line. `python3 scripts/self_wait_
 check` lists every stale source with the exact command to re-pin it.
 """
 PINS = (
+    ('observer', 'kernel/src/service_restart.rs', '17ac2f68f0f6c6bd0f72bf6655a0aaa6168b6a69e07ddff0d1d8e22d4ff3a3c4'),  # one program loader shared by programs, records and replaced services (no observer change; #1137, reviewed on master), 2026-12-05
+
+    ('observer', 'kernel/src/app_resources.rs', '07c6edd1631581aa75f28cefe923087a9078a1a74b28e6b690d4f6d4bc0fb04c'),  # one program loader shared by programs, records and replaced services (no observer change; #1137, reviewed on master), 2026-12-05
+
+    ('observer', 'crates/sex-pdx/src/crash_log.rs', '817d25f30b2fd9be85644a4da0dcef1618a4d916c59a0e228b82bc492089302c'),  # LOG_TAIL_BYTES 64 KiB -> 1 MiB (no observer change; #1134, reviewed on master), 2026-12-05
+
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:040dfefd9ff3163af5a35fbc10384f844f220b78b354636c1ff80c869ab91cd6'),  # pixel pages commit on first touch beside service stacks, merged with K1e part 1 (no wait change), 2026-12-03
 
     ('timed', 'servers/sexnet/src/main.rs', '3ac29a9aab2ba98dfa43170eb3e278842abcfc6df2dc7f6816d617bff9d334f7'),  # keychain grant words from Files (NET_OP) handled in the receive loop; two-tick envelope unchanged (PR 1087), 2026-12-04
