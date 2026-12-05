@@ -2492,6 +2492,28 @@ mod tests {
     }
 
     #[test]
+    fn bold_shows_on_the_page() {
+        // A selection made bold draws heavier glyphs than the same text plain.
+        let path = temp("bold-shows.docx");
+        let mut plain = Book::blank(&path);
+        plain.type_text("Heavy words here").unwrap();
+        let mut heavy = Book::blank(&path);
+        heavy.type_text("Heavy words here").unwrap();
+        heavy.key(&Chord { name: "Home", ctrl: false, shift: true });
+        assert_eq!(heavy.key(&Chord { name: "B", ctrl: true, shift: false }).as_deref(), Some("format.bold"));
+        heavy.key(&Chord { name: "End", ctrl: false, shift: false });
+        let ink = |b: &mut Book| b.draw(0, 1.0).unwrap().pixels.iter().filter(|&&p| (p & 0xff) < 0x80).count();
+        let (a, b) = (ink(&mut plain), ink(&mut heavy));
+        assert!(b > a + a / 10, "bold must ink more: plain={a} bold={b}");
+        // Ctrl+B with nothing selected makes the next typed text bold.
+        let mut typed = Book::blank(&path);
+        typed.key(&Chord { name: "B", ctrl: true, shift: false });
+        typed.type_text("Heavy words here").unwrap();
+        let c = ink(&mut typed);
+        assert!(c > a + a / 10, "typing after Ctrl+B must be bold: plain={a} typed={c}");
+    }
+
+    #[test]
     fn edits_count_changes_not_moves() {
         let mut book = welcome("edits.docx");
         assert_eq!(book.edits, 0);
