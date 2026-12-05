@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Normal-image Quil document workflow through actual QMP input; never builds."""
 import argparse,pathlib,hashlib,json,subprocess,time,re,shutil,os,math
+import shell_source
 from alpha_evidence import Captures,contract,require_inputs,verify_frame,finish,replay,RTC,serial_text
 from network_contention_gate import frozen_binding
 from desktop_close_gate import QMP
@@ -8,7 +9,7 @@ from input_payload_profile import wait_releases
 
 def palette_commands(root):
  """Read descriptive command order from the sealed Shell source."""
- source=(pathlib.Path(root)/'servers/silk-shell/src/main.rs').read_text()
+ source=shell_source.flat(root)
  declarations=re.findall(r'\bconst COMMAND_LIST:\s*\[CommandDef;\s*(\d+)\]\s*=\s*\[(.*?)\n\];',source,re.S)
  if len(declarations)!=1:raise ValueError('missing/ambiguous actual palette command catalog')
  count,body=declarations[0];body=re.sub(r'//[^\n]*','',body)

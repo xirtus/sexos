@@ -2,6 +2,7 @@
 """Finite normal-image Quil toolbar/readability workflow; never builds."""
 import argparse,ast,gzip,json,os,re,shutil,subprocess,time
 from pathlib import Path
+import shell_source
 import launcher_workflow_gate as launch
 import clipboard_workflow_gate as inputs
 import https_import_gate as storage
@@ -45,7 +46,7 @@ def source_contract(root):
  required=('pub fn header_rows','pub fn toolbar_per_row','self.header_rows() as u32 * s::LINE * self.scale','col / TOOLBAR_CELL','rows >= desired_toolbar + 2')
  if not all(x in layout for x in required)or 'l.header_rows() * (l.cols + 1)'not in view:raise ValueError('responsive shared layout/header wiring absent')
  if 'Phase::Commit => {\n                if v as usize != self.len'not in client or 'Phase::End => {\n                if v != 0'not in client:raise ValueError('positive exact COMMIT/END source binding differs')
- if 'msg.caller_pd==3&&msg.caller_task==3'not in src[paths[3]]or any(anchor not in (root/'servers/silk-shell/src/main.rs').read_text()for anchor in ('document_view_frame(frame).filter(|(_,row)|row.app==app_catalog::App::Quil)','Layout::new(row.target,vw,vh).hit(')):raise ValueError('exact held toolbar input route absent')
+ if 'msg.caller_pd==3&&msg.caller_task==3'not in src[paths[3]]or any(anchor not in shell_source.flat(root)for anchor in ('document_view_frame(frame).filter(|(_,row)|row.app==app_catalog::App::Quil)','Layout::new(row.target,vw,vh).hit(')):raise ValueError('exact held toolbar input route absent')
  commands=re.search(r'let labels = \[(.*?)\];',view,re.S)
  if not commands:raise ValueError('missing command palette labels')
  c.update(cell=cell,toolbar_labels=labels,commands=[ast.literal_eval(x).decode()for x in re.findall(r'b"[^"\n]*"',commands[1])],

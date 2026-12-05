@@ -716,11 +716,6 @@ pub fn pci_bar0(pd: &ProtectionDomain, dev: &crate::hal::pci::PciDevice, slot: u
     pci_view(pd,slot,physical,actual_length,length)
 }
 
-/// Only a supported BOOT-selected controller with a complete register prefix.
-/// Reject before aliasing; probing itself remains guarded by BOOT RegistryBuild.
-pub fn nic_bar0(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64)->Option<RegionGrant>{
-    nic_lease(pd,dev,slot).map(|(view,_)|view)
-}
 
 /// The NIC's register view and where its registers sit inside it.
 pub fn nic_lease(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64)->Option<(RegionGrant,(u32,u32))>{
@@ -753,22 +748,32 @@ fn bar_lease(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,bar:u
     Some((pci_view(pd,slot,page,actual_length,4096),((physical-page) as u32,actual_length as u32)))
 }
 
-pub fn nic_command(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,view:RegionGrant)
+/// The command grant of one leased device. BOOT already checked `fits` (the subject
+/// and how much of the view the driver needs); this checks the view is that slot's own
+/// plain register view and names the bits. Wired, class and virtio leases all end here.
+pub fn lease_command(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,view:RegionGrant,fits:bool,allowed:u16,what:&str,dma_region:u32)
     -> sex_pdx::pci_command::Grant
 {
     require_boot();
-    let extra=slot>=sex_pdx::device::EXTRA_SLOT_BASE&&slot<sex_pdx::device::EXTRA_SLOT_BASE+sex_pdx::device::EXTRA_SLOTS;
-    assert!((slot == sex_pdx::SLOT_NIC || extra) && crate::nic_boot::supported(dev.vendor_id,dev.device_id), "BOOT_NIC_COMMAND_SUBJECT");
-    assert_eq!(view.region_id,0x10000 + pd.id * 1024 + slot as u32,"BOOT_NIC_COMMAND_VIEW_ID");
+    assert!(fits,"BOOT_COMMAND_SUBJECT");
+    assert_eq!(view.region_id,0x10000 + pd.id * 1024 + slot as u32,"BOOT_COMMAND_VIEW_ID");
     assert!(sex_pdx::memory_region::resolve_info(Some(&view)).is_ok()
-        && view.length >= crate::nic_boot::registers_end(dev.vendor_id,dev.device_id) && view.length <= 65536
-        && view.rights == QUERY_VIEW|READ|WRITE && view.dma_base.is_none() && view.peer_pd.is_none(), "BOOT_NIC_COMMAND_VIEW");
+        && view.rights == QUERY_VIEW|READ|WRITE && view.dma_base.is_none() && view.peer_pd.is_none(), "BOOT_COMMAND_VIEW");
     let g=sex_pdx::pci_command::Grant {subject:pd.id,bus:dev.bus,device:dev.dev,function:dev.func,
-        vendor_id:dev.vendor_id,device_id:dev.device_id,allowed:sex_pdx::pci_command::NIC_BITS};
-    assert!(sex_pdx::pci_command::authorize(Some(&g),pd.id,0,0).is_ok(),"BOOT_NIC_COMMAND_GRANT");
-    crate::serial_println!("[boot.nic.command] pd={} slot={} bus={} device={} function={} vendor={} product={} allowed={} dma_region={} runtime_mint=0",
-        pd.id,slot,g.bus,g.device,g.function,g.vendor_id,g.device_id,g.allowed,sex_pdx::pci_command::DMA_REGION_ID);
+        vendor_id:dev.vendor_id,device_id:dev.device_id,allowed};
+    assert!(sex_pdx::pci_command::authorize(Some(&g),pd.id,0,0).is_ok(),"BOOT_COMMAND_GRANT");
+    crate::serial_println!("[boot.{}.command] pd={} slot={} bus={} device={} function={} vendor={} product={} allowed={} dma_region={} runtime_mint=0",
+        what,pd.id,slot,g.bus,g.device,g.function,g.vendor_id,g.device_id,g.allowed,dma_region);
     g
+}
+
+pub fn nic_command(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,view:RegionGrant)
+    -> sex_pdx::pci_command::Grant
+{
+    let extra=slot>=sex_pdx::device::EXTRA_SLOT_BASE&&slot<sex_pdx::device::EXTRA_SLOT_BASE+sex_pdx::device::EXTRA_SLOTS;
+    let fits=(slot == sex_pdx::SLOT_NIC || extra) && crate::nic_boot::supported(dev.vendor_id,dev.device_id)
+        && view.length >= crate::nic_boot::registers_end(dev.vendor_id,dev.device_id) && view.length <= 65536;
+    lease_command(pd,dev,slot,view,fits,sex_pdx::pci_command::NIC_BITS,"nic",sex_pdx::pci_command::DMA_REGION_ID)
 }
 
 /// The one BAR holding a supported virtio device's register blocks, if the
@@ -782,21 +787,6 @@ pub fn virtio_bar(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,
     Some(pci_view(pd,slot,physical,actual_length,length))
 }
 
-pub fn virtio_command(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,view:RegionGrant,layout:&sex_pdx::virtio::Layout)
-    -> sex_pdx::pci_command::Grant
-{
-    require_boot();
-    assert!(crate::virtio_boot::supported(dev.vendor_id,dev.device_id),"BOOT_VIRTIO_COMMAND_SUBJECT");
-    assert_eq!(view.region_id,0x10000 + pd.id * 1024 + slot as u32,"BOOT_VIRTIO_COMMAND_VIEW_ID");
-    assert!(sex_pdx::memory_region::resolve_info(Some(&view)).is_ok() && layout.valid(view.length)
-        && view.rights == QUERY_VIEW|READ|WRITE && view.dma_base.is_none() && view.peer_pd.is_none(), "BOOT_VIRTIO_COMMAND_VIEW");
-    let g=sex_pdx::pci_command::Grant {subject:pd.id,bus:dev.bus,device:dev.dev,function:dev.func,
-        vendor_id:dev.vendor_id,device_id:dev.device_id,allowed:sex_pdx::pci_command::NIC_BITS};
-    assert!(sex_pdx::pci_command::authorize(Some(&g),pd.id,0,0).is_ok(),"BOOT_VIRTIO_COMMAND_GRANT");
-    crate::serial_println!("[boot.virtio.command] pd={} slot={} bus={} device={} function={} product={:#x} allowed={} dma_region={:#x} runtime_mint=0",
-        pd.id,slot,g.bus,g.device,g.function,g.device_id,g.allowed,sex_pdx::virtio::DMA_REGION_ID);
-    g
-}
 
 /// The DMA pool a virtio driver's queues and bounce buffers live in.
 pub fn virtio_dma(pd_id:u32){
@@ -914,24 +904,6 @@ pub fn class_bar(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,k
     bar_lease(pd,dev,slot,kind.bar(),physical,actual_length,kind.registers_end(),kind.view_max())
 }
 
-/// Memory-space and bus-master bits for a class-leased controller, like the NIC's.
-pub fn class_command(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,slot:u64,view:RegionGrant,kind:crate::device_lease::Kind)
-    -> sex_pdx::pci_command::Grant
-{
-    require_boot();
-    assert_eq!(view.region_id,0x10000 + pd.id * 1024 + slot as u32,"BOOT_CLASS_COMMAND_VIEW_ID");
-    assert!(sex_pdx::memory_region::resolve_info(Some(&view)).is_ok()
-        && view.length >= kind.registers_end() && view.length <= kind.view_max()
-        && view.rights == QUERY_VIEW|READ|WRITE && view.dma_base.is_none() && view.peer_pd.is_none(), "BOOT_CLASS_COMMAND_VIEW");
-    let g=sex_pdx::pci_command::Grant {subject:pd.id,bus:dev.bus,device:dev.dev,function:dev.func,
-        vendor_id:dev.vendor_id,device_id:dev.device_id,
-        allowed:if kind==crate::device_lease::Kind::SerialIo{sex_pdx::pci_command::MEMORY}else{sex_pdx::pci_command::NIC_BITS}};
-    assert!(sex_pdx::pci_command::authorize(Some(&g),pd.id,0,0).is_ok(),"BOOT_CLASS_COMMAND_GRANT");
-    let (region,bytes)=kind.dma();
-    crate::serial_println!("[boot.class.command] pd={} slot={} kind={:?} bus={} device={} function={} vendor={:#x} product={:#x} allowed={} dma_region={:#x} dma_bytes={} runtime_mint=0",
-        pd.id,slot,kind,g.bus,g.device,g.function,g.vendor_id,g.device_id,g.allowed,region,bytes);
-    g
-}
 
 /// The DMA pool a class-leased driver's rings and buffers live in. The drive
 /// service already holds its pool from `init`.

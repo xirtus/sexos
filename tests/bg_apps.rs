@@ -231,3 +231,32 @@ fn quick_action_force_quit_about_layouts_and_wm_close_window_binding() {
     assert_eq!(wm::binding(wm::code::W, ctrl), Some(wm::WmAction::CloseWindow));
     assert_eq!(wm::binding(wm::code::Q, plain), Some(wm::WmAction::Close));
 }
+
+#[test]
+fn physical_loom_shortcut_has_one_click_target_after_wire_round_trip() {
+    let mut state = State::EMPTY;
+    state.overlay = OverlayKind::Switcher;
+    state.bar_right_edge = 1018;
+    state.open_count = 2;
+    for (row, sid, title) in [(0, 200, &b"Loom"[..]), (1, 355, &b"Loom"[..])] {
+        let (name, name_len) = pack_fixed_name(title);
+        state.open[row] = OpenWindow { sid, kind: AppKind::Files, name, name_len, ..OpenWindow::EMPTY };
+    }
+    let mut receiver = Receiver::new();
+    assert!(send_calls(&state, 42, |w| {
+        receiver.push(w[0], w[1], w[2]);
+        true
+    }));
+    let bar = BarLayout::compute(28, 1, 748, 1018, 0);
+    let lay = OverlayLayout::compute(&receiver.shown, &bar, 1280, 800, 28, 1).unwrap();
+    let OverlayLayout::Switcher(sw) = lay else { panic!("expected Switcher"); };
+    assert!(receiver.shown.open[0].is_loom_shortcut());
+    assert!(!receiver.shown.open[1].is_loom_shortcut());
+    assert_eq!(sw.open_rows[0].1, (0, 0, 0, 0));
+    let (x, y, w, _) = sw.open_rows[0].0;
+    assert_eq!(lay.hit(x + w - 2, y + 1), OverlayHit::SwitcherOpenFocus(0));
+    assert_ne!(sw.open_rows[1].1, (0, 0, 0, 0));
+
+    (state.open[0].name, state.open[0].name_len) = pack_fixed_name(b"Linen");
+    assert!(!state.open[0].is_loom_shortcut());
+}

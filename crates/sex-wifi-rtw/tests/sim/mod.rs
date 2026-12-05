@@ -2,7 +2,8 @@
 //! A simulated RTL8852C for the host tests: a register file with the few
 //! behaviours the driver depends on (power-ready bits, the self-clearing
 //! MAC-on request, the XTAL SI side channel, the self-clearing CAM resets and
-//! init-done bits of the MAC init). Grows with each driver stage.
+//! init-done bits of the MAC init, the RF registers behind the serial
+//! interface: masked writes and reads). Grows with each driver stage.
 #![allow(dead_code)]
 use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::init_regs as ir;
@@ -67,6 +68,15 @@ pub struct SimChip {
     /// Status reads that report SWSI busy after each SWSI write.
     pub swsi_busy_reads: u32,
     swsi_left: u32,
+    /// The RF registers of path A and B (20 bits each), as SWSI writes
+    /// (masked or full) leave them.
+    pub rf: [[u32; 256]; 2],
+    /// Every SWSI operation, in order: (is a read, path, address, mask, value).
+    /// A full write has mask 0xfffff; a read logs the register's value.
+    pub rf_log: Vec<(bool, u8, u8, u32, u32)>,
+    /// Status reads before a SWSI read reports its data; None = never.
+    pub swsi_read_reads: Option<u32>,
+    swsi_read: Option<(u32, u32)>,
     /// Public flow-control pages the chip's accounting comes up short by
     /// (0 = group 0 used + group 1 used + available adds up to the public max).
     pub hfc_lost_pages: u32,
@@ -136,7 +146,8 @@ impl SimChip {
             xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false,
             busy: BTreeMap::new(), ch12_budget: None,
             cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new(),
-            swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, hfc_lost_pages: 0 }
+            swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, rf: [[0; 256]; 2], rf_log: Vec::new(),
+            swsi_read_reads: Some(0), swsi_read: None, hfc_lost_pages: 0 }
     }
 
     pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
@@ -385,9 +396,25 @@ impl SimChip {
             ir::ADDR_CAM_CTRL => { self.regs.insert(off, value & !ir::ADDR_CAM_CLR); }
             ir::RESPBA_CAM_CTRL => { self.regs.insert(off, value & !ir::BACAM_RST_MASK); }
             // SWSI data word (BB window + 0x370): the serial RF write.
+            // With bit 31 only the bits of the bit-mask register (+0x374) change.
             0x1_0370 => {
-                self.swsi.push((((value >> 28) & 7) as u8, (value >> 20) as u8, value & 0xfffff));
+                let (path, addr, data) = (((value >> 28) & 7) as u8, (value >> 20) as u8, value & 0xfffff);
+                self.swsi.push((path, addr, data));
+                let mask = if value >> 31 != 0 { self.reg(0x1_0374) & 0xfffff } else { 0xfffff };
+                self.rf_log.push((false, path, addr, mask, data));
+                if let Some(regs) = self.rf.get_mut(path as usize) {
+                    regs[addr as usize] = (regs[addr as usize] & !mask) | (data & mask);
+                }
                 self.swsi_left = self.swsi_busy_reads;
+                self.regs.insert(off, value);
+            }
+            // SWSI read address (BB window + 0x378): path 10:8, address 7:0.
+            // The value shows up in the status word with "read data done".
+            0x1_0378 => {
+                let (path, addr) = (((value >> 8) & 7) as u8, value as u8);
+                let v = self.rf.get(path as usize).map(|regs| regs[addr as usize]).unwrap_or(0);
+                self.rf_log.push((true, path, addr, 0xfffff, v));
+                self.swsi_read = Some((v, self.swsi_read_reads.unwrap_or(u32::MAX)));
                 self.regs.insert(off, value);
             }
             _ => { self.regs.insert(off, value); }
@@ -428,6 +455,14 @@ impl Mmio for SimChip {
                 1 << 24
             }
             o if self.busy.contains_key(&o) => self.busy[&o],
+            0x1_174c => match self.swsi_read {
+                Some((v, 0)) => self.reg(off) | 1 << 26 | v,
+                Some((v, left)) => {
+                    if left != u32::MAX { self.swsi_read = Some((v, left - 1)); }
+                    self.reg(off)
+                }
+                None => self.reg(off),
+            },
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
             r::EFUSE_CTRL => {
                 if let Some((addr, left)) = self.efuse.ddv_pending {

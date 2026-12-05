@@ -231,12 +231,13 @@ fn rf_h2c_packet_layout() {
     assert_eq!(n, 16);
     let w0 = u32::from_le_bytes(out[0..4].try_into().unwrap());
     let w1 = u32::from_le_bytes(out[4..8].try_into().unwrap());
-    assert_eq!(w0, 2 | 9 << 2 | 2 << 8 | 1 << 14 | 8 << 24, "cat OUTSRC, class RF_REG_B, func page, rec ack on seq%4==0");
-    assert_eq!(w1, 16);
+    assert_eq!(w0, 2 | 9 << 2 | 2 << 8 | 8 << 24, "cat OUTSRC, class RF_REG_B, func page");
+    assert_eq!(w1, 16 | 1 << 14, "total length; rec ack (word 1 bit 14) on seq%4==0");
     assert_eq!(&out[8..16], &[1, 0, 0, 3, 0xef, 0xbe, 0xad, 0xde]);
     phy::rf_reg_h2c_packet(RfPath::A, 0, &[], 5, &mut out);
     let w0 = u32::from_le_bytes(out[0..4].try_into().unwrap());
     assert_eq!(w0, 2 | 8 << 2 | 5 << 24);
+    assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), 8, "no ack bits on seq 5");
 }
 
 #[test]
@@ -494,12 +495,21 @@ fn phy_init_runs_in_linux_order() {
     assert!(sent.first().unwrap().0 == RfPath::B && sent.last().unwrap().0 == RfPath::A);
     let stages: Vec<Stage> = marks.iter().map(|m| m.0).collect();
     assert_eq!(stages, vec![Stage::BbGain, Stage::BbReset, Stage::Rf(0), Stage::RfH2c(0), Stage::Rf(1), Stage::RfH2c(1), Stage::Done]);
-    // The BB reset follows the BB table's writes directly (the gain table
-    // writes nothing) and comes before the first RF write.
+    // The BB reset follows the BB table's and the TX power unit's writes
+    // directly (the gain table writes nothing) and comes before the first
+    // RF write.
     let bb_writes = expected_rows(&t::BB, 0x0ff_0000)
         .iter()
         .filter(|r| phy::bb_delay_us(r.0).is_none() && r.1 != phy::BYPASS_CR_DATA)
         .count();
+    // rtw8852c_init_txpwr_unit sits between the BB table and the gain table:
+    // 59 writes to the MAC's TX power block, first and last as in Linux.
+    let unit = &chip.writes[bb_writes..bb_writes + sex_wifi_rtw::dm::INIT_TXPWR_UNIT.len()];
+    assert_eq!(unit.len(), 59);
+    assert_eq!(unit[0], (0xd248, 0x0776_3333, 4));
+    assert_eq!(unit[58].0, 0xd934);
+    assert!(unit.iter().all(|w| (0xd200..0xe000).contains(&w.0) && w.2 == 4));
+    let bb_writes = bb_writes + unit.len();
     let reset: Vec<(u32, u32)> = chip.writes[bb_writes..bb_writes + 7].iter().map(|w| (w.0, w.1)).collect();
     let trig = 0x7000_0000;
     let want = [(0x11200, trig, trig), (0x13200, trig, trig), (0x10704, 2, 2), (0x10704, 2, 0), (0x11200, trig, 0),

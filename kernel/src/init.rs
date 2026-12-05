@@ -595,51 +595,38 @@ pub fn init() {
 
     serial_println!("init: Revoking kernel write access...");
 
-    // Enqueue all registered PD tasks onto scheduler runqueue
+    // The old BOOT text apps (the diagnostic reader, Linen's object list, Quil's
+    // text console) keep their BOOT identity and grants on the physical desktop,
+    // but their tasks stay dormant: no window, no boot proofs, no disk traffic
+    // ahead of the Shell's settings read. Kaleidoscope, Loom and Quil run as programs.
+    let quiet = sex_pdx::display_boot::quiet_desktop();
+    #[rustfmt::skip]
+    const BOOT: [&str; 16] = ["unknown", "sexdisplay", "sexdrive", "silk-shell", "sexinput", "sexusb", "silkbar", "linen",
+        "sexstore", "quil", "sexbell", "sexfiles", "spindle", "sexnet", "sext", "kaleidoscope"];
+    const DRIVERS: [&str; 6] = ["sexacpi", "denim", "cufflinks", "sexgpu-nv", "saddle", "sexuvc"];
     for pd_id in 1..crate::program_records::BASE {
+        let n = match pd_id as usize {
+            n @ 0..16 => BOOT[n],
+            n @ 50..56 => DRIVERS[n - 50],
+            _ => "unknown",
+        };
+        if quiet && [kaleido_id, linen_id, quil_id].contains(&pd_id) {
+            serial_println!("[bootgraph.boot.dormant] target={n} id={pd_id} reason=quiet_desktop");
+            continue;
+        }
         if let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(pd_id) {
             if !crate::app_resources::activation_permitted(pd_id) {continue;}
             let task_ptr = pd.main_task.load(core::sync::atomic::Ordering::Acquire);
             if !task_ptr.is_null() {
-                let pd_name = match pd_id {
-                    1 => "sexdisplay",
-                    2 => "sexdrive",
-                    3 => "silk-shell",
-                    4 => "sexinput",
-                    5 => "sexusb",
-                    6 => "silkbar",
-                    7 => "linen",
-                    8 => "sexstore",
-                    9 => "quil",
-                    10 => "sexbell",
-                    11 => "sexfiles",
-                    12 => "spindle",
-                    13 => "sexnet",
-                    14 => "sext",
-                    15 => "kaleidoscope",
-                    50 => "sexacpi",
-                    51 => "denim",
-                    52 => "cufflinks",
-                    53 => "sexgpu-nv",
-                    54 => "saddle",
-                    55 => "sexuvc",
-                    _ => "unknown",
-                };
-                let entry = unsafe { (*task_ptr).context.rip };
-                serial_println!(
-                    "[bootgraph.boot.handoff] target={} id={} entry={:#x}",
-                    pd_name, pd_id, entry
-                );
+                let rip = unsafe { (*task_ptr).context.rip };
+                serial_println!("[bootgraph.boot.handoff] target={n} id={pd_id} entry={rip:#x}");
                 assert!(crate::scheduler::SCHEDULERS[0].activate_task(task_ptr),
                     "BOOT_TASK_ALREADY_ADMITTED_OR_UNCONSTRUCTED");
                 // SCHEDULER_TICK_PD8_PF_FLAKE_V1 phase-2: task ptr + pd_ptr
                 // field address, for hardware-watchpoint corruption capture.
-                serial_println!(
-                    "scheduler.enqueue pd_id={} task={:#x} pdptr_field={:#x}",
-                    pd_id,
-                    task_ptr as u64,
-                    unsafe { core::ptr::addr_of!((*task_ptr).context.pd_ptr) as u64 }
-                );
+                let t = task_ptr as u64;
+                let f = unsafe { core::ptr::addr_of!((*task_ptr).context.pd_ptr) as u64 };
+                serial_println!("scheduler.enqueue pd_id={pd_id} task={t:#x} pdptr_field={f:#x}");
             }
         }
     }

@@ -253,6 +253,7 @@ pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::
                 if let Some(a) = asus.as_mut() { a.follow(aml, p) }
             },
             w::CTL_DGPU => crate::dgpu_control(aml, gpus, value),
+            w::CTL_DGPU_USE => crate::dgpu_use(aml, gpus, value),
             w::CTL_THERMAL_PROFILE => {
                 use sex_laptop::awcc::Kind;
                 let k = match value {
