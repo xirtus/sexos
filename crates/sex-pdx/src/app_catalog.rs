@@ -42,8 +42,14 @@ const fn quil(ordinal: u8, target: u32, surface: u64, shell_surface: Option<u64>
     Incarnation { app: App::Quil, ordinal, target, surface, shell_surface, lifecycle_slot, close_slot, activation_slot, route_slot, children: &[] }
 }
 
+/// A program row after the first: four Shell slots from `base` (lifecycle, close,
+/// activation, route), no frame of its own.
+const fn program(ordinal: u8, target: u32, surface: u64, base: usize) -> Incarnation {
+    Incarnation { app: App::Program, ordinal, target, surface, shell_surface: None, lifecycle_slot: base, close_slot: base as u64 + 1, activation_slot: Some(base + 2), route_slot: base as u64 + 3, children: &[] }
+}
+
 /// Every BOOT-reserved app incarnation, in activation order per app.
-pub const INCARNATIONS: [Incarnation; 45] = [
+pub const INCARNATIONS: [Incarnation; 61] = [
     quil(0, 9, 156, Some(201), 38, 41, None, 11),
     Incarnation { app: App::Spindle, ordinal: 0, target: 12, surface: 154, shell_surface: Some(153), lifecycle_slot: 39, close_slot: 42, activation_slot: None, route_slot: 14, children: &[160, 161, 162] },
     // Browser's document notices share its BOOT close route.
@@ -92,6 +98,25 @@ pub const INCARNATIONS: [Incarnation; 45] = [
     Incarnation { app: App::Program, ordinal: 14, target: 61, surface: 372, shell_surface: None, lifecycle_slot: 460, close_slot: 461, activation_slot: Some(462), route_slot: 463, children: &[] },
     Incarnation { app: App::Program, ordinal: 15, target: 62, surface: 373, shell_surface: None, lifecycle_slot: 464, close_slot: 465, activation_slot: Some(466), route_slot: 467, children: &[] },
     Incarnation { app: App::Program, ordinal: 16, target: 63, surface: 374, shell_surface: None, lifecycle_slot: 468, close_slot: 469, activation_slot: Some(470), route_slot: 471, children: &[] },
+    // Rows 17 to 32 (targets 64 to 79): BOOT program rows as far as the catalog's 64-bit
+    // masks allow while leaving room for the expansion gate's synthetic rows. Past this,
+    // program domains are made at launch instead of at BOOT.
+    program(17, 64, 375, 472),
+    program(18, 65, 376, 476),
+    program(19, 66, 377, 480),
+    program(20, 67, 378, 484),
+    program(21, 68, 379, 488),
+    program(22, 69, 380, 492),
+    program(23, 70, 381, 496),
+    program(24, 71, 382, 500),
+    program(25, 72, 383, 504),
+    program(26, 73, 384, 508),
+    program(27, 74, 385, 512),
+    program(28, 75, 386, 516),
+    program(29, 76, 387, 520),
+    program(30, 77, 388, 524),
+    program(31, 78, 389, 528),
+    program(32, 79, 390, 532),
 ];
 
 /// Compile-time storage sizing; descriptive catalog data never grants authority.
