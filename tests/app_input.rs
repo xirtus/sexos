@@ -8,6 +8,7 @@ extern crate self as sex_pdx;
 #[path = "../crates/sex-pdx/src/app_key.rs"] pub mod app_key;
 #[path = "../crates/sex-pdx/src/app_scroll.rs"] pub mod app_scroll;
 #[path = "../crates/sex-pdx/src/app_pointer.rs"] pub mod app_pointer;
+#[path = "../crates/sex-pdx/src/fullscreen.rs"] pub mod fullscreen;
 pub const EV_WHEEL:u64=app_scroll::CLASS;
 #[path = "../crates/sex-pdx/src/app_lifecycle.rs"] pub mod app_lifecycle;
 #[path = "../crates/sex-pdx/src/desktop_style.rs"] pub mod desktop_style;
@@ -143,6 +144,8 @@ mod shell {
     static mut CAPS_AS_CTRL:bool=false;
     // Accessibility aids (access.rs) have their own host test: here they pass every key.
     mod access_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
+    // Program full screen (fullscreen.rs) is proven on the x17: no program holds it here.
+    mod fullscreen{pub unsafe fn escape(_:u8,_:u64)->bool{false}}
     // Program tray items and notification replies (tray_items.rs) have their own host test.
     mod tray_items_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
     mod spotlight_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn toggle(){} pub unsafe fn is_open()->bool{false} pub unsafe fn close(_:&str){}}
