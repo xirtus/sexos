@@ -759,8 +759,11 @@ fn fast_content_row(row:*mut u32,x0:usize,x1:usize,y:usize,w:usize,h:usize,sourc
 fn text_run(row:*mut u32,x0:usize,x1:usize,y:usize,surf:&Surface,metrics:sex_pdx::desktop_style::chrome::Metrics){
     if let Some((src,from,to))=program_pixel_row_for(y,x0,x1,surf,metrics){
         // Straight from the program's own region: one span copy per row.
+        // The page Display reads is the shown one (the program paints the other),
+        // so a block copy then a vectorised mask, not a load per pixel.
         let out=unsafe{core::slice::from_raw_parts_mut(row.add(from),to-from)};
-        for(i,o)in out.iter_mut().enumerate(){*o=unsafe{core::ptr::read_volatile(src.add(i))}&0x00FF_FFFF;}
+        unsafe{core::ptr::copy_nonoverlapping(src,out.as_mut_ptr(),out.len());}
+        for o in out.iter_mut(){*o&=0x00FF_FFFF;}
         return;
     }
     if program_pixel_at_for(0,0,surf,metrics).is_some(){return;}
@@ -2684,6 +2687,8 @@ fn publish_frame(fb:*mut u32,w:usize,h:usize,frame:frame_output::Publication<'_>
         let row=&pixels[y*w..(y+1)*w];
         let (first,end)=match previous{
             Some(old)=>{let old=&old[y*w..(y+1)*w];
+                // Most rows of a partial change are equal: one memcmp says so.
+                if row==old{continue;}
                 let Some(first)=(0..w).find(|&x|row[x]!=old[x])else{continue};
                 (first,(first..w).rev().find(|&x|row[x]!=old[x]).unwrap_or(first)+1)}
             None=>(0,w)};
@@ -2691,7 +2696,9 @@ fn publish_frame(fb:*mut u32,w:usize,h:usize,frame:frame_output::Publication<'_>
         if mode!=sex_pdx::screen_state::NORMAL{
             for(index,pixel)in row[first..end].iter().enumerate(){unsafe{core::ptr::write_volatile(out.add(first+index),sex_pdx::screen_state::shade(sex_pdx::desktop_look::night(*pixel,night),mode));}}
         }else if night==0{
-        for(index,pixel)in row[first..end].iter().enumerate(){unsafe{core::ptr::write_volatile(out.add(first+index),*pixel);}}
+            // One block copy (rep movs) instead of a store per pixel; the sfence
+            // below still orders it before presentation.
+            unsafe{core::ptr::copy_nonoverlapping(row.as_ptr().add(first),out.add(first),end-first);}
         }else{
             // Night light warms the finished frame on its way out.
             for(index,pixel)in row[first..end].iter().enumerate(){unsafe{core::ptr::write_volatile(out.add(first+index),sex_pdx::desktop_look::night(*pixel,night));}}
@@ -2760,6 +2767,12 @@ fn gpu_scanout_active()->bool{unsafe{(*core::ptr::addr_of!(GPU)).is_some()||(*co
 /// latched (so at most one frame per refresh, never into the shown buffer).
 /// If the engine stops answering, the panel goes back to the firmware plane.
 fn gpu_back_buffer(fb:*mut u32)->*mut u32{
+    let start=decor::cycles_now();
+    let back=gpu_back_buffer_wait(fb);
+    decor::part(3,start);
+    back
+}
+fn gpu_back_buffer_wait(fb:*mut u32)->*mut u32{
     if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(AMD)).as_mut()}{
         return match gpu.back(){
             Ok(address)=>{unsafe{FB_PTR=address;}address as *mut u32}
@@ -2950,6 +2963,7 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
         Content::Full=>raster_full(target,scene),Content::Area=>raster_area(target,scene),
         Content::Damage(rect)=>raster_damage(target,rect,scene),Content::None|Content::Settle|Content::Cursor=>true};
     if !body||plan.strip&&!raster_strip(target,scene){return false;}
+    let t_passes=decor::cycles_now();
     if !plan.cursor_only(){
         glass_body(fb,w,h,scene,plan);
         if plan.is_full()||matches!(plan.content,Content::Area)||plan.strip{
@@ -2978,6 +2992,7 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
     if scene.recording.is_some() {
         if !unsafe{recording_indicator::paint(fb,w,h,&scene.bar,scene.metrics.scale(),DEFAULT_THEME.urgent,DEFAULT_THEME.chip_fill)}{return false;}
     }
+    decor::part(2,t_passes);
     true
 }
 
@@ -2994,7 +3009,9 @@ fn render_prepared(fb:*mut u32,w:usize,h:usize,bar:&SilkBar,requested:Plan)->Opt
     if store.front_pixels().is_none(){plan=Plan::full();}
     let settle_only=plan.settle_only();
     let started=if plan.cursor_only()||settle_only{0}else{repaint_begin()};
+    let t_prepare=decor::cycles_now();
     let Some(mut preparation)=store.prepare(plan.is_full())else{return None;};
+    decor::part(0,t_prepare);
     if plan.is_full(){RENDER_FRAME_COUNTER.fetch_add(1,core::sync::atomic::Ordering::Relaxed);}
     let Some(lease)=SceneLease::capture(w,h,bar)else{drop(preparation);backup.restore();return None;};
     let scene=lease.view();
@@ -3015,7 +3032,9 @@ fn render_prepared(fb:*mut u32,w:usize,h:usize,bar:&SilkBar,requested:Plan)->Opt
             if r.is_empty(){frame_output::Rows{first:y,end:y+span}}else{frame_output::Rows{first:r.first.min(y),end:r.end.max(y+span)}});
         preparation.limit_rows(rows);
     }
+    let t_commit=decor::cycles_now();
     if !preparation.commit(|frame|publish_frame(fb,w,h,frame)){backup.restore();return None;}
+    decor::part(4,t_commit);
     if let Some(front)=store.front_pixels(){unsafe{
         // Only a real full/strip CPU publication can establish the visible marker.
         if plan.clock_dirty(){RECORDING_CAPTURE.published(scene.recording,
@@ -3111,6 +3130,7 @@ fn raster_full(target: &frame_output::Target<'_>, scene: &scene::SceneSnapshot) 
     let clock_lines=civil_clock_caption(&bar.civil_clock);
     let _=focused_id;
     if total_pixels<w*h{return false;}
+    let t_strip=decor::cycles_now();
     for y in 0..h.min((scene.metrics.bar()as usize)) {
         for x in 0..w {
             let c: u32 = if y < (scene.metrics.bar()as usize).saturating_sub(scene.metrics.scale()as usize) {
@@ -3121,6 +3141,7 @@ fn raster_full(target: &frame_output::Target<'_>, scene: &scene::SceneSnapshot) 
             unsafe { core::ptr::write_volatile(fb.add(y*w+x), c); }
         }
     }
+    decor::part(1,t_strip);
     raster_rows(fb,scene.metrics.bar()as usize,h,0,w,w,h,scene);
     true
 }
@@ -3310,6 +3331,7 @@ fn raster_strip(target: &frame_output::Target<'_>, scene: &scene::SceneSnapshot)
     // Top strip boundary: rows 0..50. Keep in sync with BAR_H constant.
     // Row 50 = glow edge; rows 0..49 = SilkBar panel fill + modules.
     let clock_lines=civil_clock_caption(&bar.civil_clock);
+    let t_strip=decor::cycles_now();
     for y in 0..(scene.metrics.bar()as usize).min(h) {
         for x in 0..w {
             let c: u32 = if y < (scene.metrics.bar()as usize).saturating_sub(scene.metrics.scale()as usize) {
@@ -3323,6 +3345,7 @@ fn raster_strip(target: &frame_output::Target<'_>, scene: &scene::SceneSnapshot)
             }
         }
     }
+    decor::part(1,t_strip);
     // Redraw top-layer overlays that may extend into the bar area (rows 0..50).
     // Without these, a clock-tick-triggered top-strip redraw would erase cursor
     // pixels, launcher panel, atlas cards, and frame preview content that the
@@ -6892,7 +6915,7 @@ pub extern "C" fn _start() -> ! {
             sex_pdx::serial_record!("[display.motion.end] tick={}", motion_now);
         }
         // Frame cost: from here to the completed publication.
-        decor::take_cycles();decor::take_tally(0);decor::take_tally(1);decor::take_tally(2);decor::take_tally(3);decor::take_split();
+        decor::take_cycles();decor::take_tally(0);decor::take_tally(1);decor::take_tally(2);decor::take_tally(3);decor::take_split();decor::take_parts();
         let render_start=decor::cycles_now();
         let render_ms_start=sex_pdx::get_ticks();
         // Why a full frame: the message above, else 1 menu/slide/motion settling after the
@@ -6980,7 +7003,8 @@ pub extern "C" fn _start() -> ! {
             let kpx = match plan.content { paint_batch::Content::Damage(r) => ((r.right - r.x) * (r.bottom - r.y) / 1000) as u64, paint_batch::Content::Full | paint_batch::Content::Area => (w * h / 1000) as u64, _ => 0 };
             let slow = core::mem::take(&mut *core::ptr::addr_of_mut!(SLOW_PIXELS));
             let split = decor::take_split();
-            sex_pdx::serial_record!("[display.frame.cost] paced={} render_ms={} render_kcyc={} decor_kcyc={} full={} plan={} strip={} kpx={} fast_kcyc={} text_kcyc={} pixel_kcyc={} winners_kcyc={} slow={}/{}/{}/{} decor_split={}/{}/{}", paced_frame as u8, render_ms, render_cycles / 1000, decor / 1000, published.as_ref().is_some_and(|f| f.plan.is_full()) as u8, plan.label(), plan.strip as u8, kpx, fast / 1000, text / 1000, pixel / 1000, winners / 1000, slow[0], slow[1], slow[2], slow[3], split[0] / 1000, split[1] / 1000, split[2] / 1000); } }
+            let parts = decor::take_parts();
+            sex_pdx::serial_record!("[display.frame.cost] paced={} render_ms={} render_kcyc={} decor_kcyc={} full={} plan={} strip={} kpx={} fast_kcyc={} text_kcyc={} pixel_kcyc={} winners_kcyc={} slow={}/{}/{}/{} decor_split={}/{}/{} parts={}/{}/{}/{}/{}", paced_frame as u8, render_ms, render_cycles / 1000, decor / 1000, published.as_ref().is_some_and(|f| f.plan.is_full()) as u8, plan.label(), plan.strip as u8, kpx, fast / 1000, text / 1000, pixel / 1000, winners / 1000, slow[0], slow[1], slow[2], slow[3], split[0] / 1000, split[1] / 1000, split[2] / 1000, parts[0] / 1000, parts[1] / 1000, parts[2] / 1000, parts[3] / 1000, parts[4] / 1000); } }
         if let Some(frame)=published.as_ref(){
             if frame.plan.clock_dirty(){unsafe{LAST_REDRAWN_CLOCK_CANON_SS=frame.canon_ss;}}
             if primary_receipt_pending&&frame.plan.is_full(){
