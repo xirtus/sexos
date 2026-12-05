@@ -1277,8 +1277,11 @@ fn replace_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
         sync_staged(&file)
     })();
     drop(file);
-    let result = write_result.and_then(|()| rename_staged(&name, path, bytes));
+    let mut result = write_result.and_then(|()| rename_staged(&name, path, bytes));
     if result.is_err() { let _ = std::fs::remove_file(&name); }
+    // A file chosen in Loom (`@/...`) may live where a rename from Assuit's folder cannot
+    // reach (another disk): write it in place rather than fail the save.
+    if result.is_err() && path.starts_with("@/") { result = std::fs::write(path, bytes); }
     result
 }
 

@@ -13,7 +13,22 @@ use alloc::vec;
 use alloc::vec::Vec;
 use sex_font::Font;
 
+pub mod chrome;
 pub mod dialog;
+pub mod form;
+
+/// The arrow and edit keys a dialog or menu moves with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav { Left, Right, Up, Down, Home, End, Delete }
+
+/// Which [`Nav`] key `key` is (the grey keys and the numpad's), as `sex_app::nav` reads them.
+pub fn nav(key: sex_pdx::app_key::Key) -> Option<Nav> {
+    Some(match key.code {
+        0x4B | 0x69 => Nav::Left, 0x4D | 0x6A => Nav::Right, 0x48 | 0x67 => Nav::Up, 0x50 | 0x6C => Nav::Down,
+        0x47 | 0x66 => Nav::Home, 0x4F | 0x6B => Nav::End, 0x53 => Nav::Delete,
+        _ => return None,
+    })
+}
 
 /// A rectangle of pixels, rows `stride` apart.
 pub struct Canvas<'a> {
