@@ -373,6 +373,7 @@ pub extern "C" fn trampoline_main() {
         }
 
         if msg.type_id==sex_config::account::OP{if let Some(word)=crate::account_store::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
+        if msg.type_id==sex_config::keychain::OP{if let Some(word)=crate::keychain_store::handle(caller,msg.caller_task,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
         if msg.type_id==sex_config::trousseau::OP{if let Some(word)=crate::trousseau_store::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
         if msg.type_id==sex_config::secret::OP{if let Some(word)=crate::password_store::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
         if msg.type_id==sex_pdx::config::OP{let word=crate::config_store::handle(caller,msg.arg0,msg.arg1);reply_fast_queued!(caller,word);continue;}

@@ -817,8 +817,70 @@ fn restore_run(window: &mut Window, gui: &mut GuiState) {
     load_backup(gui);
 }
 
+/// The Keychain card: entries (never values) and the three latest uses.
+fn load_keychain(gui: &mut GuiState) {
+    let k = &mut gui.keychain;
+    match sex_app::keychain::list_all() {
+        Ok(all) => {
+            k.available = true;
+            k.count = all.len().min(candy_gui::KEY_ROWS);
+            k.more = all.len() - k.count;
+            for (row, e) in k.rows.iter_mut().zip(all.iter()) {
+                row.name.set(e.item.name.as_bytes());
+                row.kind.set(e.item.kind.as_bytes());
+                row.sites.set(e.item.hosts.join(", ").as_bytes());
+                row.apps.set(e.programs.join(", ").as_bytes());
+                row.last_used = e.last_used;
+            }
+        }
+        Err(e) => { k.available = false; k.count = 0; k.more = 0; sex_pdx::serial_record!("[settings.keychain] list=fail status={}", e); }
+    }
+    k.uses_n = 0;
+    if let Ok(log) = sex_app::keychain::uses() {
+        for (when, program, name) in log.iter().rev().take(3) {
+            let mut t = [0u8; 24];
+            let n = candy_gui::civil_text(*when, &mut t);
+            let mut line = alloc::vec::Vec::with_capacity(96);
+            line.extend_from_slice(&t[..n]);
+            line.extend_from_slice(b"   ");
+            line.extend_from_slice(program.as_bytes());
+            line.extend_from_slice(" used ".as_bytes());
+            line.extend_from_slice(name.as_bytes());
+            k.uses[k.uses_n].set(&line);
+            k.uses_n += 1;
+        }
+    }
+    sex_pdx::serial_record!("[settings.keychain] available={} entries={} uses={}", k.available as u8, k.count + k.more, k.uses_n);
+}
+
+/// Adds the form's entry; the typed key is wiped whatever happens.
+fn keychain_add(gui: &mut GuiState) {
+    let k = &mut gui.keychain;
+    fn text(b: &[u8]) -> &str { core::str::from_utf8(b).unwrap_or("") }
+    let (kind, _) = candy_gui::KEY_KINDS[k.kind % candy_gui::KEY_KINDS.len()];
+    let r = sex_app::keychain::add(text(k.name.bytes()), kind, text(k.sites.bytes()), text(k.apps.bytes()), "", text(k.value.bytes()));
+    k.value.wipe();
+    match r {
+        Ok(()) => { k.clear_form(); k.note = b"Added. Only the apps and sites listed can use it."; k.note_bad = false; }
+        Err(sex_app::keychain::k::FULL) => { k.note = b"The keychain is full: prune a key first."; k.note_bad = true; }
+        Err(sex_app::keychain::k::INVALID) => { k.note = b"Check the name, the sites and the key: one of them can't be used."; k.note_bad = true; }
+        Err(_) => { k.note = b"The key could not be added."; k.note_bad = true; }
+    }
+    load_keychain(gui);
+}
+
+fn keychain_prune(gui: &mut GuiState, row: usize) {
+    if row >= gui.keychain.count { return; }
+    let name = gui.keychain.rows[row].name;
+    let r = sex_app::keychain::prune(core::str::from_utf8(name.bytes()).unwrap_or(""));
+    gui.keychain.note = if r.is_ok() { b"Pruned. Apps can no longer use it." } else { b"The key could not be pruned." };
+    gui.keychain.note_bad = r.is_err();
+    load_keychain(gui);
+}
+
 fn load_account(gui: &mut GuiState) {
     load_backup(gui);
+    load_keychain(gui);
     let a = &mut gui.account;
     a.password_set = settings::password_set().unwrap_or(false);
     match settings::account(&mut a.name) {
@@ -1147,7 +1209,8 @@ pub extern "C" fn _start() -> ! {
                         gui.pressed = hit;
                         let Some(act) = hit else {
                             let was_editing = core::mem::replace(&mut gui.account.editing, false)
-                                | core::mem::replace(&mut gui.account.restore_editing, false);
+                                | core::mem::replace(&mut gui.account.restore_editing, false)
+                                | gui.keychain.focus.take().is_some();
                             if was_editing | gui.updates.focused_field.take().is_some() | (gui.search_focused || gui.search_selected) {
                                 gui.search_focused = false;
                                 gui.search_selected = false;
@@ -1163,6 +1226,9 @@ pub extern "C" fn _start() -> ! {
                         }
                         if !matches!(act, UiAction::RestoreFocus | UiAction::RestoreRun) {
                             gui.account.restore_editing = false;
+                        }
+                        if !matches!(act, UiAction::KeychainFocus(_) | UiAction::KeychainKind | UiAction::KeychainAdd) {
+                            gui.keychain.focus = None;
                         }
                         if !matches!(act, UiAction::FocusSearch | UiAction::ClearSearch) {
                             gui.search_focused = false;
@@ -1343,6 +1409,10 @@ pub extern "C" fn _start() -> ! {
                             }
                             UiAction::RestoreFocus => gui.account.restore_editing = true,
                             UiAction::RestoreRun => restore_run(&mut window, gui),
+                            UiAction::KeychainFocus(field) => gui.keychain.focus = Some(field),
+                            UiAction::KeychainKind => gui.keychain.kind = (gui.keychain.kind + 1) % candy_gui::KEY_KINDS.len(),
+                            UiAction::KeychainAdd => keychain_add(gui),
+                            UiAction::KeychainPrune(row) => keychain_prune(gui, row),
                             UiAction::CancelPassword => {
                                 m.password_key(27);
                             }
@@ -1469,6 +1539,22 @@ pub extern "C" fn _start() -> ! {
                                 gui.wifi.type_char(c);
                             }
                         }
+                    }
+                    show(&mut window, &m, gui);
+                    continue;
+                }
+                // Typing in the Keychain card's form.
+                if let Some(field) = gui.keychain.focus {
+                    match key.code {
+                        ESC => gui.keychain.focus = None,
+                        TAB => gui.keychain.focus = Some(field.next()),
+                        BACKSPACE => gui.keychain.backspace(),
+                        // API keys are usually pasted: the first line of the clipboard.
+                        KEY_V if key.control => if let Ok(clip) = sex_app::clipboard::paste(&mut window) {
+                            for b in clip.bytes().take_while(|b| *b != b'\n' && *b != b'\r') { gui.keychain.type_char(b); }
+                        },
+                        ENTER => { if gui.keychain.ready() { keychain_add(gui); } else { gui.keychain.focus = Some(field.next()); } }
+                        _ => if let Some(c) = sex_app::typed(key) { gui.keychain.type_char(c); },
                     }
                     show(&mut window, &m, gui);
                     continue;

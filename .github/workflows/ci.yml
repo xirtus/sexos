@@ -164,7 +164,7 @@ jobs:
     - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
       run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
-      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features
+      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features && cargo test --locked -p sexport --no-default-features
     - name: Signed package format and store catalog
       run: cargo test --locked -p sex-pkg
     - name: Spreadeagle workbook engine and office painting (host)
@@ -248,7 +248,7 @@ jobs:
     - name: Web Audio graph (mixing, params, filters, analyser FFT, microphone and stream taps) on the host
       run: cargo test --locked -p sex-webaudio
     - name: Multipass accounts, Shibari keeper (link fixtures, tokens never leave)
-      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau && cargo test --locked -p sex-pdx --test lock_name --test wink_advert
+      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau -p leeloo-keychain && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau,keychain && cargo test --locked -p sex-pdx --test lock_name --test wink_advert
     - name: Valentine mail (IMAP IDLE + SMTP send-then-receive fixture, MIME, threads)
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)
