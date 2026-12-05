@@ -449,11 +449,12 @@ pub unsafe fn enter() -> Enter {
             use sex_pdx::spotlight::{CATALOG, LaunchTarget, resolve_program_alias};
             let target = CATALOG[idx as usize].target;
             let ok = match target {
-                LaunchTarget::Browser => launch_program("kaleidoscope", true) || crate::open_browser_in_active_scene(),
+                LaunchTarget::Browser => crate::spotlight_glue::start_program("kaleidoscope"),
                 LaunchTarget::Spindle => crate::open_spindle_in_active_scene(),
                 LaunchTarget::Quil => launch_program("quil", false) || crate::open_quil_in_active_scene(),
                 LaunchTarget::PdGraph => launch_program("mesh", false) || crate::open_mesh_in_active_scene(),
-                LaunchTarget::Files => launch_program("loom", false) || crate::open_linen_in_active_scene(),
+                LaunchTarget::Files => if sex_pdx::display_boot::quiet_desktop() { crate::open_loom() }
+                    else { launch_program("loom", false) || crate::open_linen_in_active_scene() },
                 LaunchTarget::Settings => launch_program("tatami", true),
                 LaunchTarget::Audio => launch_program("qupid", true),
                 LaunchTarget::Program(name) => {

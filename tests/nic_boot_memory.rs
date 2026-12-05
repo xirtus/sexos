@@ -22,6 +22,8 @@ mod hal{pub mod pci{
   if index==0{m.probe}else{m.bars.iter().find(|b|b.0==index).map(|b|(b.1,b.2))}}}
 }}
 include!(env!("NIC_BOOT_MEMORY_SOURCE"));
+/// The register view alone, as the tests below read it.
+fn nic_bar0(pd:&ProtectionDomain,dev:&hal::pci::PciDevice,slot:u64)->Option<RegionGrant>{nic_lease(pd,dev,slot).map(|(view,_)|view)}
 fn setup(probe:Option<(u64,u64)>){*MODEL.lock().unwrap()=Model{boot:true,probe,probes:0,maps:vec![],bars:vec![],asked:vec![],shared:false};}
 #[test]fn unsupported_controllers_never_probe_or_alias_a_bar(){
  for(vendor_id,device_id)in[(0x1af4,0x1000),(0x10ec,0x8139),(0x8086,0xffff)]{

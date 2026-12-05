@@ -42,6 +42,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      llvm: ${{ steps.scope.outputs.llvm }}
     steps:
     - uses: actions/checkout@v4
       with:
@@ -52,6 +53,10 @@ jobs:
         scope="$(bash scripts/ci_scope.sh "${{ github.event_name }}")"
         echo "scope=$scope" >> "$GITHUB_OUTPUT"
         echo "CI scope: **$scope**" >> "$GITHUB_STEP_SUMMARY"
+        # Heavy jobs with narrow inputs run on pull requests only when an input changed.
+        llvm="$(bash scripts/ci_paths.sh llvm-sexos "${{ github.event_name }}")"
+        echo "llvm=$llvm" >> "$GITHUB_OUTPUT"
+        echo "Native LLVM cross-build: **$llvm**" >> "$GITHUB_STEP_SUMMARY"
     - name: Enforce root allowlist (documents-only changes)
       if: steps.scope.outputs.scope == 'docs'
       run: bash scripts/dev/check_root_allowlist.sh --strict
@@ -289,6 +294,8 @@ jobs:
         sudo usermod -p '*' "$USER"
         cargo test --locked -p sex-wg
         cargo test --locked -p sex-ssh
+        # sexgate: the real OpenSSH sftp and ssh clients against the daemon core.
+        cargo test --locked -p sexgate-core
     - name: Loom network places (SFTP via real OpenSSH, WebDAV, S3 with SigV4) on the host
       run: |
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server openssh-sftp-server
@@ -471,6 +478,33 @@ jobs:
         path: ${{ runner.temp }}/sexbuild-runtime
         if-no-files-found: ignore
 
+  editions:
+    # docs/EDITIONS.md: every edition is cut from the image job's build, same kernel.
+    name: Editions (Ultralight boots at 2 GiB, every edition within budget)
+    runs-on: ubuntu-latest
+    needs: image
+    if: needs.image.outputs.full == 'true'
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Every edition composes within its budget
+      run: python3 scripts/compose_edition.py --report
+    - name: Compose the Ultralight image
+      run: python3 scripts/compose_edition.py ultralight --out "$RUNNER_TEMP/editions/ultralight" --iso
+    - name: Ultralight boots to the desktop with 2 GiB of RAM
+      run: python3 scripts/ram_sizes_gate.py --iso "$RUNNER_TEMP/editions/ultralight/sexos-ultralight.iso" --sizes 2G --panels '' --out "$RUNNER_TEMP/editions/ram"
+    - uses: actions/upload-artifact@v4
+      if: ${{ !cancelled() }}
+      with:
+        name: sexos-ultralight
+        path: |
+          ${{ runner.temp }}/editions/ultralight/sexos-ultralight.iso
+          ${{ runner.temp }}/editions/ram
+        if-no-files-found: ignore
+        retention-days: 2
+
   boot:
     name: Boot and runtime gates
     runs-on: ubuntu-latest
@@ -507,6 +541,8 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/blank-programs.img"
         python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/programs-std"
+    - name: sexgate serves SFTP to the real OpenSSH client, held to the key's caps
+      run: python3 scripts/sexgate_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/sexgate"
     - name: Zebra LLM engine (pull over the network, info, OpenAI API serve)
       run: |
         # Zebra's tiny-llama test model, made by Zebra's own fixture script at the pinned commit.
@@ -1373,7 +1409,8 @@ jobs:
   llvm-sexos:
     name: Native LLVM tools cross-build (host proof)
     needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    # Pull requests run it only when one of its inputs changed (scripts/ci_paths.conf).
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.llvm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -1506,7 +1543,7 @@ jobs:
 
   build:
     if: ${{ !cancelled() }}
-    needs: [changes, host, truth, image, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
+    needs: [changes, host, truth, image, editions, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
@@ -1519,6 +1556,8 @@ jobs:
         print('scope', scope, r)
         ok = r.pop('changes') == 'success' and scope in ('full', 'smoke', 'docs')
         needed = {'full': set(r), 'smoke': {'image'}, 'docs': set()}.get(scope, set(r))
+        # Narrowed heavy jobs (scripts/ci_paths.conf) may be skipped when their inputs did not change.
+        if '${{ needs.changes.outputs.llvm }}' != 'true': needed.discard('llvm-sexos')
         ok = ok and all(v == 'success' or (v == 'skipped' and k not in needed) for k, v in r.items())
         sys.exit(not ok)"
 

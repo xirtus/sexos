@@ -121,7 +121,9 @@ def main():
         line(f'fetch {base}/bad/f bad.bin')
         m = g['wait'](r'\[spindle\.fetch\.incomplete\][^\n]*|\[spindle\.fetch\.done\][^\n]*', s, 300)
         assert 'incomplete' in m[0] and f'of={SIZE}' in m[0], m[0]
-        assert re.search(r'fetch: download incomplete \([^)]*\): got \d+ of 1048576 bytes', t()[s:]), t()[s:][-600:]
+        # The shell prints this line after the marker above, so wait for it: one look
+        # at the log could run before the line had been read from the serial port.
+        g['wait'](r'fetch: download incomplete \([^)]*\): got \d+ of 1048576 bytes', s, 60)
         report['bad'] = m[0]
         assert 'KERNEL PANIC' not in t()
     finally:

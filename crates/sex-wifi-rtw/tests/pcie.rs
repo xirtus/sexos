@@ -191,8 +191,16 @@ fn rx_queue_reads_and_returns_buffers() {
 fn h2c_header_round_trips() {
     let h = Header { cat: 1, class: 3, func: 0x42, seq: 0x9a, rec_ack: true, done_ack: false };
     let b = h.encode(100);
-    assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()), 1 | 3 << 2 | 0x42 << 8 | 1 << 14 | 0x9a << 24);
+    // Linux H2C_HDR_*: the ack requests sit in word 1 (bits 14 and 15), next
+    // to the total length, not in word 0 (where bits 15:8 are the function).
+    assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()), 1 | 3 << 2 | 0x42 << 8 | 0x9a << 24);
+    assert_eq!(u32::from_le_bytes(b[4..].try_into().unwrap()), 108 | 1 << 14);
     assert_eq!(Header::decode(&b), (h, 108));
+    let d = Header { cat: 2, class: 9, func: 0x01, seq: 3, rec_ack: false, done_ack: true };
+    let b = d.encode(4);
+    assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()), 2 | 9 << 2 | 1 << 8 | 3 << 24);
+    assert_eq!(u32::from_le_bytes(b[4..].try_into().unwrap()), 12 | 1 << 15);
+    assert_eq!(Header::decode(&b), (d, 12));
 }
 
 fn test_image() -> Vec<u8> {

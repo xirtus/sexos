@@ -6,7 +6,17 @@
 # firmware download, and the efuse read (main and DAV maps, logical unpacking,
 # MAC/RFE/crystal/TSSI/gain parse, phycap trims) against simulated efuses, and
 # the BB/RF parameter tables (generated from pinned Linux rtw89, checked against
-# their source when it can be fetched) walked and written to the simulated chip.
+# their source when it can be fetched) walked and written to the simulated chip,
+# and the MAC init after firmware ready (BB/RF enable, DMAC/CMAC, normal-mode
+# packet memory, flow control, CMAC0, error masks; tests/init.rs), and the
+# start sequence over all of it in Linux's order (PCIe post-init, BB/RF reset,
+# tables, PPDU status, RTS threshold, interrupt masks, and the host commands
+# byte for byte; tests/start.rs), and the plain parts of the PHY dm init in
+# Linux's order (thermal meter, bb_sethw, CCX/IFS-CLM, PHY status bitmaps, DIG,
+# CFO, EDCCA, TX power unit and reference, efuse trims; RF reads and masked
+# writes through SWSI; tests/dm.rs) with their register names compared with
+# the pinned Linux headers when those can be fetched. The RF calibrations and
+# the TX/RX path setup of the dm init are still a marked gap.
 # No radio here: the chip itself is only proven on the ASUS TUF A14.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,6 +32,12 @@ case "$rc" in
   0) ;;
   3) echo "[gate.wifi.rtw] note: table source not fetched; generated-table check skipped" ;;
   *) echo "[gate.wifi.rtw] FAIL generated BB/RF tables are stale" >&2; exit 1 ;;
+esac
+rc=0; python3 -I scripts/check_rtw_dm_regs.py || rc=$?
+case "$rc" in
+  0) ;;
+  3) echo "[gate.wifi.rtw] note: Linux headers not fetched; dm register check skipped" ;;
+  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs differs from the Linux headers" >&2; exit 1 ;;
 esac
 cargo test -p sex-wifi-rtw --locked -- --nocapture
 echo "[gate.wifi.rtw.result] PASS scope=driver_core_host_not_radio"
