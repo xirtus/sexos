@@ -72,8 +72,10 @@ pub(crate) fn scancode_to_action(scancode: u8) -> Option<SurfaceAction> {
         0x0D => Some(SurfaceAction::GrowHeight),
         0x49 => Some(SurfaceAction::RestoreMinimized),
         0x3E => Some(SurfaceAction::ToggleTopBar),           // F4
-        0x3F => Some(SurfaceAction::CycleRenderTokenPreset), // F5
-        0x40 => Some(SurfaceAction::CycleCustomTint),        // F6
+        // F5 and F6 belong to the focused program (reload, address bar). They used to
+        // cycle the window-chrome preset and tint, which turned every title bar one flat
+        // colour (purple, lime) whenever someone reloaded a page; the look is a Settings
+        // choice, never a stray key (x17 v344/v350).
         0x41 => Some(SurfaceAction::ToggleSceneSettingsPanel), // F7
         0x3B => Some(SurfaceAction::LegacyFocusToggle),
         0x42 => Some(SurfaceAction::ToggleLinen),    // F8
@@ -649,6 +651,7 @@ pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
         let old_focus = FOCUSED_SURFACE_ID;
         process_abs_tablet(arg0 as i32, arg1 as i32);
         program_pointer_motion();
+        if fullscreen::surface().is_some() {return;}
         space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
         meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
         if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
@@ -672,6 +675,7 @@ pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
             );
         }
         let (dx, dy) = apply_rel_pointer(arg0 as i32, arg1 as i32);
+        if fullscreen::surface().is_some() {program_pointer_motion();return;}
         static mut HID_DRAIN_USB_POINTER_SHELL_APPLY_BUDGET: u32 = 64;
         if HID_DRAIN_USB_POINTER_SHELL_APPLY_BUDGET > 0 {
             HID_DRAIN_USB_POINTER_SHELL_APPLY_BUDGET -= 1;
@@ -743,6 +747,7 @@ pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
         sex_pdx::serial_record!("[silk-shell.pointer.recv] class=EV_BTN btn={} pressed={}",
             button, pressed);
         if button==1&&pressed&&recording_stop_hit(POINTER_X,POINTER_Y){return;}
+        if fullscreen::surface().is_some() {program_pointer_button(button,pressed);return;}
         if screenshot_button(button, pressed) {} else if !ATLAS_MODE_ENABLED && (ABS_SEEN_VALID || POINTER_USB_STATE_INIT) { program_pointer_button(button, pressed); }
         if button == 1 {
             serial_println!(

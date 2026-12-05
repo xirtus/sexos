@@ -9,6 +9,7 @@ pub enum Input { Key(Key),
     KeyUp(Key), Clipboard(Action), Scroll(sex_pdx::app_scroll::Scroll),
     /// A program window's pixel area changed: `pixel_region::resize_wire(width, height)`.
     Resize(u64),
+    Fullscreen(bool),
     /// Mouse input over a program window: `app_pointer::Pointer::wire`.
     Pointer(u64) }
 /// `pixel_region::RESIZE_CLASS`, checked equal where Shell is built.

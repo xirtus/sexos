@@ -261,6 +261,7 @@ pub(crate) unsafe fn adopt_running_apps() {
 /// empty: register as window manager again, put the cursor and the active scene's
 /// windows back, and send every view's content and the focus again.
 pub(crate) unsafe fn display_came_back() {
+    fullscreen::display_restarted();
     DISPLAY_SCALE.cancel();
     if let Ok(physical)=sex_pdx::display_boot::physical(){sex_pdx::desktop_style::set_ui_scale(sex_pdx::desktop_style::chrome::fit_scale(desktop_width()as u32,physical.scale,silkbar_model::MIN_CHROME_WIDTH));}
     static mut COMEBACKS: u32 = 0;

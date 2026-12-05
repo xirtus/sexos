@@ -24,6 +24,7 @@ mod restricted_routes;
 #[cfg(sexos_input_payload_proof)]
 mod wait_observer;
 mod app_input;
+mod fullscreen;
 mod wm;
 mod launcher_search;
 mod voyeur;
@@ -595,7 +596,7 @@ pub extern "C" fn _start() -> ! {
         unsafe { program_rebirth_poll(); launch_poll(); }
         unsafe { session::save(); }
         unsafe { record_spawn_poll(); }
-        unsafe { program_resize_flush(); }
+        unsafe { fullscreen::poll(); program_resize_flush(); }
         // Held keys: the repeat goes ahead of the queue drain below.
         unsafe { key_repeat_poll(); }
         unsafe { access_glue::poll(); }
@@ -1286,7 +1287,7 @@ pub extern "C" fn _start() -> ! {
                 unsafe { flush_pending_cursor_send(); }
                 // A full input ring may recover while the shell has no work.
                 // Return to the publisher instead of blocking in listen.
-                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || (LINEN_ASYNC.can_send() && !sex_pdx::display_boot::quiet_desktop()) || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
+                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || fullscreen::pending() || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || (LINEN_ASYNC.can_send() && !sex_pdx::display_boot::quiet_desktop()) || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
                     sys_yield();
                     continue;
                 }
@@ -1310,6 +1311,7 @@ pub extern "C" fn _start() -> ! {
             if restricted_routes::receive(&msg){continue;}
             if restricted_pool::blocks(&msg){continue;}
             if DESKTOP_RECORDING.receive(&msg,sex_pdx::get_ticks(),PROGRAM_READING||PROGRAM_REBIRTH.is_some()||RECORD_SPAWN_LEFT!=0) {continue;}
+            if fullscreen::request(&msg) { continue; }
             if shell_launch_message(&msg) { continue; }
             if shell_dnd_message(&msg) { continue; }
             if shell_clip_message(&msg) { continue; }
@@ -2837,6 +2839,7 @@ pub extern "C" fn _start() -> ! {
                             }
                             process_abs_tablet(msg.arg0 as i32, msg.arg1 as i32);
                             program_pointer_motion();
+                            if fullscreen::surface().is_some() {continue;}
                             space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
         meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
                             if matches!(INTERACTION, InteractionState::ClickPending) && DRAG_PENDING_ACTIVE {
@@ -2945,6 +2948,7 @@ pub extern "C" fn _start() -> ! {
                             // Apply filter + clamp + cursor update via shared helper.
                             let (dx, dy) = apply_rel_pointer(dx_raw, dy_raw);
                             if dx != 0 || dy != 0 { program_pointer_motion(); }
+                            if fullscreen::surface().is_some() {continue;}
                             unsafe {
                                 static mut USB_POINTER_SHELL_APPLY_BUDGET: u32 = 64;
                                 let rem = &mut USB_POINTER_SHELL_APPLY_BUDGET;
@@ -3082,6 +3086,7 @@ pub extern "C" fn _start() -> ! {
                             sex_pdx::serial_record!("[silk-shell.pointer.recv] class=EV_BTN btn={} pressed={}",
                                 button, pressed);
                             if button==1&&pressed&&recording_stop_hit(POINTER_X,POINTER_Y){continue;}
+                            if fullscreen::surface().is_some() {program_pointer_button(button,pressed);continue;}
                             if screenshot_button(button, pressed) {} else if !ATLAS_MODE_ENABLED && (ABS_SEEN_VALID || POINTER_USB_STATE_INIT) { program_pointer_button(button, pressed); }
                             serial_println!("[silk-shell] Pointer BTN {} {} buttons={:#x}",
                                 button, if pressed { "dn" } else { "up" }, POINTER_BUTTONS);

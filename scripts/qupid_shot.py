@@ -10,8 +10,8 @@ def accent_px(img,tol=8):
                if abs(px[x,y][0]-r0)<tol and abs(px[x,y][1]-g0)<tol and abs(px[x,y][2]-b0)<tol)
 
 def zoom(q,wait=.8):
-    """Super+F: the focused window fills the screen, as the subtitles gate shows it."""
-    q.cmd('send-key',{'keys':[{'type':'qcode','data':'meta_l'},{'type':'qcode','data':'f'}],'hold-time':80});time.sleep(wait)
+    """Alt+F10: the focused window is maximized, as the subtitles gate shows it (Super+F is a full-screen Space now)."""
+    q.cmd('send-key',{'keys':[{'type':'qcode','data':'alt'},{'type':'qcode','data':'f10'}],'hold-time':80});time.sleep(wait)
 
 def accent_shot(q,out,name,want,tries=12):
     """Dumps the screen up to `tries` times, 0.5 s apart, until at least `want`

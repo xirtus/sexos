@@ -60,13 +60,14 @@ def main():
   s=len(t());say('run qupid @film.mp4 @film.srt',r'\[play.subtitles.loaded\] file=\S*film\.srt cues=2',300)
   launch=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60)
   g['wait'](r'\[play.caption\] at_ms=\d+ text=Hello from SexOS',s,60)
-  # The picture with the caption, made big (Super+F): white text with a dark outline
+  # The picture with the caption, made big (Alt+F10 maximizes; Super+F is now a
+  # full-screen Space with its own geometry): white text with a dark outline
   # in the bottom of the picture, gone once subtitles are turned off with S.
   # Paused at once, so the 2.5 s cue is still on screen however slow the guest is
   # (the controls band then shows too; captions sit above it).
   g['focus'](int(launch[3]));time.sleep(.2)
   ps=len(t());q.key('spc');g['wait'](r'\[play.paused\] 1',ps,30)
-  q.cmd('send-key',{'keys':[{'type':'qcode','data':'meta_l'},{'type':'qcode','data':'f'}],'hold-time':80});time.sleep(.8)
+  q.cmd('send-key',{'keys':[{'type':'qcode','data':'alt'},{'type':'qcode','data':'f10'}],'hold-time':80});time.sleep(.8)
   shade={}
   def shot(name):
    zoom=re.findall(rf'\[silk.lifecycle.zoom.active\] frame=\d+ sid={launch[3]} zx=(-?\d+) zy=(-?\d+)',t());x0,y0=int(zoom[-1][0])+8,int(zoom[-1][1])+34

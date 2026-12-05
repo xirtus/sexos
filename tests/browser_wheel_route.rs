@@ -9,6 +9,10 @@ extern crate self as sex_pdx;
 #[path="../crates/sex-pdx/src/app_lifecycle.rs"]mod lifecycle_abi;
 #[path="../crates/sex-pdx/src/app_scroll.rs"]pub mod app_scroll;
 #[path="../crates/sex-pdx/src/app_pointer.rs"]pub mod app_pointer;
+#[path="../crates/sex-pdx/src/fullscreen.rs"]mod fullscreen_abi;
+// sex_pdx::fullscreen and Shell's fullscreen share this crate root: the wire plus
+// a host double (no program holds full screen in these cases).
+pub mod fullscreen{pub use crate::fullscreen_abi::*;pub unsafe fn surface()->Option<u64>{None}}
 #[path="../crates/sex-pdx/src/app_key.rs"]pub mod app_key;
 #[path="../crates/sex-pdx/src/text_encoding.rs"]pub mod text_encoding;
 #[path="../crates/sex-pdx/src/text_selection.rs"]pub mod text_selection;
