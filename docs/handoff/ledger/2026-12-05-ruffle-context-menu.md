@@ -45,3 +45,15 @@ Next stages: S2 text fields (Cut/Copy/Paste/Select All, spelling suggestions); S
 Loom files and folders; S4 Weft programs, the document apps and Spindle; S5
 Kaleidoscope links and images, tray items, title bars (one window menu instead of
 two), Polyamour and egui programs; menu labels from `sex-l10n` catalogues.
+
+## Fix: Display's restart page budget (2026-12-05)
+- The kernel copies every writable page of a restartable service (`service_restart`,
+  MAX_PAGES 2048). Display was already at 2042 before Ruffle. Ruffle's statics added
+  about 35 KB: an icon cache, a corner buffer and a second copy of the menu. Display
+  went over the limit and BOOT panicked (`SERVICE_RESTART_PAGES`, CI "Proof builds
+  (denim)").
+- Ruffle in Display now keeps only the receiver's own menu. Icons and corners are
+  drawn from stack buffers. Its writable growth over master is about 7 KB (2 pages).
+- Display is 4 pages from the limit, so the next Display feature with statics will hit
+  it. Raising MAX_PAGES (a one-line kernel change that re-pins check_self_wait.py's
+  reviewed hash of service_restart.rs) needs the kernel owners' review.
