@@ -11,6 +11,8 @@ pub fn remote_refused(line: &[u8]) -> bool {
     match words.next() {
         Some(b"install") | Some(b"graft") => words.any(|w| w == b"go"),
         Some(b"format") | Some(b"mkfs") => true,
+        // Turning Tether's hands back on stays the person's to type.
+        Some(b"tether") => words.next() == Some(b"input") && words.next() == Some(b"on"),
         _ => false,
     }
 }

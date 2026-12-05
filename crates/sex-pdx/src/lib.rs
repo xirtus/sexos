@@ -1297,6 +1297,8 @@ pub mod screenshot;
 pub mod tray;
 pub mod program_tray;
 pub mod silk_ctl;
+pub mod remote_input;
+pub mod silk_input;
 pub mod wasm_layout;
 pub mod window_motion;
 pub mod launch;

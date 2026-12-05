@@ -181,6 +181,11 @@ unsafe fn act_on(pd: u32, task: u32, tag: u16, act: Act, wins: &[Win]) -> bool {
             end(pd, task, tag, &l, ok);
             ok
         }
+        Act::Hands(r) => {
+            let (ok, l) = crate::remote_input_glue::request(pd, task, r);
+            end(pd, task, tag, &l, ok);
+            ok
+        }
         Act::Float { frame, sid, on, shown } => {
             let zoomed = crate::frame_is_zoomed(frame);
             if zoomed { crate::toggle_zoom_frame(frame); }

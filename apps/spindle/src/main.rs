@@ -2954,6 +2954,8 @@ pub extern "C" fn _start() -> ! {
             // The tether and `hw record` poll on their own clocks: draw only when they said something.
             let before=sb.total_lines;
             unsafe{(*core::ptr::addr_of_mut!(tether_command::TETHER)).step(sb,fetch_command::FETCH.region_in_use());}
+            // Tether's hands follow the live tether (`tether input off` keeps them off).
+            unsafe{let live=(*core::ptr::addr_of!(tether_command::TETHER)).live_control();(*core::ptr::addr_of_mut!(silk_command::SILK)).hands(live,sb);}
             unsafe{(*core::ptr::addr_of_mut!(wifi_command::WIFI)).step(sb);}
             let files_free=unsafe{!session_command::SESSION.io_busy()&&!autoconf::AUTOCONF.io_busy()&&!play_command::PLAY.busy()&&!capture_command::CAPTURE.busy()&&!fetch_command::FETCH.busy()&&!update_command::UPDATE.busy()&&!pkg_command::PKG.busy()&&!record_command::RECORD.sending()&&HELD_LEN==0};
             hw_command::tick(sb,files_free);
