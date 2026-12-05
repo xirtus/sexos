@@ -1,7 +1,7 @@
 # sexgate stage 1: the SSH server core, post-quantum by default (2026-12-05)
 
 First stage of sexgate, SexOS's remote access daemon (SSH-2/SFTP for outside
-clients on TCP 22, native sexsh/X9 for SexOS-to-SexOS later). This stage is the
+clients on TCP 22, native xsh/X9 for SexOS-to-SexOS later). This stage is the
 protocol core only: no daemon, no sockets, no files.
 
 ## What changed
@@ -36,4 +36,4 @@ still to be proven (Mac).
 ## Not yet
 
 sntrup761x25519 (the only Rust crate pulls in an OS random source), the daemon
-(`servers/sexgate`), per-session PKU domains, SFTP onto Files/X9, sexsh.
+(`servers/sexgate`), per-session PKU domains, SFTP onto Files/X9, xsh.
