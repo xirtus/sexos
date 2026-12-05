@@ -298,7 +298,8 @@ pub const DGPU_ON: u8 = 1;
 pub const DGPU_AUTO: u8 = 2;
 pub const DGPU_AML: u8 = 3;
 /// How much of the discrete GPU a reporter uses, as an absolute count, for the broker:
-/// value = kind (0 clients, 1 lit displays, 2 HDMI audio streams, 3 VM) | count << 2
+/// value = kind (0 clients, 1 lit displays, 2 HDMI audio streams, 3 VM, 4 programs launched
+/// to run on the GPU, such as Sexport games) | count << 3
 /// (`sex_laptop::dgpu_policy::use_value`). `PROFILE` right is enough.
 pub const CTL_DGPU_USE: u64 = 9;
 pub const BUTTON_FALLBACK_TICKS: u64 = 10_000;

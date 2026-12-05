@@ -19,3 +19,4 @@ Plan: https://claude.ai/artifact/24vBb3sHXASRYTQouWyEyc (stages 0-5; thread "Swi
   and `gpu nvidia aml` follows the names each power method uses two levels down (methods, fields with their
   regions) under `[sexacpi.gpu.aml]`.
 - `gpu nvidia aml N` writes page N (250 lines, ~50 KiB) of the dump, since the readable log is its first 512 KiB plus newest 64 KiB; the last line gives the page count.
+- `CTL_DGPU_USE` kind is 3 bits (count 0..31): kind 4 = programs launched to run on the GPU (Sexport games, "Use the RTX"), kept across a driver restart. Render offload (RTX renders, Intel scans out the 360 Hz panel) is the default panel path; Dell DDS panel switching later.

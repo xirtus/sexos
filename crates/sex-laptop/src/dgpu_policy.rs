@@ -58,10 +58,15 @@ pub enum Use {
     Audio = 2,
     /// A virtual machine holding the GPU.
     Guest = 3,
+    /// Programs started to run on the GPU (a Sexport game, a program set to "Use the
+    /// RTX"), from launch to exit. Waking at launch hides the GSP boot behind the game's
+    /// own loading; on the x17 the RTX then renders and the Intel GPU shows the frames on
+    /// the panel (render offload), or the RTX drives HDMI itself.
+    Launches = 4,
 }
 impl Use {
     pub const fn from_u8(v: u8) -> Option<Use> {
-        match v { 0 => Some(Use::Clients), 1 => Some(Use::Displays), 2 => Some(Use::Audio), 3 => Some(Use::Guest), _ => None }
+        match v { 0 => Some(Use::Clients), 1 => Some(Use::Displays), 2 => Some(Use::Audio), 3 => Some(Use::Guest), 4 => Some(Use::Launches), _ => None }
     }
 }
 
@@ -98,10 +103,13 @@ pub enum Action {
     Park,
 }
 
+/// How many kinds of [`Use`].
+pub const USES: usize = 5;
+
 #[derive(Clone, Debug)]
 pub struct Policy {
     pub mode: Mode,
-    pub uses: [u8; 4],
+    pub uses: [u8; USES],
     pub state: State,
     pub idle_ms: u64,
     /// When something last wanted the GPU.
@@ -113,7 +121,7 @@ impl Default for Policy { fn default() -> Self { Self::new() } }
 impl Policy {
     /// A GPU the kernel parked at boot.
     pub const fn new() -> Self {
-        Policy { mode: Mode::Auto, uses: [0; 4], state: State::Parked, idle_ms: IDLE_MS, last_wanted: 0 }
+        Policy { mode: Mode::Auto, uses: [0; USES], state: State::Parked, idle_ms: IDLE_MS, last_wanted: 0 }
     }
     pub fn in_use(&self) -> bool { self.uses.iter().any(|u| *u != 0) }
     /// Whether the GPU should have power now.
@@ -199,9 +207,10 @@ impl Policy {
     }
 }
 
-/// `sex_pdx::power::CTL_DGPU_USE` value: use kind in the low 2 bits, count above (0..63).
-pub const fn use_value(what: Use, count: u8) -> u8 { (what as u8) | (if count > 63 { 63 } else { count }) << 2 }
-pub fn decode_use(value: u8) -> (Use, u8) { (Use::from_u8(value & 3).unwrap_or(Use::Clients), value >> 2) }
+/// `sex_pdx::power::CTL_DGPU_USE` value: use kind in the low 3 bits, count above (0..31).
+pub const fn use_value(what: Use, count: u8) -> u8 { (what as u8) | (if count > 31 { 31 } else { count }) << 3 }
+/// None for a kind this version does not know.
+pub fn decode_use(value: u8) -> Option<(Use, u8)> { Use::from_u8(value & 7).map(|u| (u, value >> 3)) }
 
 #[cfg(test)]
 mod tests {
@@ -328,6 +337,18 @@ mod tests {
     }
 
     #[test]
+    fn a_game_launch_wakes_and_outlives_a_driver_restart() {
+        let mut p = Policy::new();
+        p.report(Use::Launches, 1, 0);
+        assert_eq!(settle(&mut p, 0, true), [Action::Wake, Action::Start]);
+        p.released(100);
+        assert_eq!(p.uses[Use::Launches as usize], 1, "a dead driver does not end the game");
+        assert_eq!(settle(&mut p, 100, true), [Action::Park, Action::Wake, Action::Start]);
+        p.report(Use::Launches, 0, 200);
+        assert_eq!(settle(&mut p, 200 + IDLE_MS, true), [Action::Release]);
+    }
+
+    #[test]
     fn saver_parks_sooner() {
         let mut p = Policy::new();
         p.set_saver(true);
@@ -339,9 +360,10 @@ mod tests {
 
     #[test]
     fn use_values_round_trip() {
-        for what in [Use::Clients, Use::Displays, Use::Audio, Use::Guest] {
-            for n in [0u8, 1, 17, 63] { assert_eq!(decode_use(use_value(what, n)), (what, n)); }
+        for what in [Use::Clients, Use::Displays, Use::Audio, Use::Guest, Use::Launches] {
+            for n in [0u8, 1, 17, 31] { assert_eq!(decode_use(use_value(what, n)), Some((what, n))); }
         }
-        assert_eq!(decode_use(use_value(Use::Clients, 200)), (Use::Clients, 63));
+        assert_eq!(decode_use(use_value(Use::Clients, 200)), Some((Use::Clients, 31)));
+        assert_eq!(decode_use(5), None);
     }
 }

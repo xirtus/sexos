@@ -640,7 +640,7 @@ pub(crate) fn dgpu_control(aml: &Aml, parked: &mut [Parked], value: u8) {
 }
 /// `CTL_DGPU_USE`: a reporter's absolute count of one kind of use.
 pub(crate) fn dgpu_use(aml: &Aml, parked: &mut [Parked], value: u8) {
-    let (what, count) = sex_laptop::dgpu_policy::decode_use(value);
+    let Some((what, count)) = sex_laptop::dgpu_policy::decode_use(value) else { return };
     let now = sex_pdx::get_ticks();
     // One discrete GPU per laptop: uses go to the first parked one.
     let Some(p) = parked.first_mut() else { return };
