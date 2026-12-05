@@ -1,28 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The parts of `std::fs` that std's Hermit port refuses before it ever calls this
-//! crate, offered here instead.
-//!
-//! std's Hermit backend (library/std/src/sys/fs/hermit.rs on this toolchain) answers
-//! `rename`, `remove_dir_all`, `canonicalize`, `File::sync_all`, `File::sync_data`,
-//! `File::set_len` and `File::set_permissions` itself, with "unsupported" or EINVAL,
-//! and `fs::copy` copies the bytes and then fails on `set_permissions`. None of them
-//! reaches a `sys_*` call, so no answer here can change what `std::fs` says. A program
-//! that needs them calls these, which do the same job over this crate's calls:
-//!
-//! ```ignore
-//! use sex_std::fs::FileExt;
-//! sex_std::fs::rename("draft.txt", "final.txt")?;
-//! let f = std::fs::OpenOptions::new().write(true).open("final.txt")?;
-//! f.truncate(10)?;   // File::set_len
-//! f.fsync()?;        // File::sync_all: Files' SYNC request
-//! ```
-//!
-//! `std::fs::read_dir` on an empty folder fails (std's Hermit backend reads "no
-//! entries" as an error); [`read_dir`] here returns an empty list instead.
-//!
-//! Everything else in `std::fs` works as it is: `create_dir`, `create_dir_all`,
-//! `remove_dir`, `remove_file`, `read_dir`, `metadata` (file type and length; modified
-//! time where the volume keeps one), `read`, `write`, `OpenOptions`.
+//! Helpers from before `std::fs` was whole on this target. Since 2026-11-30 the build's
+//! std (patches/rust-std/fs_sexos.py) answers `rename`, `remove_dir_all`, `canonicalize`,
+//! `File::sync_all`, `File::set_len`, `File::set_modified`, `File::lock` and friends,
+//! `set_permissions` (a no-op) and `read_dir` of an empty folder itself, through this
+//! crate's `sys_*` calls, so a program just uses `std::fs`. What is here stays for the
+//! programs that already call it and does the same things.
 use std::io;
 use std::path::{Path, PathBuf};
 

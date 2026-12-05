@@ -24,8 +24,9 @@
 //!   with `run +net`: TCP connections and listeners, UDP, and name lookup.
 //!
 //! What std's Hermit port refuses on its own (`rename`, `File::set_len`,
-//! `File::sync_all`, `remove_dir_all`, `canonicalize`, a working `copy`) is in
-//! [`fs`]. `std::process::Command` starts other programs as hidden helpers or in
+//! `File::sync_all`, file times, file locks, `remove_dir_all`, `canonicalize`) the
+//! build's std answers through this crate (patches/rust-std/fs_sexos.py), so plain
+//! `std::fs` is whole. `std::process::Command` starts other programs as hidden helpers or in
 //! their own windows, over `sex_app::launch`; what it carries and what not (pipes) is
 //! in [`process`].
 //!
@@ -35,6 +36,7 @@
 
 pub mod path;
 pub mod args;
+pub mod elf_so;
 #[cfg(target_os = "hermit")]
 mod console;
 #[cfg(target_os = "hermit")]
@@ -47,6 +49,10 @@ mod net;
 pub mod fs;
 #[cfg(target_os = "hermit")]
 pub mod process;
+#[cfg(target_os = "hermit")]
+pub mod mmap;
+#[cfg(target_os = "hermit")]
+pub mod dl;
 
 pub use sex_app;
 pub use sex_pdx;
