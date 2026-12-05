@@ -56,6 +56,10 @@ pub const FW_SENSORS: u64 = 22;
 /// D3cold. arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
 /// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | chain_len << 20 | vendor << 32,
 ///   chain bdfs 0..4 (16 bits each, root port first), chain bdfs 4..8, device id].
+/// Bits 17..=19 of the first `DGPU_INFO` word: powered now (a GPU its driver boots is
+/// listed too), a driver holds a lease behind the port, leases behind it change hands
+/// (`pci_command::LEASE_CLAIM`). `DGPU_PREPARE` answers `BUSY` while one is held, and the
+/// holder then reads `wanted` in its lease state.
 /// `DGPU_PORT_D3`: the root port above it to D3hot (only when the GPU is all behind it).
 /// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if the ACPI node was found.
 /// `DGPU_RESTORE`: back to D0, headers restored -> [OK, on, restored, waited_ms].

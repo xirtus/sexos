@@ -599,9 +599,26 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
         if len == 0 { continue; }
         let chain = (0..len.min(8)).map(|i| unpack(info[2 + i / 4] >> ((i % 4) * 16) & 0xFFFF)).collect();
         let g = Gpu { index, gpu: unpack(info[1] & 0xFFFF), label: w::gpu_product((info[1] >> 32) as u16, info[4] as u16), chain, port_alone: (info[1] >> 16) & 1 != 0 };
+        // Powered for the driver this boot started: its power is not the broker's yet
+        // (the kernel also refuses `DGPU_PREPARE` while the driver holds its lease).
+        if (info[1] >> 17) & 1 != 0 { serial_println!("[sexacpi.gpu] at={} name=\"{}\" action=keep reason=driver_held", g.gpu, g.label); continue; }
         let (gpu_node, port_node, gate, cut) = gpu_off(aml, &g);
         let mut p = Parked { g, gpu_node, port_node, cut, on: false, policy: Policy::new() };
-        if gate && gpu_on(aml, &mut p, "gate") { gpu_park(aml, &mut p, "gate"); }
+        if gate && gpu_on(aml, &mut p, "gate") {
+            // The gate's GPU may carry a function whose lease changes hands: its driver
+            // claims it once powered and keeps it until the kernel refuses a power cut.
+            if (info[1] >> 19) & 1 != 0 {
+                let (mut held, mut refused, mut prepared) = (false, false, false);
+                for _ in 0..2000 {
+                    held = held || (dgpu(w::DGPU_INFO, index, 0, 0)[1] >> 18) & 1 != 0;
+                    if held { match dgpu(w::DGPU_PREPARE, index, 0, 0)[0] { w::BUSY => refused = true, status => { prepared = status == w::OK; break } } }
+                    stall_us(10_000);
+                }
+                serial_println!("[sexacpi.gpu.gate] at={} lease_claimed={} cut_refused_while_held={} cut_after_release={}", p.g.gpu, held as u8, refused as u8, prepared as u8);
+                if prepared { let (gpu_node, port_node, _, cut) = gpu_off(aml, &p.g); (p.gpu_node, p.port_node, p.cut, p.on) = (gpu_node, port_node, cut, false); }
+            }
+            gpu_park(aml, &mut p, "gate");
+        }
         parked.push(p);
     }
     parked

@@ -229,6 +229,7 @@ pub static HHDM_REQUEST: HhdmReq = HhdmReq;
 mod smp { pub mod tlb { pub fn flush_pages(_: usize, _: impl Iterator<Item = u64>) {} } }
 mod pci_command { pub fn quiesce(_: &crate::capability::ProtectionDomain) {} }
 mod iommu { pub fn revoke(_: u32) {} }
+mod lease_handover { pub fn holder_died(_: &crate::capability::ProtectionDomain) {} }
 mod device_irq {
     pub fn snapshot(_: u32) {}
     pub fn reset_begin(_: u32) -> bool { false }

@@ -8,6 +8,69 @@ pub const QUERY_WINDOW: u64 = 1;
 /// SYS_IDENTITY with this first argument asks the held device's PCI subsystem ids
 /// (the module maker: Killer, Dell, ...), which pick firmware for some chips.
 pub const QUERY_SUBSYSTEM: u64 = 2;
+/// Hand-over of a lease whose function can lose power or change owner without a reboot
+/// (a laptop's discrete GPU; rules in `sex_pcipm::handover`). SYS_IDENTITY with these as
+/// the first argument works on the caller's own lease slot, parked or held.
+/// `LEASE_STATE` -> [0, reset generation, held | dirty << 1, powered, wanted]. `dirty`:
+/// the last holder died and the function has not been reset since. `wanted`: the power
+/// broker was refused because of this holder, which should release when it can. A lease
+/// that is never handed over answers generation 1, held, powered.
+pub const LEASE_STATE: u64 = 16;
+/// `LEASE_CLAIM`, second argument = the generation the caller read, third =
+/// `LEASE_RESETS_IT` when the caller resets the controller itself and so may take a dirty
+/// lease (a function running firmware of its own must wait for a power cut instead): the lease is held,
+/// its register view is mapped and its interrupts are armed (masked) -> [0, generation].
+/// Refused with a `LEASE_*` status and the current generation in the next word.
+pub const LEASE_CLAIM: u64 = 17;
+/// `LEASE_RELEASE`: the holder parks the lease (no interrupts, no bus mastering, no
+/// device memory access, no register view). The kernel does the same when the holder dies.
+pub const LEASE_RELEASE: u64 = 18;
+pub const LEASE_HELD: u64 = 1;
+pub const LEASE_UNPOWERED: u64 = 2;
+pub const LEASE_STALE: u64 = 3;
+pub const LEASE_NOT_HELD: u64 = 4;
+pub const LEASE_DIRTY: u64 = 5;
+pub const LEASE_RESETS_IT: u64 = 1;
+
+/// What [`lease`] reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseState { pub generation: u32, pub held: bool, pub dirty: bool, pub powered: bool, pub wanted: bool }
+
+#[cfg(target_arch = "x86_64")]
+fn lease_call(slot: u64, op: u64, seen: u64, flags: u64) -> (u64, u64, u64, u64, u64) {
+    let (status, a, b, c, d): (u64, u64, u64, u64, u64);
+    unsafe { core::arch::asm!("syscall",
+        inlateout("rax") SYS_IDENTITY => status, in("rdi") slot,
+        inlateout("rsi") op => a, inlateout("rdx") seen => b,
+        inlateout("r10") flags => c, inlateout("r8") 0u64 => d,
+        out("rcx") _, out("r11") _, options(nostack)); }
+    (status, a, b, c, d)
+}
+/// The held device's PCI subsystem ids (vendor, device); refused while the lease is parked.
+#[cfg(target_arch = "x86_64")]
+pub fn subsystem(slot: u64) -> Result<(u16, u16), u64> {
+    match lease_call(slot, QUERY_SUBSYSTEM, 0, 0) { (0, v, d, _, _) => Ok((v as u16, d as u16)), (s, ..) => Err(s) }
+}
+/// The hand-over state of the lease in `slot`.
+#[cfg(target_arch = "x86_64")]
+pub fn lease(slot: u64) -> Result<LeaseState, u64> {
+    match lease_call(slot, LEASE_STATE, 0, 0) {
+        (0, generation, flags, powered, wanted) => Ok(LeaseState { generation: generation as u32, held: flags & 1 != 0, dirty: flags & 2 != 0, powered: powered != 0, wanted: wanted != 0 }),
+        (status, ..) => Err(status),
+    }
+}
+/// Take the parked lease, having seen `generation`. `resets_it`: this driver resets the
+/// controller itself, so it may take a lease a dead run left dirty.
+/// Err((status, current generation)).
+#[cfg(target_arch = "x86_64")]
+pub fn lease_claim(slot: u64, generation: u32, resets_it: bool) -> Result<u32, (u64, u32)> {
+    match lease_call(slot, LEASE_CLAIM, generation as u64, resets_it as u64) { (0, g, ..) => Ok(g as u32), (status, g, ..) => Err((status, g as u32)) }
+}
+/// Give the held lease back, parked.
+#[cfg(target_arch = "x86_64")]
+pub fn lease_release(slot: u64) -> Result<(), u64> {
+    match lease_call(slot, LEASE_RELEASE, 0, 0) { (0, ..) => Ok(()), (status, ..) => Err(status) }
+}
 pub const MEMORY: u16 = 1 << 1;
 pub const BUS_MASTER: u16 = 1 << 2;
 pub const NIC_BITS: u16 = MEMORY | BUS_MASTER;

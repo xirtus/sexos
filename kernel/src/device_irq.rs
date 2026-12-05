@@ -384,7 +384,25 @@ pub fn reset_begin(pd: u32) -> bool {
 /// Before a restarted service runs: put back BOOT's config words after a reset, program
 /// its interrupt vectors again, every one masked, and forget bits the old run left.
 pub fn reset_end(pd: u32) {
-    for r in RECORDS.lock().iter().flatten().filter(|r| r.pd == pd) {
+    // A parked lease stays silent until it is claimed (`rearm`).
+    for r in RECORDS.lock().iter().flatten().filter(|r| r.pd == pd && crate::lease_handover::held(pd, r.lease.slot as u32)) { rearm_one(r); }
+    if (pd as usize) < PENDING.len() { PENDING[pd as usize].store(0, Ordering::Release); }
+}
+/// A parked lease's function raises nothing: MSI and MSI-X off, the legacy line off.
+pub fn park(pd: u32, slot: u64) {
+    let Some(r) = find(pd, slot) else { return };
+    let dev = device(&r);
+    match r.lease.mode {
+        Mode::MsiX => dev.write_u32(r.msix, (dev.read_u32(r.msix) | 0x4000 << 16) & !(0x8000 << 16)),
+        Mode::Msi => dev.write_u32(r.msi, dev.read_u32(r.msi) & !(1 << 16)),
+        Mode::None => {}
+    }
+    dev.write_u32(0x04, (dev.read_u32(0x04) & 0xffff) | INTX_DISABLE);
+}
+/// A claimed lease starts as a restarted service's does: vectors programmed, all masked.
+pub fn rearm(pd: u32, slot: u64) { if let Some(r) = find(pd, slot) { rearm_one(&r); } }
+fn rearm_one(r: &Record) {
+    {
         let dev = device(r);
         if r.saved[0] != 0 && dev.read_u32(0x00) == r.lease.vendor as u32 | (r.lease.device as u32) << 16 {
             // Command last, once the BARs decode where they did.
@@ -414,11 +432,10 @@ pub fn reset_end(pd: u32) {
                 if r.msi_masking { dev.write_u32(data_at + 4, dev.read_u32(data_at + 4) | 1); dev.write_u32(r.msi, dev.read_u32(r.msi) | 1 << 16); }
                 else { dev.write_u32(r.msi, dev.read_u32(r.msi) & !(1 << 16)); }
             }
-            Mode::None => continue,
+            Mode::None => return,
         }
         dev.write_u32(0x04, (dev.read_u32(0x04) & 0xffff) | INTX_DISABLE);
     }
-    if (pd as usize) < PENDING.len() { PENDING[pd as usize].store(0, Ordering::Release); }
 }
 
 /// Syscall 86. rdi=op; see `sex_pdx::device`.
