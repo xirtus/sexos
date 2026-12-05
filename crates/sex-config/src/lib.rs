@@ -69,12 +69,21 @@ impl Key {
 
 /// Wallpapers, in `sex_pdx::desktop_look::WALLPAPERS` order.
 pub const WALLPAPERS: &[&str] = &["sexos", "dusk", "forest", "ocean", "slate", "midnight"];
-/// Keyboard layouts. Workstream A appends its layouts here.
-pub const LAYOUTS: &[&str] = &["us"];
+/// Keyboard layouts, by `sex_keymap` name (stored by name, so append only).
+pub const LAYOUTS: &[&str] = &[
+    "us", "us-intl", "gb", "de", "fr", "es", "it", "pt", "se", "fi", "no", "dk", "us-dvorak", "us-colemak", "zh-pinyin", "ru",
+    "ua", "pl", "tr", "gr", "il", "ge", "ko-2set", "vi-telex",
+];
 /// Languages SexOS speaks, as BCP 47 tags: the same list, in the same order, as
 /// `sex_l10n::TAGS` (its tests check). Append only.
 pub const LANGUAGES: &[&str] = &[
     "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
+];
+/// The keyboard each language types with, in [`LANGUAGES`] order: the first of the
+/// language's keyboards (`sex_l10n::Language::keyboards`) that [`LAYOUTS`] has. The Shell
+/// puts it in the Super+Ctrl+Space cycle right after the person's own layout.
+pub const LANGUAGE_KEYBOARDS: &[&str] = &[
+    "us", "es", "pt", "fr", "de", "it", "us", "us", "ru", "ge", "gr", "il", "pl", "tr", "us", "vi-telex", "zh-pinyin", "us", "ko-2set", "ua",
 ];
 /// `locale.formats`: "same" (follow the language) then every language. Append only.
 pub const FORMATS: &[&str] = &[
@@ -97,6 +106,8 @@ pub const ZONES: &[&str] = &[
     "Africa/Cairo", "Africa/Johannesburg", "Africa/Lagos", "Africa/Nairobi",
     "Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Perth",
     "Australia/Adelaide", "Pacific/Auckland",
+    // The usual zones of the languages SexOS speaks (sex-l10n).
+    "Europe/Belgrade", "Asia/Tbilisi", "Asia/Ho_Chi_Minh",
 ];
 
 /// Stable key numbers.

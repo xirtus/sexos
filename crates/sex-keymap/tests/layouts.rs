@@ -170,3 +170,27 @@ fn shortcuts_follow_the_letters() {
     let mut ru = kb("ru");
     assert_eq!(ru.shortcut_code(0x2E), 0x2E);
 }
+
+#[test]
+fn the_languages_sexos_speaks_have_their_letters() {
+    // (layout, key code, plain, shifted)
+    for (name, key, plain, shift) in [
+        ("ua", 0x1F, 'і', 'І'), ("ua", 0x1B, 'ї', 'Ї'), ("ua", 0x28, 'є', 'Є'), ("ua", 0x2B, 'ґ', 'Ґ'),
+        ("tr", 0x17, 'ı', 'I'), ("tr", 0x28, 'i', 'İ'), ("tr", 0x27, 'ş', 'Ş'),
+        ("gr", 0x1E, 'α', 'Α'), ("gr", 0x11, 'ς', 'Σ'),
+        ("il", 0x1E, 'ש', 'A'), ("il", 0x12, 'ק', 'E'),
+        ("ge", 0x10, 'ქ', 'Q'), ("ge", 0x11, 'წ', 'ჭ'), ("ge", 0x1F, 'ს', 'შ'),
+    ] {
+        let mut k = kb(name);
+        assert_eq!(ch(&mut k, key), Some(plain), "{name} {key:#x}");
+        assert_eq!(shifted(&mut k, key), Some(shift), "{name} {key:#x} with Shift");
+    }
+    let mut pl = kb("pl");
+    assert_eq!(altgr(&mut pl, 0x1E), Some('ą'));
+    assert_eq!(altgr(&mut pl, 0x26), Some('ł'));
+    assert_eq!(altgr(&mut pl, 0x2C), Some('ż'));
+    // Greek tonos: the dead key, then the vowel.
+    let mut gr = kb("gr");
+    assert!(matches!(gr.press(0x27), Typed::Pending));
+    assert_eq!(ch(&mut gr, 0x1E), Some('ά'));
+}

@@ -165,15 +165,15 @@ impl Painter {
         let mut pen = (pad as i32) * FX;
         let mut prev = None;
         for ch in l.chars() {
-            let Some(g) = self.font.glyph(ch as u32) else { continue };
-            if let Some(p) = prev { pen += self.font.kerning(p, g, size); }
-            let adv = self.font.advance(g, size);
+            let Some((gf, g, gn)) = sex_font::stack::pick(&self.font, ch, false) else { continue };
+            if let Some(p) = prev { pen += (if gn == 0 { gf.kerning(p, g, size) } else { 0 }); }
+            let adv = gf.advance(g, size);
             let gx = (pen / FX) as i64 - pad as i64;
             let gw = (adv / FX) as usize + 2 * pad + 2;
             self.acc.resize(scratch_len(gw, line_h), 0);
             self.glyph.resize(gw * line_h, 0);
             let sub = pen - (pen / FX) * FX + pad as i32 * FX;
-            self.font.draw(g, size, sub, asc + FX, gw, line_h, &mut self.acc, &mut self.glyph);
+            gf.draw(g, size, sub, asc + FX, gw, line_h, &mut self.acc, &mut self.glyph);
             for y in 0..line_h {
                 for x in 0..gw {
                     let lx = gx + x as i64;
@@ -183,7 +183,7 @@ impl Painter {
                 }
             }
             pen += adv;
-            prev = Some(g);
+            prev = (gn == 0).then_some(g);
         }
     }
 
@@ -191,10 +191,10 @@ impl Painter {
         let mut prev = None;
         let mut width = 0i64;
         for ch in l.chars() {
-            let Some(g) = self.font.glyph(ch as u32) else { continue };
-            if let Some(p) = prev { width += self.font.kerning(p, g, size) as i64; }
-            width += self.font.advance(g, size) as i64;
-            prev = Some(g);
+            let Some((gf, g, gn)) = sex_font::stack::pick(&self.font, ch, false) else { continue };
+            if let Some(p) = prev { width += (if gn == 0 { gf.kerning(p, g, size) } else { 0 }) as i64; }
+            width += gf.advance(g, size) as i64;
+            prev = (gn == 0).then_some(g);
         }
         width
     }

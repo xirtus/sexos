@@ -154,6 +154,8 @@ impl Mono {
             let mut cover = vec![0u8; w * h];
             self.acc.fill(0);
             let ok = self.font.as_ref().is_some_and(|f| sex_font::draw_cell(f, k, w, h, &mut self.acc, &mut cover));
+            // Scripts Geist Mono lacks (Hangul, Han, Georgian...) come from the system font pack.
+            let ok = ok || { cover.fill(0); self.acc.fill(0); sex_font::stack::draw_cell(c, w, h, &mut self.acc, &mut cover) };
             if !ok && c != ' ' { cover.fill(0); for y in 3..h - 3 { cover[y * w + 1] = 160; cover[y * w + w - 2] = 160; } }
             if self.cells.len() > 4096 { self.cells.clear(); }
             self.cells.insert(k, cover);

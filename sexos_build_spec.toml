@@ -1236,6 +1236,13 @@ id = "sof_firmware"
 action = "sof_firmware"
 artifacts = ["iso_root/firmware/sof.pack"]
 
+# The system font pack: Geist and the Noto faces of every script, one read-only copy
+# mapped into Display, the Shell and every program (sex_pdx::fonts).
+[[stage]]
+id = "font_pack"
+action = "font_pack"
+artifacts = ["iso_root/firmware/fonts.pack"]
+
 [[stage]]
 id = "boot_image"
 action = "boot_image"

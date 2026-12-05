@@ -113,16 +113,16 @@ impl Glyphs {
         let mut pen = 0i32;
         let mut prev = None;
         for ch in text.chars() {
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            pen += font.advance(id, size);
-            prev = Some(id);
+            pen += gf.advance(id, size);
+            prev = (gn == 0).then_some(id);
         }
         (pen + FX - 1) / FX
     }
@@ -169,15 +169,15 @@ impl Glyphs {
             if pen / FX >= limit - 2 {
                 break;
             }
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            let adv = font.advance(id, size);
+            let adv = gf.advance(id, size);
             if (pen + adv) / FX > limit + 1 && pen > x * FX {
                 break;
             }
@@ -200,7 +200,7 @@ impl Glyphs {
                 let bitmap_opt = if gw * line_h <= 18 * 20 {
                     self.cache.get(gkey, |out| {
                         out.fill(0);
-                        font.draw_rendered(
+                        gf.draw_rendered(
                             id,
                             size,
                             sub,
@@ -216,7 +216,7 @@ impl Glyphs {
                 } else {
                     let len = gw * line_h;
                     cover[..len].fill(0);
-                    if font.draw_rendered(
+                    if gf.draw_rendered(
                         id,
                         size,
                         sub,
@@ -257,7 +257,7 @@ impl Glyphs {
                 }
             }
             pen += adv;
-            prev = Some(id);
+            prev = (gn == 0).then_some(id);
         }
     }
 }
