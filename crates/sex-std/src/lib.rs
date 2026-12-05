@@ -45,6 +45,8 @@ pub use console::set_name as name_window;
 pub mod sys;
 #[cfg(target_os = "hermit")]
 mod net;
+/// Readiness for async Rust (mio, tokio): eventfd and the bell `poll` sleeps on.
+pub mod net_ready;
 #[cfg(target_os = "hermit")]
 pub mod fs;
 #[cfg(target_os = "hermit")]

@@ -38,6 +38,12 @@
   on this host (QEMU's user network): connect, echo, two threads on one connection,
   read timeouts, non-blocking reads, UDP, a refused port, and a TcpListener the gate
   connects to through a forwarded port. SystemTime must match this host's clock.
+* `run +net stdnet-async 10.0.2.2 ECHO LISTEN2 HTTP`: async Rust (tokio's multi-threaded
+  runtime over mio, hyper): timers, a waker from another thread, 64 tasks, a 64 KiB TCP
+  echo, 16 connections at once, a read timeout, UDP, hyper's client against an HTTP
+  server here and hyper's server answering three requests from here. Then
+  `run +net stdnet-async bench 10.0.2.2 ECHO 16 200` prints echo round trips per second
+  and p50/p99 microseconds (recorded, not judged: QEMU's user network sets the pace).
 
 Every check must pass, output must reach the window and the serial record, the program
 must wait for its window to close after main returns, and each must run twice."""
@@ -62,8 +68,16 @@ def udp_echo():
  while True:
   b,a=UDP.recvfrom(65536);UDP.sendto(b,a)
 threading.Thread(target=udp_echo,daemon=True).start()
-LISTEN=8080;FORWARD=free_port()
-os.environ['SEXOS_GATE_NIC']=f'-netdev user,id=n0,hostfwd=tcp:127.0.0.1:{FORWARD}-:{LISTEN} -device e1000e,netdev=n0'
+import http.client,http.server
+class Hello(http.server.BaseHTTPRequestHandler):
+ protocol_version='HTTP/1.1'
+ def do_GET(self):
+  b=b'hello from the host';self.send_response(200);self.send_header('content-length',str(len(b)));self.end_headers();self.wfile.write(b)
+ def log_message(self,*a):pass
+HTTP=http.server.ThreadingHTTPServer(('127.0.0.1',0),Hello);HTTP.daemon_threads=True;HTTP_PORT=HTTP.server_address[1]
+threading.Thread(target=HTTP.serve_forever,daemon=True).start()
+LISTEN=8080;FORWARD=free_port();LISTEN2=8081;FORWARD2=free_port()
+os.environ['SEXOS_GATE_NIC']=f'-netdev user,id=n0,hostfwd=tcp:127.0.0.1:{FORWARD}-:{LISTEN},hostfwd=tcp:127.0.0.1:{FORWARD2}-:{LISTEN2} -device e1000e,netdev=n0'
 from quil_autosave_gate import boot
 # Several programs, a PDF page rendered twice under emulation.
 os.environ.setdefault('SEXOS_GATE_BOUND','1500')
@@ -78,7 +92,7 @@ PROGRAMS=[
 ]
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--binding',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()
- elfs=[(n,(ROOT/'iso_root/programs'/n).read_bytes()) for n in [p[0] for p in PROGRAMS]+['vellum','stdnet']]
+ elfs=[(n,(ROOT/'iso_root/programs'/n).read_bytes()) for n in [p[0] for p in PROGRAMS]+['vellum','stdnet','stdnet-async']]
  assert all(e[:4]==b'\x7fELF' for _,e in elfs)
  if b'This build has no C compiler output (musl headers were missing).' in dict(elfs)['chello']:
   raise SystemExit('chello is the no-compiler fallback: install musl headers or set MUSL_INCLUDE, then rebuild before running this gate')
@@ -162,6 +176,36 @@ def main():
    r=dict(name='stdnet',target=int(e[1]),task=int(e[2]),passed=int(m[2]),clock_skew=int(c[1])-int(time.time()))
    if n==0:time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'stdnet.ppm')})
    close(r);runs.append(r)
+  # Async Rust: tokio + hyper, twice; then the echo benchmark once.
+  for n in range(2):
+   s=len(t());run(f'run +net stdnet-async 10.0.2.2 {ECHO_PORT} {LISTEN2} {HTTP_PORT}')
+   g['wait'](rf'\[stdnet-async\.listening\] port={LISTEN2}\n',s,900)
+   answers=[]
+   for _ in range(60):
+    try:
+     c2=http.client.HTTPConnection('127.0.0.1',FORWARD2,timeout=20)
+     for path in ['/ping','/ping']:
+      c2.request('GET',path);r2=c2.getresponse();answers.append((r2.status,r2.read()))
+     c2.close()
+     c3=http.client.HTTPConnection('127.0.0.1',FORWARD2,timeout=20);c3.request('GET','/gate');r3=c3.getresponse();answers.append((r3.status,r3.read()));c3.close()
+     break
+    except (OSError,http.client.HTTPException):answers=[];time.sleep(1)
+   assert answers==[(200,b'pong'),(200,b'pong'),(200,b'SexOS async /gate')],f'the hyper server answered {answers!r}'
+   m=g['wait'](r'\[stdnet-async\.(ok|fail)\] passed=(\d+)/(\d+)\n',s,600)
+   if m[1]!='ok':
+    time.sleep(1);raise AssertionError('stdnet-async checks failed:\n'+''.join(re.findall(r'\[std\.out\][^\n]*\n',t()[s:])))
+   assert int(m[3])>=10 and m[2]==m[3],f'not every check ran: {m[0]}'
+   e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s+m.end(),60)
+   r=dict(name='stdnet-async',target=int(e[1]),task=int(e[2]),passed=int(m[2]))
+   if n==0:time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'stdnet-async.ppm')})
+   close(r);runs.append(r)
+  s=len(t());run(f'run +net stdnet-async bench 10.0.2.2 {ECHO_PORT} 16 200')
+  m=g['wait'](r'\[stdnet-async\.bench\] connections=(\d+) rounds=(\d+) per_second=(\d+) p50_us=(\d+) p99_us=(\d+) seconds=([\d.]+)\n',s,900)
+  assert int(m[2])==16*200,f'not every echo came back: {m[0]}'
+  e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s+m.end(),60)
+  r=dict(name='stdnet-async-bench',target=int(e[1]),task=int(e[2]),per_second=int(m[3]),p50_us=int(m[4]),p99_us=int(m[5]))
+  print('async echo benchmark:',r)
+  close(r);runs.append(r)
   # The C library's sockets, in a run given the network.
   r=started('chello',f'net 10.0.2.2 {ECHO_PORT}',r'\[std\.out\] arguments: \[net\] ',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',35,net=True)
   close(r);runs.append(r)

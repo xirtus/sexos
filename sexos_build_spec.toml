@@ -83,6 +83,7 @@ crates = [
   "apps/chastity-probe/Cargo.toml",
   "apps/stdspawn/Cargo.toml",
   "apps/stdnet/Cargo.toml",
+  "apps/stdnet-async/Cargo.toml",
   "apps/zebra/Cargo.toml",
   "apps/ssh/Cargo.toml",
   "apps/sexgate/Cargo.toml",
@@ -516,6 +517,16 @@ build_std = "std,panic_abort"
 manifest = "apps/stdnet/Cargo.toml"
 source_artifact = "target/x86_64-sex-std/release/stdnet"
 dest_artifact = "iso_root/programs/stdnet"
+
+# Async Rust (tokio over mio, hyper) in an ordinary program: vendor/tokio-1.54.1, vendor/socket2-0.6.5.
+[[stage]]
+id = "build_stdnet_async"
+action = "cargo_manifest"
+target = "x86_64-sex-std.json"
+build_std = "std,panic_abort"
+manifest = "apps/stdnet-async/Cargo.toml"
+source_artifact = "target/x86_64-sex-std/release/stdnet-async"
+dest_artifact = "iso_root/programs/stdnet-async"
 
 # Zebra, our own LLM engine (github.com/xirtus/Zebra): info, run, serve (OpenAI API), pull.
 [[stage]]

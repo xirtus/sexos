@@ -1,0 +1,17 @@
+[package]
+name = "stdnet-async"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Ordinary async Rust (tokio, hyper) on SexOS: the program gate's smoke test and a small benchmark"
+
+[[bin]]
+name = "stdnet-async"
+path = "src/main.rs"
+
+[dependencies]
+sex-std = { path = "../../crates/sex-std" }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+hyper = { version = "1", default-features = false, features = ["http1", "server", "client"] }
+http-body-util = "0.1"
+bytes = "1"

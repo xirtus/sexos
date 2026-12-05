@@ -1426,6 +1426,9 @@ fn build_reviewed_workspace_patches() -> (TomlValue, TomlValue) {
         ("rust-argon2", "vendor/rust-argon2-3.0.0"),
         ("filetime", "vendor/filetime-0.2.29"),
         ("tar", "vendor/tar-0.4.46"),
+        // Async Rust in std programs (lane L06): sockets only, no TLS.
+        ("socket2", "vendor/socket2-0.6.5"),
+        ("tokio", "vendor/tokio-1.54.1"),
     ] {
         crates_io.insert(k.to_string(), path_dep(p));
     }
