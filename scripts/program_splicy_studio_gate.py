@@ -64,7 +64,7 @@ EXPORTS=[('webm','talk-cut.webm'),('av1','talk-av1.mp4'),('h264','talk-h264.mp4'
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()
  a.out.mkdir(parents=True,exist_ok=True);disk=a.out/'nvme.img';shutil.copyfile(a.source_disk,disk)
- with disk.open('r+b') as f:f.truncate(1024**3)
+ with disk.open('r+b') as f:f.truncate(2*1024**3)  # room for /bin seeded from the image (Splicy Studio alone is 30 MB) plus the fetched program
  g=boot(a.iso,disk,a.out,'splicy-studio',a.resolution);t=g['text'];q=g['q']
  def keys(text):
   for k in text:
@@ -111,7 +111,7 @@ def main():
   text=t();assert 'KERNEL PANIC' not in text and 'KERNEL PAGE FAULT' not in text and '[splicy.fatal]' not in text
   print({'ok':True,'exports':exported,'first_frame':first[0],'tile':(x,y,w,h),'dark':dark,'blue':blue,'colours':len(colours)})
  except BaseException:
-  keep=re.compile(r'splicy|egui|shell\.program|program\.|loader|fatal|panic|fault|denied|refused',re.I)
+  keep=re.compile(r'splicy|egui|shell\.program|program\.|loader|fatal|panic|fault|denied|refused|files\.fs|files\.program',re.I)
   print('--- splicy-studio: program lines ---',*[l for l in t().splitlines() if keep.search(l) and 'civil' not in l and 'view.bytes' not in l][-120:],sep='\n',file=sys.stderr)
   raise
  finally:g['stop']()

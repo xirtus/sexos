@@ -4693,6 +4693,7 @@ dependencies = [
  "sex-pdx",
  "sex-time",
  "sex-tls",
+ "sex-web",
  "silkclient",
  "spin",
 ]
@@ -4811,6 +4812,15 @@ dependencies = [
  "hmac 0.12.1",
  "leeloo-wink",
  "sha1 0.10.7",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "leeloo-keychain"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
  "sha2 0.10.9",
 ]
 
@@ -6023,6 +6033,7 @@ dependencies = [
  "hayro",
  "sex-font",
  "sex-image",
+ "sex-office",
  "sex-std",
  "vellum-edit",
 ]
@@ -6533,8 +6544,8 @@ name = "quil-app"
 version = "0.1.0"
 dependencies = [
  "quil-core",
+ "quil-ui",
  "sex-app",
- "sex-font",
  "sex-pdx",
 ]
 
@@ -6543,6 +6554,16 @@ name = "quil-core"
 version = "0.1.0"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "quil-ui"
+version = "0.1.0"
+dependencies = [
+ "quil-core",
+ "sex-font",
+ "sex-icons",
+ "sex-theme",
 ]
 
 [[package]]
@@ -7428,6 +7449,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "leeloo-keychain",
  "leeloo-trousseau",
  "leeloo-wink",
  "sex-app",
@@ -7508,6 +7530,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-cobrowse"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde_json",
+ "sex-html",
+]
+
+[[package]]
 name = "sex-codecs"
 version = "0.1.0"
 dependencies = [
@@ -7535,6 +7566,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-keychain",
  "leeloo-trousseau",
  "leeloo-wink",
 ]
@@ -8118,6 +8150,7 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "sex-font",
+ "sex-icons",
 ]
 
 [[package]]
@@ -8289,6 +8322,8 @@ version = "0.1.0"
 dependencies = [
  "linked_list_allocator",
  "sex-pdx",
+ "sex-sof",
+ "sha2 0.10.9",
  "virtio-drivers",
  "zerocopy 0.8.63",
 ]
@@ -8371,6 +8406,7 @@ name = "sexnet"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.1",
+ "leeloo-keychain",
  "libsys",
  "linked_list_allocator",
  "serde",
@@ -8381,6 +8417,20 @@ dependencies = [
  "sex-tls",
  "sex-wifi",
  "spin",
+]
+
+[[package]]
+name = "sexport"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-app",
+ "sex-archive",
+ "sex-fetch",
+ "sex-image",
+ "sex-pdx",
+ "sha2 0.10.9",
+ "weft",
 ]
 
 [[package]]
@@ -11135,6 +11185,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sex-app",
+ "sex-cobrowse",
  "sex-extensions",
  "sex-fetch",
  "sex-gl",

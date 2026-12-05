@@ -951,7 +951,10 @@ impl Usb {
             modifiers = body[0];
         } else {
             let Some(m) = self.media.iter().find(|s| s.0 == i as u8 + 1 && s.1 == k as u8).map(|s| s.2) else { return };
-            if let Some(b) = m.brightness(r) { self.dev[i].intr[k].bright = b; }
+            if let Some(b) = m.brightness(r) {
+                if b != self.dev[i].intr[k].bright { log!("[sexusb.hid.bright] slot={} keys={:#x}", self.dev[i].slot, b); }
+                self.dev[i].intr[k].bright = b;
+            }
             if let Some(held) = m.decode(r, media) {
                 if held != media { log!("[sexusb.hid.media.keys] slot={} held={:#04x}", self.dev[i].slot, held); }
                 media = held;

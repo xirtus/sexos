@@ -127,7 +127,8 @@ jobs:
       env:
         RUSTFLAGS: --cfg loom
       run: |
-        # Nightly: unbounded preemptions (every interleaving); PRs: bound 3.
+        # Nightly: unbounded preemptions (every interleaving), but for models that set
+        # their own bound (model_bounded: the three-thread timed wait, 5); PRs: bound 3.
         if [ "$DEEP" != true ]; then export LOOM_MAX_PREEMPTIONS=3; fi
         cargo test --locked --release --test model_loom_queues --test model_loom_v2 --test model_loom_scheduler
 
@@ -137,12 +138,12 @@ jobs:
     timeout-minutes: 90
     steps:
     - uses: actions/checkout@v4
-    # Pull requests prove the quick harnesses (seconds); nightly proves all of them
-    # (the inbox and reply proofs take minutes each).
+    # Pull requests prove the quick harnesses (under a minute each); nightly proves all
+    # of them (the key scan and custody proofs take minutes each).
     - uses: model-checking/kani-github-action@v1
       with:
         working-directory: fuzz/models
-        args: ${{ env.DEEP == 'true' && '--output-format terse' || '--output-format terse --harness run_queue_is_a_bounded_fifo --harness ipc_ring_is_a_bounded_fifo --harness an_answer_needs_a_call --harness derive_only_narrows --harness next_generation_moves_and_skips_zero --harness a_deadline_fires_once_and_only_when_due' }}
+        args: ${{ env.DEEP == 'true' && '--output-format terse' || '--output-format terse --harness run_queue_is_a_bounded_fifo --harness ipc_ring_is_a_bounded_fifo --harness an_answer_needs_a_call --harness one_call_one_answer_to_that_caller --harness derive_only_narrows --harness next_generation_moves_and_skips_zero --harness a_deadline_fires_once_and_only_when_due' }}
 
   isolation:
     name: Cross-domain isolation matrix

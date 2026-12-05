@@ -67,13 +67,18 @@ def main():
         # Files' raw SaveAs editor has no Ctrl+A: erase its project.moan hint.
         for _ in range(24):c.q.key('backspace');time.sleep(.03)
         c.type('edit.moan');c.q.key('ret');saved=g['wait'](r'\[moan.project.saved\] bytes=(\d+) tracks=2 clips=3 hash=(0x[0-9a-f]+) synced=1',start,180)
-        saved_bytes,saved_hash=int(saved[1]),saved[2];c.close(surface,target,task)
+        saved_bytes,saved_hash=int(saved[1]),saved[2];closed=len(c.text());c.close(surface,target,task)
+        # Spindle restores the windows open at shutdown (#957): let it save the session without
+        # Moan (Files stays open), so the next boot does not bring Moan back on its own.
+        g['wait'](r'\[spindle.session.saved\] bytes=\d+ status=0 programs=1(?:\r?\n|$)',closed,120)
         c.q.cmd('quit');g['proc'].wait(30)
     finally:g['stop']()
     # A new boot must read the project from the synchronized disk, not old memory.
     g=boot(a.iso,disk,out,'project-reopen',a.resolution)
     try:
         c=Controls(g,out,a.resolution);g['wait'](r'\[app.private.retired\] target=41 ',0,180)
+        # Files comes back with the session; type only once its window has opened and settled.
+        g['wait'](r'\[spindle.session.restored\]',0,300);g['wait'](r'\[files.app.ready\]',0,180);time.sleep(2)
         start,target,task,surface=c.launch('moan','run moan @/edit.moan')
         g['wait'](rf'\[moan.project.opened\] bytes={saved_bytes} tracks=2 clips=3 hash={saved_hash} sources_shared=1 clean=1',start,300)
         g['wait'](r'\[moan.ready\]',start,120);ready(g,surface);c.timeline(surface);c.screenshot(surface,'reopened-waveform.ppm')

@@ -87,6 +87,7 @@ def main():
   g['wait'](r'\[web.mse.switch\] at=4',s,120)
   console(r'switch done (\S+)',s,120)
   asked=console(r'seek asked ([^\n]*)\n',s,300);assert asked[1]=='true 1 0.00-4.00',asked[0]
+  sfrom=float(console(r'seek from (\S+)',s,60)[1]);assert 1.0<=sfrom<=4.0,f'seeked from {sfrom}'
   still=console(r'seek still (\w+)',s,60);assert still[1]=='true',still[0]
   seeked=console(r'seeked (\S+) (\w+)',s,60);assert seeked.groups()==('6.0','true'),seeked[0]
   console(r'seek done',s,120)
@@ -98,7 +99,10 @@ def main():
   ends=[int(x) for x in re.findall(r'\[web.media.ended\] node=\d+ frames=(\d+)',t()[s:])]
   assert len(ends)==5,ends
   assert 195<=ends[2]<=202,f'{ends[2]} pictures across the quality switch'
-  assert 70<=ends[3]<=90,f'{ends[3]} pictures around the seek'
+  # 25 pictures a second before the seek (from where timeupdate came, later on a busy
+  # runner) and the two seconds from 6 s to the end, with the old 70-90's slack.
+  around=round(sfrom*25)+50
+  assert around-8<=ends[3]<=around+15,f'{ends[3]} pictures around the seek from {sfrom:.2f} s (expected {around}-8..+15)'
   assert 99<=ends[4]<=101,f'{ends[4]} WebM pictures'
   text=t()[s:];assert 'web.mse.starved' not in text and 'web.mse.failed' not in text and 'web.mse.refused' not in text and 'play.sound.stalled' not in text
   time.sleep(1)

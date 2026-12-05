@@ -30,6 +30,9 @@ fn typed_read_handoff(offset:u64,size:u64,_slot:u64,_view:Option<RegionView>)->u
  let mut e=EFFECTS.lock().unwrap();e.device.push((BLOCK_READ,offset,size));
  if e.fail_next_read{e.fail_next_read=false;unsafe{NVME_IO_STATE.ready=false;}return BLOCK_ERR_NO_DEVICE}0
 }
+const PAGE_SIZE:u64=4096;
+// Files' direct read: the drive writes to a device address Files lent it.
+fn device_read(offset:u64,size:u64,address:u64)->u64{EFFECTS.lock().unwrap().device.push((BLOCK_READ_DEVICE,offset,size));0}
 fn write_guard_allows(offset:u64,size:u64,slot:u64)->bool{slot==17&&size==512&&offset==400*512}
 fn nvme_write_one_block(offset:u64,size:u64,_src:u64)->u64{EFFECTS.lock().unwrap().device.push((BLOCK_WRITE,offset,size));0}
 fn nvme_write_readback_proof(_:u64,_:u64,_:u64)->u64{panic!("not a proof request")}
