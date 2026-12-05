@@ -1,0 +1,34 @@
+# Mesa NVK port for SexOS (mega wave lane L07).
+# Stage 0: fetch the pinned Mesa release, verify it, keep it as an artifact so
+# port work reads the exact upstream source the x17 oracle captures came from.
+name: Mesa NVK
+on:
+  push:
+    branches: [ 'claude/project-thread-dpzlwv' ]
+    paths: [ 'ports/mesa/**', 'ports/mesa-nvk/**', '.github/workflows/mesa-nvk.yml' ]
+  pull_request:
+    paths: [ 'ports/mesa/**', 'ports/mesa-nvk/**', '.github/workflows/mesa-nvk.yml' ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mesa-nvk-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MESA_VERSION: 25.0.3
+  MESA_SHA256: 5ff426ed6ce0588fd96d18975bdff451ae2ab2fe98b5d1528842ee71ec66711b
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+    - name: Fetch and verify Mesa
+      run: |
+        curl -fL --retry 4 -o mesa.tar.xz "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
+        echo "${MESA_SHA256}  mesa.tar.xz" | sha256sum -c -
+    - uses: actions/upload-artifact@v4
+      with:
+        name: mesa-source
+        path: mesa.tar.xz
+        compression-level: 0
+        retention-days: 30
