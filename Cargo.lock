@@ -7934,6 +7934,7 @@ dependencies = [
  "sex-iommu",
  "sex-pcipm",
  "sex-pdx",
+ "sex-program-rules",
  "sex-vmd",
  "spin",
  "spinning_top 0.3.0",
@@ -8095,6 +8096,13 @@ dependencies = [
 [[package]]
 name = "sex-print"
 version = "0.1.0"
+
+[[package]]
+name = "sex-program-rules"
+version = "0.1.0"
+dependencies = [
+ "sex-pdx",
+]
 
 [[package]]
 name = "sex-rfb"
