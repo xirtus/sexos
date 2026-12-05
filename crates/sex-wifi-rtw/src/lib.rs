@@ -23,8 +23,9 @@
 //! firmware's capability report (`phycap`), adding the station
 //! interface (`vif`), and channel switching (`chan`: the channel as Linux
 //! describes it; `channel`: the MAC/BB/RF channel setup and the channel
-//! calibrations RX DCK and IQK (`iqk`), run on a small register-program
-//! engine, `prog`; `txpwr`: the TX power it sets for the channel and the
+//! calibrations RX DCK, IQK (`iqk`), TSSI (`tssi`, with its thermal tables
+//! from the firmware file or the generated fallback) and DPK (`dpk`), run on
+//! a small register-program engine, `prog`; `txpwr`: the TX power it sets for the channel and the
 //! regulation, with its tables in `txpwr_tables_8852c` or the firmware
 //! file). It is `no_std`, never
 //! allocates, and every piece is driven one bounded step at a time against a
@@ -47,6 +48,7 @@ pub mod fw;
 pub mod h2c;
 pub mod init;
 pub mod init_regs;
+pub mod dpk;
 pub mod iqk;
 pub mod mac;
 pub mod boot;
@@ -71,6 +73,8 @@ pub mod seq;
 pub mod start;
 pub mod start_regs;
 pub mod tables_8852c;
+pub mod tssi;
+pub mod tssi_dpk_regs;
 pub mod txpwr;
 pub mod txpwr_regs;
 pub mod txpwr_tables_8852c;

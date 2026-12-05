@@ -4,7 +4,8 @@
 // (sha256 rtw8852c_table.c f95717ea2c6d31ea, regd.c 01a51df6125d0bef, core.h 5ea42ea3f645f88e; "GPL-2.0 OR BSD-3-Clause"). Do not edit.
 //! RTL8852C TX power data: the by-rate rows, the TX shape table, the
 //! limit and RU-limit tables of `rtw89_8852c_dflt_parms`, and the
-//! country map of regd.c. `txpwr` reads them as Linux does.
+//! country map of regd.c, and the TX power tracking tables of
+//! `rtw89_8852c_trk_cfg`. `txpwr` and `tssi` read them as Linux does.
 //!
 //! A limit table keeps only the rows Linux initialises: `*_ROWS[i]` is
 //! the flat C index of row `i` over every dimension but the channel
@@ -1148,6 +1149,97 @@ pub static TXPWR_LMT_RU_6G: [[i8; RTW89_6G_CH_NUM]; 114] = [
     [44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 0, 44, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127],
     [-16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, 0, -16, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127],
     [28, 0, 28, 0, 28, 0, 28, 0, 28, 0, 28, 0, 28, 0, 28, 28, 0, 28, 0, 28, 0, 28, 0, 30, 0, 28, 0, 28, 0, 28, 28, 0, 28, 0, 28, 0, 28, 0, 28, 0, 28, 0, 28, 0, 28, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127, 0, 127],
+];
+
+/// Linux `rtw89_8852c_trk_cfg` (rtw8852c_table.c): the compiled-in TX power
+/// tracking tables, `delta[type]` -> rows of DELTA_SWINGIDX_SIZE (30) values;
+/// a 1-D C array is one row. FNV-1a over every row's bytes in this order.
+pub const TXPWR_TRK_FNV: u32 = 0x7718b1f9;
+pub static TXPWR_TRACK_DELTA_SWINGIDX_6GB_N: [[i8; 30]; 4] = [
+    [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10],
+    [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10],
+    [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10],
+    [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_6GB_P: [[i8; 30]; 4] = [
+    [0, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 13, 14, 14, 15, 15, 16, 17, 17, 18],
+    [0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 15, 15, 16, 16],
+    [0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 15, 15, 16, 16],
+    [0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 15, 15, 16, 16],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_6GA_N: [[i8; 30]; 4] = [
+    [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6],
+    [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6],
+    [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6],
+    [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_6GA_P: [[i8; 30]; 4] = [
+    [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15],
+    [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15],
+    [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15],
+    [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_5GB_N: [[i8; 30]; 3] = [
+    [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10],
+    [0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8],
+    [0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6, 6, 7, 7, 8, 8, 8, 9, 9, 10, 10, 10, 11, 11, 12, 12],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_5GB_P: [[i8; 30]; 3] = [
+    [0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 13, 13, 14, 14, 15, 15, 16, 16],
+    [0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 13, 13, 14, 14, 15, 15, 16, 16],
+    [0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 13, 13, 14, 14, 15, 15, 16, 16],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_5GA_N: [[i8; 30]; 3] = [
+    [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6],
+    [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3],
+    [0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_5GA_P: [[i8; 30]; 3] = [
+    [0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14],
+    [0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14],
+    [0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2GB_N: [[i8; 30]; 1] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2GB_P: [[i8; 30]; 1] = [
+    [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2GA_N: [[i8; 30]; 1] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -2, -2, -2, -2, -2, -2, -2, -2, -3, -3, -3, -3, -3, -3, -3],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2GA_P: [[i8; 30]; 1] = [
+    [0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_B_N: [[i8; 30]; 1] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_B_P: [[i8; 30]; 1] = [
+    [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_A_N: [[i8; 30]; 1] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -2, -2, -2, -2, -2, -2, -2, -2, -3, -3, -3, -3, -3, -3, -3],
+];
+pub static TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_A_P: [[i8; 30]; 1] = [
+    [0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5],
+];
+pub static RTW89_8852C_TRK_CFG: [(usize, &[[i8; 30]]); 16] = [
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_6GB_N, &TXPWR_TRACK_DELTA_SWINGIDX_6GB_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_6GB_P, &TXPWR_TRACK_DELTA_SWINGIDX_6GB_P),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_6GA_N, &TXPWR_TRACK_DELTA_SWINGIDX_6GA_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_6GA_P, &TXPWR_TRACK_DELTA_SWINGIDX_6GA_P),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_5GB_N, &TXPWR_TRACK_DELTA_SWINGIDX_5GB_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_5GB_P, &TXPWR_TRACK_DELTA_SWINGIDX_5GB_P),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_5GA_N, &TXPWR_TRACK_DELTA_SWINGIDX_5GA_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_5GA_P, &TXPWR_TRACK_DELTA_SWINGIDX_5GA_P),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2GB_N, &TXPWR_TRACK_DELTA_SWINGIDX_2GB_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2GB_P, &TXPWR_TRACK_DELTA_SWINGIDX_2GB_P),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2GA_N, &TXPWR_TRACK_DELTA_SWINGIDX_2GA_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2GA_P, &TXPWR_TRACK_DELTA_SWINGIDX_2GA_P),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2G_CCK_B_N, &TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_B_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2G_CCK_B_P, &TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_B_P),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2G_CCK_A_N, &TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_A_N),
+    (crate::tssi_dpk_regs::RTW89_FW_TXPWR_TRK_TYPE_2G_CCK_A_P, &TXPWR_TRACK_DELTA_SWINGIDX_2G_CCK_A_P),
 ];
 
 /// Linux `rtw89_ww_regd`: (alpha2, txpwr_regd per band 2/5/6 GHz, func_bitmap).

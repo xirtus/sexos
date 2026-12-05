@@ -465,9 +465,11 @@ fn calibrations_complete_in_linux_order() {
     let ch = Chan::new(Band::G5, 36, Bw::B80, 42).unwrap();
     let (s, ran) = set(&mut rig, ch, true);
     let stages: Vec<Stage> = ran.stages.iter().map(|x| x.0).collect();
-    assert_eq!(stages, [Stage::Enter, Stage::Mac, Stage::Bb, Stage::Rf, Stage::Txpwr, Stage::Exit, Stage::RxDck, Stage::Iqk, Stage::Notify,
-        Stage::Done]);
-    assert!(s.report.rx_dck_done && s.report.iqk_done);
+    // rtw8852c_rfk_channel: RX DCK, IQK, TSSI, DPK, the notice. (No
+    // tssi_scan: TSSI mode is off on the first switch.)
+    assert_eq!(stages, [Stage::Enter, Stage::Mac, Stage::Bb, Stage::Rf, Stage::Txpwr, Stage::Exit, Stage::RxDck, Stage::Iqk, Stage::Tssi,
+        Stage::Dpk, Stage::Notify, Stage::Done]);
+    assert!(s.report.rx_dck_done && s.report.iqk_done && s.report.tssi_done && s.report.dpk_done && !s.report.tssi_scan);
     assert_eq!((s.report.timeouts, s.report.last_timeout, s.report.rf_busy_timeouts), (0, None, 0));
     let c = &rig.chip;
     let at = |st: Stage| ran.stages.iter().find(|x| x.0 == st).unwrap();
@@ -495,7 +497,15 @@ fn calibrations_complete_in_linux_order() {
     };
     let mut want = path(0);
     want.extend(path(1));
-    assert_eq!(c.nctl_cmds[iq.3..at(Stage::Notify).3], want[..]);
+    assert_eq!(c.nctl_cmds[iq.3..at(Stage::Tssi).3], want[..]);
+    // TSSI writes no NCTL command; it starts with _tssi_disable (path A's
+    // table: 0x5820 bit 31 first) and leaves TSSI mode on.
+    assert_eq!(at(Stage::Tssi).3, at(Stage::Dpk).3);
+    let first = c.writes[at(Stage::Tssi).1];
+    assert_eq!(first.0, BB + 0x5820);
+    assert_eq!(s.state().rfk.is_tssi_mode, [true, true]);
+    // DPK follows TSSI (its commands: see tests/tssi_dpk.rs); then the notice.
+    assert!(c.nctl_cmds[at(Stage::Dpk).3..at(Stage::Notify).3].starts_with(&[0x2819, 0x2919, 0x2a19]));
     // IQK's registers: version and the channel noted, scheduler restored.
     assert_eq!(bb(c, cr::R_IQKINF, cr::B_IQKINF_VER), 0x2a);
     assert_eq!((bb(c, cr::R_IQKCH, cr::B_IQKCH_BAND), bb(c, cr::R_IQKCH, cr::B_IQKCH_BW), bb(c, cr::R_IQKCH, cr::B_IQKCH_CH)), (1, 2, 42));
@@ -556,15 +566,20 @@ fn an_iqk_engine_that_never_answers_times_out_softly() {
     rig.chip.nctl_ok = false;
     let (s, ran) = set(&mut rig, Chan::new(Band::G2, 1, Bw::B20, 1).unwrap(), true);
     // Every one of the 2 x 12 NCTL polls ran its 8.2 ms out and was counted;
-    // the calibration went on, as Linux's does, and the notice went out.
-    assert!(s.done() && s.report.iqk_done);
-    assert_eq!(s.report.timeouts, 24);
-    assert_eq!(s.report.last_timeout, Some("iqk: nctl restore"));
-    let iq = ran.stages.iter().find(|x| x.0 == Stage::Iqk).unwrap().3;
-    assert_eq!(rig.chip.nctl_cmds.len() - iq, 24);
+    // the calibration went on, as Linux's does. DPK's one-shots time out
+    // too (20 ms each): per path the KIP preset, TX AGC and RX AGC (the
+    // sync check then fails on the silent report), and the KIP restore.
+    // Then the notice went out.
+    assert!(s.done() && s.report.iqk_done && s.report.dpk_done);
+    assert_eq!(s.report.timeouts, 24 + 8);
+    assert_eq!(s.report.last_timeout, Some("dpk: one-shot D_KIP_RESTORE"));
+    let at = |st: Stage| ran.stages.iter().find(|x| x.0 == st).unwrap().3;
+    assert_eq!(at(Stage::Tssi) - at(Stage::Iqk), 24);
+    assert_eq!(rig.chip.nctl_cmds[at(Stage::Dpk)..], [0x2819, 0x2919, 0x2a19, 0x282b, 0x292b, 0x2a2b, 0x3119, 0x312b]);
+    assert_eq!(s.state().dpk.fail, [true, true]);
     // RX DCK, IQK's phases in order, then the notice.
     assert!(ran.names.iter().position(|n| *n == "iqk: lok") > ran.names.iter().position(|n| *n == "rx dck: restore rf"));
     assert_eq!(ran.names.last(), Some(&"rf ntfy mcc"));
-    assert!(ran.spent >= 24 * 8200, "{}", ran.spent);
+    assert!(ran.spent >= 24 * 8200 + 8 * 20_000, "{}", ran.spent);
     assert_eq!(rig.chip.fwcmds.len(), rig.cmds_before + 1);
 }

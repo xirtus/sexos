@@ -12,7 +12,13 @@ published in Linux's drivers/net/wireless/realtek/rtw89/ under
   `rtw89_8852c_txpwr_lmt_{2g,5g,6g}` / `rtw89_8852c_txpwr_lmt_ru_{2g,5g,6g}`;
 - regd.c: `rtw89_ww_regd` and `rtw89_regd_map[]` (country -> regulation per
   band, function bitmap);
-- core.h: the enum values and array dimensions those use.
+- core.h: the enum values and array dimensions those use;
+- rtw8852c_table.c: `rtw89_8852c_trk_cfg`, the compiled-in TX power
+  tracking (thermal delta swing) tables `_txpwr_track_delta_swingidx_*`
+  that `_tssi_set_tmeter_tbl` reads when the firmware file carries no
+  TXPWR_TRK element. The type indices stay symbolic
+  (`RTW89_FW_TXPWR_TRK_TYPE_*` from tssi_dpk_regs.rs, checked against fw.h
+  by check_rtw_dm_regs.py).
 
 This script downloads the three files at one pinned Linux commit (the same
 commit and rtw8852c_table.c hash as gen_rtw8852c_tables.py), checks their
@@ -195,6 +201,31 @@ def regd_map(regd, names):
     return ent(ww.groups()), [ent(r) for r in rows]
 
 
+def trk_cfg(text):
+    """rtw89_8852c_trk_cfg: [(type name, array name, rows)] in initialiser order."""
+    m = re.search(r"const struct rtw89_fw_txpwr_track_cfg rtw89_8852c_trk_cfg = \{(.*?)\n\};", text, re.S)
+    if not m:
+        sys.exit("rtw89_8852c_trk_cfg not found")
+    ents = re.findall(r"\.delta\[(RTW89_FW_TXPWR_TRK_TYPE_\w+)\] = &?(_txpwr_track_delta_swingidx_\w+),", m.group(1))
+    if len(ents) != m.group(1).count(".delta["):
+        sys.exit("trk cfg: parse mismatch")
+    out = []
+    for ty, arr in ents:
+        a = re.search(r"static const s8 " + arr + r"(\[\])(\[DELTA_SWINGIDX_SIZE\])? = \{(.*?)\n\};", text, re.S)
+        if not a:
+            sys.exit("array %s not found" % arr)
+        body = a.group(3)
+        if a.group(2):
+            rows = [[int(v) for v in re.findall(r"-?\d+", r)] for r in re.findall(r"\{([^{}]*)\}", body)]
+        else:
+            rows = [[int(v) for v in re.findall(r"-?\d+", body)]]
+        for r in rows:
+            if len(r) != 30 or any(not -128 <= v <= 127 for v in r):
+                sys.exit("%s: bad row %s" % (arr, r))
+        out.append((ty, arr, rows))
+    return out
+
+
 def render(text, regd, core):
     names = c_names(core)
     out = [
@@ -205,7 +236,8 @@ def render(text, regd, core):
         + "; \"GPL-2.0 OR BSD-3-Clause\"). Do not edit.",
         "//! RTL8852C TX power data: the by-rate rows, the TX shape table, the",
         "//! limit and RU-limit tables of `rtw89_8852c_dflt_parms`, and the",
-        "//! country map of regd.c. `txpwr` reads them as Linux does.",
+        "//! country map of regd.c, and the TX power tracking tables of",
+        "//! `rtw89_8852c_trk_cfg`. `txpwr` and `tssi` read them as Linux does.",
         "//!",
         "//! A limit table keeps only the rows Linux initialises: `*_ROWS[i]` is",
         "//! the flat C index of row `i` over every dimension but the channel",
@@ -271,6 +303,26 @@ def render(text, regd, core):
             out.append("    [" + ", ".join(str(v) for v in row) + "],")
         out.append("];")
         out.append("")
+
+    trk = trk_cfg(text)
+    data = b""
+    for _, _, rows in trk:
+        for r in rows:
+            data += bytes(v & 0xFF for v in r)
+    out.append("/// Linux `rtw89_8852c_trk_cfg` (rtw8852c_table.c): the compiled-in TX power")
+    out.append("/// tracking tables, `delta[type]` -> rows of DELTA_SWINGIDX_SIZE (30) values;")
+    out.append("/// a 1-D C array is one row. FNV-1a over every row's bytes in this order.")
+    out.append("pub const TXPWR_TRK_FNV: u32 = 0x%08x;" % fnv1a(data))
+    for ty, arr, rows in trk:
+        out.append("pub static %s: [[i8; 30]; %d] = [" % (arr.upper().lstrip("_"), len(rows)))
+        for r in rows:
+            out.append("    [" + ", ".join(str(v) for v in r) + "],")
+        out.append("];")
+    out.append("pub static RTW89_8852C_TRK_CFG: [(usize, &[[i8; 30]]); %d] = [" % len(trk))
+    for ty, arr, rows in trk:
+        out.append("    (crate::tssi_dpk_regs::%s, &%s)," % (ty, arr.upper().lstrip("_")))
+    out.append("];")
+    out.append("")
 
     ww, rows = regd_map(regd, names)
     out.append("/// Linux `rtw89_ww_regd`: (alpha2, txpwr_regd per band 2/5/6 GHz, func_bitmap).")

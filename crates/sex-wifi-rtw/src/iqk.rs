@@ -194,6 +194,36 @@ enum Phase {
     Done,
 }
 
+/// rtw8852c_txck_force(path, true, ck).
+pub(crate) fn push_txck_force(prog: &mut Prog, p: u8, ck: u32) {
+    let reg = c::R_P0_RXCK | (p as u32) << 13;
+    prog.push(Act::Bb(reg, c::B_P0_TXCK_ON, 0x0));
+    prog.push(Act::Bb(reg, c::B_P0_TXCK_VAL, ck));
+    prog.push(Act::Bb(reg, c::B_P0_TXCK_ON, 0x1));
+}
+
+/// rtw8852c_rxck_force(path, true, ck).
+pub(crate) fn push_rxck_force(prog: &mut Prog, p: u8, ck: u32) {
+    let reg = c::R_P0_RXCK | (p as u32) << 13;
+    prog.push(Act::Bb(reg, c::B_P0_RXCK_ON, 0x0));
+    prog.push(Act::Bb(reg, c::B_P0_RXCK_VAL, ck));
+    prog.push(Act::Bb(reg, c::B_P0_RXCK_ON, 0x1));
+    let (ctl, en, bw0, bw1, mul, lp) = match ck { ADC_480M => RXCK_480M, ADC_960M => RXCK_960M, _ => RXCK_1920M };
+    let o = (p as u32) << 8;
+    prog.push(Act::Bb(c::R_P0_CFCH_BW0 | o, c::B_P0_CFCH_CTL, ctl));
+    prog.push(Act::Bb(c::R_P0_CFCH_BW0 | o, c::B_P0_CFCH_EN, en));
+    prog.push(Act::Bb(c::R_P0_CFCH_BW0 | o, c::B_P0_CFCH_BW0, bw0));
+    prog.push(Act::Bb(c::R_P0_CFCH_BW1 | o, c::B_P0_CFCH_BW1, bw1));
+    prog.push(Act::Bb(c::R_DRCK | o, c::B_DRCK_MUL, mul));
+    prog.push(Act::Bb(c::R_ADCMOD | o, c::B_ADCMOD_LP, lp));
+}
+
+/// rtw8852c_disable_rxagc.
+pub(crate) fn push_disable_rxagc(prog: &mut Prog, p: u8, en: u32) {
+    if p == 0 { prog.push(Act::Bb(c::R_P0_AGC_CTL, c::B_P0_AGC_EN, en)); } else { prog.push(Act::Bb(c::R_P1_AGC_CTL, c::B_P1_AGC_EN, en)); }
+}
+
+/// The paths of one PHY without DBCC (`_kpath`: both).
 const PATHS: [RfPath; 2] = [RfPath::A, RfPath::B];
 
 /// Runs `rtw8852c_iqk(PHY 0)` one bounded step per call.
@@ -267,34 +297,11 @@ impl Iqk {
         self.bb(rfc, 0x00000002, 0x0);
     }
 
-    /// rtw8852c_txck_force(path, true, ck).
-    fn txck_force(&mut self, p: u8, ck: u32) {
-        let reg = c::R_P0_RXCK | (p as u32) << 13;
-        self.bb(reg, c::B_P0_TXCK_ON, 0x0);
-        self.bb(reg, c::B_P0_TXCK_VAL, ck);
-        self.bb(reg, c::B_P0_TXCK_ON, 0x1);
-    }
-
-    /// rtw8852c_rxck_force(path, true, ck).
-    fn rxck_force(&mut self, p: u8, ck: u32) {
-        let reg = c::R_P0_RXCK | (p as u32) << 13;
-        self.bb(reg, c::B_P0_RXCK_ON, 0x0);
-        self.bb(reg, c::B_P0_RXCK_VAL, ck);
-        self.bb(reg, c::B_P0_RXCK_ON, 0x1);
-        let (ctl, en, bw0, bw1, mul, lp) = match ck { ADC_480M => RXCK_480M, ADC_960M => RXCK_960M, _ => RXCK_1920M };
-        let o = (p as u32) << 8;
-        self.bb(c::R_P0_CFCH_BW0 | o, c::B_P0_CFCH_CTL, ctl);
-        self.bb(c::R_P0_CFCH_BW0 | o, c::B_P0_CFCH_EN, en);
-        self.bb(c::R_P0_CFCH_BW0 | o, c::B_P0_CFCH_BW0, bw0);
-        self.bb(c::R_P0_CFCH_BW1 | o, c::B_P0_CFCH_BW1, bw1);
-        self.bb(c::R_DRCK | o, c::B_DRCK_MUL, mul);
-        self.bb(c::R_ADCMOD | o, c::B_ADCMOD_LP, lp);
-    }
+    fn txck_force(&mut self, p: u8, ck: u32) { push_txck_force(&mut self.prog, p, ck); }
+    fn rxck_force(&mut self, p: u8, ck: u32) { push_rxck_force(&mut self.prog, p, ck); }
 
     /// rtw8852c_disable_rxagc.
-    fn rxagc(&mut self, p: u8, en: u32) {
-        if p == 0 { self.bb(c::R_P0_AGC_CTL, c::B_P0_AGC_EN, en); } else { self.bb(c::R_P1_AGC_CTL, c::B_P1_AGC_EN, en); }
-    }
+    fn rxagc(&mut self, p: u8, en: u32) { push_disable_rxagc(&mut self.prog, p, en); }
 
     fn stop_list(&mut self) {
         // rtw89_mac_stop_sch_tx_v1(phy 0 as MAC 0, SEL_ALL).

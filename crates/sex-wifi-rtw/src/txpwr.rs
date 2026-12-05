@@ -197,12 +197,20 @@ pub struct Rfe<'a> {
     pub tx_shape_lmt_ru: Option<Conf<'a>>,
     /// `elm_info->regd` (the REGD element); `None` is `rtw89_regd_map`.
     pub regd: Option<Conf<'a>>,
+    /// The TX power tracking tables `_tssi_set_tmeter_tbl` reads:
+    /// `elm_info->txpwr_trk` (the TXPWR_TRK element) or `rtw89_8852c_trk_cfg`.
+    pub trk: crate::tssi::TrkCfg<'a>,
+    /// Linux refused the file's TXPWR_TRK element: it then fails
+    /// `rtw89_fw_recognize_elements` and the probe. The caller should do
+    /// the same; `trk` holds the compiled-in tables meanwhile.
+    pub trk_error: Option<crate::tssi::TrkError>,
 }
 
 impl Rfe<'static> {
     pub fn builtin() -> Self {
         Self { byr: BUILTIN_BYRATE, byrate: None, lmt: [None; 3], lmt_ru: [None; 3], da_lmt: [None; 3],
-            da_lmt_ru: [None; 3], tx_shape_lmt: None, tx_shape_lmt_ru: None, regd: None }
+            da_lmt_ru: [None; 3], tx_shape_lmt: None, tx_shape_lmt_ru: None, regd: None,
+            trk: crate::tssi::TrkCfg::builtin(), trk_error: None }
     }
 }
 
@@ -245,6 +253,11 @@ impl<'a> Rfe<'a> {
             if take { *dst = Some(c); }
         }
         if let Some(c) = &me.byrate { me.byr = load_byrate_fw(c); }
+        match crate::tssi::TrkCfg::from_firmware(container, chip_aid) {
+            Ok(Some(trk)) => me.trk = trk,
+            Ok(None) => {}
+            Err(e) => me.trk_error = Some(e),
+        }
         me
     }
 

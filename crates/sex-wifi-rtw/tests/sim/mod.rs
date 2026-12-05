@@ -115,10 +115,59 @@ pub struct SimChip {
     pub nctl_ok: bool,
     /// NCTL commands started (writes to BB 0x8000, R_NCTL_CFG).
     pub nctl_cmds: Vec<u32>,
+    /// NCTL commands the engine never reports done for (0xbff8 stays off
+    /// 0x55 while one of them is the last command), even with `nctl_ok`.
+    pub nctl_never: Vec<u32>,
+    /// The DPK report engine (`R_RPT_COM`, `R_RPT_PER`); None: they read
+    /// as plain registers (0 unless written).
+    pub dpk: Option<DpkSim>,
     /// The firmware never clears the H2C register trigger.
     pub h2creg_stuck: bool,
     /// Register messages taken: the four H2C data registers.
     pub h2creg: Vec<[u32; 4]>,
+}
+
+/// What the KIP reports during DPK. `R_RPT_COM` (BB 0x80fc) shows, by the
+/// report select in `R_KIP_RPT1` (BB 0x80d4 bits 21:16):
+/// - 0x00: the digital gain (27:16), correlation value (15:8) and index
+///   (7:0);
+/// - 0x09: the sync DC, I in 27:16 and Q in 11:0 (12-bit signed);
+/// - 0x08: the RX BB gain (5:0);
+/// - 0x06: with `R_DPK_CFG2` bit 14 set, the gain loss index (7:4) of the
+///   latest D_GAIN_LOSS one-shot (`gl[n]`, the last entry repeating);
+///   else the PA scan sample `R_DPK_CFG3` byte 3 selects (0x00: `pas[0]`,
+///   0x1f: `pas[1]`), I in 31:16 and Q in 15:0;
+/// - 0x0f: the sync error bit (30) of the latest D_MDPK_IDL one-shot
+///   (`synerr[n]`, the last entry repeating).
+/// `R_RPT_PER` (BB 0x81fc + path * 0x100) bits 31:29 read `kset`.
+#[derive(Clone, Debug, Default)]
+pub struct DpkSim {
+    pub corr_idx: u8,
+    pub corr_val: u8,
+    pub dc_i: u16,
+    pub dc_q: u16,
+    pub dgain: u16,
+    pub rxbb: u8,
+    pub gl: Vec<u8>,
+    pub pas: [(u16, u16); 2],
+    pub synerr: Vec<bool>,
+    pub kset: u8,
+    /// D_GAIN_LOSS and D_MDPK_IDL one-shots seen (both paths).
+    pub gl_shots: usize,
+    pub idl_shots: usize,
+}
+
+impl DpkSim {
+    /// A KIP whose sync passes, digital gain in range, gain loss `gl`,
+    /// a flat PA scan, sync errors `synerr`, k set 1 (reported as 2).
+    pub fn good(gl: Vec<u8>, synerr: Vec<bool>) -> Self {
+        Self { corr_idx: 0x10, corr_val: 0xc8, dc_i: 0xff6, dc_q: 0x00c, dgain: 0x5a0, rxbb: 0x12, gl, pas: [(0x100, 0x80), (0x100, 0x80)],
+            synerr, kset: 2, gl_shots: 0, idl_shots: 0 }
+    }
+
+    fn pick<T: Copy + Default>(v: &[T], n: usize) -> T {
+        if v.is_empty() { T::default() } else { v[(n.max(1) - 1).min(v.len() - 1)] }
+    }
 }
 
 /// The two efuses. The main one ("DDV", 2048 cells behind EFUSE_CTRL's 11
@@ -188,7 +237,8 @@ impl SimChip {
             swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, rf: [[0; 256]; 2], rf_log: Vec::new(),
             swsi_read_reads: Some(0), swsi_read: None, rck_code: None, rx_dck_ok: false, rx_dck_tia: BTreeMap::new(),
             dack_msbk: None, hfc_lost_pages: 0, fw_acks: false, h2c_reject: BTreeMap::new(), c2h_sent: 0,
-            c2h_dropped: 0, phycap: None, h2creg_stuck: false, h2creg: Vec::new(), nctl_ok: false, nctl_cmds: Vec::new() }
+            c2h_dropped: 0, phycap: None, h2creg_stuck: false, h2creg: Vec::new(), nctl_ok: false, nctl_cmds: Vec::new(),
+            nctl_never: Vec::new(), dpk: None }
     }
 
     /// A chip whose RF calibrations answer: DRCK done with code 0x15, the
@@ -572,7 +622,17 @@ impl SimChip {
                 self.swsi_read = Some((v, self.swsi_read_reads.unwrap_or(u32::MAX)));
                 self.regs.insert(off, value);
             }
-            0x1_8000 => { self.nctl_cmds.push(value); self.regs.insert(off, value); }
+            0x1_8000 => {
+                self.nctl_cmds.push(value);
+                if let Some(d) = self.dpk.as_mut() {
+                    match (value >> 8) & 0xff {
+                        0x2c => d.gl_shots += 1,
+                        0x2d => d.idl_shots += 1,
+                        _ => {}
+                    }
+                }
+                self.regs.insert(off, value);
+            }
             _ => { self.regs.insert(off, value); }
         }
     }
@@ -620,7 +680,26 @@ impl Mmio for SimChip {
                 None => self.reg(off),
             },
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
-            0x1_bff8 if self.nctl_ok => (self.reg(off) & !0xff) | 0x55,
+            0x1_bff8 if self.nctl_ok && !self.nctl_never.contains(&self.reg(0x1_8000)) => (self.reg(off) & !0xff) | 0x55,
+            0x1_80fc if self.dpk.is_some() => {
+                let d = self.dpk.as_ref().unwrap();
+                let sel = (self.reg(0x1_80d4) >> 16) & 0x3f;
+                match sel {
+                    0x00 => (d.dgain as u32 & 0xfff) << 16 | (d.corr_val as u32) << 8 | d.corr_idx as u32,
+                    0x09 => (d.dc_i as u32 & 0xfff) << 16 | (d.dc_q as u32 & 0xfff),
+                    0x08 => d.rxbb as u32 & 0x3f,
+                    0x06 if self.reg(0x1_80bc) & 1 << 14 != 0 => (DpkSim::pick(&d.gl, d.gl_shots) as u32 & 0xf) << 4,
+                    0x06 => {
+                        let (i, q) = if self.reg(0x1_80c0) >> 24 == 0x1f { d.pas[1] } else { d.pas[0] };
+                        (i as u32) << 16 | q as u32
+                    }
+                    0x0f => (DpkSim::pick(&d.synerr, d.idl_shots) as u32) << 30,
+                    _ => 0,
+                }
+            }
+            0x1_81fc | 0x1_82fc if self.dpk.is_some() => {
+                (self.reg(off) & 0x1fff_ffff) | (self.dpk.as_ref().unwrap().kset as u32 & 7) << 29
+            }
             // DAC calibration read-back: the MSBK entry selected for this path and I/Q.
             0x1_c05c | 0x1_c080 | 0x1_c15c | 0x1_c180 if self.dack_msbk.is_some() => {
                 let (p, iq, sel) = match off {

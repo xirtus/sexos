@@ -48,6 +48,9 @@ pub enum Act {
     BbClr(u32, u32),
     /// rtw89_phy_read32_mask; the value is kept.
     BbRead(u32, u32),
+    /// rtw89_phy_write32_mask of a value kept earlier in this list:
+    /// (register, mask, index of the kept value).
+    BbKept(u32, u32, u8),
     /// A BB read Linux makes for a debug line; the value is dropped.
     BbPeek(u32),
     /// rtw89_write32_mask: (MAC register, mask, field value).
@@ -203,6 +206,11 @@ impl Prog {
             Act::BbSet(reg, bits) => { let v = m.read32(bb(reg)); m.write32(bb(reg), v | bits); }
             Act::BbClr(reg, bits) => { let v = m.read32(bb(reg)); m.write32(bb(reg), v & !bits); }
             Act::BbRead(reg, mask) => { let v = (m.read32(bb(reg)) & mask) >> shift_of(mask); self.keep(v); }
+            Act::BbKept(reg, mask, idx) => {
+                let value = self.kept(idx as usize);
+                let v = m.read32(bb(reg));
+                m.write32(bb(reg), (v & !mask) | put(mask, value));
+            }
             Act::BbPeek(reg) => { let _ = m.read32(bb(reg)); }
             Act::Mac(reg, mask, value) => { let v = m.read32(reg); m.write32(reg, (v & !mask) | put(mask, value)); }
             Act::MacWrite(reg, value) => m.write32(reg, value),

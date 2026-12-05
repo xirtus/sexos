@@ -21,7 +21,10 @@
 # over the H2C/C2H registers, the station interface's port registers and host
 # commands byte for byte; tests/hostif.rs), channel switching with the TX
 # power setup (by-rate, limits from generated Linux tables per regulation;
-# tests/channel.rs, tests/txpwr.rs), the register
+# tests/channel.rs, tests/txpwr.rs), the TSSI and DPK calibrations of a
+# channel switch (TSSI thermal tables from firmware element 18 or the
+# generated Linux fallback, efuse DE, tssi_scan on a band change, the DPK
+# stepper with its retry and soft timeouts; tests/tssi_dpk.rs), the register
 # names of all of it compared with the pinned Linux headers and the
 # calibration tables with their pinned source when those can be fetched.
 # No radio here: the chip itself is only proven on the ASUS TUF A14.
@@ -56,7 +59,7 @@ rc=0; python3 -I scripts/check_rtw_dm_regs.py || rc=$?
 case "$rc" in
   0) ;;
   3) echo "[gate.wifi.rtw] note: Linux headers not fetched; dm/rfk/hostif register check skipped" ;;
-  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs, rfk_regs.rs, hostif_regs.rs, channel_regs.rs or txpwr_regs.rs differs from the Linux headers" >&2; exit 1 ;;
+  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs, rfk_regs.rs, hostif_regs.rs, channel_regs.rs, txpwr_regs.rs or tssi_dpk_regs.rs differs from the Linux headers" >&2; exit 1 ;;
 esac
 cargo test -p sex-wifi-rtw --locked -- --nocapture
 echo "[gate.wifi.rtw.result] PASS scope=driver_core_host_not_radio"
