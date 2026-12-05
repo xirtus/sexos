@@ -6,7 +6,7 @@ import shell_source
 
 # Independent qualification bound. A larger logged value cannot authorize a
 # larger BOOT inventory; changing this profile needs an explicit checker change.
-EXPECTED_BOOT_MAIN_CAPACITY=64
+EXPECTED_BOOT_MAIN_CAPACITY=128
 
 # Reviewed causal implementations, not hashes inferred from the trace. Known
 # variants include reviewed keyboard-log/SDK plumbing and c20934ae's BOOT
@@ -505,7 +505,7 @@ def inspect(text,active=True,*,browser_tasks=(15,),source_root=None):
  selected=tuple(browser_tasks)if valid_browser_tasks else()
  if not valid_browser_tasks:errors.append('invalid explicit Browser task IDs: require 1..64 unique positive u32 identities')
  markers=list(re.finditer(re.escape('[boot.self_wait.sealed'),text))
- seals=list(re.finditer(r'^\[boot.self_wait.sealed\] tasks=([1-9][0-9]?) capacity='+str(EXPECTED_BOOT_MAIN_CAPACITY)+r' max_ticks=64 runtime_registration=0\r?\n',text,re.M))
+ seals=list(re.finditer(r'^\[boot.self_wait.sealed\] tasks=([1-9][0-9]{0,2}) capacity='+str(EXPECTED_BOOT_MAIN_CAPACITY)+r' max_ticks=64 runtime_registration=0\r?\n',text,re.M))
  authority=list(re.finditer(r'\[sexnet.wait.authority\] invalid_intervals=3 spare_arguments=4 ok=1',text))
  parks=list(re.finditer(r'\[scheduler.self_wait.park\] task=(\d+) ticks=(\d+) deadline=(\d+) count=(\d+)(?: task_count=(\d+))?',text))
  expiries=list(re.finditer(r'\[scheduler.self_wait.expired\] task=(\d+) deadline=(\d+) now=(\d+) count=(\d+)(?: task_count=(\d+))?',text))

@@ -20,3 +20,7 @@ with the kernel's program manager work).
   text and sound regions all follow the catalog.
 - Goldens updated: catalog rows 61, desktop surfaces 99, app surfaces 98,
   Files terminal lanes 61, Shell lifecycle capacity roster 61.
+- Kernel `self_wait::BOOT_MAIN_CAPACITY` 64 -> 128: every BOOT main task (services
+  plus all 61 catalog rows) is registered for timed waits at BOOT, and 64 slots
+  panicked with `BOOT_SELF_WAIT_INVENTORY`. The timer visits at most 128 slots.
+  Self-wait pin, host gate controls and log-checker bounds follow.
