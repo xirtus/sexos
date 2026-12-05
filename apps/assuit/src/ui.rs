@@ -6,7 +6,7 @@
 //! panes) follows with M11.
 use crate::book::{Book, Chord, Picture};
 use sex_office::{Canvas, Pen};
-use sex_std::sex_app::{self, Event, Nav};
+use sex_std::sex_app::{self, doc, Event, Nav};
 use sex_std::sex_pdx::app_key::Key;
 use sex_std::sex_pdx::app_pointer::{Kind, Pointer};
 
@@ -34,7 +34,7 @@ pub struct Ui {
     places: Vec<(i32, i32, i32, i32, f32)>,
     /// The Ctrl+F or Ctrl+H prompt, while it is open.
     find: Option<Prompt>,
-    /// The Ctrl+Shift+S style list, while it is open: (id, name) and the highlighted row.
+    /// The Ctrl+Shift+Y style list, while it is open: (id, name) and the highlighted row.
     picker: Option<(Vec<(String, String)>, usize)>,
     /// The Save As or Go To prompt, while it is open.
     ask: Option<Ask>,
@@ -45,11 +45,32 @@ pub struct Ui {
     unkept: Option<u64>,
     /// The page Go To asked for, to scroll to on the next draw.
     scroll_to: Option<usize>,
+    /// A file dialog to show once the key is handled (it needs the window).
+    want: Option<Want>,
+    /// The unsaved-changes question, and what follows it.
+    unsaved: Option<Then>,
+    /// Where the question's buttons were drawn.
+    dialog: Option<sex_office::dialog::Drawn>,
+    /// Shell's close was declined once for the question: the next Close is final.
+    close_declined: bool,
+    /// Quit after this key or click (the question answered for a close).
+    quit: bool,
 }
+
+/// A Loom dialog the window will show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want { SaveAs, Open, SaveThenClose, SaveThenOpen }
+
+/// What the unsaved-changes question decides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then { Close, Open }
 
 /// A one-line prompt in the status line.
 enum Ask {
-    /// Ctrl+Shift+E: a file name; its extension picks the format.
+    /// Ctrl+O's old status-line prompt (Open is Loom's dialog now; kept for programs driving it).
+    #[allow(dead_code)]
+    Open(String),
+    /// Ctrl+Shift+E: a name in its own folder (export); its extension picks the format.
     SaveAs(String),
     /// Ctrl+G: a page number.
     GoTo(String),
@@ -88,6 +109,7 @@ mod code {
     pub const E: u8 = 0x12;
     pub const G: u8 = 0x22;
     pub const P: u8 = 0x19;
+    pub const Y: u8 = 0x15;
     pub fn page_up(c: u8) -> bool { matches!(c, 0x49 | 0x68) }
     pub fn page_down(c: u8) -> bool { matches!(c, 0x51 | 0x6D) }
 }
@@ -114,7 +136,7 @@ fn key_name(key: Key) -> Option<String> {
 
 impl Ui {
     pub fn new(book: Book, name: String) -> Ui {
-        Ui { book, name, zoom: 1.0, scroll: 0, shown: Vec::new(), message: String::new(), pen: Pen::sans(13), places: Vec::new(), find: None, picker: None, ask: None, recovered: false, unkept: None, scroll_to: None }
+        Ui { book, name, zoom: 1.0, scroll: 0, shown: Vec::new(), message: String::new(), pen: Pen::sans(13), places: Vec::new(), find: None, picker: None, ask: None, recovered: false, unkept: None, scroll_to: None, want: None, unsaved: None, dialog: None, close_declined: false, quit: false }
     }
 
     fn scale(&mut self, page: usize, width: i32) -> f32 {
@@ -223,6 +245,7 @@ impl Ui {
         let status = if let Some(ask) = &self.ask {
             let said = |hint: &str| if self.message.is_empty() { hint.to_string() } else { self.message.clone() };
             match ask {
+                Ask::Open(name) => format!("Open: {name}_   {}", said("docx, doc, odt, rtf, html, md or txt; Enter opens, Esc closes")),
                 Ask::SaveAs(name) => format!("Save as: {name}_   {}", said("docx, odt, rtf, html, md, txt or pdf; Enter saves, Esc closes")),
                 Ask::GoTo(page) => format!("Go to page: {page}_   {}", said(&format!("1 to {pages}; Enter goes, Esc closes"))),
             }
@@ -239,12 +262,16 @@ impl Ui {
                 }
             }
         } else if self.message.is_empty() {
-            format!("{}{}   Page {} of {}   {}   {} words   Ctrl+S save  Ctrl+Shift+E save as  Ctrl+P PDF  Ctrl+F find  Ctrl+H replace  Ctrl+G go to  Ctrl+Shift+S styles  Ctrl+B/I/U  Ctrl+Z undo  Ctrl+=/- zoom",
+            format!("{}{}   Page {} of {}   {}   {} words   Ctrl+S save  Ctrl+Shift+S save as  Ctrl+O open  Ctrl+P PDF  Ctrl+F find  Ctrl+H replace  Ctrl+G go to  Ctrl+Shift+Y styles  Ctrl+B/I/U  Ctrl+Z undo  Ctrl+=/- zoom",
                 self.name, if self.book.dirty() { " (changed)" } else { "" }, page + 1, pages, self.book.paragraph_style(), self.book.words())
         } else {
             self.message.clone()
         };
         self.pen.text(&mut canvas, 10, view_h + (STATUS_H - self.pen.line_height()) / 2, &status, DIM, Some((0, w - 10)));
+        self.dialog = self.unsaved.map(|_| {
+            let labels: Vec<&str> = doc::UNSAVED_BUTTONS.iter().map(|b| b.0).collect();
+            sex_office::dialog::draw(&mut canvas, doc::UNSAVED_TITLE, &doc::unsaved_message(&self.name), &labels, labels.len() - 1)
+        });
         window.show_pixels(width, height);
         let short: String = self.name.chars().take(15).collect();
         window.title(format!("{short}{}", if self.book.dirty() { "*" } else { "" }).as_bytes());
@@ -306,10 +333,10 @@ impl Ui {
         }
     }
 
-    /// A key while the Save As or Go To prompt is open.
+    /// A key while the Open, Save As or Go To prompt is open.
     fn ask_key(&mut self, key: Key) {
         let Some(ask) = &mut self.ask else { return };
-        let text = match ask { Ask::SaveAs(t) | Ask::GoTo(t) => t };
+        let text = match ask { Ask::Open(t) | Ask::SaveAs(t) | Ask::GoTo(t) => t };
         match key.code {
             code::ESC => { self.ask = None; self.message.clear(); return; }
             code::BACKSPACE => { text.pop(); self.message.clear(); return; }
@@ -321,6 +348,36 @@ impl Ui {
         }
         let typed = text.trim().to_string();
         if typed.is_empty() { return; }
+        if matches!(ask, Ask::Open(_)) {
+            self.keep();
+            // Changes kept for this document (by `keep()` or a crash) come back first, as at start.
+            let recovered = Book::open_recovered(&typed);
+            let was_recovered = recovered.is_some();
+            let opened = match recovered {
+                Some(book) => Ok(book),
+                None if std::fs::metadata(&typed).is_ok() => Book::open(&typed),
+                None => Ok(Book::blank(&typed)),
+            };
+            match opened {
+                Ok(book) => {
+                    self.ask = None;
+                    self.book = book;
+                    self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
+                    self.scroll = 0;
+                    self.recovered = was_recovered;
+                    self.unkept = None;
+                    self.invalidate();
+                    sex_std::record(&format!("[assuit.open] name={typed} pages={} recovered={}", self.book.pages(), was_recovered as u8));
+                    self.message = if was_recovered {
+                        "Brought back the changes not saved last time: Ctrl+S keeps them, Esc throws them away".into()
+                    } else {
+                        format!("Opened {}", self.name)
+                    };
+                }
+                Err(e) => self.message = e,
+            }
+            return;
+        }
         if matches!(ask, Ask::GoTo(_)) {
             let Ok(n) = typed.parse::<usize>() else { self.message = format!("{typed} is not a page number"); return };
             self.ask = None;
@@ -342,6 +399,81 @@ impl Ui {
         }
     }
 
+    /// The person answered the unsaved-changes question.
+    fn answer(&mut self, a: doc::Answer) {
+        let Some(then) = self.unsaved.take() else { return };
+        sex_std::record(&format!("[assuit.unsaved.answer] {a:?}"));
+        match (a, then) {
+            (doc::Answer::Cancel, _) => { self.close_declined = false; self.message = "Kept open.".into(); }
+            (doc::Answer::Discard, Then::Close) => { self.book.forget_recovery(); self.quit = true; }
+            (doc::Answer::Discard, Then::Open) => self.want = Some(Want::Open),
+            (doc::Answer::Save, Then::Close) => self.want = Some(Want::SaveThenClose),
+            (doc::Answer::Save, Then::Open) => self.want = Some(Want::SaveThenOpen),
+        }
+    }
+
+    /// Whether Ctrl+S can write the document where it is, without asking where.
+    fn has_home(&self) -> bool { self.book.save_path() == self.book.path || !self.book.path.starts_with('@') }
+
+    /// Shows the Loom dialog a key asked for, and does what it answers.
+    fn files(&mut self, window: &mut sex_app::Window) {
+        let Some(want) = self.want.take() else { return };
+        if matches!(want, Want::SaveThenClose | Want::SaveThenOpen) {
+            let saved = if self.has_home() { self.save(); !self.book.dirty() } else { self.save_as(window) };
+            if !saved { return; }
+            if want == Want::SaveThenClose { self.quit = true; return; }
+        }
+        match want {
+            Want::SaveAs => { self.save_as(window); }
+            Want::Open | Want::SaveThenOpen => self.open(window),
+            Want::SaveThenClose => {}
+        }
+        self.draw(window);
+    }
+
+    /// Ctrl+Shift+S: Loom's Save As dialog, then the document goes on in the new file.
+    fn save_as(&mut self, window: &mut sex_app::Window) -> bool {
+        let suggestion = self.book.save_path().rsplit('/').next().unwrap_or("Untitled.docx").to_string();
+        let picked = match doc::save_as_target(window, suggestion.as_bytes()) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = "Save As cancelled".into(); return false; }
+        };
+        sex_std::record(&format!("[assuit.picked] path={picked}"));
+        match self.book.save_as(&picked) {
+            Ok((path, bytes)) => {
+                sex_std::record(&format!("[assuit.saved-as] name={path} bytes={bytes}"));
+                let short = path.rsplit('/').next().unwrap_or(&path).to_string();
+                if path == self.book.path { self.name = short.clone(); self.recovered = false; self.unkept = None; }
+                self.message = format!("Saved {short} ({bytes} bytes)");
+                true
+            }
+            Err(e) => { sex_std::record(&format!("[assuit.save-failed] {e}")); self.message = e; false }
+        }
+    }
+
+    /// Ctrl+O: Loom's Open dialog, then the chosen document replaces this one.
+    fn open(&mut self, window: &mut sex_app::Window) {
+        let picked = match doc::open_target(window) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = "Open cancelled".into(); return; }
+        };
+        match Book::open(&picked) {
+            Ok(book) => {
+                self.book.forget_recovery();
+                self.book = book;
+                self.name = picked.rsplit('/').next().unwrap_or(&picked).to_string();
+                self.scroll = 0;
+                self.recovered = false;
+                self.unkept = None;
+                self.close_declined = false;
+                self.invalidate();
+                sex_std::record(&format!("[assuit.opened] name={picked} pages={}", self.book.pages()));
+                self.message = format!("Opened {}", self.name);
+            }
+            Err(e) => { sex_std::record(&format!("[assuit.open-failed] {e}")); self.message = format!("Could not open {picked}: {e}"); }
+        }
+    }
+
     /// Writes every page as a PDF beside the document.
     fn export_pdf(&mut self) {
         match self.book.export_pdf() {
@@ -358,6 +490,7 @@ impl Ui {
 
     /// One key: Assuit's own (save, zoom), then WordCraft's shortcut, then typed text.
     fn key(&mut self, key: Key) {
+        if self.unsaved.is_some() { if let Some(a) = doc::unsaved_key(key) { self.answer(a); } return; }
         if self.ask.is_some() { return self.ask_key(key); }
         if self.find.is_some() { return self.find_key(key); }
         if self.picker.is_some() { return self.picker_key(key); }
@@ -368,7 +501,7 @@ impl Ui {
                 (code::E, _) if key.shift => { self.ask = Some(Ask::SaveAs(self.name.clone())); return; }
                 (code::G, _) if !key.shift => { self.ask = Some(Ask::GoTo(String::new())); return; }
                 (code::P, _) if !key.shift => return self.export_pdf(),
-                (code::S, _) if key.shift => {
+                (code::Y, _) if key.shift => {
                     let styles = self.book.styles();
                     let current = self.book.paragraph_style();
                     let at = styles.iter().position(|s| s.1 == current).unwrap_or(0);
@@ -376,7 +509,12 @@ impl Ui {
                     if !styles.is_empty() { self.picker = Some((styles, at)); }
                     return;
                 }
-                (code::S, _) => return self.save(),
+                _ if doc::command(key) == Some(doc::Command::SaveAs) => { self.want = Some(Want::SaveAs); return; }
+                _ if doc::command(key) == Some(doc::Command::Open) => {
+                    if self.book.dirty() { self.unsaved = Some(Then::Open); } else { self.want = Some(Want::Open); }
+                    return;
+                }
+                (code::S, _) => { if self.has_home() { return self.save(); } self.want = Some(Want::SaveAs); return; }
                 (code::F, _) if !key.shift => { self.find = Some(Prompt { what: String::new(), with: None, on_with: false }); return; }
                 (code::H, _) if !key.shift => { self.find = Some(Prompt { what: String::new(), with: Some(String::new()), on_with: false }); return; }
                 (_, Some(b'=' | b'+')) => { self.zoom = (self.zoom * 1.25).min(4.0); self.invalidate(); return; }
@@ -467,6 +605,12 @@ impl Ui {
     /// A click puts the caret where it lands; dragging with the button held selects;
     /// the wheel scrolls.
     fn pointer(&mut self, p: Pointer) -> bool {
+        if self.unsaved.is_some() {
+            if let (Kind::Down { button: 0 }, Some(d)) = (p.kind, &self.dialog) {
+                if let Some(i) = d.hit(p.x as i32, p.y as i32) { self.answer(doc::UNSAVED_BUTTONS[i].1); return true; }
+            }
+            return false;
+        }
         // The style list is modal: the pages under it do not take clicks.
         if self.picker.is_some() { return false; }
         let extend = match p.kind {
@@ -490,12 +634,26 @@ impl Ui {
                 continue;
             };
             match event {
-                Event::Close => { self.keep(); break; }
+                Event::Close => {
+                    // Unsaved changes: ask first (Shell's next Close is final).
+                    if self.book.dirty() && !self.close_declined {
+                        doc::decline_close(window);
+                        self.close_declined = true;
+                        self.unsaved = Some(Then::Close);
+                        sex_std::record("[assuit.unsaved.asked] then=close");
+                        self.draw(window);
+                        continue;
+                    }
+                    self.keep();
+                    break;
+                }
                 Event::Resize { .. } => self.draw(window),
                 Event::Key(key) => {
                     let dirty = self.book.dirty();
                     let edits = self.book.edits;
                     self.key(key);
+                    self.files(window);
+                    if self.quit { break; }
                     // An edit (typing, formatting, a style, undo): keep it soon, and the
                     // brought-back changes become the user's own.
                     if self.book.edits != edits && self.book.dirty() {
@@ -510,7 +668,10 @@ impl Ui {
                     }
                 }
                 Event::Pointer(p) => {
-                    if self.pointer(p) { self.draw(window); }
+                    let changed = self.pointer(p);
+                    self.files(window);
+                    if self.quit { break; }
+                    if changed { self.draw(window); }
                 }
                 // Drag and drop: nothing to take yet.
                 _ => {}

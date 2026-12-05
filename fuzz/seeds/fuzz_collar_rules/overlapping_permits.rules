@@ -1,0 +1,2 @@
+permit power target /x run 1 until 5
+permit power target /x run 1 until 9

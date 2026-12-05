@@ -519,12 +519,12 @@ pub(crate) unsafe fn program_keys(subject:sex_pdx::clipboard::Subject)->u64{
 }
 /// A program asks for desktop keys or numpad marks; only a running program can.
 pub(crate) unsafe fn shell_keys_message(msg:&sex_pdx::PdxMessage)->bool{
-    use sex_pdx::app_key::{OP_KEYS,DESKTOP_KEYS,KEYPAD};
+    use sex_pdx::app_key::{OP_KEYS,DESKTOP_KEYS,FUNCTION_KEYS,KEYPAD};
     if msg.type_id!=OP_KEYS{return false}
     let subject=sex_pdx::clipboard::Subject{pd:msg.caller_pd,task:msg.caller_task};
     let program=APP_CUSTODY.iter().flatten().any(|e|e.target==subject.pd&&e.task==subject.task&&!e.dead&&!e.retired
         &&app_catalog::by_surface(e.target,e.surface).is_some_and(|r|r.app==app_catalog::App::Program));
-    let flags=msg.arg0&(DESKTOP_KEYS|KEYPAD);
+    let flags=msg.arg0&(DESKTOP_KEYS|FUNCTION_KEYS|KEYPAD);
     if !program||msg.arg0!=flags||msg.arg1!=0||msg.arg2!=0{
         sex_pdx::serial_record!("[shell.keys.denied] caller={} task={}",subject.pd,subject.task);return true
     }

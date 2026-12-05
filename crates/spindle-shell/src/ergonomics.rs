@@ -25,9 +25,9 @@ const FROST: &str = "\x1b[38;2;236;239;244m";
 
 /// Commands handled directly by Spindle / session host rather than external binaries.
 pub const SHELL_EXTRA_CMDS: &[&str] = &[
-    "alias", "attach", "bars", "btop", "clear", "colors", "exit", "export", "fm", "help",
+    "abbr", "alias", "attach", "bars", "btop", "clear", "colors", "exit", "export", "fm", "help",
     "history", "htop", "ranger", "snapshot", "spin", "theme", "top",
-    "unalias", "update", "vtcheck", "which", "write", "y", "yazi",
+    "unabbr", "unalias", "update", "vtcheck", "which", "write", "y", "yazi", "z",
 ];
 
 /// Default Void `.zshrc` / Linux quality-of-life aliases.

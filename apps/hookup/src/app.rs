@@ -86,7 +86,15 @@ struct App {
     pressed: Option<HitAction>,
     hits: Vec<HitBox>,
     fonts: Fonts,
+    /// An announcement that could not be sent (the network was not ready yet when
+    /// Hookup started): sent again on the next one-second tick.
+    reannounce: bool,
+    /// Announcements resent so far; capped so a machine with no network stays quiet.
+    reannounced: u32,
 }
+
+/// How many times a failed announcement is resent, one second apart.
+const REANNOUNCE_MAX: u32 = 60;
 
 /// FNV-1a over a file's bytes: the gate compares it with the bytes it sent.
 fn fnv(data: &[u8]) -> u64 {
@@ -144,6 +152,9 @@ impl App {
             }
             Net::Announced { to, ok } => {
                 record(format!("[hookup.announced] to={to} ok={}", ok as u8));
+                if !ok {
+                    self.reannounce = true;
+                }
             }
             Net::Linked {
                 device,
@@ -306,6 +317,9 @@ impl App {
             }
             Net::Problem(p) => {
                 record(format!("[hookup.problem] {p}"));
+                if p.starts_with("announce:") {
+                    self.reannounce = true;
+                }
                 self.status = p;
             }
         }
@@ -1233,6 +1247,8 @@ pub fn main() {
         pressed: None,
         hits: Vec::new(),
         fonts: Fonts::new(),
+        reannounce: false,
+        reannounced: 0,
     };
     drain(&mut app, &rx);
     app.draw(window);
@@ -1276,6 +1292,11 @@ pub fn main() {
         if last_tick.elapsed().as_millis() > 1000 {
             if app.bluetooth_on {
                 app.daemon.tick();
+                if app.reannounce && app.reannounced < REANNOUNCE_MAX {
+                    app.reannounce = false;
+                    app.reannounced += 1;
+                    app.daemon.announce();
+                }
             }
             last_tick = Instant::now();
         }

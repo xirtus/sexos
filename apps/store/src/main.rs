@@ -11,7 +11,10 @@
 #![no_std]
 #![no_main]
 
+mod delta_patch;
+mod graft_resolver;
 mod noir_ui;
+pub mod sbom_store_ui;
 
 extern crate alloc;
 use alloc::format;
@@ -923,7 +926,7 @@ impl View {
         // App Store Brand Header.
         draw_sidebar_badge(self.canvas.px, w, h, &mut self.canvas.glyphs, sx, 13, NOIR_ROSE, StoreIcon::Discover);
         draw_sans_bold(self.canvas.px, w, h, &mut self.canvas.glyphs, sx + 28, 12, sw - 32, 15, "Patchwork", pal.text);
-        draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, sx + 28, 30, sw - 32, "SexOS App Store", pal.text_dim);
+        draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, sx + 28, 30, sw - 32, "Patchwork", pal.text_dim);
 
         // Search Input Pill (`/` or click to type).
         let sby = 52;

@@ -180,6 +180,7 @@ fn program_needs_network(name: &str) -> bool {
         name,
         "kaleidoscope"
             | "vegavis"
+            | "sexport"
             | "tailor"
             | "tether"
             | "flirt"
@@ -201,9 +202,7 @@ fn program_needs_network(name: &str) -> bool {
 unsafe fn dispatch_launch(target: LaunchTarget) {
     match target {
         LaunchTarget::Browser => {
-            if !launch_named_program("kaleidoscope", true) {
-                let _ = crate::open_browser_in_active_scene();
-            }
+            let _ = crate::spotlight_glue::start_program("kaleidoscope");
         }
         LaunchTarget::Spindle => {
             if !launch_named_program("spindle", true) {
@@ -211,7 +210,10 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Quil => {
-            let _ = crate::open_quil_in_active_scene();
+            // The Quil program (Kate-style window); the built-in editor only if it is missing.
+            if !launch_named_program("quil", false) {
+                let _ = crate::open_quil_in_active_scene();
+            }
         }
         LaunchTarget::PdGraph => {
             // The Mesh program (system monitor); the Shell's text view only if it cannot start.
@@ -220,7 +222,9 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Files => {
-            if !launch_named_program("loom", false) {
+            if sex_pdx::display_boot::quiet_desktop() {
+                let _ = crate::open_loom();
+            } else if !launch_named_program("loom", false) {
                 let _ = crate::open_linen_in_active_scene();
             }
         }
@@ -236,10 +240,10 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
         }
         LaunchTarget::Program(name) => {
             let resolved = resolve_program_alias(name);
-            if !launch_named_program(resolved, program_needs_network(resolved))
-                && resolved == "moan-studio"
-            {
-                let _ = launch_named_program("moan", program_needs_network("moan"));
+            if !launch_named_program(resolved, program_needs_network(resolved)) {
+                if let Some(smaller) = sex_pdx::spotlight::program_fallback(resolved) {
+                    let _ = launch_named_program(smaller, program_needs_network(smaller));
+                }
             }
         }
         LaunchTarget::Command(name) => {
@@ -247,11 +251,10 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
         }
         LaunchTarget::QueryProgram(query) => {
             let name = resolve_program_alias(query.as_str());
-            if !name.is_empty()
-                && !launch_named_program(name, true)
-                && name == "moan-studio"
-            {
-                let _ = launch_named_program("moan", true);
+            if !name.is_empty() && !launch_named_program(name, true) {
+                if let Some(smaller) = sex_pdx::spotlight::program_fallback(name) {
+                    let _ = launch_named_program(smaller, true);
+                }
             }
         }
     }

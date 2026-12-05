@@ -22,9 +22,15 @@
 extern crate alloc;
 mod brootlite;
 mod captions;
+mod cinema_receiver;
+pub mod dmabuf_4k60_bridge;
 mod encode_proof;
+mod hls_dash;
 mod kodi;
 mod library;
+mod queue_sync;
+mod spatial_audio;
+mod theater;
 mod thumb;
 
 use alloc::boxed::Box;

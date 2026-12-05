@@ -11,15 +11,24 @@
 use crate::raster::FX;
 use crate::Font;
 
+#[cfg(feature = "bundled-fonts")]
 pub static NOTO_MONO: &[u8] = include_bytes!("../../../assets/fonts/noto/NotoSansMono-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static NOTO_SYMBOLS: &[u8] = include_bytes!("../../../assets/fonts/noto/NotoSansSymbols2-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static NOTO_CJK: &[u8] = include_bytes!("../../../assets/fonts/noto/NotoSansCJK-SC-Subset.otf");
+#[cfg(feature = "bundled-fonts")]
 pub static NOTO_ARABIC: &[u8] = include_bytes!("../../../assets/fonts/noto/NotoSansArabic-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static NOTO_HEBREW: &[u8] = include_bytes!("../../../assets/fonts/noto/NotoSansHebrew-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static NOTO_DEVANAGARI: &[u8] = include_bytes!("../../../assets/fonts/noto/NotoSansDevanagari-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static NOTO_THAI: &[u8] = include_bytes!("../../../assets/fonts/noto/NotoSansThai-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static EMOJI: &[u8] = include_bytes!("../../../assets/fonts/noto/emoji-36.sxe");
 /// The same emoji in colour (Noto Color Emoji, 32x32); only programs that name it pay for it.
+#[cfg(feature = "bundled-fonts")]
 pub static EMOJI_COLOR: &[u8] = include_bytes!("../../../assets/fonts/noto/emoji-color-32.sxc");
 
 /// Colour emoji: "SXC1", u16 size, u16 count, sorted u32 scalars, then per emoji a
@@ -38,6 +47,7 @@ impl<'a> ColorEmoji<'a> {
         Some(Self { size, scalars, records })
     }
     /// The embedded set.
+    #[cfg(feature = "bundled-fonts")]
     pub fn embedded() -> Option<ColorEmoji<'static>> { ColorEmoji::new(EMOJI_COLOR) }
     fn index(&self, scalar: u32) -> Option<usize> {
         let (mut lo, mut hi) = (0, self.scalars.len() / 4);
@@ -206,13 +216,20 @@ impl<'a> Emoji<'a> {
 const SCRIPTS: usize = 4;
 pub struct Fallback<'a> { mono: Font<'a>, symbols: Font<'a>, cjk: Font<'a>, emoji: Emoji<'a>, scripts: [Font<'a>; SCRIPTS] }
 
+#[cfg(feature = "bundled-fonts")]
 impl Fallback<'static> {
     /// The embedded fonts, parsed.
     pub fn embedded() -> Option<Self> {
-        Some(Self {
-            mono: Font::new(NOTO_MONO)?, symbols: Font::new(NOTO_SYMBOLS)?, cjk: Font::new(NOTO_CJK)?, emoji: Emoji::new(EMOJI)?,
-            scripts: [Font::new(NOTO_ARABIC)?, Font::new(NOTO_HEBREW)?, Font::new(NOTO_DEVANAGARI)?, Font::new(NOTO_THAI)?],
-        })
+        Self::from_slices(
+            NOTO_MONO,
+            NOTO_SYMBOLS,
+            NOTO_CJK,
+            EMOJI,
+            NOTO_ARABIC,
+            NOTO_HEBREW,
+            NOTO_DEVANAGARI,
+            NOTO_THAI,
+        )
     }
 
     /// [`Self::embedded`] written straight into `slot`, one font at a time: the whole
@@ -242,6 +259,33 @@ impl Fallback<'static> {
 }
 
 impl<'a> Fallback<'a> {
+    /// Parses a fallback chain from caller-supplied slices (for example, zero-copy slices
+    /// resolved out of a [`crate::SharedFontPool`] in `shared-pool-only` mode).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_slices(
+        mono: &'a [u8],
+        symbols: &'a [u8],
+        cjk: &'a [u8],
+        emoji: &'a [u8],
+        arabic: &'a [u8],
+        hebrew: &'a [u8],
+        devanagari: &'a [u8],
+        thai: &'a [u8],
+    ) -> Option<Self> {
+        Some(Self {
+            mono: Font::new(mono)?,
+            symbols: Font::new(symbols)?,
+            cjk: Font::new(cjk)?,
+            emoji: Emoji::new(emoji)?,
+            scripts: [
+                Font::new(arabic)?,
+                Font::new(hebrew)?,
+                Font::new(devanagari)?,
+                Font::new(thai)?,
+            ],
+        })
+    }
+
     /// Which fallback draws `scalar`, if any does. Emoji come before the symbol
     /// font so a smiley is a face, not a dingbat.
     pub fn source(&self, scalar: u32) -> Option<Source> {

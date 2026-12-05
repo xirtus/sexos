@@ -13,6 +13,7 @@
 //! (ISC licence, Stefan Sperling and others); this is a Rust re-implementation,
 //! not a copy, and contains no Linux (GPL-2.0-only) code.
 #![no_std]
+extern crate alloc;
 
 pub mod bringup;
 pub mod ccmp;
@@ -22,6 +23,7 @@ pub mod crypto;
 pub mod csr;
 pub mod devices;
 pub mod eapol;
+pub mod fast_roam_80211r;
 pub mod hcmd;
 pub mod ieee80211;
 pub mod init;
@@ -38,3 +40,4 @@ pub mod sae;
 pub mod scan;
 pub mod tlc;
 pub mod ucode;
+pub mod wpa3_sae;

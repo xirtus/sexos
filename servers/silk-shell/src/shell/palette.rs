@@ -543,6 +543,7 @@ pub(crate) unsafe fn palette_execute_selected() -> bool {
             open_ok
         }
         Command::FocusLinen => {
+            if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
             // Proof guard removed: linen_paint_surface_fast() is non-blocking.
             let open_ok = open_linen_in_active_scene();
             let sid = if open_ok { SURFACE_ID_LINEN } else { 0 };

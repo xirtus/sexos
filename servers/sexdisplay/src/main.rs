@@ -187,6 +187,8 @@ mod amd;
 static mut GPU: Option<virtio_gpu::Gpu> = None;
 /// Intel display engine taken over from firmware: Display's own buffers, flipped at vblank.
 static mut INTEL: Option<intel::Intel> = None;
+/// Display's own buffers on an AMD APU (slice A3), when it took the panel over.
+static mut AMD: Option<amd::Amd> = None;
 mod screen_capture;
 mod recording_capture;
 mod recording_indicator;
@@ -2097,7 +2099,7 @@ fn set_program_title(surface_id: u64, title: Option<[u8; 16]>) {
 fn surface_title(surface_id: u64) -> Option<&'static [u8]> {
     if let Some(own)=program_title(surface_id) { return Some(own); }
     if let Some(row)=app_catalog::INCARNATIONS.iter().find(|row|row.surface==surface_id||row.shell_surface==Some(surface_id)) {
-        return Some(match row.app {app_catalog::App::Quil=>b"Quil",app_catalog::App::Spindle=>b"Spindle",app_catalog::App::Browser=>b"Browser",app_catalog::App::Program=>b"Program"});
+        return Some(match row.app {app_catalog::App::Quil=>b"Quil",app_catalog::App::Spindle=>b"Whorl",app_catalog::App::Browser=>b"Browser",app_catalog::App::Program=>b"Program"});
     }
     match surface_id{200=>Some(b"Linen"),100=>Some(b"App"),_=>None}
 }
@@ -2314,6 +2316,18 @@ const PROGRAM_ROWS:usize=sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::
 static mut PIXEL_REGIONS:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 static mut PIXEL_BYTES:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 static mut PIXEL_SIZE:[(usize,usize);PROGRAM_ROWS]=[(0,0);PROGRAM_ROWS];
+/// Per program row: when `[display.app.pixels]` was last logged, and for which (surface, w, h).
+static mut PIXEL_LOGGED:[(u64,(u64,usize,usize),u32);PROGRAM_ROWS]=[(0,(0,0,0),0);PROGRAM_ROWS];
+// A picture whose line was held back is logged once its 500 ms pass, so a gate that waits for the
+// line after an action still sees it even when the program then goes quiet.
+fn pixel_log_flush(now:u64){
+    for last in unsafe{(*core::ptr::addr_of_mut!(PIXEL_LOGGED)).iter_mut()}{
+        if last.2!=0&&now.saturating_sub(last.0)>=500{
+            sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}",last.2,(last.1).0,(last.1).1,(last.1).2);
+            last.0=now;last.2=0;
+        }
+    }
+}
 /// The page each row shows (`pixel_region::OP` arg2): the program paints the other.
 static mut PIXEL_PAGE:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 /// A `pixel_region::shown` answer not yet delivered (the program's reply slot was
@@ -2740,12 +2754,18 @@ fn write_access_view(fb:*mut u32,w:usize,h:usize,pitch:usize,pixels:&[u32],night
 
 /// Display scans out from its own virtio-gpu resource (slice L2) or its own
 /// Intel buffers (slice L3).
-fn gpu_scanout_active()->bool{unsafe{(*core::ptr::addr_of!(GPU)).is_some()||(*core::ptr::addr_of!(INTEL)).is_some()}}
+fn gpu_scanout_active()->bool{unsafe{(*core::ptr::addr_of!(GPU)).is_some()||(*core::ptr::addr_of!(INTEL)).is_some()||(*core::ptr::addr_of!(AMD)).is_some()}}
 
 /// Where this publication writes. Intel: the back buffer, once the last flip
 /// latched (so at most one frame per refresh, never into the shown buffer).
 /// If the engine stops answering, the panel goes back to the firmware plane.
 fn gpu_back_buffer(fb:*mut u32)->*mut u32{
+    if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(AMD)).as_mut()}{
+        return match gpu.back(){
+            Ok(address)=>{unsafe{FB_PTR=address;}address as *mut u32}
+            Err(reason)=>{amd_fallback(reason);(unsafe{FB_PTR}) as *mut u32}
+        };
+    }
     let Some(gpu)=(unsafe{(*core::ptr::addr_of_mut!(INTEL)).as_mut()})else{return fb};
     match gpu.back(){
         Ok(address)=>{unsafe{FB_PTR=address;}address as *mut u32}
@@ -2766,8 +2786,24 @@ fn intel_fallback(reason:&str){
     unsafe{FB_PTR=boot;FB_PITCH=BOOT_FB_PITCH;CURSOR_UNDER_VALID=false;}
 }
 
+/// AMD's fallback: the same as Intel's, from Display's AMD buffers.
+fn amd_fallback(reason:&str){
+    let Some(mut gpu)=(unsafe{(*core::ptr::addr_of_mut!(AMD)).take()})else{return};
+    let (boot,boot_pitch)=unsafe{(BOOT_FB_PTR,BOOT_FB_PITCH as usize)};
+    let (front,pitch)=(gpu.front_address(),gpu.pitch());
+    let (w,h)=unsafe{(FB_W as usize,FB_H as usize)};
+    for y in 0..h{unsafe{core::ptr::copy_nonoverlapping((front+(y*pitch*4) as u64) as *const u32,(boot+(y*boot_pitch*4) as u64) as *mut u32,w);}}
+    gpu.hide_cursor();
+    gpu.release(reason);
+    unsafe{FB_PTR=boot;FB_PITCH=BOOT_FB_PITCH;CURSOR_UNDER_VALID=false;}
+}
+
 /// Show rows `first..end` of the scanout buffer: one fenced flip. True without a GPU.
 fn gpu_present(first:usize,end:usize)->bool{
+    if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(AMD)).as_mut()}{
+        if let Err(reason)=gpu.present(first,end){amd_fallback(reason);return false;}
+        return true;
+    }
     if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(INTEL)).as_mut()}{
         if let Err(reason)=gpu.present(first,end){intel_fallback(reason);return false;}
         return true;
@@ -3757,6 +3793,15 @@ fn draw_cursor_z_top(fb: *mut u32, w: usize, h: usize, total_pixels: usize, save
 /// into the frame (no plane, magnifier zooming it, screen off shading it).
 fn hw_cursor(x: usize, y: usize, scale: usize) -> bool {
     unsafe { HW_CURSOR_SCALE = 0; }
+    if let Some(gpu) = unsafe { (*core::ptr::addr_of_mut!(AMD)).as_mut() } {
+        if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
+            gpu.hide_cursor();
+            return false;
+        }
+        let shown = gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR);
+        if shown { unsafe { HW_CURSOR_SCALE = scale; } }
+        return shown;
+    }
     let Some(gpu) = (unsafe { (*core::ptr::addr_of_mut!(INTEL)).as_mut() }) else { return false };
     if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
         gpu.hide_cursor();
@@ -3785,9 +3830,12 @@ struct RunStats { since: u64, frames: u32, slow: u32, paced: u32, max_ms: u64, o
     /// pixels their band-only frames painted.
     hover: u32, hover_px: u32,
     /// Tick of the oldest pointer move no frame has shown yet; waits in ms.
-    move_at: u64, wait_n: u32, wait_sum: u64, wait_max: u64 }
+    move_at: u64, wait_n: u32, wait_sum: u64, wait_max: u64,
+    /// What asked for the last full frame: the message (opcode, caller) or a code
+    /// below 0x10 (see `full_why` in the main loop).
+    full_op: u64, full_pd: u32 }
 const RUN_STATS_ZERO: RunStats = RunStats { since: 0, frames: 0, slow: 0, paced: 0, max_ms: 0, opens: 0, last_open: 0, pictures: 0, top_sid: 0, top_n: 0, cursor: 0,
-    full: 0, area: 0, damage: 0, cursor_only: 0, written: 0, hover: 0, hover_px: 0, move_at: 0, wait_n: 0, wait_sum: 0, wait_max: 0 };
+    full: 0, area: 0, damage: 0, cursor_only: 0, written: 0, hover: 0, hover_px: 0, move_at: 0, wait_n: 0, wait_sum: 0, wait_max: 0, full_op: 0, full_pd: 0 };
 static mut RUN_STATS: RunStats = RUN_STATS_ZERO;
 fn run_stats() -> &'static mut RunStats { unsafe { &mut *core::ptr::addr_of_mut!(RUN_STATS) } }
 fn run_stats_picture(sid: u64) {
@@ -3811,9 +3859,9 @@ fn run_stats_frame(now: u64, ms: u64, paced: bool, plan: Plan, written: u64) {
     }
     if now.saturating_sub(r.since) < 2000 { return; }
     if r.slow > 0 || r.wait_max >= 8 || r.hover > 0 {
-        sex_pdx::serial_record!("[display.run.stats] ms={} frames={} slow={} slow_paced={} max_ms={} opens={} last_open={} pictures={} top_sid={} cursor={} full={} area={} damage={} cursor_only={} kpx={} hover={} hover_px={} wait_avg={} wait_max={}",
+        sex_pdx::serial_record!("[display.run.stats] ms={} frames={} slow={} slow_paced={} max_ms={} opens={} last_open={} pictures={} top_sid={} cursor={} full={} area={} damage={} cursor_only={} kpx={} hover={} hover_px={} wait_avg={} wait_max={} full_op={:#x} full_pd={}",
             now - r.since, r.frames, r.slow, r.paced, r.max_ms, r.opens, r.last_open, r.pictures, r.top_sid, r.cursor,
-            r.full, r.area, r.damage, r.cursor_only, r.written / 1000, r.hover, r.hover_px, r.wait_sum / r.wait_n.max(1) as u64, r.wait_max);
+            r.full, r.area, r.damage, r.cursor_only, r.written / 1000, r.hover, r.hover_px, r.wait_sum / r.wait_n.max(1) as u64, r.wait_max, r.full_op, r.full_pd);
     }
     let pending = r.move_at;
     *r = RunStats { since: now, move_at: pending, ..RUN_STATS_ZERO };
@@ -4969,6 +5017,8 @@ fn finish_display_transactions(lifecycle: &mut surface_lifecycle::Lifecycle, pub
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    let quiet_desktop = sex_pdx::display_boot::quiet_desktop();
+    if quiet_desktop { unsafe { FRAME_GROUPS.begin_quiet_boot(); } }
     // Declare 60 Hz frame deadline class explicitly from userspace (syscall 104).
     let _ = sex_pdx::sched::deadline(16_000);
     let mut restriction=sex_pdx::restricted_helper_provider::Provider::new();
@@ -4999,7 +5049,12 @@ pub extern "C" fn _start() -> ! {
         }
     }
     // AMD display engine: the same receipt for Ryzen APUs and Radeon (slice A2).
-    let _=amd::report();
+    if amd::report()&&amd::TAKEOVER&&unsafe{(*core::ptr::addr_of!(GPU)).is_none()&&(*core::ptr::addr_of!(INTEL)).is_none()}{
+        match amd::take_over(geometry.width,geometry.height,address,geometry.pitch/4){
+            Ok(gpu)=>unsafe{FB_PTR=gpu.front_address();FB_PITCH=gpu.pitch() as u32;AMD=Some(gpu);},
+            Err(reason)=>sex_pdx::serial_record!("[display.amd.takeover] takeover=0 reason={}",reason),
+        }
+    }
     glyphs::warm();
     // Private frames are packed; publication steps rows at the scanout pitch.
     let frame_layout=sex_pdx::display_frames::Layout::new(geometry.width as u64,geometry.height as u64,geometry.width as u64*4)
@@ -5078,10 +5133,17 @@ pub extern "C" fn _start() -> ! {
     let mut primary_receipt_pending=false;
     let mut scale_receipts=sex_pdx::desktop_style::chrome::ScalePublisher::new();
 
-    // Publish the BOOT-owned prepared frame before declaring first paint.
-    assert!(unsafe { render(FB_PTR as *mut u32, FB_W as usize, FB_H as usize, &bar) },
-        "DISPLAY_FIRST_FRAME_PUBLICATION");
-    serial_println!("[boot.firstpaint.display_surface] ok=1");
+    // Keep the firmware frame up while Shell reads the saved appearance. Both
+    // services keep draining IPC, including readiness and any early damage.
+    // Unavailable storage or a failed Shell must still leave a usable display.
+    const SETTINGS_WAIT_TICKS: u64 = 10_000;
+    let mut first_paint_wait = quiet_desktop.then(sex_pdx::get_ticks);
+    let mut settings_current = false;
+    if !quiet_desktop {
+        assert!(unsafe { render(FB_PTR as *mut u32, FB_W as usize, FB_H as usize, &bar) },
+            "DISPLAY_FIRST_FRAME_PUBLICATION");
+        serial_println!("[boot.firstpaint.display_surface] ok=1");
+    }
     // ── Silk glass safe color pass markers ──────────────────────────────
     serial_println!("[silk.glass.color] name=focus_surface argb=0x0089B4FA ok=1");
     serial_println!("[silk.glass.color] name=frame_rim argb=0x00B4BEFE ok=1");
@@ -5164,6 +5226,8 @@ pub extern "C" fn _start() -> ! {
                 HEARTBEAT_TICK = now;
                 sex_pdx::serial_record!("[display.heartbeat] ticks={} loops={} last_op={:#x} last_caller={}", now, display_loop_counter, DISPLAY_LAST_OP, DISPLAY_LAST_CALLER);
             }
+            static mut HOTPLUG_TICK: u64 = 0;
+            if now.wrapping_sub(HOTPLUG_TICK) >= 1000 { HOTPLUG_TICK = now; amd::poll_hotplug(); }
         }
         // ── Per-cycle flags ──
         unsafe { REPAINT_SEEN=0; REPAINT_DRAINED=0; REPAINT_UPSERTS=0; REPAINT_FITTED_NOOPS=0; }
@@ -5458,11 +5522,17 @@ pub extern "C" fn _start() -> ! {
         }
 
         // ── Bounded drain: process up to DRAIN_MAX messages ──
+        // The message whose handling first asked for a full frame this cycle.
+        pixel_log_flush(sex_pdx::get_ticks());
+        let mut full_cause: (u64, u32) = (0, 0);
+        let mut prev_msg: (u64, u32) = (0, 0);
         for _drain_i in 0..DRAIN_MAX {
             let Some(msg) = sex_pdx::pdx_try_listen_raw(0) else {
                 break;
             };
             drained += 1;
+            if needs_full_redraw && full_cause.0 == 0 { full_cause = prev_msg; }
+            prev_msg = (msg.type_id, msg.caller_pd);
             if msg.type_id == sex_pdx::power::OP_DISPLAY_BACKLIGHT && msg.caller_pd == sex_pdx::uiir::SHELL_PD {
                 let _ = intel::backlight_step(msg.arg0 == 1);
                 continue;
@@ -5584,7 +5654,10 @@ pub extern "C" fn _start() -> ! {
                 }
                 sex_pdx::desktop_look::OP_DESKTOP_LOOK => {
                     // Only the Shell picks the wallpaper, night light and theme.
-                    if msg.caller_pd == 3 && sex_pdx::desktop_look::set_look(msg.arg0, msg.arg1, msg.arg2) {
+                    use sex_pdx::desktop_look as look;
+                    let theme = msg.arg2 & !look::SETTINGS_CURRENT;
+                    if msg.caller_pd == 3 && look::set_look(msg.arg0, msg.arg1, theme) {
+                        settings_current |= theme != 0 && msg.arg2 & look::SETTINGS_CURRENT != 0;
                         needs_full_redraw = true;
                         sex_pdx::serial_record!("[display.look] wallpaper={} night={}", msg.arg0, msg.arg1);
                         // A new theme: bar, chrome, menus and cards all repaint in it.
@@ -5659,7 +5732,11 @@ pub extern "C" fn _start() -> ! {
                 sex_pdx::spotlight::notify_center::OP_NOTIFY_CENTER => { if spotlight::receive_center(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
                 sex_pdx::spotlight::notify_center::OP_NOTIFY_CENTER_ROW => { if spotlight::receive_card(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::meta_hub::OP_META_HUB => { if meta_hub::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
-                sex_pdx::program_tray::OP_TRAY_VIEW => { if program_tray::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
+                sex_pdx::program_tray::OP_TRAY_VIEW => match program_tray::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2, bar_height()) {
+                    program_tray::Change::None => {}
+                    program_tray::Change::Bar => needs_top_strip_redraw = true,
+                    program_tray::Change::Full => needs_full_redraw = true,
+                },
                 sex_pdx::window_motion::OP_MOTION => {
                     // Only the Shell turns animations on or off and hints a workspace slide.
                     if msg.caller_pd == 3 {
@@ -5685,20 +5762,31 @@ pub extern "C" fn _start() -> ! {
                         if let Some(view) = sex_pdx::tray::View::decode(msg.arg2) {
                             let status = sex_pdx::tray::Status::decode(msg.arg0);
                             unsafe {
+                                let old_view = TRAY_VIEW;
+                                let changed = TRAY_STATUS != status || TRAY_LABEL != msg.arg1 || old_view != view;
+                                if changed {
                                 TRAY_STATUS = status; TRAY_LABEL = msg.arg1; TRAY_VIEW = view;
-                                let press_slot = match view.menu {
-                                    sex_pdx::tray::Menu::Quick => Some(ModuleSlot::Chip1 as usize),
-                                    sex_pdx::tray::Menu::Calendar => Some(ModuleSlot::Clock as usize),
-                                    sex_pdx::tray::Menu::None => None,
+                                let press_slot = match (old_view.menu, view.menu) {
+                                    (sex_pdx::tray::Menu::Quick, sex_pdx::tray::Menu::Quick) => None,
+                                    (sex_pdx::tray::Menu::Calendar, sex_pdx::tray::Menu::Calendar) => None,
+                                    (_, sex_pdx::tray::Menu::Quick) => Some(ModuleSlot::Chip1 as usize),
+                                    (_, sex_pdx::tray::Menu::Calendar) => Some(ModuleSlot::Clock as usize),
+                                    (_, sex_pdx::tray::Menu::None) => None,
                                 };
                                 if let Some(s) = press_slot {
                                     let on = (*core::ptr::addr_of!(MOTION)).enabled();
                                     (*core::ptr::addr_of_mut!(SILKBAR_ANIM)).trigger_press(s, sex_pdx::get_ticks(), on);
                                 }
+                                // A status refresh only changes the bar when no menu is open.
+                                // Menu contents and transitions can cover the desktop below it.
+                                if old_view.menu != sex_pdx::tray::Menu::None || view.menu != sex_pdx::tray::Menu::None {
+                                    needs_full_redraw = true;
+                                } else {
+                                    needs_top_strip_redraw = true;
+                                }
+                                sex_pdx::serial_record!("[display.tray] menu={} offset={} volume={} muted={} battery={} wifi={} bt={}", msg.arg2 & 0xFF, view.month_offset, status.volume, status.muted as u8, status.battery.map_or(-1, |b| b as i32), status.wifi, status.bluetooth);
+                                }
                             }
-                            needs_top_strip_redraw = true;
-                            needs_full_redraw = true;
-                            sex_pdx::serial_record!("[display.tray] menu={} offset={} volume={} muted={} battery={} wifi={} bt={}", msg.arg2 & 0xFF, view.month_offset, status.volume, status.muted as u8, status.battery.map_or(-1, |b| b as i32), status.wifi, status.bluetooth);
                         }
                     }
                 }
@@ -5795,7 +5883,18 @@ pub extern "C" fn _start() -> ! {
                         let (fw, fh) = unsafe { (FB_W as usize, FB_H as usize) };
                         let rect = same_shape.then(|| unsafe { SURFACES.iter().find(|s| s.active && s.surface_id == msg.arg0).map(|s| FRAME_GROUPS.rect(s, fw, fh)) }).flatten();
                         match rect { Some(r) if r.2 != 0 && r.3 != 0 => text_damage.add(r, fw, fh), _ => needs_full_redraw = true }
-                        sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
+                        // A program painting every frame used to log every frame and push all
+                        // else out of the x17's log ring: a new surface or size is logged at once,
+                        // the same picture again at most every 500 ms (run stats count them all).
+                        // Gates match this line's exact shape, ending at h=.
+                        let now = sex_pdx::get_ticks();
+                        let last = unsafe { &mut *core::ptr::addr_of_mut!(PIXEL_LOGGED[k]) };
+                        if last.1 != (msg.arg0, w, h) || now.saturating_sub(last.0) >= 500 {
+                            sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
+                            *last = (now, (msg.arg0, w, h), 0);
+                        } else {
+                            last.2 = msg.caller_pd;
+                        }
                     }
                     // From here on only `page` is read: the program may paint the other.
                     // Rendering happens after the drain, so no read of the old page is
@@ -6288,6 +6387,12 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                sex_pdx::display_boot::OP_REVEAL_BOOT_FRAME => {
+                    if msg.caller_pd == 3 && DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire) == 3 {
+                        unsafe { FRAME_GROUPS.reveal_boot_frame(msg.arg0); }
+                        needs_surface_redraw = true;
+                    }
+                }
                 0xED => {
                     // OP_SET_FOCUS: arg0=surface_id (0 clears focus). Owner or registered WM only.
                     if !fb_live { continue; }
@@ -6684,6 +6789,10 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                // The Shell's old window snapshot (OP_DISPLAY_SET_SNAPSHOT), still sent on every
+                // key and focus change: Display places windows from surface messages, so it is
+                // dropped without the unknown-opcode line that used to log once per key.
+                0x15 if msg.caller_pd == sex_pdx::uiir::SHELL_PD => continue,
                 _ => {
                     serial_println!("[pdx.opcode.unknown] display type_id={:#x} caller={}", msg.type_id, msg.caller_pd);
                     // Ignore unrelated messages and continue draining.
@@ -6691,6 +6800,7 @@ pub extern "C" fn _start() -> ! {
                 }
             }
         }
+        if needs_full_redraw && full_cause.0 == 0 { full_cause = prev_msg; }
 
         // ── Budgeted marker: first 32 cycles ──
         unsafe {
@@ -6785,6 +6895,10 @@ pub extern "C" fn _start() -> ! {
         decor::take_cycles();decor::take_tally(0);decor::take_tally(1);decor::take_tally(2);decor::take_tally(3);decor::take_split();
         let render_start=decor::cycles_now();
         let render_ms_start=sex_pdx::get_ticks();
+        // Why a full frame: the message above, else 1 menu/slide/motion settling after the
+        // drain, 2 bitmap or lifecycle transaction, 3 scale receipt, 4 recording, 5 other.
+        let full_why = if full_cause.0 != 0 { full_cause } else if needs_full_redraw { (1, 0) } else if transaction_full_render { (2, 0) }
+            else if scale_receipts.needs_publication() { (3, 0) } else { (5, 0) };
         if needs_full_redraw||transaction_full_render||scale_receipts.needs_publication(){pending_paint.request_full();}
         if needs_surface_redraw{pending_paint.request_area();}
         if let Some(rect)=geom_damage_rect.rect(){pending_paint.request_damage(rect,w,h,bar_height());}
@@ -6802,6 +6916,14 @@ pub extern "C" fn _start() -> ! {
         if let Some(rect)=hover_bands.bounds(){pending_paint.request_damage(rect,w,h,bar_height());}
         damage::sparse_set(bands_alone.then_some(hover_bands));
         if !hover_bands.is_empty(){run_stats().hover+=1;run_stats().hover_px+=if bands_alone{hover_bands.pixels()}else{0} as u32;}
+        // A quiet boot holds every paint until the saved look is current (or the
+        // wait runs out); then the first paint is Full. Held work stays pending.
+        let paint_allowed = first_paint_wait.is_none_or(|started| {
+            settings_current || render_ms_start.wrapping_sub(started) >= SETTINGS_WAIT_TICKS
+        });
+        if first_paint_wait.is_some() && paint_allowed { pending_paint.request_full(); }
+        // Held: nothing publishes, so the plan stays pending.
+        let fb_live = fb_live && paint_allowed;
         if needs_top_strip_redraw{pending_paint.request_strip();}
         if typed_completion_needs_publication(){join_pending_text(&mut pending_paint,w,h);}
         let plan=pending_paint.plan(w,h);
@@ -6812,6 +6934,11 @@ pub extern "C" fn _start() -> ! {
         // Only this completed publication discharges the retained requirements.
         // The service performs no intake during prepare/publish/receipt handling.
         pending_paint.complete(published.is_some());
+        if published.is_some() && first_paint_wait.take().is_some() {
+            let (mode, _) = sex_pdx::desktop_look::theme();
+            sex_pdx::serial_record!("[boot.firstpaint.display_surface] ok=1 settings={} mode={}",
+                if settings_current { "current" } else { "timeout" }, sex_pdx::desktop_look::theme_name(mode));
+        }
         let render_cycles=decor::cycles_now().wrapping_sub(render_start);
         let render_ms=sex_pdx::get_ticks().saturating_sub(render_ms_start);
         if published.is_some() {
@@ -6845,7 +6972,7 @@ pub extern "C" fn _start() -> ! {
         static mut FRAME_COST_BUDGET: u32 = 64;
         static mut FRAME_SLOW_BUDGET: u32 = 64;
         let paced_frame = (animating && paced || landing) && published.is_some();
-        if published.is_some() { run_stats_frame(sex_pdx::get_ticks(), render_ms, paced_frame, plan, unsafe { LAST_WRITTEN }); }
+        if published.is_some() { if plan.is_full() { let r = run_stats(); r.full_op = full_why.0; r.full_pd = full_why.1; } run_stats_frame(sex_pdx::get_ticks(), render_ms, paced_frame, plan, unsafe { LAST_WRITTEN }); }
         let budget = if paced_frame { core::ptr::addr_of_mut!(FRAME_COST_BUDGET) } else if published.is_some() && render_ms >= 20 { core::ptr::addr_of_mut!(FRAME_SLOW_BUDGET) } else { core::ptr::null_mut() };
         unsafe { if !budget.is_null() && *budget > 0 { *budget -= 1;
             let decor = decor::take_cycles();
@@ -6885,7 +7012,7 @@ pub extern "C" fn _start() -> ! {
         loop_iter = loop_iter.wrapping_add(1);
         // Nothing arrived and nothing was painted: sleep until a message or the
         // next clock check, so an idle desktop does not spin.
-        if drained==0 && plan.is_empty() { let _=sex_pdx::sys_wait_self_ticks(if animating { pacer.wait(sex_pdx::get_ticks()).clamp(1, 8) } else { 8 }); }
+        if drained==0 && (plan.is_empty() || !paint_allowed) { let _=sex_pdx::sys_wait_self_ticks(if animating { pacer.wait(sex_pdx::get_ticks()).clamp(1, 8) } else { 8 }); }
         else { sex_pdx::sys_yield(); }
     }
 }

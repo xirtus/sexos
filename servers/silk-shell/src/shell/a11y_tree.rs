@@ -231,7 +231,7 @@ unsafe fn access_emit_shell_nodes(nodes: &mut [Option<AccessNode>; MAX_ACCESS_NO
     if surface_is_alive(SURFACE_ID_LINEN) && !is_tombstoned(SURFACE_ID_LINEN) {
         if idx < MAX_ACCESS_NODES {
             let mut label = [0u8; 32];
-            access_copy_label(&mut label, b"Linen");
+            access_copy_label(&mut label, if sex_pdx::display_boot::quiet_desktop() { b"Loom" } else { b"Linen" });
             nodes[idx] = Some(AccessNode {
                 node_id: 0x3001,
                 role: AccessRole::AppPlaceholder,

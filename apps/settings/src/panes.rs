@@ -57,16 +57,34 @@ pub struct Group {
 
 const fn row(key: u16, title: &'static str, sub: &'static str, ctl: Ctl) -> Row { Row { key, title, sub, ctl } }
 
+/// Canonical curated system theme names exposed in Appearance.
+pub const SYSTEM_THEME_NAMES: [&str; 5] = [
+    "Noir",
+    "Alabaster",
+    "Nord",
+    "Tokyo Night",
+    "Rose Pine",
+];
+
+/// Canonical trackpad controls exposed in Trackpad & Mouse.
+pub const TRACKPAD_FEATURES: [&str; 5] = [
+    "Natural scrolling",
+    "Inertial glide",
+    "3-finger Space swipe",
+    "Palm rejection",
+    "Pointer speed",
+];
+
 pub const TRACKPAD: &[Group] = &[
-    Group { title: "Trackpad", note: "", rows: &[
-        row(id::TRACKPAD_SPEED, "Tracking speed", "How far the pointer moves for a slow stroke", Ctl::Slider("Slow", "Fast", Fmt::Tenths)),
-        row(id::TRACKPAD_ACCEL, "Acceleration", "Quick strokes travel further; off moves at one speed", Ctl::Slider("Off", "More", Fmt::Level)),
+    Group { title: "Trackpad", note: "Palm rejection stays active while typing on the built-in keyboard.", rows: &[
+        row(id::TRACKPAD_SPEED, "Pointer speed", "How far the pointer moves for a slow stroke", Ctl::Slider("Slow", "Fast", Fmt::Tenths)),
+        row(id::TRACKPAD_ACCEL, "Inertial glide & acceleration", "Quick strokes glide further; off moves at one speed", Ctl::Slider("Off", "More", Fmt::Level)),
         row(id::TAP_TO_CLICK, "Tap to click", "Tap with one finger to click, two fingers to right-click", Ctl::Toggle),
     ] },
-    Group { title: "Scroll & Zoom", note: "", rows: &[
+    Group { title: "Scroll & Spaces", note: "", rows: &[
         row(id::NATURAL_SCROLL, "Natural scrolling", "Content follows your fingers", Ctl::Toggle),
-        row(id::SCROLL_SPEED, "Scrolling speed", "Two-finger scrolling", Ctl::Slider("Slow", "Fast", Fmt::Tenths)),
-        row(id::GESTURES, "Gestures", "Swipe with three fingers between desktops, pinch to zoom", Ctl::Toggle),
+        row(id::SCROLL_SPEED, "Scrolling speed", "Two-finger scrolling with inertial glide", Ctl::Slider("Slow", "Fast", Fmt::Tenths)),
+        row(id::GESTURES, "3-finger Space swipe & gestures", "Swipe with three fingers between Spaces, pinch to zoom", Ctl::Toggle),
     ] },
     Group { title: "Mouse", note: "USB and Bluetooth mice.", rows: &[
         row(id::MOUSE_SPEED, "Tracking speed", "", Ctl::Slider("Slow", "Fast", Fmt::Tenths)),

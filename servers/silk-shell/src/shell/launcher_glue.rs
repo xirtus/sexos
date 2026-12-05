@@ -58,6 +58,8 @@ fn launcher_live_action(target:u32)->Option<launcher::LiveAction>{
     }
 }
 pub(crate) fn launcher_row_title(command:Command,fallback:&'static str)->&'static str{
+    if matches!(command, Command::FocusLinen) && sex_pdx::display_boot::quiet_desktop() { return "Open Loom"; }
+    if matches!(command,Command::FocusBrowser) && sex_pdx::display_boot::quiet_desktop() { return "Open Kaleidoscope"; }
     if matches!(command,Command::FocusBrowser) && app_catalog::count(app_catalog::App::Browser)==1 {
         return browser_active_frame().and_then(|(target,_)|launcher_live_action(target)).map_or(fallback,|a|a.browser_title());
     }
@@ -268,6 +270,7 @@ fn app_route_slot(app:app_catalog::App,fallback:u64)->u64{
 // Native Browser uses the same finite held activation grants, never WebStub205.
 pub(crate) fn browser_activation_info(commit:bool)->Result<sex_pdx::app_lifecycle::ActivationInfo,u64>{app_activation_info(app_catalog::App::Browser,commit)}
 pub(crate) fn browser_launcher_status()->(bool,&'static str,&'static str){
+    if sex_pdx::display_boot::quiet_desktop() { return program_launcher_status(); }
     if app_catalog::count(app_catalog::App::Browser)==1 {
         native_launcher_status(app_catalog::boot_incarnation(app_catalog::App::Browser).target)
     }else{app_launcher_status(app_catalog::App::Browser)}

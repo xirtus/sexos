@@ -7,14 +7,19 @@ edition = "2021"
 name = "kaleidoscope"
 path = "src/main.rs"
 
+[features]
+default = ["sexos"]
+sexos = ["dep:sex-pdx", "dep:sex-graphics", "dep:silkclient"]
+
 [dependencies]
 sex-net-config = { path = "../../crates/sex-net-config" }
-sex-pdx      = { path = "../../crates/sex-pdx" }
-sex-graphics = { path = "../../crates/sex-graphics" }
-silkclient   = { path = "../../crates/silk-client" }
+sex-pdx      = { path = "../../crates/sex-pdx", optional = true }
+sex-graphics = { path = "../../crates/sex-graphics", optional = true }
+silkclient   = { path = "../../crates/silk-client", optional = true }
 sex-tls      = { path = "../../crates/sex-tls" }
 sex-http     = { path = "../../crates/sex-http" }
 sex-time     = { path = "../../crates/sex-time" }
+sex-web      = { path = "../../crates/sex-web" }
 
 spin = "0.9.8"
 linked_list_allocator = "0.10"

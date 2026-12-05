@@ -62,7 +62,7 @@ impl Sock {
 
 fn errno_of(e: NetError) -> i32 {
     -match e {
-        NetError::NotAllowed => errno::EACCES,
+        NetError::NotAllowed | NetError::Keychain => errno::EACCES,
         NetError::Offline => errno::ENETUNREACH,
         NetError::NoName | NetError::Address => errno::EADDRNOTAVAIL,
         NetError::Connect => errno::ECONNREFUSED,

@@ -9,7 +9,9 @@
 extern crate alloc;
 
 pub mod calc;
+pub mod matrix_linalg;
 pub mod programmer;
+pub mod stats_dist;
 pub mod units;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

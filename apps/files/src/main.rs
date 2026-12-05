@@ -9,23 +9,34 @@
 //! came from, restores it, or empties for good; Ctrl+Z undoes, step by step.
 //! When another program asks the person for a file, Files shows the question and hands
 //! that program the one path chosen, nothing more.
+//!
+//! The window is a desktop file manager in the Noir look (`gui`, drawn by `look`): a
+//! Places sidebar, back / forward / up, a clickable path bar, Icons / Details / Columns
+//! views, a preview panel, right-click menus, drag and drop, and Dolphin's keys.
 #![no_std]
 #![no_main]
 extern crate alloc;
 
 mod actions;
 mod archive;
+mod batch_rename;
 mod compare;
 mod diskimg;
 mod dupes;
+mod gui;
 mod jobs;
 mod loom;
+mod look;
 mod meta;
 mod places;
+mod quicklook;
 mod rename;
 mod search;
+mod spotlight_recall;
+mod tag_index;
 mod thumbs;
 mod usage;
+mod vector_index;
 
 use alloc::format;
 use alloc::string::String;
@@ -44,7 +55,6 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     sex_pdx::task_finish(1);
 }
 
-const ROWS: usize = 18;
 const TRASH: &[u8] = b".Trash";
 const INFO: &[u8] = b".Trash/.info";
 
@@ -78,7 +88,9 @@ const HOME_MIB: u64 = 256;
 enum Undo { Moved { from: Vec<u8>, to: Vec<u8> }, Trashed { from: Vec<u8>, to: Vec<u8>, info: Vec<u8> }, Copied { to: Vec<u8> }, Made { path: Vec<u8> },
     /// A batch rename in `dir`: the moves that take it back, in order.
     Renamed { dir: Vec<u8>, moves: Vec<(Vec<u8>, Vec<u8>)> } }
-enum Input { Rename(Vec<u8>), NewFolder, SaveAs, Search, Password(Secret) }
+enum Input { Rename(Vec<u8>), NewFolder, SaveAs, Search, Password(Secret),
+    /// Ctrl+L or a click on the path bar: a folder typed in.
+    Location }
 /// What a password typed into Files is for.
 enum Secret { Unlock, New, Repeat(Vec<u8>), Current, ChangeTo(Vec<u8>), ChangeRepeat(Vec<u8>, Vec<u8>) }
 /// Something that can't be undone, waiting for the same key a second time.
@@ -128,6 +140,14 @@ struct App {
     loom: loom::Loom,
     /// A file Enter opened, until its program has started (or couldn't).
     opening: Option<(u32, Vec<u8>)>,
+    /// The window: sidebar, toolbar, views, menus (`gui`, drawn by `look`).
+    gui: gui::Gui,
+    /// Unfiltered directory entries for `/` live fuzzy filtering.
+    all_entries: Vec<Entry>,
+    /// `/` instant live-filter state.
+    filter: search::LiveFilter,
+    /// Space-toggled Preview side-pane state.
+    quicklook: quicklook::QuickLookState,
 }
 
 /// The path as Files knows a granted one: `@/absolute/path`.
@@ -169,6 +189,7 @@ impl App {
                 list.retain(|e| e.name != TRASH && e.name != meta::FILE && !(e.name.first() == Some(&b'.') && e.name.ends_with(b".part")));
                 list.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())));
                 self.entries = list;
+                gui::arrange(self);
             }
             Err(e) => {
                 self.entries.clear();
@@ -186,9 +207,51 @@ impl App {
                 self.origins.push(files::read(window, &at(&note), &mut buf).ok().map(|n| buf[..n].to_vec()));
             }
         }
+        self.all_entries = self.entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        self.filter.clear();
+        self.quicklook.invalidate();
         self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
         sex_pdx::serial_record!("[files.app.list] dir={} count={}", shown(&self.cwd), self.entries.len());
         self.thumbs.folder(&self.cwd, &self.entries);
+    }
+    fn apply_live_filter(&mut self) {
+        if !self.filter.has_query() {
+            self.entries = self.all_entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        } else {
+            let names: Vec<&[u8]> = self.all_entries.iter().map(|e| e.name.as_slice()).collect();
+            let ranked = self.filter.rank(&names);
+            self.entries = ranked
+                .into_iter()
+                .map(|(i, _)| {
+                    let e = &self.all_entries[i];
+                    Entry { name: e.name.clone(), dir: e.dir, size: e.size }
+                })
+                .collect();
+        }
+        self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
+        self.top = 0;
+        self.quicklook.invalidate();
+    }
+    // The text window's Preview pane; the Loom window (`gui`) does not show it yet.
+    #[allow(dead_code)]
+    fn refresh_quicklook(&mut self, window: &mut Window) {
+        if !self.quicklook.open { return; }
+        let Some(e) = self.entries.get(self.cursor) else {
+            self.quicklook.invalidate();
+            return;
+        };
+        let path = join(&self.cwd, &e.name);
+        if self.quicklook.matches_path(&path) { return; }
+        let preview = if e.dir {
+            quicklook::synthesize(&e.name, 0, &[], true)
+        } else {
+            let cap = (e.size as usize).min(quicklook::MAX_PREVIEW_BYTES);
+            let mut buf = vec![0u8; cap];
+            let n = if cap > 0 { files::read(window, &at(&path), &mut buf).unwrap_or(0) } else { 0 };
+            buf.truncate(n);
+            quicklook::synthesize(&e.name, e.size, &buf, false)
+        };
+        self.quicklook.set(path, preview);
     }
     fn go(&mut self, window: &mut Window, dir: Vec<u8>) {
         self.cwd = dir; self.cursor = 0; self.top = 0; self.load(window);
@@ -235,61 +298,9 @@ impl App {
     fn select(&mut self, name: &[u8]) { if let Some(i) = self.entries.iter().position(|e| e.name == name) { self.cursor = i; } }
 
     fn render(&mut self, window: &mut Window) {
-        if self.loom_render(window) { return; }
-        if self.thumbs.on && self.input.is_none() && self.search.is_none() && self.question.is_none() && self.disk_ask.is_none() {
-            let mut head = format!("Files  {}", shown(&self.cwd));
-            if let Some(q) = &self.found { head = format!("Found {} for \"{}\" in {}", self.entries.len(), shown(q), shown(&self.cwd)); }
-            let mut foot = String::new();
-            if let Some(job) = &self.job { foot.push_str(&job.progress()); foot.push_str("  "); }
-            if !self.status.is_empty() { foot.push_str(&self.status); foot.push_str("  "); }
-            if self.thumbs.busy() { foot.push_str("Making thumbnails...  "); }
-            foot.push_str("Arrows move  Enter open  Ctrl+G list");
-            let mut top = self.top;
-            self.thumbs.draw(window, &head, &foot, &self.cwd, &self.entries, self.cursor, &mut top);
-            self.top = top;
-            self.showing_pixels = true;
-            return;
-        }
-        if self.showing_pixels { window.show_pixels(0, 0); self.showing_pixels = false; self.top = 0; }
-        let mut t = String::new();
-        if let Some(sr) = &self.search {
-            t.push_str(&format!("Searching {} for \"{}\": {} found in {} files so far. Esc stops.\n\n", shown(&sr.base), shown(&sr.query), sr.results.len(), sr.looked));
-        } else if let Some(q) = &self.found {
-            t.push_str(&format!("Found {} for \"{}\" in {}. Enter opens its folder, Esc goes back.\n", self.entries.len(), shown(q), shown(&self.cwd)));
-        }
-        let space = files::space(window, &at(&self.cwd)).ok().filter(|s| s.0 > 0).map(|(total, free)| format!("  {} free of {}", human(free), human(total))).unwrap_or_default();
-        t.push_str(&format!("Files  {}{}\n", shown(&self.cwd), space));
-        if let Some(q) = &self.question {
-            let what = match q.mode { Pick::Open => "open a file: Enter chooses it", Pick::Save => "save a file: Ctrl+S names it here", Pick::Folder => "pick a folder: Ctrl+S chooses this one" };
-            t.push_str(&format!(">> {} asks to {}. Esc says no.\n", shown(&q.program), what));
-        }
-        if let Some(q) = &self.disk_ask {
-            t.push_str(&format!(">> {} asks to use the whole disk {} directly: it can change or erase everything on it until it closes. Y allows, N refuses.\n", shown(&q.program), shown(&q.disk)));
-        }
-        t.push('\n');
-        if self.entries.is_empty() { t.push_str("  (empty)\n"); }
-        if self.cursor < self.top { self.top = self.cursor; }
-        if self.cursor >= self.top + ROWS { self.top = self.cursor + 1 - ROWS; }
-        for (i, e) in self.entries.iter().enumerate().skip(self.top).take(ROWS) {
-            let mark = if i == self.cursor { "> " } else { "  " };
-            let mut from = match self.origins.get(i) { Some(Some(o)) => format!("   from {}", shown(o)), _ => String::new() };
-            from.push_str(&self.loom_badge(&e.name));
-            if e.dir { t.push_str(&format!("{}{}/{}\n", mark, shown(&e.name), from)); } else { t.push_str(&format!("{}{}   {}{}\n", mark, shown(&e.name), human(e.size), from)); }
-        }
-        if self.entries.len() > self.top + ROWS { t.push_str(&format!("  ... {} more\n", self.entries.len() - self.top - ROWS)); }
-        t.push('\n');
-        if let Some((kind, text)) = &self.input {
-            let label = match kind { Input::Rename(_) => "Rename to", Input::NewFolder => "New folder", Input::SaveAs => "Save as", Input::Search => "Search names and words",
-                Input::Password(Secret::Unlock) => "Password for home", Input::Password(Secret::New) => "New password for home (8 or more)", Input::Password(Secret::Repeat(_)) => "The same password again",
-                Input::Password(Secret::Current) => "Current password for home", Input::Password(Secret::ChangeTo(_)) => "New password (8 or more)",
-                Input::Password(Secret::ChangeRepeat(..)) => "The new password again" };
-            // A password shows only how long it is.
-            let shown_text = if matches!(kind, Input::Password(_)) { "*".repeat(text.len()) } else { String::from(shown(text)) };
-            t.push_str(&format!("{}: {}|   (Enter confirms, Esc cancels)\n", label, shown_text));
-        } else if !self.status.is_empty() { t.push_str(&self.status); t.push('\n'); }
-        if let Some(job) = &self.job { t.push_str(&job.progress()); t.push('\n'); }
-        t.push_str("Enter open  Backspace up  F2 rename  Ctrl+I size and checksum\nCtrl+C/X/V copy, cut, paste  Ctrl+N folder\nDel trash  Shift+Del delete for good  Ctrl+T show trash\nIn the trash: Ctrl+R restore  Ctrl+E empty\nOn a stick: Ctrl+E eject  Ctrl+D disks  Ctrl+Z undo  Ctrl+H home\nCtrl+F search names and words in files  Ctrl+G thumbnails  Ctrl+K home lock  Ctrl+Shift+K its password\nEnter on an archive opens it  Ctrl+Shift+X extract  Ctrl+Shift+A zip  Ctrl+0..5 rate  Ctrl+Shift+G tags\nCtrl+Shift+R rename all  Ctrl+Shift+D duplicates  Ctrl+U disk usage  Ctrl+Shift+C compare  Ctrl+Shift+O actions\n");
-        window.show(t.as_bytes());
+        // Disk usage draws its own map; everything else is the window `gui` draws.
+        if let loom::Mode::Usage(_) = self.loom.mode { if self.usage_render(window) { return; } }
+        self.gui_render(window);
     }
 
     /// Starts background work; only one job runs at a time.
@@ -424,6 +435,10 @@ impl App {
         self.origins.clear();
         self.cursor = 0; self.top = 0;
         self.found = Some(sr.query.clone());
+        // The `/` filter narrows these results, not the listing they replaced.
+        self.all_entries = self.entries.iter().map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size }).collect();
+        self.filter.clear();
+        self.quicklook.invalidate();
         self.status = if finished { format!("{} found in {} files ({} ms).", sr.results.len(), sr.looked, sr.elapsed_ms()) } else { "Stopped searching: what was found so far is below.".into() };
     }
     fn stop_job(&mut self, window: &mut Window) {
@@ -717,6 +732,19 @@ impl App {
                     Err(e) => self.status = format!("Couldn't make the folder: {}.", shown(files::message(e))),
                 }
             }
+            Input::Location => {
+                // A path typed in: absolute, or from the folder shown; never above what this run was given.
+                let typed = shown(&text).trim().trim_end_matches('/');
+                let mut path = if typed.starts_with('/') { typed.as_bytes().to_vec() } else { join(&self.cwd, typed.as_bytes()) };
+                if path.is_empty() { path = b"/".to_vec(); }
+                if !(path.starts_with(&self.root) || self.root == b"/") { self.status = format!("{} is outside what Files was given.", shown(&path)); return; }
+                match files::stat(window, &at(&path)) {
+                    Ok(st) if st.dir => { sex_pdx::serial_record!("[files.app.location] dir={}", shown(&path)); self.go(window, path); }
+                    Ok(_) => { let name = base(&path).to_vec(); self.go(window, parent(&path)); self.select(&name); }
+                    Err(e) => self.status = format!("Can't open {}: {}.", shown(&path), shown(files::message(e))),
+                }
+                return;
+            }
             Input::Search | Input::Password(_) => {}
             Input::SaveAs => { let path = join(&self.cwd, &text); self.answer(window, Some(path)); }
         }
@@ -741,6 +769,9 @@ impl App {
             Ok(mut qs) if !qs.is_empty() => {
                 let q = qs.remove(0);
                 sex_pdx::serial_record!("[files.app.question] program={} mode={:?}", shown(&q.program), q.mode);
+                // Save: the name sheet opens at once with the program's suggestion, like a
+                // KDE Save As dialog; the person can still change folders behind it.
+                if q.mode == Pick::Save { self.input = Some((Input::SaveAs, q.suggestion.clone())); }
                 self.question = Some(q);
                 true
             }
@@ -777,6 +808,7 @@ impl App {
     }
 
     fn key(&mut self, window: &mut Window, key: sex_pdx::app_key::Key) {
+        if self.gui_key(window, key) { return; }
         if self.disk_key(window, key) { return; }
         let before = self.confirm.is_some();
         self.key_inner(window, key);
@@ -787,9 +819,46 @@ impl App {
         if let Some((_, text)) = self.input.as_mut() {
             match key.code {
                 ENTER => self.finish_input(window),
-                ESC => { self.input = None; }
+                ESC => {
+                    // Esc on a program's Save As sheet is Cancel, as in any file dialog.
+                    let save = matches!(self.input, Some((Input::SaveAs, _))) && matches!(self.question.as_ref().map(|q| q.mode), Some(Pick::Save));
+                    self.input = None;
+                    if save { self.answer(window, None); }
+                }
                 BACKSPACE => { while let Some(b) = text.pop() { if b & 0xC0 != 0x80 { break; } } }
                 _ => if let Some(c) = sex_app::text(key) { if text.len() + c.len_utf8() <= 255 { text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()); } },
+            }
+            return;
+        }
+        if self.filter.is_active() {
+            match (key.code, sex_app::nav(key)) {
+                (ESC, _) => { self.filter.clear(); self.apply_live_filter(); }
+                (ENTER, _) => {
+                    // Take the chosen entry, then bring the whole listing back with the cursor on it.
+                    let chosen = self.entries.get(self.cursor).map(|e| Entry { name: e.name.clone(), dir: e.dir, size: e.size });
+                    self.filter.clear();
+                    self.apply_live_filter();
+                    if let Some(e) = chosen {
+                        if let Some(i) = self.entries.iter().position(|x| x.name == e.name) {
+                            self.cursor = i;
+                        }
+                        let path = join(&self.cwd, &e.name);
+                        if e.dir { self.go(window, path); }
+                        else if matches!(self.question.as_ref().map(|q| q.mode), Some(Pick::Open)) { self.answer(window, Some(path)); }
+                        else { let name = e.name.clone(); self.open_file(&name, &path); }
+                    }
+                }
+                (BACKSPACE, _) => { self.filter.pop(); self.apply_live_filter(); }
+                (_, Some(Nav::Up)) => self.cursor = self.cursor.saturating_sub(1),
+                (_, Some(Nav::Down)) => self.cursor = (self.cursor + 1).min(self.entries.len().saturating_sub(1)),
+                _ => {
+                    if let Some(c) = sex_app::text(key) {
+                        if c.is_ascii() {
+                            self.filter.push(c as u8);
+                            self.apply_live_filter();
+                        }
+                    }
+                }
             }
             return;
         }
@@ -855,18 +924,6 @@ impl App {
                 _ => {}
             }
             return;
-        }
-        // In the grid, arrows move across and down by whole rows.
-        if self.thumbs.on && !self.entries.is_empty() {
-            let cols = Thumbs::columns(window.size().0);
-            let last = self.entries.len() - 1;
-            match sex_app::nav(key) {
-                Some(Nav::Left) => { self.cursor = self.cursor.saturating_sub(1); return; }
-                Some(Nav::Right) => { self.cursor = (self.cursor + 1).min(last); return; }
-                Some(Nav::Up) => { self.cursor = self.cursor.saturating_sub(cols); return; }
-                Some(Nav::Down) => { self.cursor = (self.cursor + cols).min(last); return; }
-                _ => {}
-            }
         }
         match (key.code, sex_app::nav(key)) {
             (_, Some(Nav::Up)) => self.cursor = self.cursor.saturating_sub(1),
@@ -934,7 +991,11 @@ pub extern "C" fn _start() -> ! {
     };
     let portal = root == b"/";
     let mut app = App { cwd: root.clone(), root, entries: Vec::new(), cursor: 0, top: 0, clip: None, undo: Vec::new(), input: None, status: String::new(), question: None, disk_ask: None, portal,
-                        job: None, job_undo: None, job_select: None, last_drawn: 0, last_pct: 0, confirm: None, origins: Vec::new(), watching: None, last_look: 0, index: Index::new(), search: None, crawl: None, found: None, thumbs: Thumbs::new(), showing_pixels: false, loom: loom::Loom::new(), opening: None };
+                        job: None, job_undo: None, job_select: None, last_drawn: 0, last_pct: 0, confirm: None, origins: Vec::new(), watching: None, last_look: 0, index: Index::new(), search: None, crawl: None, found: None, thumbs: Thumbs::new(), showing_pixels: false, loom: loom::Loom::new(), opening: None, gui: gui::Gui::new(), all_entries: Vec::new(), filter: search::LiveFilter::new(), quicklook: quicklook::QuickLookState::new() };
+    // Dolphin's keys: F2, F5, F9, F10 and Tab come here rather than to the desktop.
+    let _ = window.want_keys(sex_pdx::app_key::FUNCTION_KEYS);
+    app.gui.load_look(&mut window);
+    app.thumbs.on = app.gui.view == look::View::Icons;
     app.meta_load(&mut window);
     app.loom.actions.load(&mut window);
     let start = app.root.clone();
@@ -952,8 +1013,6 @@ pub extern "C" fn _start() -> ! {
     sex_pdx::serial_record!("[files.app.voyeur.register] sent={}", registered as u8);
     app.render(&mut window);
     sex_pdx::serial_record!("[files.app.ready] target={} task={} root={} portal={}", window.target, window.task, shown(&app.root), portal as u8);
-    // Where the left button went down, until a drag starts or it comes up.
-    let mut press: Option<(i32, i32)> = None;
     loop {
         if let Some((cookie, program)) = app.opening.clone() {
             match sex_app::launch::poll(cookie) {
@@ -968,6 +1027,8 @@ pub extern "C" fn _start() -> ! {
             }
         }
         if app.voyeur(&mut window) { app.render(&mut window); }
+        // Several selected items pasted, trashed or deleted: the next one, when the last is done.
+        if app.job.is_none() && app.gui.queued() && app.pump(&mut window) { app.render(&mut window); }
         // While a job runs, look for keys between its pieces instead of sleeping.
         let event = if app.job.is_some() || app.search.is_some() || app.crawl.is_some() || app.thumbs.busy() || app.loom.busy() {
             match window.poll() { Some(e) => Some(e), None => { if app.work(&mut window) { app.render(&mut window); } continue; } }
@@ -979,30 +1040,9 @@ pub extern "C" fn _start() -> ! {
                 let _ = files::sync(&mut window); sex_pdx::serial_record!("[files.app.closed]"); window.close()
             }
             Some(Event::Key(key)) => { app.key(&mut window, key); app.render(&mut window); }
-            Some(Event::Resize { .. }) if app.thumbs.on => app.render(&mut window),
-            // Dragging out of the window carries the selected item to another program.
-            Some(Event::Pointer(p)) => {
-                use sex_pdx::app_pointer::Kind as K;
-                match p.kind {
-                    K::Down { button: 0 } => press = Some((p.x as i32, p.y as i32)),
-                    K::Move if p.buttons & 1 != 0 => if let Some((x0, y0)) = press {
-                        if (p.x as i32 - x0).abs() + (p.y as i32 - y0).abs() > 8 {
-                            press = None;
-                            if let Some(path) = app.selected() {
-                                let mut token = vec![b'@'];
-                                token.extend_from_slice(&path);
-                                match sex_app::dnd::drag_file(&mut window, &token) {
-                                    Ok(()) => { sex_pdx::serial_record!("[files.app.drag] path={}", shown(&path)); app.status = format!("Drop {} on a program window.", shown(&path)); }
-                                    Err(e) => { sex_pdx::serial_record!("[files.app.drag.refused] why={:?}", e); app.status = "That can't be dragged.".into(); }
-                                }
-                                app.render(&mut window);
-                            }
-                        }
-                    },
-                    K::Up { .. } => press = None,
-                    _ => {}
-                }
-            }
+            Some(Event::Resize { .. }) => app.render(&mut window),
+            Some(Event::Pointer(p)) => { if app.gui_pointer(&mut window, p) { app.render(&mut window); } }
+            Some(Event::Drop { kind, x, y }) => { if app.gui_dropped(&mut window, kind, x, y) { app.render(&mut window); } }
             Some(Event::DragEnded { target }) => {
                 sex_pdx::serial_record!("[files.app.dropped] target={}", target);
                 app.status = if target != 0 { "Dropped.".into() } else { String::new() };

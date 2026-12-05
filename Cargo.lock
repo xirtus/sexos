@@ -1921,6 +1921,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "hybrid-array",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -2152,7 +2153,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -3122,7 +3123,7 @@ checksum = "6688bc1294fe7117d788937b6c53480169b29c566954af490830d4c09da9516a"
 dependencies = [
  "hashbrown 0.17.1",
  "linebender_resource_handle",
- "memmap2",
+ "memmap2 0.9.12",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-text",
@@ -3488,7 +3489,7 @@ dependencies = [
  "grep-matcher",
  "log",
  "memchr",
- "memmap2",
+ "memmap2 0.9.12",
 ]
 
 [[package]]
@@ -4037,6 +4038,7 @@ version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
+ "ctutils",
  "typenum",
 ]
 
@@ -4693,8 +4695,19 @@ dependencies = [
  "sex-pdx",
  "sex-time",
  "sex-tls",
+ "sex-web",
  "silkclient",
  "spin",
+]
+
+[[package]]
+name = "keccak"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
 ]
 
 [[package]]
@@ -4727,6 +4740,16 @@ dependencies = [
  "twofish",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "kem"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
+dependencies = [
+ "crypto-common 0.2.2",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -4815,6 +4838,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leeloo-keychain"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leeloo-trousseau"
 version = "0.1.0"
 dependencies = [
@@ -4881,6 +4913,14 @@ checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
 dependencies = [
  "cfg-if",
  "windows-link",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.900"
+dependencies = [
+ "libloading 0.8.9",
+ "sex-std",
 ]
 
 [[package]]
@@ -5124,6 +5164,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "memmap2"
+version = "0.9.900"
+dependencies = [
+ "memmap2 0.9.12",
+ "sex-std",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5152,6 +5200,20 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ml-kem"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84ca78b66f46050d49fa21693ae8adab2081d8101b65d8067316b6b70b64a0d1"
+dependencies = [
+ "hybrid-array",
+ "kem",
+ "module-lattice",
+ "rand_core 0.10.1",
+ "sha3",
+ "shake",
 ]
 
 [[package]]
@@ -5268,6 +5330,17 @@ dependencies = [
  "sex-app",
  "sex-pdx",
  "weft",
+]
+
+[[package]]
+name = "module-lattice"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4a1e412c8ee83a1c678f427806219c49c96b2511b9f07497514f0e43fb26155"
+dependencies = [
+ "ctutils",
+ "hybrid-array",
+ "num-traits",
 ]
 
 [[package]]
@@ -5996,6 +6069,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "patchwork"
+version = "0.1.0"
+
+[[package]]
 name = "path_abs"
 version = "0.5.1"
 dependencies = [
@@ -6019,6 +6096,7 @@ dependencies = [
  "hayro",
  "sex-font",
  "sex-image",
+ "sex-office",
  "sex-std",
  "vellum-edit",
 ]
@@ -6529,8 +6607,8 @@ name = "quil-app"
 version = "0.1.0"
 dependencies = [
  "quil-core",
+ "quil-ui",
  "sex-app",
- "sex-font",
  "sex-pdx",
 ]
 
@@ -6539,6 +6617,16 @@ name = "quil-core"
 version = "0.1.0"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "quil-ui"
+version = "0.1.0"
+dependencies = [
+ "quil-core",
+ "sex-font",
+ "sex-icons",
+ "sex-theme",
 ]
 
 [[package]]
@@ -6734,7 +6822,7 @@ dependencies = [
  "libflate",
  "log",
  "md5",
- "memmap2",
+ "memmap2 0.9.12",
  "multiversion",
  "num",
  "num_enum",
@@ -7269,7 +7357,7 @@ checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
 dependencies = [
  "ab_glyph",
  "log",
- "memmap2",
+ "memmap2 0.9.12",
  "smithay-client-toolkit",
  "tiny-skia 0.11.4",
 ]
@@ -7424,6 +7512,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "leeloo-keychain",
  "leeloo-trousseau",
  "leeloo-wink",
  "sex-app",
@@ -7447,6 +7536,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-acp"
+version = "0.1.0"
+
+[[package]]
 name = "sex-app"
 version = "0.1.0"
 dependencies = [
@@ -7460,6 +7553,10 @@ dependencies = [
  "talc",
  "zeroize",
 ]
+
+[[package]]
+name = "sex-arch-aarch64"
+version = "0.1.0"
 
 [[package]]
 name = "sex-archive"
@@ -7496,6 +7593,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-cobrowse"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde_json",
+ "sex-html",
+]
+
+[[package]]
 name = "sex-codecs"
 version = "0.1.0"
 dependencies = [
@@ -7523,6 +7629,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-keychain",
  "leeloo-trousseau",
  "leeloo-wink",
 ]
@@ -7534,6 +7641,14 @@ dependencies = [
  "drag-vmm",
  "libc",
  "sex-pdx",
+]
+
+[[package]]
+name = "sex-crt"
+version = "0.1.0"
+dependencies = [
+ "sex-libc",
+ "sex-std",
 ]
 
 [[package]]
@@ -7665,6 +7780,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-gpu-amd-accel"
+version = "0.1.0"
+dependencies = [
+ "sex-gpu-amd",
+]
+
+[[package]]
 name = "sex-gpu-intel"
 version = "0.1.0"
 dependencies = [
@@ -7692,6 +7814,10 @@ name = "sex-hotplug"
 version = "0.1.0"
 
 [[package]]
+name = "sex-hotswap"
+version = "0.1.0"
+
+[[package]]
 name = "sex-html"
 version = "0.1.0"
 
@@ -7699,6 +7825,7 @@ version = "0.1.0"
 name = "sex-http"
 version = "0.1.0"
 dependencies = [
+ "psl",
  "sex-net-config",
 ]
 
@@ -7800,6 +7927,7 @@ dependencies = [
  "raw-cpuid 11.6.0",
  "scopeguard",
  "sex-gate",
+ "sex-gpu-amd",
  "sex-hotplug",
  "sex-hwdb",
  "sex-idle",
@@ -7818,6 +7946,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-kernel-arm64"
+version = "0.1.0"
+
+[[package]]
 name = "sex-keymap"
 version = "0.1.0"
 
@@ -7831,6 +7963,14 @@ version = "0.1.0"
 dependencies = [
  "sex-archive",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "sex-l10n"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-config",
 ]
 
 [[package]]
@@ -7976,6 +8116,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-rt721"
+version = "0.1.0"
+
+[[package]]
 name = "sex-rtc"
 version = "0.1.0"
 dependencies = [
@@ -8062,6 +8206,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "ed25519-compact",
+ "ml-kem",
  "p256",
  "rsa",
  "sha2 0.10.9",
@@ -8089,6 +8234,7 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "sex-font",
+ "sex-icons",
 ]
 
 [[package]]
@@ -8228,6 +8374,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-wifi-rtw"
+version = "0.1.0"
+
+[[package]]
 name = "sex-xml"
 version = "0.1.0"
 
@@ -8245,6 +8395,7 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "linked_list_allocator",
+ "sex-i2c-dw",
  "sex-laptop",
  "sex-pdx",
 ]
@@ -8255,6 +8406,8 @@ version = "0.1.0"
 dependencies = [
  "linked_list_allocator",
  "sex-pdx",
+ "sex-sof",
+ "sha2 0.10.9",
  "virtio-drivers",
  "zerocopy 0.8.63",
 ]
@@ -8310,6 +8463,23 @@ name = "sexfs"
 version = "0.1.0"
 
 [[package]]
+name = "sexgate"
+version = "0.1.0"
+dependencies = [
+ "sex-ssh",
+ "sex-std",
+ "sexgate-core",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "sexgate-core"
+version = "0.1.0"
+dependencies = [
+ "sex-ssh",
+]
+
+[[package]]
 name = "sexgpu-nv"
 version = "0.1.0"
 dependencies = [
@@ -8326,6 +8496,7 @@ dependencies = [
  "linked_list_allocator",
  "sex-hid-touch",
  "sex-i2c-dw",
+ "sex-laptop",
  "sex-pdx",
  "sex-rt",
  "x86_64",
@@ -8336,6 +8507,7 @@ name = "sexnet"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.1",
+ "leeloo-keychain",
  "libsys",
  "linked_list_allocator",
  "serde",
@@ -8346,6 +8518,20 @@ dependencies = [
  "sex-tls",
  "sex-wifi",
  "spin",
+]
+
+[[package]]
+name = "sexport"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-app",
+ "sex-archive",
+ "sex-fetch",
+ "sex-image",
+ "sex-pdx",
+ "sha2 0.10.9",
+ "weft",
 ]
 
 [[package]]
@@ -8441,6 +8627,28 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
+]
+
+[[package]]
+name = "shake"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
 ]
 
 [[package]]
@@ -8644,7 +8852,7 @@ dependencies = [
  "cursor-icon",
  "libc",
  "log",
- "memmap2",
+ "memmap2 0.9.12",
  "rustix 0.38.44",
  "thiserror 1.0.69",
  "wayland-backend",
@@ -8689,7 +8897,7 @@ dependencies = [
  "drm",
  "fastrand",
  "js-sys",
- "memmap2",
+ "memmap2 0.9.12",
  "ndk",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -8798,6 +9006,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sponge-cursor"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+
+[[package]]
 name = "spreadeagle"
 version = "0.1.0"
 dependencies = [
@@ -8841,6 +9055,8 @@ checksum = "8207e78455ffdf55661170876f88daf85356e4edd54e0a3dbc79586ca1e50cbe"
 name = "stdhello"
 version = "0.1.0"
 dependencies = [
+ "libloading 0.8.900",
+ "memmap2 0.9.900",
  "sex-std",
 ]
 
@@ -9729,7 +9945,7 @@ checksum = "a90a0ca3ee6a69f2ad28fd11621a4c3f03b371f366be500b64df260c4ffbafb4"
 dependencies = [
  "as-raw-xcb-connection",
  "ctor",
- "libloading",
+ "libloading 0.8.9",
  "pkg-config",
  "tracing",
 ]
@@ -11100,6 +11316,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sex-app",
+ "sex-cobrowse",
  "sex-extensions",
  "sex-fetch",
  "sex-gl",
@@ -11166,6 +11383,7 @@ dependencies = [
  "sex-app",
  "sex-font",
  "sex-icons",
+ "sex-l10n",
  "sex-pdx",
  "sex-theme",
  "taffy",
@@ -11498,7 +11716,7 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
- "memmap2",
+ "memmap2 0.9.12",
  "ndk",
  "objc2 0.5.3",
  "objc2-app-kit",
@@ -11815,7 +12033,7 @@ dependencies = [
  "as-raw-xcb-connection",
  "gethostname",
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "once_cell",
  "rustix 1.1.6",
  "x11rb-protocol",

@@ -8,9 +8,36 @@ use sex_pdx::memory_region::{QUERY_VIEW, READ, WRITE};
 use sex_pdx::web as w;
 use sex_tls::open::{ClientCache, Session, Stage};
 use sex_tls::Failure;
+use sex_pdx::config::schema::keychain as kc;
 
 extern crate alloc;
 use alloc::vec::Vec;
+
+// Standalone helpers brought over from the megawave branch. Nothing in the
+// live service calls them yet; each is covered by its own host tests
+// (`rustc --edition=2021 --test servers/sexnet/src/<name>.rs`).
+#[allow(dead_code)]
+#[path = "dns_cache.rs"]
+pub mod dns_cache;
+#[allow(dead_code)]
+#[path = "loopback.rs"]
+pub mod loopback;
+#[allow(dead_code)]
+#[path = "tcp_autotune.rs"]
+pub mod tcp_autotune;
+#[allow(dead_code)]
+#[path = "portal.rs"]
+pub mod portal;
+#[allow(dead_code)]
+#[path = "vpn_policy.rs"]
+pub mod vpn_policy;
+#[allow(dead_code)]
+#[path = "doh_doq.rs"]
+pub mod doh_doq;
+#[allow(dead_code)]
+#[path = "qos_shaper.rs"]
+pub mod qos_shaper;
+
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];
 static mut DNS_TX: [u8; 1024] = [0; 1024];
@@ -49,10 +76,10 @@ struct SecureResolve {
 /// One flow of the service: who holds it (and under which of their own numbers) and,
 /// when encrypted, its TLS session and the wire bytes still to send. `listening` is the
 /// port a listening flow listens on.
-struct Slot { owner: Option<(Identity, u8)>, listening: u16, tls: Option<Session>, told: bool, out: [u8; 1400], out_at: usize, out_len: usize }
+struct Slot { owner: Option<(Identity, u8)>, listening: u16, tls: Option<Session>, host: Vec<u8>, told: bool, out: [u8; 1400], out_at: usize, out_len: usize }
 impl Slot {
     /// A slot for a new flow. Its TLS session, when it has one, sizes its own queues.
-    fn new() -> Option<Slot> { Some(Slot { owner: None, listening: 0, tls: None, told: false, out: [0; 1400], out_at: 0, out_len: 0 }) }
+    fn new() -> Option<Slot> { Some(Slot { owner: None, listening: 0, tls: None, host: Vec::new(), told: false, out: [0; 1400], out_at: 0, out_len: 0 }) }
     /// Moves encrypted bytes between flow `i` and its session.
     fn pump(&mut self, i: usize, engine: &mut Engine<'static>) {
         let Some(tls) = self.tls.as_mut() else { return };
@@ -85,6 +112,7 @@ impl Slot {
         self.owner = None;
         self.listening = 0;
         self.tls = None;
+        self.host.clear();
         self.out_at = 0; self.out_len = 0;
         if let Some(e) = engine { e.open_close(i); }
     }
@@ -105,6 +133,9 @@ pub struct Service {
     announced6: bool,
     tls_used: bool,
     pub time: crate::clock_sync::Sync,
+    /// Leeloo keychain grants from Files: each fills one request on one flow.
+    grants: Vec<kc::Grant>,
+    grant_stage: kc::GrantStage,
 }
 fn dns_mode_code(mode: dns_secure::Mode) -> u32 {
     if mode == dns_secure::Mode::Plain { return w::DNS_MODE_PLAIN; }
@@ -159,6 +190,8 @@ impl Service {
             announced6: false,
             tls_used: false,
             time: crate::clock_sync::Sync::new(),
+            grants: Vec::new(),
+            grant_stage: kc::GrantStage::new(),
         }
     }
     fn tls_cache(&mut self) -> &ClientCache {
@@ -349,10 +382,22 @@ impl Service {
         for (i, socket) in self.sockets.iter_mut().enumerate() {
             if socket.is_some_and(|(o, _)| o == who) { *socket = None; if let Some(e) = engine.as_deref_mut() { e.open_udp_close(i); } }
         }
+        self.grants.retain(|g| !(g.owner_pd == who.pd && g.owner_task == who.task));
         if self.resolving.is_some_and(|(o, _)| o == who) { self.resolving = None; }
         if self.secure_resolve.as_ref().is_some_and(|sr| sr.who == who) {
             if let Some(sr) = self.secure_resolve.take() { self.slots[sr.flow].free(sr.flow, engine.as_deref_mut()); }
         }
+    }
+    /// One grant word from Files (`sex_config::keychain::NET_OP`); none is answered.
+    pub fn keychain_grant(&mut self, a0: u64, a1: u64, a2: u64) {
+        let now = sex_pdx::get_ticks();
+        self.grants.retain(|g| g.until > now);
+        let Some(g) = self.grant_stage.take(a0, a1, a2, now) else { return };
+        // A newer grant for the same flow replaces the old; a few at most per program.
+        self.grants.retain(|o| !(o.owner_pd == g.owner_pd && o.owner_task == g.owner_task && o.flow == g.flow));
+        if self.grants.iter().filter(|o| o.owner_pd == g.owner_pd).count() >= 8 { return; }
+        sex_pdx::serial_record!("[net.keychain.grant] target={} flow={}", g.owner_pd, g.flow);
+        self.grants.push(g);
     }
     pub fn handle(&mut self, who: Identity, a: u64, value: u64, engine: Option<&mut Engine<'static>>) -> u64 {
         let seq = (a & 0xFF_FFFF) as u32;
@@ -610,10 +655,10 @@ impl Service {
                     Session::start_with_cache(host, &mut seed, seconds, alpn, cache)
                 };
                 let slot = &mut self.slots[i];
-                slot.tls = None;
+                slot.tls = None; slot.host.clear();
                 slot.out_at = 0; slot.out_len = 0;
                 match started {
-                    Ok(session) => { slot.tls = Some(session); slot.told = false; self.tls_used = true; w::reply(seq, w::OK, 0) }
+                    Ok(session) => { slot.tls = Some(session); slot.host = host.as_bytes().to_ascii_lowercase(); slot.told = false; self.tls_used = true; w::reply(seq, w::OK, 0) }
                     Err(_) => w::reply(seq, w::FAILED, 0),
                 }
             }
@@ -647,7 +692,7 @@ impl Service {
                     else { w::address_of(&region[..w::ADDRESS_BYTES]).and_then(|(f, b)| address(f, b)) };
                 let port = if kind == w::CONNECT { value as u16 } else { u16::try_from(value).unwrap_or(0) };
                 let slot = &mut self.slots[i];
-                slot.tls = None;
+                slot.tls = None; slot.host.clear();
                 slot.out_at = 0; slot.out_len = 0;
                 let Some(to) = to.filter(|_| port != 0) else { slot.free(i, Some(engine)); return w::reply(seq, w::INVALID, 0) };
                 match engine.open_connect(i, to, port) { Ok(()) => {
@@ -658,7 +703,7 @@ impl Service {
             }
             w::LISTEN => {
                 let slot = &mut self.slots[i];
-                slot.tls = None;
+                slot.tls = None; slot.host.clear();
                 slot.out_at = 0; slot.out_len = 0;
                 let port = u16::try_from(value).unwrap_or(0);
                 match engine.open_listen(i, port) {
@@ -695,6 +740,41 @@ impl Service {
                     OpenState::PeerClosed => w::STATE_PEER_CLOSED, OpenState::Closed => w::STATE_CLOSED,
                 };
                 w::reply(seq, w::OK, state)
+            }
+            w::SEND_SECRET => {
+                let len = value as usize;
+                let now = sex_pdx::get_ticks();
+                self.grants.retain(|g| g.until > now);
+                let Some(k) = self.grants.iter().position(|g| g.owner_pd == who.pd && g.owner_task == who.task && g.flow == number) else {
+                    // Files' grant may still be on its way.
+                    return w::reply(seq, w::WAIT, 0);
+                };
+                let slot = &mut self.slots[i];
+                let Some(tls) = slot.tls.as_mut() else { self.grants.swap_remove(k); return w::reply(seq, w::DENIED, 0) };
+                // Only once the site's certificate has been checked against the host.
+                if len == 0 || len > w::SECRET_SEND_MAX || tls.stage() != Stage::Ready { return w::reply(seq, w::INVALID, 0); }
+                let g = &self.grants[k];
+                // The value goes only to a host the entry names, on this program's own flow.
+                if slot.host.is_empty() || !leeloo_keychain::host_list_matches(g.host_list(), &slot.host) {
+                    sex_pdx::serial_record!("[net.keychain.denied] target={} flow={} reason=host", who.pd, number);
+                    self.grants.swap_remove(k);
+                    return w::reply(seq, w::DENIED, 0);
+                }
+                let mut filled = match leeloo_keychain::fill(&region[..len], g.name(), g.value(), w::SECRET_SEND_MAX + leeloo_keychain::VALUE_MAX * 4) {
+                    Ok(f) => f,
+                    Err(_) => {
+                        sex_pdx::serial_record!("[net.keychain.denied] target={} flow={} reason=request", who.pd, number);
+                        self.grants.swap_remove(k);
+                        return w::reply(seq, w::DENIED, 0);
+                    }
+                };
+                // All of it or nothing, so the caller never resends half a key.
+                if tls.send_room() < filled.len() { leeloo_keychain::wipe(&mut filled); return w::reply(seq, w::WAIT, 0); }
+                let sent = tls.send(&filled);
+                leeloo_keychain::wipe(&mut filled);
+                self.grants.swap_remove(k);
+                sex_pdx::serial_record!("[net.keychain.filled] target={} flow={} sent={}", who.pd, number, sent);
+                w::reply(seq, w::OK, len as u32)
             }
             w::SEND => {
                 let len = (value as usize).min(w::REGION_BYTES);

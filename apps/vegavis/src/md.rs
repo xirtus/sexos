@@ -136,9 +136,43 @@ pub fn inline(text: &str, size: f32, color: Color32, p: &Palette, wrap: f32) -> 
     job
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeBlock {
+    pub index: usize,
+    pub language: String,
+    pub code: String,
+}
+
+/// Extracts all fenced code blocks from Markdown text with their language tag and 0-based copy index.
+pub fn extract_code_blocks(text: &str) -> Vec<CodeBlock> {
+    blocks(text)
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Code(lang, code) => Some((lang, code)),
+            _ => None,
+        })
+        .enumerate()
+        .map(|(index, (lang, code))| CodeBlock {
+            index,
+            language: if lang.is_empty() {
+                String::from("text")
+            } else {
+                lang.to_ascii_lowercase()
+            },
+            code,
+        })
+        .collect()
+}
+
+/// Returns the `index`-th fenced code block from Markdown text, if present.
+pub fn code_block_at(text: &str, index: usize) -> Option<CodeBlock> {
+    extract_code_blocks(text).into_iter().nth(index)
+}
+
 /// Draws `text` as Markdown at body size `size`.
 pub fn show(ui: &mut egui::Ui, text: &str, size: f32, p: &Palette) {
     let wrap = ui.available_width();
+    let mut code_index = 0usize;
     for (i, b) in blocks(text).into_iter().enumerate() {
         if i > 0 { ui.add_space(size * 0.45); }
         match b {
@@ -155,7 +189,10 @@ pub fn show(ui: &mut egui::Ui, text: &str, size: f32, p: &Palette) {
                     ui.painter().line_segment([r.left_top() - egui::vec2(8.0, 0.0), r.left_bottom() - egui::vec2(8.0, 0.0)], Stroke::new(3.0, p.rule));
                 });
             }
-            Block::Code(lang, code) => code_block(ui, lang, &code, size, p),
+            Block::Code(lang, code) => {
+                code_block(ui, code_index, lang, &code, size, p);
+                code_index += 1;
+            }
             Block::Table(rows) => {
                 let text: String = rows.iter().filter(|r| !r.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))).map(|r| r.trim_matches('|').split('|').map(|c| c.trim()).collect::<Vec<_>>().join("   ")).collect::<Vec<_>>().join("\n");
                 ui.label(RichText::new(text).monospace().size(size * 0.92).color(p.text));
@@ -174,17 +211,18 @@ fn item(ui: &mut egui::Ui, indent: usize, mark: &str, t: &str, size: f32, p: &Pa
     });
 }
 
-fn code_block(ui: &mut egui::Ui, lang: &str, code: &str, size: f32, p: &Palette) {
+fn code_block(ui: &mut egui::Ui, index: usize, lang: &str, code: &str, size: f32, p: &Palette) {
     egui::Frame::new().fill(p.code_bg).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if lang.is_empty() { "code" } else { lang }).size(size * 0.8).color(p.dim));
+            let label = format!("{} #{}", if lang.is_empty() { "code" } else { lang }, index + 1);
+            ui.label(RichText::new(label).size(size * 0.8).color(p.dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Copy").on_hover_text("Copy the code").clicked() { ui.ctx().copy_text(code.into()); }
+                if ui.small_button("Copy").on_hover_text(format!("Copy code block #{}", index + 1)).clicked() { ui.ctx().copy_text(code.into()); }
             });
         });
         ui.add_space(4.0);
-        egui::ScrollArea::horizontal().id_salt(code.len() ^ lang.len() << 20).show(ui, |ui| {
+        egui::ScrollArea::horizontal().id_salt(code.len() ^ (lang.len() << 20) ^ (index << 8)).show(ui, |ui| {
             ui.label(RichText::new(code).monospace().size(size * 0.9).color(p.text));
         });
     });
@@ -220,5 +258,17 @@ mod tests {
         assert_eq!(texts, ["a ", "b", " ", "c", " ", "\u{2009}d\u{2009}", " ", "e", " 2*3 ", "f", " g"]);
         assert!(j.sections[3].format.italics);
         assert_eq!(j.sections[7].format.color, Color32::RED);
+    }
+
+    #[test]
+    fn extracts_code_blocks_with_language_and_copy_index() {
+        let md = "Intro\n```Rust\nfn main() {}\n```\nMiddle\n```\nplain snippet\n```\n```sh\necho hi\n```";
+        let blocks = extract_code_blocks(md);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0], CodeBlock { index: 0, language: "rust".into(), code: "fn main() {}".into() });
+        assert_eq!(blocks[1], CodeBlock { index: 1, language: "text".into(), code: "plain snippet".into() });
+        assert_eq!(blocks[2], CodeBlock { index: 2, language: "sh".into(), code: "echo hi".into() });
+        assert_eq!(code_block_at(md, 1).unwrap().code, "plain snippet");
+        assert!(code_block_at(md, 9).is_none());
     }
 }

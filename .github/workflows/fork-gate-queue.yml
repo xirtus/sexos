@@ -1,0 +1,45 @@
+# Fork merge gate queue (2026-12-04). Runs only on the overflow fork
+# xirtus/sexos-surculus, whose Actions pool is free while Xaebia/sexos is held
+# at ~5 concurrent jobs. It mirrors up-to-date PR heads to the fork, runs full
+# Rust CI there and merges on green on the exact head sha.
+# See scripts/ci/fork_gate_queue.sh.
+name: Fork gate queue
+
+on:
+  schedule:
+  - cron: '*/10 * * * *'
+  workflow_run:
+    workflows: [ 'Rust CI' ]
+    types: [ completed ]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print what it would do
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-gate-queue
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tick:
+    if: github.repository == 'xirtus/sexos-surculus' && vars.FORK_GATE != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+        # The queue pushes with FORK_TOKEN; a persisted GITHUB_TOKEN header would win and be refused.
+        persist-credentials: false
+    - name: One queue tick
+      env:
+        XAEBIA_TOKEN: ${{ secrets.XAEBIA_TOKEN }}
+        FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
+        FORK_GATE_PARALLEL: ${{ vars.FORK_GATE_PARALLEL || '2' }}
+        DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+      run: bash scripts/ci/fork_gate_queue.sh

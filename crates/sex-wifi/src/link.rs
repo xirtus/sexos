@@ -127,10 +127,14 @@ pub struct Late {
     pn: [[u32; REPLAY_WINDOW]; REPLAY_TIDS],
     /// Its highest A-MSDU subframe index taken, plus one (0: none taken).
     sub: [[u8; REPLAY_WINDOW]; REPLAY_TIDS],
+    /// Replays refused on the pairwise key (diagnostics): PNs
+    /// `REPLAY_WINDOW` or more behind the highest, and PNs already taken.
+    pub old: u32,
+    pub dup: u32,
 }
 impl Late {
-    pub const EMPTY: Late = Late { pn: [[0; REPLAY_WINDOW]; REPLAY_TIDS], sub: [[0; REPLAY_WINDOW]; REPLAY_TIDS] };
-    fn clear(&mut self) { *self = Late::EMPTY; }
+    pub const EMPTY: Late = Late { pn: [[0; REPLAY_WINDOW]; REPLAY_TIDS], sub: [[0; REPLAY_WINDOW]; REPLAY_TIDS], old: 0, dup: 0 };
+    fn clear(&mut self) { *self = Late { old: self.old, dup: self.dup, ..Late::EMPTY }; }
     fn note(&mut self, tid: usize, number: u64, index: u8) {
         let (t, at) = (tid % REPLAY_TIDS, number as usize % REPLAY_WINDOW);
         self.pn[t][at] = number as u32;
@@ -161,7 +165,11 @@ pub fn replay_take(high: &mut Option<Accepted>, late: Option<(&mut Late, usize)>
     }
     match late {
         Some((l, tid)) if number < last && l.fresh(tid, number, last, index) => { l.note(tid, number, index); true }
-        _ => false,
+        Some((l, _)) => {
+            if number < last && last - number >= REPLAY_WINDOW as u64 { l.old = l.old.saturating_add(1); } else { l.dup = l.dup.saturating_add(1); }
+            false
+        }
+        None => false,
     }
 }
 
@@ -391,6 +399,8 @@ pub fn declared(e: &[u8]) -> Option<usize> {
 }
 
 impl Link {
+    /// Pairwise-key replays refused so far: (too far behind the window, already taken).
+    pub fn replay_split(&self) -> (u32, u32) { (self.late.old, self.late.dup) }
     /// Over the association's (or handshake's) queue, once connected.
     pub fn new(tx: TxQueue, target: Target, me: [u8; 6], family: Family, protected: bool) -> Self {
         Self { tx, target, me, family, protected, seq: 0x400, qos: target.mode().qos, qos_seq: [0; 8], pn: [[None; 16]; 4], late: Late::EMPTY, sent: 0, tx_ok: 0, tx_failed: 0, tx_last_failure: 0, received: 0, dropped: 0, last_drop: None, malformed: None, malformed_count: 0, dup_flagged: 0, last_unicast: None, rx_stats: RxStats { tid_in: [0; 8], tid_not_decrypted: [0; 8], replays: [0; 8], sw_ok: 0, sw_fail: 0, last_other: None }, ba_bypass: false, replay_check: true, ba_gave_up: 0, down: None,

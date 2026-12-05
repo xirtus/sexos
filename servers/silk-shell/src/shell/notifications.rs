@@ -7,7 +7,7 @@ pub(crate) static mut NOTIFY_RING: [sex_pdx::notify::Text; NOTIFY_HISTORY] = [se
 
 pub(crate) fn notify_sender_name(pd: u16) -> &'static str {
     match sex_pdx::app_catalog::by_target(pd as u32).map(|r| r.app) {
-        Some(sex_pdx::app_catalog::App::Spindle) => "Spindle",
+        Some(sex_pdx::app_catalog::App::Spindle) => "Whorl",
         Some(sex_pdx::app_catalog::App::Quil) => "Quil",
         Some(sex_pdx::app_catalog::App::Browser) => "Browser",
         Some(sex_pdx::app_catalog::App::Program) => "Program",

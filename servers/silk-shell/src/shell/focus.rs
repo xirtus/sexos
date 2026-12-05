@@ -162,7 +162,7 @@ pub(crate) unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool
         SURFACE_ID_COLLAR => "Collar",
         SURFACE_ID_BELL_PLACEHOLDER => "Bell",
         SURFACE_ID_LINEN => "Linen",
-        SURFACE_ID_SPINDLE => "Spindle",
+        SURFACE_ID_SPINDLE => "Whorl",
         _ => "App",
     });
     sex_pdx::serial_record!(

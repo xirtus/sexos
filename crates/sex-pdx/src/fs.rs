@@ -22,6 +22,13 @@ pub const BASE_LBA: u64 = 131072;
 /// A disk smaller than this has no filesystem.
 pub const MIN_SECTORS: u64 = BASE_LBA + 262144;
 
+/// The tether's host (the developer's computer), one line `host[:port]\n`: written by
+/// Spindle when its tether is configured, readable by every program as `@/system/tether.host`
+/// (Files grants that one path, read only, to all), so a program can reach a service on the
+/// computer the person tethers to without asking for the address again.
+pub const TETHER_HOST: &[u8] = b"/system/tether.host";
+/// How a program spells [`TETHER_HOST`] (a path outside its own folder).
+pub const TETHER_HOST_SPELLED: &[u8] = b"@/system/tether.host";
 pub const STAT: u8 = 1;
 pub const LIST: u8 = 2;
 pub const MKDIR: u8 = 3;
@@ -29,6 +36,54 @@ pub const CREATE: u8 = 4;
 pub const REMOVE: u8 = 5;
 pub const RENAME: u8 = 6;
 pub const READ: u8 = 7;
+/// A READ whose bytes the drive writes straight into the caller's own memory: the data
+/// area starts with the 4 KiB-aligned address of the caller's buffer (its heap), and
+/// offset is a whole block. When Files did so, the data area starts with DIRECT_DONE,
+/// then the bytes read (u64, whole blocks), then each block's `block_sum` to check, and
+/// the reply value is the block count. Otherwise the answer is an ordinary READ's.
+pub const READ_DIRECT: u8 = 52;
+pub const DIRECT_DONE: u64 = 0x5345_5844_4952_4543;
+/// Most bytes one direct read moves.
+pub const DIRECT_MAX: u64 = 32 << 20;
+#[inline]
+fn sum_word(hash: u64, word: &[u8]) -> u64 {
+    (hash ^ u64::from_le_bytes(word.try_into().unwrap())).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29)
+}
+
+/// sexfs's block checksum (`sexfs::checksum`); the two must stay the same.
+pub fn block_sum(data: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64;
+    let mut chunks = data.chunks_exact(8);
+    for c in &mut chunks {
+        h = sum_word(h, c);
+    }
+    for b in chunks.remainder() { h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01B3); }
+    h ^ (h >> 31)
+}
+/// Verify the little-endian checksum table returned by READ_DIRECT. Interleave
+/// four independent blocks so word multiplications can execute concurrently.
+pub fn verify_direct_blocks(data: &[u8], expected: &[u8]) -> bool {
+    const BLOCK: usize = 4096;
+    if data.len() % BLOCK != 0 || expected.len() != data.len() / BLOCK * 8 {
+        return false;
+    }
+    let mut groups = data.chunks_exact(4 * BLOCK);
+    let mut sums = expected.chunks_exact(8);
+    for group in &mut groups {
+        let mut hash = [0xcbf2_9ce4_8422_2325u64 ^ BLOCK as u64; 4];
+        for offset in (0..BLOCK).step_by(8) {
+            for (lane, h) in hash.iter_mut().enumerate() {
+                let at = lane * BLOCK + offset;
+                *h = sum_word(*h, &group[at..at + 8]);
+            }
+        }
+        for (h, sum) in hash.into_iter().zip(&mut sums) {
+            if (h ^ (h >> 31)).to_le_bytes() != sum { return false; }
+        }
+    }
+    groups.remainder().chunks_exact(BLOCK).zip(sums)
+        .all(|(block, sum)| block_sum(block).to_le_bytes() == sum)
+}
 pub const WRITE: u8 = 8;
 pub const TRUNCATE: u8 = 9;
 pub const SYNC: u8 = 10;
@@ -145,6 +200,22 @@ pub const READ_IO_STATS: u8 = 23;
 /// path/offset/length; data is [`runs`] entries. The grants' paths are given only to
 /// Spindle or a run holding the whole filesystem (`@/`); others get each run's count.
 pub const RUNS: u8 = 35;
+/// Sets the modified time of the file or folder at `path`: `offset` = seconds since the
+/// Unix epoch. (What `File::set_modified`, `utimensat` and a build tool's `touch` ask.)
+pub const SET_TIME: u8 = 37;
+/// An advisory lock on the file at `path`, as `File::lock` and `flock` mean it: it
+/// keeps out nobody who does not ask. `offset` = [`LOCK_SHARED`], [`LOCK_EXCLUSIVE`] or
+/// [`LOCK_RELEASE`] in the low byte, the holder's own name for its open file above it
+/// (`<< 8`; two opens of one file in one program are two holders). Never waits:
+/// [`LOCKED`] while another holder is in the way, ask again. Asking again for a lock
+/// already held changes its kind when nobody else is in the way. Locks end with the
+/// run that holds them.
+pub const LOCK: u8 = 38;
+pub const LOCK_SHARED: u64 = 1;
+pub const LOCK_EXCLUSIVE: u64 = 2;
+pub const LOCK_RELEASE: u64 = 3;
+/// The status while another holder's lock is in the way ([`LOCK`]). Ask again.
+pub const LOCKED: u8 = 19;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadIoStats { pub requests: u64, pub device_calls: u64, pub device_bytes: u64 }
 impl ReadIoStats {
@@ -208,7 +279,7 @@ pub fn message(status: u8) -> &'static [u8] {
         OK => b"ok", UNAVAILABLE => b"no filesystem on this disk", NOT_FOUND => b"not found", EXISTS => b"already exists",
         NOT_DIR => b"not a directory", IS_DIR => b"is a directory", NOT_EMPTY => b"directory not empty", NAME => b"bad name",
         NO_SPACE => b"disk full", IO => b"disk error", CORRUPT => b"damaged data found", DENIED => b"not allowed",
-        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", _ => b"invalid request",
+        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", LOCKED => b"locked by another program", _ => b"invalid request",
     }
 }
 
@@ -297,6 +368,40 @@ pub mod runs {
             assert!(![STAT, READ_IO_STATS, super::super::OFFER].contains(&super::super::RUNS));
             assert!(is_grant(b"@/x") && is_grant(PACKAGES) && !is_grant(b"spin") && !is_grant(b"@"));
         }
+    }
+}
+/// Whole-file replace (`sex_app::files::write`): the new bytes go to `.NAME.saving`
+/// beside the file, then RENAME puts them over it in one commit, so a crash or a full
+/// disk mid-write leaves the old file whole. Files lets a run that was given a file
+/// (not its folder) use that file's saving name too.
+pub mod saving {
+    pub const PREFIX: u8 = b'.';
+    pub const SUFFIX: &[u8] = b".saving";
+    /// The longest name a folder entry holds (sexfs `NAME_MAX`, FAT and ext4 alike).
+    const LEAF_MAX: usize = 255;
+    fn split(path: &[u8]) -> Option<(&[u8], &[u8])> {
+        let at = path.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+        let leaf = &path[at..];
+        (!leaf.is_empty() && leaf != b"." && leaf != b"..").then_some((&path[..at], leaf))
+    }
+    /// `path`'s saving name in `out`: `DIR/.LEAF.saving`. None when `path` ends in `/`,
+    /// already is a saving name, or the result would not fit a name or a RENAME (both
+    /// paths, one NUL, in `super::PATH_BYTES`).
+    pub fn name(path: &[u8], out: &mut [u8; super::PATH_BYTES]) -> Option<usize> {
+        let (dir, leaf) = split(path)?;
+        let n = path.len() + 1 + SUFFIX.len();
+        if leaf.len() + 1 + SUFFIX.len() > LEAF_MAX || path.len() + 1 + n > super::PATH_BYTES || is_saving(leaf) { return None; }
+        out[..dir.len()].copy_from_slice(dir);
+        out[dir.len()] = PREFIX;
+        out[dir.len() + 1..dir.len() + 1 + leaf.len()].copy_from_slice(leaf);
+        out[dir.len() + 1 + leaf.len()..n].copy_from_slice(SUFFIX);
+        Some(n)
+    }
+    fn is_saving(leaf: &[u8]) -> bool { leaf.len() > 1 + SUFFIX.len() && leaf[0] == PREFIX && leaf.ends_with(SUFFIX) }
+    /// Whether `path` is `file`'s saving name.
+    pub fn is_saving_of(path: &[u8], file: &[u8]) -> bool {
+        let mut buf = [0u8; super::PATH_BYTES];
+        name(file, &mut buf).is_some_and(|n| &buf[..n] == path)
     }
 }
 pub mod stat_cache {

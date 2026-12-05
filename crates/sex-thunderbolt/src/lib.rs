@@ -14,11 +14,18 @@
 //! NHI's registers and its DMA pool onto [`Nhi`].
 #![no_std]
 
+#[cfg(any(test, feature = "alloc"))]
+extern crate alloc;
+
+#[cfg(any(test, feature = "alloc"))]
+pub mod dp_mst_dock;
 pub mod frame;
 pub mod icm;
 pub mod mailbox;
 pub mod regs;
 pub mod ring;
+#[cfg(any(test, feature = "alloc"))]
+pub mod usb4_tunnel;
 
 /// What the driver needs from the controller: its BAR0 registers and a DMA pool
 /// (offsets are from the pool's start; the pool's bus address is in [`ring::Layout`]).

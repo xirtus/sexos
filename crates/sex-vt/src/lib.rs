@@ -16,6 +16,7 @@ extern crate alloc;
 
 pub mod images;
 mod kitty;
+pub mod kitty_graphics;
 pub mod keys;
 pub mod theme;
 mod png;
@@ -25,6 +26,7 @@ pub mod render;
 pub mod copy_mode;
 pub mod hints;
 mod osc;
+pub mod osc_hyperlinks;
 mod search;
 mod replay;
 

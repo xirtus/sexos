@@ -94,8 +94,11 @@ pub(crate) unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64
     }
 
     // A hidden helper's frame lives off every workspace: no tile, no focus, not drawn.
-    let place = launch_place(caller_pd);
-    let scene = place.unwrap_or(ACTIVE_SCENE_IDX);
+    let scene = if sex_pdx::display_boot::quiet_desktop() && app_catalog::is_browser(caller_pd) {
+        HIDDEN_SCENE
+    } else {
+        launch_place(caller_pd).unwrap_or(ACTIVE_SCENE_IDX)
+    };
     let hidden = scene != ACTIVE_SCENE_IDX;
     // Create the frame with one tab
     FRAMES[slot_idx] = Some(ShellFrame {
@@ -112,7 +115,7 @@ pub(crate) unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64
             t
         },
         scene_id: scene,
-        flags: FRAME_FLAG_TOP_BAR, // top bar ON for app surfaces
+        flags: FRAME_FLAG_TOP_BAR,
         normal_x: 200,
         normal_y: 100,
         normal_w: 600,

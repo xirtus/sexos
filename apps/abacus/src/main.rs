@@ -14,6 +14,9 @@
 #![cfg_attr(feature = "sexos", no_std)]
 #![cfg_attr(feature = "sexos", no_main)]
 
+#[allow(unused_imports)]
+use abacus::{matrix_linalg, stats_dist};
+
 #[cfg(feature = "sexos")]
 mod program {
     extern crate alloc;

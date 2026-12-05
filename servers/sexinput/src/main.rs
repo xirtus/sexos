@@ -3,6 +3,11 @@
 
 use sex_pdx::*;
 mod touchpad;
+// Megawave input modules: host-tested, not on the live input path yet.
+#[allow(dead_code)]
+mod gestures;
+#[allow(dead_code)]
+mod keymap_layers;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -770,6 +775,21 @@ pub extern "C" fn _start() -> ! {
             if req.type_id == sex_pdx::touchpad::OP_FOUND {
                 if req.caller_pd == sex_pdx::power::ACPI_SERVICE_PD { touchpad::found([req.arg0, req.arg1, req.arg2]); }
                 else { sex_pdx::serial_record!("[sexinput.touchpad.reject] caller={} reason=sender", req.caller_pd); }
+                break 'input_message;
+            }
+            if req.type_id == sex_pdx::touchpad::OP_HOTKEY {
+                // A firmware hotkey from the ACPI service: pressed and released, as a keyboard sends it.
+                let usage = req.arg0 & 0xff;
+                if req.caller_pd == sex_pdx::power::ACPI_SERVICE_PD && matches!(usage, 0xED | 0xEE) {
+                    sex_pdx::serial_record!("[sexinput.hotkey] usage={:#x}", usage);
+                    unsafe {
+                        static mut ACPI_KEYS: u64 = 0;
+                        static mut ACPI_MODIFIERS: u8 = 0;
+                        let (keys, mods) = (&mut *core::ptr::addr_of_mut!(ACPI_KEYS), &mut *core::ptr::addr_of_mut!(ACPI_MODIFIERS));
+                        let _ = input_arrival.usb(&mut keyboard_outbox, usage, 0, keys, mods)
+                            && input_arrival.usb(&mut keyboard_outbox, 0, 0, keys, mods);
+                    }
+                } else { sex_pdx::serial_record!("[sexinput.hotkey.reject] caller={} usage={:#x}", req.caller_pd, usage); }
                 break 'input_message;
             }
             MOUSE_REPORTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

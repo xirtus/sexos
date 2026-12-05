@@ -17,10 +17,16 @@ use sex_3d::paint::vertex::{self, VpSettings, VpStroke};
 use sex_3d::paint::BlendMode;
 use sex_3d::scene::{Image, Material, ObjectData};
 use sex_3d::sculpt::ops::{self as sops, FaceSetInit, FilterKind, MaskOp, Visibility};
-use sex_3d::sculpt::{dyntopo, Brush, BrushKind, Dab, DyntopoSettings, Hit, SculptSession, Stroke, Symmetry};
+use sex_3d::sculpt::{dyntopo, Brush, BrushKind as SexBrushKind, Dab, DyntopoSettings, Hit, SculptSession, Stroke, Symmetry};
 use sex_3d::undo::Change;
 use sex_3d::{Mat4, Mesh, Vec3};
 use std::collections::BTreeSet;
+
+pub mod engine;
+pub use engine::{
+    BrushKind, BrushParams, DabResult, FalloffCurve, SculptEngine, SculptMesh, StrokePatch,
+    SymmetryFlags,
+};
 
 /// What a stroke edits: the object's mesh, or a Multires level of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,10 +88,10 @@ struct Slot {
 /// Sculpt and paint settings and runtime state (not part of undo).
 #[derive(Clone, Debug)]
 pub struct SculptState {
-    pub kind: BrushKind,
+    pub kind: SexBrushKind,
     /// A region tool (box mask, mesh filter...) instead of the brush.
     pub region: Option<RegionTool>,
-    /// Settings of every brush, in [`BrushKind::ALL`] order.
+    /// Settings of every brush, in [`SexBrushKind::ALL`] order.
     pub brushes: Vec<Brush>,
     pub symmetry: Symmetry,
     pub dyntopo: DyntopoSettings,
@@ -119,9 +125,9 @@ pub struct SculptState {
 impl Default for SculptState {
     fn default() -> Self {
         SculptState {
-            kind: BrushKind::Draw,
+            kind: SexBrushKind::Draw,
             region: None,
-            brushes: BrushKind::ALL.iter().map(|&k| Brush::new(k)).collect(),
+            brushes: SexBrushKind::ALL.iter().map(|&k| Brush::new(k)).collect(),
             symmetry: Symmetry { mirror: [true, false, false], lock: [false; 3] },
             dyntopo: DyntopoSettings::default(),
             voxel_size: 0.05,
@@ -149,15 +155,15 @@ impl Default for SculptState {
 
 impl SculptState {
     pub fn brush(&self) -> &Brush {
-        let i = BrushKind::ALL.iter().position(|&k| k == self.kind).unwrap_or(0);
+        let i = SexBrushKind::ALL.iter().position(|&k| k == self.kind).unwrap_or(0);
         &self.brushes[i]
     }
     pub fn brush_mut(&mut self) -> &mut Brush {
-        let i = BrushKind::ALL.iter().position(|&k| k == self.kind).unwrap_or(0);
+        let i = SexBrushKind::ALL.iter().position(|&k| k == self.kind).unwrap_or(0);
         &mut self.brushes[i]
     }
-    pub fn brush_of(&self, k: BrushKind) -> &Brush {
-        let i = BrushKind::ALL.iter().position(|&b| b == k).unwrap_or(0);
+    pub fn brush_of(&self, k: SexBrushKind) -> &Brush {
+        let i = SexBrushKind::ALL.iter().position(|&b| b == k).unwrap_or(0);
         &self.brushes[i]
     }
     /// Radius (pixels) and strength of the brush of the current mode.
@@ -409,7 +415,7 @@ pub fn dab(doc: &mut Doc, st: &mut PaintStroke, d: &Dab) {
                 d.detail = 0.0;
             }
             let Some(changed) = with_mesh(doc, |m, ss| s.dab(m, ss, &d)) else { return };
-            let colors = matches!(s.brush.kind, BrushKind::Mask | BrushKind::DrawFaceSets);
+            let colors = matches!(s.brush.kind, SexBrushKind::Mask | SexBrushKind::DrawFaceSets);
             note_live(doc, oi, &changed, s.rebuilt || colors);
         }
         Kind::Vertex(s) => {
@@ -677,8 +683,8 @@ fn save_image(doc: &mut Doc, image: usize, path: &str) {
 /// world size per pixel when no view gave one.
 pub const DEFAULT_UNITS_PER_PIXEL: f32 = 0.004;
 
-fn parse_kind(s: &str) -> Option<BrushKind> {
-    BrushKind::from_id(s).or_else(|| BrushKind::ALL.into_iter().find(|k| k.label().eq_ignore_ascii_case(s)))
+fn parse_kind(s: &str) -> Option<SexBrushKind> {
+    SexBrushKind::from_id(s).or_else(|| SexBrushKind::ALL.into_iter().find(|k| k.label().eq_ignore_ascii_case(s)))
 }
 
 /// Sculpt and paint operators. Returns false for names it does not know.
@@ -1217,12 +1223,12 @@ pub fn demo(doc: &mut Doc) {
         Vec3::new(r * a.cos(), r * a.sin(), z)
     };
     // A brow ridge, two eye sockets, a nose and a crease, mirrored in X.
-    let strokes: Vec<(BrushKind, f32, bool, Vec<Vec3>)> = vec![
-        (BrushKind::ClayStrips, 0.22, false, (0..14).map(|k| on_sphere(-1.2 + k as f32 * 0.06, 0.35)).collect()),
-        (BrushKind::Draw, 0.2, true, vec![on_sphere(-1.25, 0.12), on_sphere(-1.9, 0.12)]),
-        (BrushKind::Inflate, 0.18, false, (0..6).map(|k| on_sphere(-std::f32::consts::FRAC_PI_2, 0.05 - k as f32 * 0.05)).collect()),
-        (BrushKind::Crease, 0.12, false, (0..12).map(|k| on_sphere(-1.15 - k as f32 * 0.07, -0.4 - (k as f32 - 6.0).abs() * -0.01)).collect()),
-        (BrushKind::Blob, 0.2, false, vec![on_sphere(-0.6, -0.05), on_sphere(-0.55, -0.1)]),
+    let strokes: Vec<(SexBrushKind, f32, bool, Vec<Vec3>)> = vec![
+        (SexBrushKind::ClayStrips, 0.22, false, (0..14).map(|k| on_sphere(-1.2 + k as f32 * 0.06, 0.35)).collect()),
+        (SexBrushKind::Draw, 0.2, true, vec![on_sphere(-1.25, 0.12), on_sphere(-1.9, 0.12)]),
+        (SexBrushKind::Inflate, 0.18, false, (0..6).map(|k| on_sphere(-std::f32::consts::FRAC_PI_2, 0.05 - k as f32 * 0.05)).collect()),
+        (SexBrushKind::Crease, 0.12, false, (0..12).map(|k| on_sphere(-1.15 - k as f32 * 0.07, -0.4 - (k as f32 - 6.0).abs() * -0.01)).collect()),
+        (SexBrushKind::Blob, 0.2, false, vec![on_sphere(-0.6, -0.05), on_sphere(-0.55, -0.1)]),
     ];
     for (kind, radius, invert, pts) in strokes {
         let mut b = Brush::new(kind);
@@ -1247,7 +1253,7 @@ pub fn demo(doc: &mut Doc) {
         let centers: Vec<Vec3> = (0..m.faces.len()).map(|f| m.face_center(f)).collect();
         m.face_sets = centers.iter().map(|c| if c.z > 0.62 { 2 } else if c.x.abs() > 0.82 { 3 } else { 1 }).collect();
     });
-    doc.sculpt.kind = BrushKind::ClayStrips;
+    doc.sculpt.kind = SexBrushKind::ClayStrips;
     doc.sculpt.reset_session();
     doc.touch();
     doc.want_workspace = Some("Sculpting".into());

@@ -11,14 +11,20 @@
 //! Keys: arrows, Tab, Page Up/Down and Ctrl+Home move; typing replaces the cell, Enter
 //! edits it (arrows then move the caret), Enter or Tab commits, Esc cancels; Delete
 //! clears; Ctrl+Z / Ctrl+Y undo and redo; Ctrl+Page Up/Down change sheet; Ctrl+S saves,
-//! Ctrl+Shift+S saves as (the extension picks xlsx, ods, csv, tsv, html or pdf), Ctrl+P
+//! Ctrl+Shift+S saves as and Ctrl+O opens through Loom (the extension picks xlsx, ods, csv, tsv, html or pdf), Ctrl+P
 //! writes a PDF beside the file, Ctrl+G goes to a cell, Ctrl+Shift+= and Ctrl+- insert and
 //! delete rows or columns. Unsaved changes are kept aside on close and after a quiet
 //! moment, and come back the next time the workbook opens.
 //! The mouse picks cells and sheet tabs and the wheel scrolls.
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod book;
+pub mod chart_renderer;
+pub mod charts_audit_ui;
+pub mod formula_audit;
 mod ods;
+mod pivot_table;
+mod solver_engine;
+mod view_polish;
 #[cfg(target_os = "hermit")]
 mod ui;
 

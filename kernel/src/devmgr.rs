@@ -25,6 +25,8 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
     // Thunderbolt/USB4 and dock ports that take devices after BOOT.
     crate::hotplug::init(&devices);
     let behind_vmd = devices.iter().any(|d| sex_hwdb::is_vmd(id(d)));
+    // The FCH SMBus function marks an AMD chipset (every Zen part).
+    let amd_fch = devices.iter().any(|d| d.vendor_id == 0x1022 && d.device_id == 0x790b);
     let services = Services { drive: sexdrive_pd_id, display: sexdisplay_pd_id, usb: sexusb_pd_id, net: sexnet_pd_id, bell: sexbell_pd_id, input: sexinput_pd_id, gpu: sexgpu_pd_id,
         // Saddle is optional: BOOT spawned it at its fixed id only when its module is present.
         saddle: sex_pdx::pci_command::SADDLE_PD };
@@ -32,6 +34,9 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
     let mut nvme = 0u32;
     let safe = crate::safe_start();
     if safe { serial_println!("[kernel.safe_start] skipped=dgpu_power_off,iommu,msi,wifi,sound,touchpad,intel_display"); }
+    // Monitor-only HD Audio last, so a chipset controller with analog sound always
+    // takes the sound slot first (the order is otherwise PCI order).
+    devices.sort_by_key(|d| d.class_id == 0x04 && d.subclass_id == 0x03 && crate::device_lease::display_audio(d));
     for dev in devices {
         // A service this boot did not start passes its devices on (the NVIDIA GPU to
         // Display) instead of leaving them unleased.
@@ -77,7 +82,7 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
             Lease::Nic => nic_lease(&dev, pd, slot),
             // HDMI/DisplayPort-only audio on a graphics card plays nothing from the
             // speakers; it must not take the sound slot.
-            Lease::Hda if crate::device_lease::display_audio(&dev) => {
+            Lease::Hda if crate::device_lease::display_audio(&dev) && !crate::device_lease::display_audio_driven(&dev) => {
                 serial_println!("[kernel.cap.class.skip] kind=Hda reason=display_audio vendor={:04x} device={:04x}", dev.vendor_id, dev.device_id);
                 false
             }
@@ -103,6 +108,9 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
         let index = sex_hwdb::manifest::ALL.iter().position(|m| m.service == service).unwrap_or(0);
         if held[index] != 0 { crate::device_irq::reserve_lines(services.owner(service), lines); }
     }
+    // AMD laptops: the touchpad's I2C controller and GPIO pin are FCH (ACPI) devices.
+    let input = sex_hwdb::manifest::ALL.iter().position(|m| m.service == sex_hwdb::Service::Input).unwrap_or(0);
+    if amd_fch && !safe && crate::boot_memory::amd_fch(services.input) && held[input] == 0 { crate::device_irq::reserve_lines(services.input, 1); }
     let held_by = |s: sex_hwdb::Service| sex_hwdb::manifest::ALL.iter().position(|m| m.service == s).map_or(0, |i| held[i]);
     {
         use sex_hwdb::Service::*;
@@ -225,6 +233,7 @@ fn display_registers_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDoma
     }));
     serial_println!("[kernel.cap.display.grant] pd={} slot={} vendor={:04x} device={:04x} bar={} bytes={}", pd.id, slot, dev.vendor_id, dev.device_id, bar, view.length);
     if dev.vendor_id == 0x8086 { crate::boot_memory::intel_scanout(pd, dev); }
+    if dev.vendor_id == 0x1002 { crate::boot_memory::amd_scanout(pd, dev); crate::boot_memory::amd_vbios(pd, dev); }
     true
 }
 
@@ -296,6 +305,9 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
             dev.bus, dev.dev, dev.func, kind, bar, bar_lo, bar_hi, cmd, pmcsr);
         return false;
     };
+    if kind == crate::device_lease::Kind::Hda && matches!(dev.vendor_id, 0x1002 | 0x1022) && crate::device_lease::snoop_always(dev) {
+        serial_println!("[kernel.pci.hda.snoop] {:02x}:{:02x}.{} no_snoop=off", dev.bus, dev.dev, dev.func);
+    }
     if kind == crate::device_lease::Kind::Thunderbolt {
         let ready = crate::device_lease::force_power(dev);
         serial_println!("[kernel.pci.tb.force_power] {:02x}:{:02x}.{} fw_ready={}", dev.bus, dev.dev, dev.func, ready >> 31);
@@ -306,6 +318,7 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
         bar0_view: Some(view), command: Some(command), virtio: None, class: kind.class(dev), window,
     }));
     if first { crate::boot_memory::class_dma(pd.id, kind); }
+    if first && kind == crate::device_lease::Kind::Hda { crate::boot_memory::hda_dsp(pd, dev, view.length); }
     serial_println!("[kernel.cap.class.grant] pd={} slot={} kind={:?} bytes={}", pd.id, slot, kind, view.length);
     true
 }

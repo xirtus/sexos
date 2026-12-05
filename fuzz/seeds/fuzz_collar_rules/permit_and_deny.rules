@@ -1,0 +1,5 @@
+# keyholder rules
+permit graft target /apps/patchwork run 42 until 1798761600
+deny graft target /apps/patchwork run 42 until 1798761600
+permit network target /apps/kaleidoscope run 7 until 1798769999
+permit tether target /system/tether run 1 until 2000000000

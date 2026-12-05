@@ -242,7 +242,23 @@ ACPI_AUX_COHORTS=(
  # noir x17 WMI hotkeys merged with power::RESTART_ONLY (wait loop unchanged), 2026-11-28
  ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','c9ad1784233989efcdcb7d5a84cc174d155850fda2659f1c4bd0bb35acbe2ec5'),
  # noir x17 WMI hotkeys merged with power::OP_DISPLAY_BACKLIGHT (wait loop unchanged), 2026-11-28
- ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'))
+ ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
+ # x17 brightness hotkeys from Dell WMI / ACPI video forwarded to Input (touchpad::OP_HOTKEY; wait loop unchanged), 2026-11-29
+ ('67a8de668922f5fbed17255d2ac13c1b1a5b24367722615c81a7a2b9f912ea40','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
+ # RTX 3070 run-time wake/park, power::CTL_DGPU (wait loop unchanged), 2026-11-29
+ ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','5fa9bedff98465e6733f25993635fce644b3d257ea05415ca414237facbf1604'),
+ # backlog image: x17 brightness hotkeys (#853) merged with RTX 3070 wake/park power::CTL_DGPU (#930) (wait loop unchanged), 2026-12-04
+ ('63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # sexacpi: mod lines for standalone fan_curve/power_profile/sleep_state/power_governor helpers (wait loop unchanged), 2026-12-04
+ ('a7764fe1890407a2f51c26cd8957e961c74486a7753576562d00041e72d8650a','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
+ # master: x17 hotkeys + RTX wake/park cohort with megawave sexacpi helper mod lines (#1069) (wait loop unchanged), 2026-12-05
+ ('2c953b69e07a14a9cd70cbb4dca20ad06ccea17807bffd5a9a65c09007c0b790','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # A14 batch: ASUS WMI controls merged with x17 hotkeys + RTX 3070 wake/park (wait loop unchanged), 2026-12-05
+ ('1f3075ce80d961df883ad356392134131982b46aef4f4afa5bda716dd383f701','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # #1092 on master: A14 ASUS WMI + megawave sexacpi helper mod lines (#1069) + x17 hotkeys/RTX wake (wait loop unchanged), 2026-12-05
+ ('cab9ae75fa4d241e872cc65fff63450ad616f813b4d8fd62167a2cc6b4289d66','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
+ ('eada3168fcf014c15a6f49579489afd19588e72dbe016fc694408b383dc4966d','b7ff58990308f9e5acf17191429ad4c683101632058244034d9ceac0351a62c2'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
@@ -267,6 +283,21 @@ def _acpi_wait_profile(text,root,source,seals):
 INPUT_IDLE_TOKENS=('constIDLE_WAIT_TICKS:u64=32;',
  'sex_pdx::sys_wait_self_ticks(ifidle{touchpad::wait_bound(sex_pdx::get_ticks(),IDLE_WAIT_TICKS)}else{1});',
  'Some(p)=>p.next_poll.saturating_sub(now).clamp(1,bound.max(1)),')
+# SilkBar (BOOT task 6) sleeps 8 ticks while active and up to 64 when quiet, aligned to the
+# next clock boundary; any PDX message still wakes it (servers/silkbar/src/idle_wake.rs).
+SILKBAR_IDLE_TOKENS=('pubconstACTIVE_WAIT_TICKS:u64=8;','pubconstQUIET_MAX_WAIT_TICKS:u64=64;',
+ 'target.clamp(ACTIVE_WAIT_TICKS,QUIET_MAX_WAIT_TICKS)','let_=sex_pdx::sys_wait_self_ticks(wait_ticks);')
+
+
+def _silkbar_idle_profile(root,source):
+    result=dict(ok=False,task=6,ticks=[8,64],scope='optional quiet SilkBar bounded sleep (8..64 ticks)')
+    if source is None or not source['ok']:return result
+    try:
+        _source_tokens(root,('servers/silkbar/src/main.rs','servers/silkbar/src/idle_wake.rs'),SILKBAR_IDLE_TOKENS);result['ok']=True
+    except (OSError,ValueError,UnicodeError,RuntimeError)as error:result['errors']=[str(error)]
+    return result
+
+
 # Denim (BOOT pd 51, key 14) scans every 64 ticks, every 8 while a program waits on a page.
 DENIM_TOKENS=('sex_pdx::sys_wait_self_ticks(ifdenim.waiting.is_empty(){64}else{8});','pubconstDENIM_PD:u32=51;','pubconstDENIM_KEY:u8=14;')
 
@@ -374,14 +405,14 @@ def _task_ordinals_ok(records):
 # Only this actual reviewed Shell/API/kernel cohort is admitted; future merge
 # combinations need independent review and an exact new fingerprint.
 PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d657e10aa0aca89e34bdd2b632207aebe2e1655eeb5bc0a16a03b73c5fc',
- 'servers/silk-shell/src/main.rs': 'wait-v2:6d59868efcaeefd31d1f220bd07e9334ba1f60a1bba1f6949129056b0b158e23',
+ 'servers/silk-shell/src/main.rs': 'wait-v2:0e6f27a786a0f5b098573068bfc77345fb22f6dadace57ace1c93ef7f53642c9',  # idle wait wakes every 100 ms only while boot still owes Spindle (quiet boot #1075; no observer change), 2026-12-05
  'crates/sex-pdx/src/system_stats.rs': '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6',
  'crates/sex-pdx/src/crash_log.rs': '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e',  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
- 'crates/sex-pdx/src/web.rs': '404f9c07116a41ef3ac80c797ffea6d54e008ca038aaac79fa7b4e81c5ca91c4',  # web protocol words for H2/H3 (no observer change), 2026-11-25
+ 'crates/sex-pdx/src/web.rs': '8306dfdb3d2413bd996ebfa0601ffdb35b8036da5907191794b605924e1ce4cf',  # SEND_SECRET kind 23 for the Leeloo keychain (no observer change; PR 1087), 2026-12-04  # web protocol words for H2/H3 (no observer change), 2026-11-25
  # core_view: Relaxed reads only (reviewed by the microkernel thread, 2026-11-20); #396 Denim counter merged (x17 PR sweep, 2026-11-21).
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
  'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/app_resources.rs': 'a1ea50bd67e79b18ae7d66a53995220c456777c746fc9188d3d2abd08bd6bff7',  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/app_resources.rs': 'a8fdc7c153a9acdc64de30d5f3e4f3e2f21f662b121a89beceae057dd6b045ad',  # exit watch and lent pages (no observer change), 2026-12-04  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/service_restart.rs': '5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
@@ -486,6 +517,8 @@ def inspect(text,active=True,*,browser_tasks=(15,),source_root=None):
  auxiliary=((50,64),)if acpi['ok']else()
  inputs=_input_idle_profile(source_root,source)if source_root is not None else dict(ok=False)
  input_idle=tuple((4,t)for t in range(2,33))if inputs['ok']else()
+ silkbar=_silkbar_idle_profile(source_root,source)if source_root is not None else dict(ok=False)
+ silkbar_idle=tuple((6,t)for t in range(9,65))if silkbar['ok']else()
  denim=_denim_wait_profile(text,source_root,source,seals)
  denim_waits=((DENIM_TASK,64),(DENIM_TASK,8))if denim['ok']else()
  quil=_quil_wait_profile(text,source_root,source,seals)
@@ -504,7 +537,7 @@ def inspect(text,active=True,*,browser_tasks=(15,),source_root=None):
   # 100 ticks while a page identity is held, at most 1000 toward a transaction deadline;
   # and for the tray (tray_wake), at most 1000 while a Wi-Fi answer is owed or due.
   shell=source_ok and int(p[1])==SHELL_TASK and 1<=int(p[2])<=SHELL_AUTOFILL_MAX_TICKS
-  if not shell and((int(p[1]),int(p[2]))not in((13,2),(2,1),(1,8),(6,8),(4,1),(5,1))+(((5,32),(13,10))if source_ok else())+input_idle+denim_waits+quil_waits+tuple((task,2)for task in selected)+auxiliary)or int(p[3])==0:errors.append('unexpected timed-poll task/interval/deadline: task=%s ticks=%s'%(p[1],p[2]))
+  if not shell and((int(p[1]),int(p[2]))not in((13,2),(2,1),(1,8),(6,8),(4,1),(5,1))+(((5,32),(13,10))if source_ok else())+input_idle+silkbar_idle+denim_waits+quil_waits+tuple((task,2)for task in selected)+auxiliary)or int(p[3])==0:errors.append('unexpected timed-poll task/interval/deadline: task=%s ticks=%s'%(p[1],p[2]))
  for e in expiries:
   if int(e[1])not in(13,2,1,6,4,5)+((SHELL_TASK,)if source_ok else())+((DENIM_TASK,)if denim['ok']else())+((QUIL_TASK,)if quil['ok']else())+selected+((50,)if acpi['ok']else()) or int(e[3])<int(e[2]):errors.append('foreign task or early timer expiry: task=%s deadline=%s now=%s'%(e[1],e[2],e[3]))
  for r in returns:
@@ -554,7 +587,7 @@ def inspect(text,active=True,*,browser_tasks=(15,),source_root=None):
  if not active and(any(int(p[1])==13 for p in parks)or any(int(e[1])==13 for e in expiries)or returns):
   if not returns or any(not text[r.end():].startswith(' device=0 reply_pending=1')for r in returns):errors.append('unsupported NIC unexpectedly entered device polling without retained reply work')
  if re.search(r'TIMED_WAIT_WITHOUT_ATTACHED_OWNER|BOOT_SELF_WAIT_AUTHORITY|SELF_WAIT_FRONTEND_PROBE|KERNEL PANIC|KERNEL PAGE FAULT|DOUBLE FAULT|panicked at',text):errors.append('guest self-wait failure')
- return dict(ok=not errors,errors=errors,browser_tasks=list(selected),boot_tasks=int(seals[0][1])if valid_seal else None,parks_observed=len(parks),expiries_observed=len(expiries),returns_observed=len(returns),timer_user_joins=joined,observed_timer_user_joins=observed,inferred_timer_user_joins=inferred,passive_continuation_joins=continued,passive_observer_contract=observer,source_contract=source,auxiliary_wait_profiles={'acpi':acpi,'input_idle':inputs,'denim':denim,'quil':quil},up_topology=topology,net_boot_identity=net_identity,scope='Sampled real BOOT/main-task/park/timer/Ring3 receipts with explicitly caller-selected observed Browser task IDs; no identity autodiscovery or authority grant. Native peer and desktop gates separately establish useful progress. Nominal timer-assisted polling, not NIC IRQ, CPU/power bound, physical or SMP proof. Inferred park requires reviewed unchanged causal source, exact observed UP topology and one-to-one expiry/Net-return envelopes; caller separately verifies frozen source/image binding. Passive diagnostic continuation is reported separately: sampled expiry then later first-epoch Ring3 syscall entry, not an exact two-tick envelope or IPC-exclusive wake reason.')
+ return dict(ok=not errors,errors=errors,browser_tasks=list(selected),boot_tasks=int(seals[0][1])if valid_seal else None,parks_observed=len(parks),expiries_observed=len(expiries),returns_observed=len(returns),timer_user_joins=joined,observed_timer_user_joins=observed,inferred_timer_user_joins=inferred,passive_continuation_joins=continued,passive_observer_contract=observer,source_contract=source,auxiliary_wait_profiles={'acpi':acpi,'input_idle':inputs,'silkbar_idle':silkbar,'denim':denim,'quil':quil},up_topology=topology,net_boot_identity=net_identity,scope='Sampled real BOOT/main-task/park/timer/Ring3 receipts with explicitly caller-selected observed Browser task IDs; no identity autodiscovery or authority grant. Native peer and desktop gates separately establish useful progress. Nominal timer-assisted polling, not NIC IRQ, CPU/power bound, physical or SMP proof. Inferred park requires reviewed unchanged causal source, exact observed UP topology and one-to-one expiry/Net-return envelopes; caller separately verifies frozen source/image binding. Passive diagnostic continuation is reported separately: sampled expiry then later first-epoch Ring3 syscall entry, not an exact two-tick envelope or IPC-exclusive wake reason.')
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('log',type=Path);p.add_argument('--inactive',action='store_true');p.add_argument('--source-root',type=Path,help='reviewed causal source for sampled UP equivalence and quiet USB32');a=p.parse_args();r=inspect(a.log.read_text(errors='replace'),not a.inactive,source_root=a.source_root);print(json.dumps(r,indent=2));raise SystemExit(0 if r['ok']else 1)

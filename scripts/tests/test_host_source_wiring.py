@@ -24,7 +24,7 @@ class HostSourceWiring(unittest.TestCase):
             shell_source.copy(ROOT, root)
             (root / 'scripts').mkdir()
             shutil.copyfile(ROOT / 'scripts/shell_source.py', root / 'scripts/shell_source.py')
-            for relative in ('sexos_contract.toml', 'crates/sex-pdx/src/display_ready.rs',
+            for relative in ('sexos_contract.toml', 'crates/sex-pdx/src/display_ready.rs', 'crates/sex-pdx/src/boot_routes.rs',
                              'servers/sexdisplay/src/main.rs', 'servers/silk-shell/src/main.rs',
                              'servers/silk-shell/src/linen_async.rs', 'servers/silkbar/src/main.rs',
                              'kernel/src/init.rs'):

@@ -723,6 +723,9 @@ pub(crate) unsafe fn restore_minimized_frame_inner(frame_id: u32, focus:bool) ->
             return false;
         }
     }
+    if surface_id == SURFACE_ID_LINEN && sex_pdx::display_boot::quiet_desktop() {
+        return focus && open_loom();
+    }
     // Recreated display slots scrub partial text. A fresh viewport sequence
     // lets the exact live client abandon its obsolete upload and repaint.
     for (index,frame) in app_catalog::document_views().map(|i|i.frame()).enumerate(){
@@ -730,6 +733,9 @@ pub(crate) unsafe fn restore_minimized_frame_inner(frame_id: u32, focus:bool) ->
     }
     for (index,frame) in app_catalog::spindle_views().map(|i|i.frame()).enumerate(){
         if surface_id==frame {SPINDLE_VIEWS[index].refresh();}
+    }
+    if surface_id == SURFACE_ID_QUIL && sex_pdx::display_boot::quiet_desktop() {
+        if pdx_call_checked(SLOT_DISPLAY, sex_pdx::display_boot::OP_REVEAL_BOOT_FRAME, surface_id, 0, 0).is_err() { return false; }
     }
     // Clear minimized flag.
     set_frame_minimized(frame_id, false);

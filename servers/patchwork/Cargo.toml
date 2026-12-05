@@ -1,0 +1,9 @@
+[package]
+name = "patchwork"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Patchwork OTA feed model: tagged A/B delta manifests, anti-rollback epochs, boot-slot health (host-tested, not wired in)"
+
+[lib]
+path = "src/lib.rs"

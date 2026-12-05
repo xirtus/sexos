@@ -10,6 +10,10 @@ on:
     - "scripts/satin_*"
     - ".github/workflows/satin.yml"
   workflow_dispatch:
+# A newer push to the same pull request replaces the older run.
+concurrency:
+  group: satin-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:

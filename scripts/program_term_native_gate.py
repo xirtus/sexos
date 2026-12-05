@@ -71,8 +71,9 @@ def denial_sources(root):
   ('stamped live prepare', 'bound_task!=0&&program_live(target,bound_task)&&(!preparing||(sender_task!=0&&sender_task==bound_task))' in sender and
    'bound_sender(caller,caller_task,b.task,r.kind==w::PREPARE)' in front and
    'crate::fs_service::handle(caller,msg.caller_task,msg.arg0,msg.arg1,msg.arg2)' in compact(trampoline)),
-  ('live exact catalog task', 'c.is_subject(target,row.surface,3)&&c.task_id==task' in live and
-   'sex_pdx::app_lifecycle::info(row.lifecycle_slot)==Err(sex_pdx::app_lifecycle::LIVE)' in live),
+  ('live exact catalog task', 'program_status(target,task)==Ok(true)' in live and
+   'Err(life::LIVE)=>{}' in live and 'Ok(_)=>returnOk(false),' in live and
+   'Ok(catalog.is_subject(target,row.surface,3)&&catalog.task_id==task)' in live),
   ('current live task owner', '(binding.task!=0&&program_live(target,binding.task)).then_some(TicketOwner{target,task:binding.task})' in owner),
   ('grant-specific relay prepare',
    'letrelay=!matches!(r.offset&0xFF,w::PREPARE_LAUNCH|w::PREPARE_PIPED);' in front and
@@ -165,7 +166,7 @@ def main():
   s=len(t());term_line('stdhello alpha beta')
   g['wait'](r'\[term\.native\.start\] name=stdhello',s,60)
   g['wait'](r'\[files\.console\.attached\] ',s,240)
-  m=g['wait'](r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',s,600);assert m[1]=='ok',m[0]
+  m=g['wait'](r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',s,600);assert m[1]=='ok',m[0]+''.join(l+'\n' for l in t()[s:].split('\n') if re.search(r'\[stdhello\.(failed|detail)\]|\[std\.dl\.',l))[-6000:]
   ran('stdhello',0,s)
   screen=snapshot();assert 'Hello from Rust std on SexOS.' in screen and 'alpha' in screen,screen
   q.cmd('screendump',{'filename':str(a.out/'term-native-std.ppm')})

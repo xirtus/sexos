@@ -118,11 +118,16 @@ pub struct Painter {
     /// A ligature cell's coverage, its parts added up.
     #[cfg(feature = "ligatures")]
     mix: alloc::vec::Vec<u8>,
+    /// Reusable buffer for building punctuation-run shaping keys without per-run allocation.
+    #[cfg(feature = "ligatures")]
+    shape_key: alloc::vec::Vec<u8>,
     /// One cell, in pixels.
     pub cell_w: usize,
     pub cell_h: usize,
     /// Scratch for the rasteriser: one accumulator per coverage byte.
     acc: alloc::vec::Vec<i32>,
+    /// Reusable per-row painted bitmap for `images::composite` (avoids per-frame Vec alloc).
+    painted: alloc::vec::Vec<bool>,
     /// The row the cursor was drawn on last time, which must be drawn again without it.
     cursor_row: Option<usize>,
 }
@@ -143,7 +148,7 @@ impl Painter {
     pub fn new(cell_w: usize, cell_h: usize) -> Painter {
         let font = Font::new(sex_font::GEIST_MONO).expect("Geist Mono parses");
         Painter {
-            font, faces: None, cell_w, cell_h, acc: alloc::vec![0; (2 * cell_w + 2) * (cell_h + 2)], cursor_row: None,
+            font, faces: None, cell_w, cell_h, acc: alloc::vec![0; (2 * cell_w + 2) * (cell_h + 2)], painted: alloc::vec::Vec::new(), cursor_row: None,
             #[cfg(feature = "ligatures")]
             lig: alloc::vec::Vec::new(),
             #[cfg(feature = "ligatures")]
@@ -152,6 +157,8 @@ impl Painter {
             buffer: None,
             #[cfg(feature = "ligatures")]
             mix: alloc::vec::Vec::new(),
+            #[cfg(feature = "ligatures")]
+            shape_key: alloc::vec::Vec::new(),
         }
     }
     /// Draws with these bold and italic cuts and fallback fonts from now on.
@@ -166,7 +173,9 @@ impl Painter {
         let (cw, ch) = (self.cell_w, self.cell_h);
         screen.set_cell_pixels(cw, ch);
         let mut drawn = 0;
-        let mut painted = alloc::vec![false; screen.rows()];
+        let mut painted = core::mem::take(&mut self.painted);
+        painted.clear();
+        painted.resize(screen.rows(), false);
         let (cx, cy) = screen.cursor();
         let show_cursor = screen.cursor_visible && screen.view_offset() == 0;
         let old_cursor = self.cursor_row.take();
@@ -228,6 +237,7 @@ impl Painter {
         }
         // Inline images over (or under) the text of the rows just drawn.
         crate::images::composite(screen, cw, ch, &painted, pixels, stride);
+        self.painted = painted;
         drawn
     }
 }
@@ -280,13 +290,10 @@ impl Painter {
         let (font, faces, acc) = (&self.font, self.faces, &mut self.acc);
         let glyph = if ch == ' ' { None } else {
             cache.get(key, |out| {
-                let clear = |acc: &mut [i32]| acc.iter_mut().for_each(|a| *a = 0);
-                clear(acc);
                 let face = match faces { Some(f) => &f.cuts[style as usize], None => font };
                 // A wide character is never Geist's (it has no CJK or emoji): only fallbacks fit it.
                 if cells == 1 && sex_font::draw_cell(face, ch as u32, cw, h, acc, out) { return true; }
                 let Some(f) = faces else { return false };
-                clear(acc);
                 f.fallback.draw_cell(ch as u32, cw, h, acc, out)
             })
         };
@@ -320,7 +327,8 @@ impl Painter {
             if col - start < 2 { continue; }
             let Some(shaper) = faces.shapers[style as usize].as_ref() else { continue };
             // The run and a few characters either side: some alternates look at them.
-            let mut key = alloc::vec::Vec::with_capacity(col - start + 12);
+            let mut key = core::mem::take(&mut self.shape_key);
+            key.clear();
             key.push(style);
             let around = |from: usize, to: usize, out: &mut alloc::vec::Vec<u8>| for c in from..to {
                 let ch = screen.visible(c, row).ch;
@@ -347,8 +355,11 @@ impl Painter {
                 // One glyph a cell, or the run is left as characters.
                 let gids = if infos.len() == col - start { infos.iter().map(|i| i.glyph_id as u16).collect() } else { alloc::vec::Vec::new() };
                 self.buffer = Some(out.clear());
-                self.shaped[slot] = Shaped { key, gids };
+                self.shaped[slot].key.clear();
+                self.shaped[slot].key.extend_from_slice(&key);
+                self.shaped[slot].gids = gids;
             }
+            self.shape_key = key;
             let font = &faces.cuts[style as usize];
             let gids = &self.shaped[slot].gids;
             let nominal = |i: usize| font.glyph(screen.visible(start + i, row).ch as u32).map_or(0, |g| g.0);
@@ -380,7 +391,6 @@ impl Painter {
             if k > 0 && !l.shaped { continue; }
             let key = Key { font: font_id, scalar: l.gid as u32, size: h as u16, phase: 1 + k as u8, w: cw as u8, h: h as u8 };
             let part = cache.get(key, |out| {
-                acc.iter_mut().for_each(|a| *a = 0);
                 sex_font::draw_cell_glyph(face, sex_font::GlyphId(l.gid), k, cw, h, acc, out)
             });
             if let Some(g) = part { for (m, a) in mix.iter_mut().zip(g) { *m = m.saturating_add(*a); } }
@@ -413,11 +423,17 @@ fn hollow(pixels: &mut [u32], stride: usize, x0: usize, y0: usize, cw: usize, ch
     for y in 0..ch { pixels[(y0 + y) * stride + x0] = color; pixels[(y0 + y) * stride + x0 + cw - 1] = color; }
 }
 
+#[inline]
 fn blend(bg: u32, fg: u32, a: u8) -> u32 {
     if a == 0 { return bg; }
     if a == 255 { return fg; }
     let a = a as u32;
-    let mix = |s: u32| (((fg >> s) & 0xFF) * a + ((bg >> s) & 0xFF) * (255 - a)) / 255;
+    let inv = 255 - a;
+    // Exact division by 255 for all products in 0..=65025 without hardware division.
+    let mix = |s: u32| {
+        let v = ((fg >> s) & 0xFF) * a + ((bg >> s) & 0xFF) * inv;
+        (v + 1 + (v >> 8)) >> 8
+    };
     mix(16) << 16 | mix(8) << 8 | mix(0)
 }
 
@@ -458,7 +474,8 @@ impl Glide {
         // The window shows the frame composed with `shown_left`, not the stepped `left`.
         let left = if self.active() { self.shown_left } else { 0 } + px;
         if left == 0 || left.abs() >= h { *self = Glide::default(); return false; }
-        self.from = on_screen.to_vec();
+        self.from.clear();
+        self.from.extend_from_slice(on_screen);
         self.left = left;
         self.span = left;
         true

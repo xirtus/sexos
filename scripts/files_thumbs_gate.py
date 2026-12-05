@@ -86,8 +86,9 @@ def main():
  def ctrl(k):q.cmd('send-key',{'keys':[{'type':'qcode','data':'ctrl'},{'type':'qcode','data':k}],'hold-time':80})
  def open_files(folder,count):
   s=len(t());line(f'files {folder}');m=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60)
-  g['wait'](rf'\[files.app.list\] dir={folder} count={count}\b',s,60);g['wait'](rf'\[display.text.committed\] target={m[1]} ',s,60);time.sleep(1)
-  g['focus'](int(m[3]));time.sleep(.5);return int(m[1]),int(m[3])
+  g['wait'](rf'\[files.app.list\] dir={folder} count={count}\b',s,60);view=g['wait'](r'\[files.app.gui\] w=\d+ h=\d+ view=(\w+)',s,60)[1]
+  g['wait'](rf'\[display.app.pixels\] target={m[1]} ',s,60);time.sleep(1)
+  g['focus'](int(m[3]));time.sleep(.5);return int(m[1]),int(m[3]),view,s
  colours={colour(i):i for i in range(N)}
  result={}
  try:
@@ -101,9 +102,11 @@ def main():
    except RuntimeError:time.sleep(.5)
   g['wait'](r'\[files\.media\.mounted\] name=THUMBS format=FAT32 [^\n]*source=usb',s,120)
   for run in ('first','again'):
-   target,surface=open_files('/media/THUMBS',N+3)
-   s=len(t());ctrl('g')
-   g['wait'](r'\[files.app.grid\] on=1 dir=/media/THUMBS',s,30)
+   target,surface,view,s=open_files('/media/THUMBS',N+3)
+   # Files remembers its view: a window that reopens as icons is already making thumbnails.
+   if view!='Icons':
+    s=len(t());ctrl('g')
+    g['wait'](r'\[files.app.grid\] on=1 dir=/media/THUMBS',s,30)
    m=g['wait'](r'\[files.app.thumbs\] dir=/media/THUMBS pictures=(\d+) made=(\d+) cached=(\d+) failed=(\d+) ms=(\d+) documents=(\d+) drawn=(\d+) from_cache=(\d+)',s,budget/1000+120)
    pics,made,cached,failed,ms,docs,drawn,from_cache=map(int,m.groups())
    result[run]={'made':made,'cached':cached,'failed':failed,'ms':ms,'pdf_drawn':drawn,'pdf_cached':from_cache}
@@ -125,9 +128,10 @@ def main():
    found=seen(shot,colours);result[run]['colours_on_screen']=sorted(colours[c] for c in found)
    # The first row of tiles is IMG00, IMG01, ... (folders first, then by name).
    assert {0,1,2}<=set(colours[c] for c in found),result[run]
-   # End moves to the last tiles, PAPER.PDF and PHOTO.NEF: Vellum's drawing of the PDF's first page is
-   # mostly white paper, which no picture, kind tile or label here has.
-   q.key('end');time.sleep(2);shot=a.out/f'thumbs-{run}-pdf.ppm';q.cmd('screendump',{'filename':str(shot)})
+   # End moves to the last tile, PHOTO.NEF, and Left to PAPER.PDF before it (the grid's width decides
+   # whether they share a row): Vellum's drawing of the PDF's first page is mostly white paper, which
+   # no picture, kind tile or label here has.
+   q.key('end');time.sleep(.5);q.key('left');time.sleep(2);shot=a.out/f'thumbs-{run}-pdf.ppm';q.cmd('screendump',{'filename':str(shot)})
    white=paper(shot);result[run]['pdf_white_px']=white
    assert (white>=3000) if drawn_pdf else (white<500),(result[run],drawn_pdf)
    s=len(t());q.key('f11');g['wait'](r'\[files.app.closed\]',s,30);time.sleep(1)

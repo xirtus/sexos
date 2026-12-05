@@ -226,3 +226,10 @@ fn accounts_and_addresses() {
     assert_eq!(sex_dav::base64(b"ab"), "YWI=");
     assert_eq!(sync::find_uid("BEGIN:VEVENT\r\nUID:abc\r\n def\r\nEND:VEVENT"), "abcdef");
 }
+
+#[test]
+fn a_colour_with_multibyte_text_is_refused_not_a_panic() {
+    // Found by fuzz_dav: six bytes long, but byte 6 falls inside a multi-byte character.
+    assert_eq!(sex_dav::dav::parse_color("#!!\u{0}\u{0}\u{0}\u{FFFD}"), None);
+    assert_eq!(sex_dav::dav::parse_color("#ff8800"), Some(0xff8800));
+}

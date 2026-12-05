@@ -97,9 +97,9 @@ def main():
         wait(rf'\[shell.reader.asked\] pd={target} task={task} ', s, 60)
         wait(rf'\[shell.reader.tree\] pd={target} applied=\w+ nodes=([1-9]\d*) ', s, 60)
 
-        # Focus to Spindle and back: each title is spoken.
+        # Focus to Whorl and back: each title is spoken.
         s = len(t()); g['focus'](153)
-        heard.append(said('Spindle', s))
+        heard.append(said('Whorl', s))
         s = len(t()); g['focus'](surface)
         heard.append(said('Abacus', s))
 
@@ -125,7 +125,7 @@ def main():
         text = t()
         if 'KERNEL PANIC' in text or 'abacus.fatal' in text: raise RuntimeError('fault')
         result = dict(ok=True, voice=dict(target=voice[0], task=voice[1]), abacus=dict(target=target, task=task, surface=surface), heard=heard,
-                      scope='QEMU: Super+Alt+R starts the whisper-voice program, focus titles (Abacus, Spindle) and a Weft button (7) are spoken with nonzero samples and peak; off ends the voice')
+                      scope='QEMU: Super+Alt+R starts the whisper-voice program, focus titles (Abacus, Whorl) and a Weft button (7) are spoken with nonzero samples and peak; off ends the voice')
         print(json.dumps(result))
     except Exception as e:
         result = dict(ok=False, error=str(e))

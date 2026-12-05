@@ -148,13 +148,18 @@ capture_production_sources() {
 import hashlib,json,os,pathlib,re,subprocess,sys,tomllib
 root=pathlib.Path('.').resolve()
 files=[]
+# Splicy Studio is its own repository (a submodule, pinned by its commit), built in its
+# own workspace with its own lock file: its build updates that lock, and its test-only
+# include paths are not shipped. The submodule commit is its production input.
+studio=root/'apps'/'splicy-studio'
 # libsys is a live workspace path dependency despite its historical parent
 # directory. Omitting it prevents a frozen build from resolving its own graph.
 for directory in ['kernel','crates','servers','apps','sex-rt','sex-src/lib/libsys','purple-scanout','sexc','.cargo','targets']:
     base=root/directory
     if base.is_dir():
         files += [p for p in base.rglob('*') if p.is_file() and 'target' not in p.parts
-                  and p.suffix in ['.rs','.toml','.ld','.json','.S','.asm']]
+                  and p.suffix in ['.rs','.toml','.ld','.json','.S','.asm']
+                  and not p.is_relative_to(studio)]
 for name in ['Cargo.toml','Cargo.lock','rust-toolchain.toml','limine.cfg','sexos_contract.toml','sexos_build_spec.toml','ARCHITECTURE.md','x86_64-sex.json','aarch64-sex.json']:
     p=root/name
     if p.is_file():files.append(p)
@@ -248,6 +253,11 @@ else
         && python3 scripts/build_input_receipt.py collect sexos_build_spec.toml --out "$GATE_DIR/build-consumed-inputs.json" >>"$BUILD_LOG" 2>&1; then
         BUILD_GATE="PASS"
         echo "[gate] BUILD: PASS"
+        # Where the build spent its time (scripts/sexos_build_trace.sh writes it).
+        if [[ -s target/build-stage-times.tsv ]]; then
+            awk -F'\t' '{t+=$2} END {printf "[gate.build.time] total %ds over %d stages\n", t, NR}' target/build-stage-times.tsv
+            sort -t$'\t' -k2,2nr target/build-stage-times.tsv | head -25 | sed 's/^/[gate.build.time] /'
+        fi
     else
         BUILD_GATE="FAIL"
         echo "[gate] BUILD: FAIL"

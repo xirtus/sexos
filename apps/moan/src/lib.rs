@@ -3,9 +3,17 @@
 #![no_std]
 extern crate alloc;
 pub mod ariel_ui;
+pub mod arpeggiator;
+pub mod audio_graph;
+pub mod automation_fx;
+pub mod conv_reverb;
 pub mod europarack_ui;
 pub mod lv2_catalog;
+pub mod mastering_chain;
 pub mod meter_history;
+pub mod midi_humanize;
+pub mod midi_learn;
+pub mod midi_ops;
 pub mod muse_ui;
 pub mod piano;
 pub mod plugin_pixels;
@@ -13,10 +21,22 @@ pub mod plugins;
 pub mod project;
 #[cfg(feature = "sexos")]
 pub mod project_io;
+pub mod project_template;
+pub mod sampler_slicer;
+pub mod session_launcher;
+pub mod smpte_sync;
+pub mod spectral_fft;
+pub mod stem_exchange;
+pub mod stem_freeze;
 pub mod step;
+pub mod studio_pipeline;
 pub mod studio_rack_ui;
+pub mod synth_engine;
+pub mod synth_session_ui;
+pub mod time_stretch;
 pub mod track_colors;
 pub mod waveform;
+pub mod wavetable_fm;
 pub mod voice;
 use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 use moan_core::{midi::Instrument, Clip, Frame, Track, RATE};
@@ -930,8 +950,20 @@ pub enum Workspace {
     EuropaRack,
     Muse,
 }
+/// Microphone kinds Record can ask Bell for (the values of
+/// `sex_pdx::sound_mixer::INPUT_*`, kept here so the host build needs no sex-pdx).
+pub mod input {
+    pub const AUTO: u8 = 0;
+    pub const HEADSET: u8 = 1;
+    pub const BUILT_IN: u8 = 2;
+    pub const USB: u8 = 3;
+}
+
 pub struct Studio {
     pub export_format: u8,
+    /// The microphone Record listens to (an [`input`] kind; `input::AUTO` is the
+    /// person's system choice).
+    pub record_input: u8,
     pub waveform: Id,
     pub piano: Id,
     arrange: Id,
@@ -1070,6 +1102,10 @@ impl Studio {
             ("moan.muse.disable", "Disable Muse", "Ctrl+Alt+U"),
             ("moan.voice.cleanup", "1-Click Voice Cleanup", "Ctrl+Alt+V"),
             ("moan.voice.preset", "Cycle Voice Preset", "Ctrl+Alt+B"),
+            ("moan.input.auto", "Record From: System Default", ""),
+            ("moan.input.builtin", "Record From: Built-in Mic", ""),
+            ("moan.input.headset", "Record From: Headset Mic", ""),
+            ("moan.input.usb", "Record From: USB Mic", ""),
             ("moan.voice.podcast", "Voice: Podcast Clean", ""),
             ("moan.voice.broadcast", "Voice: Broadcast", ""),
             ("moan.voice.noisy", "Voice: Noisy Room", ""),
@@ -1110,7 +1146,12 @@ impl Studio {
                     .command("moan.velocity-half"),
                 Menu::new("Transport")
                     .command("moan.play")
-                    .command("moan.stop"),
+                    .command("moan.stop")
+                    .separator()
+                    .command("moan.input.auto")
+                    .command("moan.input.builtin")
+                    .command("moan.input.headset")
+                    .command("moan.input.usb"),
                 Menu::new("Tools")
                     .command("moan.voice.cleanup")
                     .command("moan.voice.preset")
@@ -1555,6 +1596,7 @@ impl Studio {
 
         let mut studio = Self {
             export_format: 0,
+            record_input: 0,
             waveform,
             piano,
             arrange,
@@ -3188,6 +3230,10 @@ impl Studio {
                 "moan.velocity-half" => "Half velocity",
                 "moan.play" => "Play",
                 "moan.stop" => "Stop",
+                "moan.input.auto" => "Input: auto",
+                "moan.input.builtin" => "Input: built-in",
+                "moan.input.headset" => "Input: headset",
+                "moan.input.usb" => "Input: usb",
                 "moan.undo" => "Undo",
                 "moan.redo" => "Redo",
                 "moan.import" => "Import WAV",
@@ -3993,6 +4039,21 @@ impl Studio {
             "Pause" => Some(Action::Pause),
             "Stop" => Some(Action::Stop),
             "Record" => Some(Action::Record),
+            "Input: auto" | "Input: built-in" | "Input: headset" | "Input: usb" => {
+                self.record_input = match command {
+                    "Input: built-in" => input::BUILT_IN,
+                    "Input: headset" => input::HEADSET,
+                    "Input: usb" => input::USB,
+                    _ => input::AUTO,
+                };
+                self.message(ui, match self.record_input {
+                    input::BUILT_IN => "Record will use the built-in microphones",
+                    input::HEADSET => "Record will use the headset microphone",
+                    input::USB => "Record will use the USB microphone",
+                    _ => "Record will use the system's microphone choice",
+                });
+                None
+            }
             "Import WAV" => Some(Action::Import),
             "Generate Voice" => Some(Action::GenerateVoice),
             "Retry Voice" => Some(Action::RetryVoice),

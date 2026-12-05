@@ -86,6 +86,26 @@ pub struct Stat {
     pub failed: usize,
 }
 
+impl Stat {
+    /// Rounded percentage of runs that exited non-zero (`0..=100`).
+    pub fn failure_rate_pct(&self) -> u8 {
+        if self.runs == 0 {
+            0
+        } else {
+            (((self.failed * 100) + self.runs / 2) / self.runs).min(100) as u8
+        }
+    }
+}
+
+/// One directory ranked by frecency (frequency × recency) for `z <query>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirScore {
+    pub path: String,
+    pub score: u64,
+    pub visits: usize,
+    pub last_ms: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct History {
     entries: Vec<Entry>,
@@ -206,6 +226,162 @@ impl History {
         out.truncate(n);
         out
     }
+
+    /// Total number of recorded commands that exited non-zero.
+    pub fn total_failed(&self) -> usize {
+        self.entries.iter().filter(|e| e.exit != 0).count()
+    }
+
+    /// Rounded overall failure percentage (`0..=100`).
+    pub fn failure_rate_pct(&self) -> u8 {
+        let total = self.entries.len();
+        if total == 0 {
+            return 0;
+        }
+        let failed = self.total_failed();
+        (((failed * 100) + total / 2) / total).min(100) as u8
+    }
+
+    /// Directories ranked by frecency (frequency × recency) learned from history `cwd`s.
+    pub fn frecency_dirs(&self, now_ms: u64) -> Vec<DirScore> {
+        let len = self.entries.len().max(1);
+        let mut by: BTreeMap<&str, (u64, usize, u64)> = BTreeMap::new();
+        for (idx, e) in self.entries.iter().enumerate() {
+            let cwd = e.cwd.trim_matches('/');
+            if cwd.is_empty() {
+                continue;
+            }
+            let weight: u64 = if now_ms > 0 && e.started_ms > 0 {
+                let age = now_ms.saturating_sub(e.started_ms);
+                if age < 3_600_000 {
+                    400
+                } else if age < 86_400_000 {
+                    200
+                } else if age < 604_800_000 {
+                    100
+                } else {
+                    50
+                }
+            } else {
+                // Fallback when wall clock is unavailable: newer entries carry higher weight.
+                100 + ((idx as u64) * 300) / (len as u64)
+            };
+            let slot = by.entry(cwd).or_insert((0, 0, 0));
+            slot.0 = slot.0.saturating_add(weight);
+            slot.1 += 1;
+            if e.started_ms > slot.2 {
+                slot.2 = e.started_ms;
+            }
+        }
+        let mut out: Vec<DirScore> = by
+            .into_iter()
+            .map(|(p, (score, visits, last_ms))| DirScore {
+                path: String::from(p),
+                score,
+                visits,
+                last_ms,
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| b.last_ms.cmp(&a.last_ms))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        out
+    }
+
+    /// Ranked directory candidates matching `query` terms in order (case-insensitive) for `z`.
+    /// Prefers basename matches and ranks `current_cwd` behind other matches.
+    pub fn jump_candidates(&self, query: &[&str], current_cwd: &str, now_ms: u64) -> Vec<DirScore> {
+        let cur = current_cwd.trim_matches('/');
+        let terms: Vec<String> = query
+            .iter()
+            .map(|q| q.to_lowercase())
+            .filter(|q| !q.is_empty())
+            .collect();
+        let mut scored: Vec<(bool, u64, DirScore)> = Vec::new();
+        for d in self.frecency_dirs(now_ms) {
+            let lower = d.path.to_lowercase();
+            let mut pos = 0usize;
+            let mut ok = true;
+            for t in &terms {
+                if let Some(found) = lower[pos..].find(t.as_str()) {
+                    pos += found + t.len();
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let mut bonus = 0u64;
+            if let Some(last) = terms.last() {
+                let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
+                if base == last.as_str() {
+                    bonus = 500;
+                } else if base.starts_with(last.as_str()) {
+                    bonus = 200;
+                } else if base.contains(last.as_str()) {
+                    bonus = 100;
+                }
+            }
+            let is_cur = d.path == cur;
+            let rank = d.score.saturating_add(bonus);
+            scored.push((is_cur, rank, d));
+        }
+        scored.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.last_ms.cmp(&a.2.last_ms))
+                .then_with(|| a.2.path.cmp(&b.2.path))
+        });
+        scored.into_iter().map(|(_, _, d)| d).collect()
+    }
+
+    /// Best frecency folder jump target for `z <query...>`.
+    pub fn jump(&self, query: &[&str], current_cwd: &str, now_ms: u64) -> Option<String> {
+        self.jump_candidates(query, current_cwd, now_ms)
+            .into_iter()
+            .next()
+            .map(|d| d.path)
+    }
+}
+
+/// Formats `history stats` (top commands + per-command and overall failure rates).
+pub fn format_stats(history: &History, top: usize, color: bool) -> String {
+    let total = history.len();
+    let failed = history.total_failed();
+    let rate = history.failure_rate_pct();
+    let mut out = if color {
+        format!(
+            "\x1b[1m{} commands\x1b[0m in history (spindle.history) · {} failed ({}%)\n",
+            total, failed, rate
+        )
+    } else {
+        format!(
+            "{} commands in history (spindle.history) · {} failed ({}%)\n",
+            total, failed, rate
+        )
+    };
+    for s in history.stats(top) {
+        let fail = if s.failed > 0 {
+            if color {
+                format!(
+                    "  \x1b[38;2;244;63;94m{} failed ({}%)\x1b[0m",
+                    s.failed,
+                    s.failure_rate_pct()
+                )
+            } else {
+                format!("  {} failed ({}%)", s.failed, s.failure_rate_pct())
+            }
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("{:6}  {}{}\n", s.runs, s.command, fail));
+    }
+    out
 }
 
 /// `1.2s`, `3m 04s`, `2h 05m`, or `85ms`.

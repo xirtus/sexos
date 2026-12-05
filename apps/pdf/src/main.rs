@@ -29,13 +29,27 @@ mod marks;
 mod thumb;
 // The pure parts, and those that need only hayro, build and are tested on the host too.
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
+mod render;
+#[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod search;
+#[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
+mod select;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod zoom;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod text;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod outline;
+#[allow(dead_code)]
+mod annotations;
+#[allow(dead_code)]
+mod toc_search;
+#[allow(dead_code)]
+pub mod pdf_forms;
+#[allow(dead_code)]
+pub mod pdf_redact;
+#[allow(dead_code)]
+pub mod vellum_forms_ui;
 #[cfg(target_os = "hermit")]
 mod viewer;
 

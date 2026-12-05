@@ -9,6 +9,15 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 mod codec;
+pub mod conn_coalesce;
+pub mod cookie_jar;
 pub mod h2;
+pub mod h2_h3_mux;
 pub mod h3;
+pub mod hpack_dynamic;
+pub mod http_cache_compress;
+pub mod sse_webtransport;
+pub mod tls13_trust_hsts;
+pub mod web_security_policy;
 pub use codec::*;
+pub use h2_h3_mux::*;

@@ -77,6 +77,7 @@ where
     pub namespace: Spinlock<Namespace>,
     pub object_token: Spinlock<ObjectToken>,
     context_stack: Spinlock<Vec<MethodContext>>,
+    last_error: Spinlock<Option<(Option<AmlName>, usize)>>,
     dsdt_revision: u8,
     region_handlers: Spinlock<BTreeMap<RegionSpace, Box<dyn RegionHandler>>>,
 
@@ -112,6 +113,7 @@ where
             namespace: Spinlock::new(Namespace::new(global_lock_mutex)),
             object_token: Spinlock::new(unsafe { ObjectToken::create_interpreter_token() }),
             context_stack: Spinlock::new(Vec::new()),
+            last_error: Spinlock::new(None),
             dsdt_revision,
             region_handlers: Spinlock::new(BTreeMap::new()),
             global_lock_mutex,
@@ -175,11 +177,53 @@ where
         match &*object {
             Object::Method { .. } => {
                 self.namespace.lock().add_level(path.clone(), NamespaceLevelKind::MethodLocals)?;
-                let context = MethodContext::new_from_method(object, args, path)?;
-                self.do_execute_method(context)
+                let context = match MethodContext::new_from_method(object, args, path.clone()) {
+                    Ok(context) => context,
+                    Err(err) => {
+                        let _ = self.namespace.lock().remove_level(path);
+                        return Err(err);
+                    }
+                };
+                /*
+                 * SexOS: each evaluation runs on its own method stack. Upstream shared one stack
+                 * between evaluations and never emptied it when a method failed, so the callers
+                 * of a failed nested method stayed on it and the next method to finish resumed
+                 * one of them. On the Alienware x17 R1 that turned the RTX 3070 power-on
+                 * (`PG00._ON`, then the two-line `PEG1._PS0`) into "LogicalOp on
+                 * Uninitialized" failures. A nested evaluation (a region handler calling back
+                 * into AML) keeps the outer stack aside and gets it back afterwards.
+                 */
+                let outer = mem::take(&mut *self.context_stack.lock());
+                let result = self.do_execute_method(context);
+                let abandoned = mem::replace(&mut *self.context_stack.lock(), outer);
+                let mut namespace = self.namespace.lock();
+                for frame in abandoned.iter().rev() {
+                    if let Some(scope) = frame.method_scope() {
+                        let _ = namespace.remove_level(scope);
+                    }
+                }
+                let _ = namespace.remove_level(path);
+                result
             }
             Object::NativeMethod { f, .. } => f(&args),
             _ => Ok(object),
+        }
+    }
+
+    /// SexOS: the method (and byte offset in its code) where the last failed evaluation
+    /// stopped, taken once. `sexacpi` logs it next to the error.
+    pub fn take_last_error_site(&self) -> Option<(Option<AmlName>, usize)> { self.last_error.lock().take() }
+
+    /// SexOS: the value of a data object found from `scope` the way AML finds names: an
+    /// Integer as is, a field read through its region. `None` for anything else or no such
+    /// name. Read only: `sexacpi` logs firmware state with it.
+    pub fn read_value(&self, name: &str, scope: &AmlName) -> Option<u64> {
+        let name = AmlName::from_str(name).ok()?;
+        let (_, object) = self.namespace.lock().search(&name, scope).ok()?;
+        match &*object {
+            Object::Integer(v) => Some(*v),
+            Object::FieldUnit(field) => self.do_field_read(field).ok()?.as_integer().ok(),
+            _ => None,
         }
     }
 
@@ -372,6 +416,15 @@ where
     }
 
     fn do_execute_method(&self, mut context: MethodContext) -> Result<WrappedObject, AmlError> {
+        let result = self.run_method(&mut context);
+        if result.is_err() {
+            // SexOS: where it failed, for `last_error_site`.
+            *self.last_error.lock() = Some((context.method_scope(), context.current_block.pc));
+        }
+        result
+    }
+
+    fn run_method(&self, context: &mut MethodContext) -> Result<WrappedObject, AmlError> {
         /*
          * This is the main loop that executes operations. Every op is handled at the top-level of
          * the loop to prevent pathological stack growth from nested operations.
@@ -412,10 +465,10 @@ where
                     | Opcode::Or
                     | Opcode::Nor
                     | Opcode::Xor => {
-                        self.do_binary_maths(&mut context, op)?;
+                        self.do_binary_maths(context, op)?;
                     }
                     Opcode::Not | Opcode::FindSetLeftBit | Opcode::FindSetRightBit => {
-                        self.do_unary_maths(&mut context, op)?;
+                        self.do_unary_maths(context, op)?;
                     }
                     Opcode::Increment | Opcode::Decrement => {
                         let [Argument::Object(operand)] = &op.arguments[..] else { return Err(AmlError::LibUnimplemented) };
@@ -446,16 +499,16 @@ where
                     | Opcode::LEqual
                     | Opcode::LGreater
                     | Opcode::LLess => {
-                        self.do_logical_op(&mut context, op)?;
+                        self.do_logical_op(context, op)?;
                     }
-                    Opcode::ToBuffer => self.do_to_buffer(&mut context, op)?,
-                    Opcode::ToInteger => self.do_to_integer(&mut context, op)?,
-                    Opcode::ToString => self.do_to_string(&mut context, op)?,
+                    Opcode::ToBuffer => self.do_to_buffer(context, op)?,
+                    Opcode::ToInteger => self.do_to_integer(context, op)?,
+                    Opcode::ToString => self.do_to_string(context, op)?,
                     Opcode::ToDecimalString | Opcode::ToHexString => {
-                        self.do_to_dec_hex_string(&mut context, op)?
+                        self.do_to_dec_hex_string(context, op)?
                     }
-                    Opcode::Mid => self.do_mid(&mut context, op)?,
-                    Opcode::Concat => self.do_concat(&mut context, op)?,
+                    Opcode::Mid => self.do_mid(context, op)?,
+                    Opcode::Concat => self.do_concat(context, op)?,
                     Opcode::ConcatRes => {
                         let [Argument::Object(source1), Argument::Object(source2), target] = &op.arguments[..]
                         else {
@@ -574,8 +627,8 @@ where
                             });
                         }
                     }
-                    Opcode::FromBCD => self.do_from_bcd(&mut context, op)?,
-                    Opcode::ToBCD => self.do_to_bcd(&mut context, op)?,
+                    Opcode::FromBCD => self.do_from_bcd(context, op)?,
+                    Opcode::ToBCD => self.do_to_bcd(context, op)?,
                     Opcode::Name => {
                         let [Argument::Namestring(name), Argument::Object(object)] = &op.arguments[..] else {
                             return Err(AmlError::LibUnimplemented)
@@ -869,12 +922,21 @@ where
                         let timeout = context.next_u16()?;
 
                         // TODO: should we do something with the sync level??
-                        if mutex == self.global_lock_mutex {
-                            self.acquire_global_lock(timeout)?;
+                        let acquired = if mutex == self.global_lock_mutex {
+                            self.acquire_global_lock(timeout)
                         } else {
-                            self.handler.acquire(mutex, timeout)?;
-                        }
+                            self.handler.acquire(mutex, timeout)
+                        };
 
+                        /*
+                         * SexOS: `Acquire` answers True (Ones) when it timed out and False when it
+                         * got the mutex (ACPI 6.5 §19.6.2). Upstream answered nothing, so
+                         * `Local0 = Acquire (MUTX, 1000)` left Local0 Uninitialized: the x17 R1's
+                         * debug-print helper `\MDBG` then failed `If (Local0 == Zero)`, and with
+                         * it the RTX 3070's `PG00._ON` and `_OFF` that call it.
+                         */
+                        let value = if acquired.is_ok() { 0 } else { u64::MAX };
+                        context.contribute_arg(Argument::Object(Object::Integer(value).wrap()));
                         context.retire_op(op);
                     }
                     Opcode::Release => {
@@ -916,7 +978,7 @@ where
 
                             let new_context =
                                 MethodContext::new_from_method(method.clone(), args, method_scope.clone())?;
-                            let old_context = mem::replace(&mut context, new_context);
+                            let old_context = mem::replace(context, new_context);
                             self.context_stack.lock().push(old_context);
                             context.retire_op(op);
                         } else if let Object::NativeMethod { ref f, .. } = **method {
@@ -931,7 +993,11 @@ where
                         let object = object.clone().unwrap_transparent_reference();
 
                         if let Some(last) = self.context_stack.lock().pop() {
-                            context = last;
+                            // SexOS: a nested method's locals go when it returns, as when it runs off its end.
+                            if let Some(scope) = context.method_scope() {
+                                self.namespace.lock().remove_level(scope)?;
+                            }
+                            *context = last;
                             context.contribute_arg(Argument::Object(object.clone()));
                             context.retire_op(op);
                         } else {
@@ -971,8 +1037,8 @@ where
                         context.contribute_arg(Argument::Object(Object::Integer(typ).wrap()));
                         context.retire_op(op);
                     }
-                    Opcode::SizeOf => self.do_size_of(&mut context, op)?,
-                    Opcode::Index => self.do_index(&mut context, op)?,
+                    Opcode::SizeOf => self.do_size_of(context, op)?,
+                    Opcode::Index => self.do_index(context, op)?,
                     Opcode::BankField => {
                         let [
                             Argument::TrackedPc(start_pc),
@@ -995,7 +1061,7 @@ where
                         };
 
                         let kind = FieldUnitKind::Bank { region, bank, bank_value };
-                        self.parse_field_list(&mut context, kind, *start_pc, *pkg_length, field_flags)?;
+                        self.parse_field_list(context, kind, *start_pc, *pkg_length, field_flags)?;
                         context.retire_op(op);
                     }
                     Opcode::While => {
@@ -1027,7 +1093,7 @@ where
                      * We've reached the end of the current block. What we should do about this
                      * depends on what type of block it was.
                      */
-                    match context.current_block.kind {
+                    match context.current_block.kind.clone() {
                         BlockKind::Table => {
                             break Ok(Object::Uninitialized.wrap());
                         }
@@ -1035,7 +1101,14 @@ where
                             self.namespace.lock().remove_level(method_scope)?;
 
                             if let Some(prev_context) = self.context_stack.lock().pop() {
-                                context = prev_context;
+                                /*
+                                 * SexOS: a method that ends without `Return` still answers its
+                                 * caller (ACPI 6.5 §19.6.120: the result is undefined). Upstream
+                                 * gave nothing, so a caller that used the result kept waiting
+                                 * for an operand and took the next term of its own stream.
+                                 */
+                                *context = prev_context;
+                                context.contribute_arg(Argument::Object(Object::Uninitialized.wrap()));
                                 continue;
                             } else {
                                 /*
@@ -1365,7 +1438,7 @@ where
 
                     let region = self.namespace.lock().get(region_name.resolve(&context.current_scope)?)?.clone();
                     let kind = FieldUnitKind::Normal { region };
-                    self.parse_field_list(&mut context, kind, start_pc, pkg_length, field_flags)?;
+                    self.parse_field_list(context, kind, start_pc, pkg_length, field_flags)?;
                 }
                 Opcode::BankField => {
                     let start_pc = context.current_block.pc;
@@ -1404,7 +1477,7 @@ where
                         (index, data)
                     };
                     let kind = FieldUnitKind::Index { index, data };
-                    self.parse_field_list(&mut context, kind, start_pc, pkg_length, field_flags)?;
+                    self.parse_field_list(context, kind, start_pc, pkg_length, field_flags)?;
                 }
                 Opcode::Device | Opcode::ThermalZone => {
                     let start_pc = context.current_block.pc;
@@ -1657,9 +1730,12 @@ where
                     context.start(OpInFlight::new(Opcode::CreateField, &[ResolveBehaviour::TermArg; 3]))
                 }
 
+                // SexOS: `LNot` takes one operand. Upstream started it with two, so it swallowed
+                // the next term and then failed: `If (!IBSY || (IERR == One))` in the x17 R1's
+                // `\IPCS`, and every other plain `!x`.
+                Opcode::LNot => context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg])),
                 Opcode::LAnd
                 | Opcode::LOr
-                | Opcode::LNot
                 | Opcode::LNotEqual
                 | Opcode::LLessEqual
                 | Opcode::LGreaterEqual
@@ -2127,21 +2203,29 @@ where
         let index = index.clone().unwrap_transparent_reference().as_integer()? as usize;
         let length = length.clone().unwrap_transparent_reference().as_integer()? as usize;
 
-        let result = match **source {
+        /*
+         * SexOS: the source may sit in a Local or Arg (`Mid (Local1, 0, 31, FLD)`, the x17
+         * R1's `\MDBG`): look through the slot. Upstream matched the slot's reference and
+         * failed with "Mid on String". The end is clamped to the source's length (upstream
+         * clamped to `index + len`, past the end for any index > 0), and a string is cut by
+         * bytes, as AML strings are ASCII.
+         */
+        let source = source.clone().unwrap_transparent_reference();
+        let result = match *source {
             Object::String(ref string) => {
                 if index >= string.len() {
                     Object::String(String::new())
                 } else {
-                    let upper = usize::min(index + length, index + string.len());
-                    let chars = &string[index..upper];
-                    Object::String(String::from(chars))
+                    let upper = usize::min(index.saturating_add(length), string.len());
+                    let chars = &string.as_bytes()[index..upper];
+                    Object::String(String::from_utf8_lossy(chars).into_owned())
                 }
             }
             Object::Buffer(ref buffer) => {
                 if index >= buffer.len() {
                     Object::Buffer(vec![])
                 } else {
-                    let upper = usize::min(index + length, index + buffer.len());
+                    let upper = usize::min(index.saturating_add(length), buffer.len());
                     let bytes = &buffer[index..upper];
                     Object::Buffer(bytes.to_vec())
                 }
@@ -2514,11 +2598,22 @@ where
     fn do_field_write(&self, field: &FieldUnit, value: WrappedObject) -> Result<(), AmlError> {
         trace!("AML field write. Field = {:?}. Value = {}", field, value);
         let value = value.unwrap_reference();
-        let value_bytes = match &*value {
+        /*
+         * SexOS: a String is stored as its bytes (ACPI 6.5 §19.3.5.7), and whatever is stored is
+         * zero-extended or cut to the field's length. Upstream refused strings and read past
+         * the end of any value shorter than the field. The x17 R1's `\MDBG` stores a 31
+         * character string into a 256-bit field of its debug buffer.
+         */
+        let source_bytes = match &*value {
             Object::Integer(value) => &value.to_le_bytes() as &[u8],
             Object::Buffer(bytes) => bytes,
+            Object::String(string) => string.as_bytes(),
             _ => Err(AmlError::ObjectNotOfExpectedType { expected: ObjectType::Integer, got: value.typ() })?,
         };
+        let mut padded = vec![0u8; field.bit_length.div_ceil(8).max(8)];
+        let copied = usize::min(padded.len(), source_bytes.len());
+        padded[..copied].copy_from_slice(&source_bytes[..copied]);
+        let value_bytes = padded.as_slice();
         let access_width_bits = field.flags.access_type_bytes()? * 8;
 
         enum WriteSink<'a> {
@@ -2799,7 +2894,7 @@ impl Block {
     }
 }
 
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Debug, Clone)]
 pub enum BlockKind {
     Table,
     Method {
@@ -2968,6 +3063,14 @@ impl MethodContext {
             Some(op) => Ok(op),
             None => Err(AmlError::NoCurrentOp),
         }
+    }
+
+    /// The namespace level of the method this context runs, if it runs one.
+    fn method_scope(&self) -> Option<AmlName> {
+        core::iter::once(&self.current_block).chain(self.block_stack.iter()).find_map(|block| match &block.kind {
+            BlockKind::Method { method_scope } => Some(method_scope.clone()),
+            _ => None,
+        })
     }
 
     fn contribute_arg(&mut self, arg: Argument) {

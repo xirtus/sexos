@@ -1,0 +1,2 @@
+permit power target * run 2 until 3
+permit clock target /sys/clock run 0 until 10

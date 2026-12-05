@@ -107,5 +107,5 @@ impl<T, const N: usize> BoundedQueue<T, N> {
 }
 
 #[cfg(test)]
-#[path = "scheduler_queue_tests.rs"]
+#[path = "../tests/unit/scheduler_queue.rs"]
 mod tests;

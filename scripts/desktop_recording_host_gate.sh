@@ -15,7 +15,9 @@ python3 - "$ROOT_DIR" "$TEST_DIR" <<'PY_PATHS'
 from pathlib import Path
 import sys
 root,out=map(Path,sys.argv[1:]);text=(root/'servers/sexfiles/src/fs_service.rs').read_text();wire=(root/'crates/sex-pdx/src/fs.rs').read_text()
-parts=['mod w { '+'\n'.join(next(line for line in wire.splitlines()if line.startswith('pub const '+name+':'))for name in ['PATH_BYTES','ARGS_MAX'])+' }']
+a=wire.index('pub mod saving {');i=wire.index('{',a)+1;depth=1
+while depth:depth+=(wire[i]=='{')-(wire[i]=='}');i+=1
+parts=['mod w { '+'\n'.join(next(line for line in wire.splitlines()if line.startswith('pub const '+name+':'))for name in ['PATH_BYTES','ARGS_MAX'])+'\n'+wire[a:i]+' }']
 for prefix in ['const ROOT_MAX:', 'const PICKED_MAX:', 'struct Binding {']:
  parts.append(next(line for line in text.splitlines()if line.startswith(prefix)))
 for name in ['recording_binding','confine']:
@@ -71,6 +73,8 @@ assert ordinary.index('recording_runtime::image_busy()')<ordinary.index('program
 PY_RUNTIME
 SEXOS_RECORDER=1 RECORDING_RUNTIME_CASES="$ROOT_DIR/tests/recording_runtime_cases.rs" RECORDING_NESTED_DISK_SOURCE="$TEST_DIR/nested_disk.rs" RECORDING_ORDINARY_DISPATCH_SOURCE="$TEST_DIR/ordinary.rs" rustc --test --edition=2021 "$TEST_DIR/runtime_runner.rs" -o "$TEST_DIR/runtime"
 "$TEST_DIR/runtime" --test-threads=1
+SEXOS_RECORDER=0 RECORDING_RUNTIME_CASES="$ROOT_DIR/tests/recording_runtime_cases.rs" RECORDING_NESTED_DISK_SOURCE="$TEST_DIR/nested_disk.rs" RECORDING_ORDINARY_DISPATCH_SOURCE="$TEST_DIR/ordinary.rs" rustc --test --edition=2021 "$TEST_DIR/runtime_runner.rs" -o "$TEST_DIR/runtime-disabled"
+"$TEST_DIR/runtime-disabled" --exact recorder_keep_precedes_ordinary_grants_in_both_builds
 
 for test in activation_source_receipt recording_app_files recording_app_session recording_shell_controller; do
     SEXOS_RECORDER=1 rustc --test --edition=2021 "$ROOT_DIR/tests/$test.rs" -o "$TEST_DIR/$test"

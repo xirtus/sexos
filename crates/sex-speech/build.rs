@@ -50,7 +50,10 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let includes = [vendor.join("include"), vendor.join("libespeak-ng"), vendor.join("ucd-tools/src/include"), here.join("csrc")];
+    let mut includes = vec![vendor.join("include"), vendor.join("libespeak-ng"), vendor.join("ucd-tools/src/include"), here.join("csrc")];
+    if os == "macos" {
+        includes.push(here.join("csrc/macos_compat"));
+    }
     let mut objs = Vec::new();
     let mut compile = |src: &Path, name: &str, shim: bool| {
         let obj = out.join(format!("{name}.o"));

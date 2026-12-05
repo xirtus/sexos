@@ -54,10 +54,21 @@ pub(crate) unsafe fn ensure_linen_frame() -> Option<u32> {
     None
 }
 
+/// The physical desktop's file-manager shortcut opens the installed Loom program.
+pub(crate) unsafe fn open_loom() -> bool {
+    let running = boot_windows::loom_surface();
+    let focused = running.is_some_and(|sid| boot_windows::focus_loom(sid));
+    let started = running.is_none() && spotlight_glue::start_program("loom");
+    sex_pdx::serial_record!("[shell.linen.loom] focused={} started={}", focused as u8, started as u8);
+    focused || started
+}
+
 /// Open Linen in the active scene: ensure frame exists, un-minimize, position,
 /// focus, and tile. If Linen is already visible in the active scene, focuses it.
 /// Returns true if Linen became visible/focused.
 pub(crate) unsafe fn open_linen_in_active_scene() -> bool {
+    // The physical desktop's file manager is Loom; the BOOT Linen list stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
     // Coalesce refreshes and consume the rescan acknowledgment before metadata.
     // Input and lifecycle traffic continue through the ordinary dispatcher.
     LINEN_ASYNC.refresh(true);
@@ -145,6 +156,7 @@ pub(crate) unsafe fn open_linen_in_active_scene() -> bool {
 /// scene). If Linen is not open, call open_linen_in_active_scene().
 /// Returns true if focus was set.
 pub(crate) unsafe fn focus_or_open_linen() -> bool {
+    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
     // Check if Linen frame exists and is visible in active scene.
     for f in FRAMES.iter() {
         if let Some(frame) = f {
@@ -171,6 +183,7 @@ pub(crate) unsafe fn focus_or_open_linen() -> bool {
 /// not minimized, minimize it. Otherwise open/un-minimize it.
 /// Returns true if state changed.
 pub(crate) unsafe fn toggle_linen() -> bool {
+    if sex_pdx::display_boot::quiet_desktop() { return open_loom(); }
     for f in FRAMES.iter() {
         if let Some(frame) = f {
             if frame.frame_id == LINEN_FRAME_ID
@@ -263,7 +276,7 @@ pub(crate) unsafe fn ensure_quil_frame() -> Option<u32> {
 /// Dispatch app open by surface ID. Used by OP_SHELL_LAUNCH_REQUEST handler.
 pub(crate) unsafe fn open_app_in_active_scene_by_sid(sid: u64) {
     match sid {
-        200 => { open_linen_in_active_scene(); }
+        SURFACE_ID_LINEN => { focus_or_open_linen(); }
         201 => { open_quil_in_active_scene();   }
         202 => {
             // WebStub placeholder — no surface exists yet
@@ -275,6 +288,8 @@ pub(crate) unsafe fn open_app_in_active_scene_by_sid(sid: u64) {
 }
 
 pub(crate) unsafe fn open_quil_in_active_scene() -> bool {
+    // The physical desktop's Quil is the editor program; the BOOT text console stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return spotlight_glue::start_program("quil"); }
     let Ok(instance)=quil_activation_info(false) else{return false};
     if instance.state==1 {
         launcher_focus_discard();

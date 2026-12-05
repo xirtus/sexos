@@ -1,6 +1,6 @@
 # Polyamour
 
-Polyamour is the 3D suite of [SexOS](https://github.com/xirtus/sexos): modelling,
+Polyamour is the 3D suite of [SexOS](https://github.com/Xaebia/sexos): modelling,
 sculpting, painting, UV editing, shader and geometry nodes, rigging and
 animation, physics (rigid bodies, cloth, particles, smoke and liquid), Grease
 Pencil, a video sequencer, a compositor, and three render engines (a path
@@ -21,7 +21,7 @@ copied here with its history by `scripts/polyamour/mirror.sh`:
 | `scripts/polyamour` | the `.blend` SDNA table generator and this mirror |
 | `scripts/program_polyamour_gate.py` | the QEMU boot test |
 
-Changes are made in [xirtus/sexos](https://github.com/xirtus/sexos) and reach
+Changes are made in [Xaebia/sexos](https://github.com/Xaebia/sexos) and reach
 this repository on the next mirror run, so open pull requests there.
 
 ## Building

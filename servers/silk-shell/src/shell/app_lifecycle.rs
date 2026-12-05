@@ -61,6 +61,8 @@ pub(crate) unsafe fn shell_registration_reply_poll() {
         if entry.registration_reply && !entry.dead && pdx_reply(entry.target,entry.surface) == 0 {
             entry.registration_reply=false;
             sex_pdx::serial_record!("[shell.app.registered.reply] target={} task={} surface={} committed=1",entry.target,entry.task,entry.surface);
+            // A window the person sees: this run comes back with the session.
+            session_tell(sex_pdx::session_restore::SHOWN,entry.target,entry.task,0);
         }
     }
 }

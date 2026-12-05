@@ -24,8 +24,11 @@ do from ring 3. When a feature needs a little ring-0 help, add the smallest mech
 
 - New kernel code is named in its PR as kernel growth, with the reason it cannot be a
   server.
-- The kernel's non-blank line count has a budget (`KERNEL_LINE_BUDGET` in the host test).
-  Raising it is allowed, but the PR that raises it says why in this file's table below.
+- The kernel's code has a budget (`KERNEL_CODE_BUDGET` in the host test): code lines under
+  `kernel/src` after rustfmt lays the code out its standard way. Comments and blank lines
+  are free, and joining statements on one line does not lower the count, so write the
+  kernel to be read. Raising it is allowed, but the PR that raises it says why in this
+  file's table below. Rows before 2026-12-04 count non-blank lines as written.
 - Firmware is untrusted input. Running it in ring 0 (where PKU does not apply) is a
   kernel-growth decision that needs Andreas's OK, not a default.
 
@@ -50,7 +53,14 @@ do from ring 3. When a feature needs a little ring-0 help, add the smallest mech
 | 2026-11-21 | 24,500 | Landing the open PR sweep before the first x17 R1 bare-metal run (Andreas, 2026-11-21: every open PR merged on green before the USB image). #466 (DF clear on interrupt entry, PKU gates P6.2b-d, K2 lifecycle) meets the 2026-11-21 master at 23,056 lines, and #457 (I/O lanes), #459 (driver restart), #478 (SMAP K7a), #396 (Denim D3-D5) and #426 (IPC v2 counters) still add mechanism. All of it is mechanism; policy stays in servers and host-tested crates. The raise is temporary: K1's deletions (old mailbox path, about 900 lines, kernel pass 2 plan) bring the kernel back under 22,700, and that PR lowers the budget again. |
 | 2026-11-27 | 24,600 | Live work on the x17 without reboots (Andreas, 2026-11-27: update, hot-swap and restart over the tether, never Ventoy again). The kernel gathers a hot-swap image in parts (`OP_HOTSWAP_PART`), so Spindle, which has no heap, never holds 8 MiB; and Spindle's BOOT power grant gains `RESTART_ONLY` so a tethered update can be tried. About 15 lines of mechanism; the K1 deletions still bring the budget down. |
 | 2026-11-28 | 24,700 | The x17's built-in trackpad (Andreas, 2026-11-28: fix the internal trackpad). Firmware leaves the touchpad's Serial IO I2C controller (00:15.0) with an empty 64-bit BAR, so no driver can reach the pad. BOOT discovery now gives such a BAR an address above firmware's own 64-bit assignments on that bus (`PciDevice::assign_boot_bar64`, about 80 lines of mechanism, BOOT-only). It has to be in the kernel because BARs are placed before leases are granted. The K1 deletions still bring the budget down. |
+| 2026-11-30 | 24,800 | Disk reads well ahead of Linux (Andreas, 2026-11-30: fix the shape of the I/O path). Big file reads go from the drive straight into the program's own memory: a program offers its read buffer (`OP_OFFER`) and Files lends exactly that to the disk driver's IOMMU domain for that one read (syscall 90 `OP_LEND_CLIENT` / `OP_RETURN_CLIENT`, about 110 lines). It has to be in the kernel because only the kernel can map one domain's frames for another's devices and keep them from being freed or paged out meanwhile (`vmx::lent`/`vmx::revoke` hooks; a program that ends mid-read has its device addresses moved to a spare page). The K1 deletions still bring the budget down. |
+| 2026-12-04 | 34,100 formatted code lines | A new measure, not growth (Andreas, 2026-12-04: make the kernel half its size, with all of its functions kept; are comments counted?). The old count took every non-blank line, comments included, and was met partly by squeezing code: master at 24,251 counted lines is 20,426 code lines as written and 33,686 once rustfmt lays them out. The budget now counts those formatted code lines, with the same headroom as before (about 700). The same PR removes about 40 functions nothing calls (compiler-proven, `docs/handoff/ledger/2026-12-04-kernel-dead-code.md`), which leaves the kernel at 33,417. The goal is 17,000, and each stage of the shrink plan lowers this number. |
+| 2026-12-04 | 33,500 | Lowered. BOOT's 33 fixed service routes left `init` for a table (`sex_pdx::boot_routes`, about 190 lines, host-tested against the boot log line for line); the kernel walks it with one short loop. Kernel 33,417 to 32,840. Same grants, same log lines on a full boot. |
+| 2026-12-05 | 32,200 | Lowered. The AArch64 bring-up image (QEMU virt) was a second program kept inside `kernel/src/arch/aarch64`; it shares no code with the x86 kernel. It is now its own crate, `kernel-arm64/`, and builds again (inside the kernel crate it had stopped compiling). Kernel 33,502 to 32,125. Nothing in the x86 kernel changed. |
+| 2026-12-05 | 32,500 | Raised by 300 for two generic mechanisms native Vulkan needs: a service is told when the program it serves ends, and can lend that program a page of its own (297 lines, mostly in `app_resources`, no device names). Kernel 32,125 to 32,422. The goal stays 17,000. |
+| 2026-12-05 | 32,150 | Lowered. Unit tests that sat inside `kernel/src` files moved to `kernel/tests/unit/` (each file still includes its tests under `cfg(test)`, so the same tests run), and code nothing calls was deleted: the scene snapshot ring in `syscalls` and the empty `initrd` module. Kernel 32,422 to 32,053. No behaviour change. (`va_allocator` keeps its tests inline: a Display host gate embeds that file as text.) |
 | 2026-11-20 | 22,700 | Unchanged. Generic device leases for Saddle (the Harness driver SDK's host service) add about 25 net kernel lines, all mechanism: a `Generic` lease kind beside HDA/AHCI/Wi-Fi/Serial IO (BAR0 view, memory and bus-master bits, its own DMA pool; the lease carries a marker bit so the command path knows its kind), BOOT spawning Saddle as domain 54, and Saddle in the restart table. Which devices Saddle gets is data (`sex_hwdb::manifest::SADDLE`, exact ids only, consulted last); every driver decision is in `servers/saddle` and the driver crates. |
+| 2026-11-29 | 24,650 | Crossdress Linux L1 (Andreas, 2026-11-29: run any Linux program at near-native speed; plan `docs/handoff/CROSSDRESS_LINUX_VM_PLAN_2026_11_29.md`). `SYS_VM` op 9 `VCPU_MSRS` switches a vCPU's STAR/LSTAR/CSTAR/SFMASK/KERNEL_GS_BASE around each entry (VMCB fields on AMD, loaded before VMLAUNCH and restored after on Intel), so a guest's own `syscall` and `swapgs` work. About 25 lines, inside the Drag allowance of 2026-11-14 (about 380 of its 1,200 lines left before this). Every MSR policy stays in `drag-vmm`. |
 
 ## 2. No Linux-shaped kernel API
 
@@ -178,7 +188,21 @@ The name table for apps without a canon name, and the state of each rename, is k
 `docs/handoff/APP_NAMES_2026_11_14.md`.
 
 Exempt: developer fixtures and tests (`hello`, `fortune`, `bench`, `heaptest`, `fputest`,
-`fuzz`, `threads`, `stdhello`, `stdnet`, `chello`, `cpp`, `jit`, `wasm`, `hum` and its
+`fuzz`, `threads`, `stdhello`, `stdnet`, `chello`, `cpp`, `cxxhello`, `jit`, `wasm`, `hum` and its
 `snoop`/`spin`/`doze`), and ports that keep their upstream names (`lua`, `python`, `rg`,
 `fd`, `bat`, `ssh`, SDL2). Crate and directory names may lag a rename while other work is
 in flight; what the person sees (window titles, launcher rows, commands) changes first.
+
+## 7. Languages: the core is Rust; C++ is allowed in sandboxed programs outside it
+
+Rule set by Andreas on 2026-12-04 (it widens the earlier browser-only allowance). The
+kernel, the servers, the system libraries, the SDK (Leather) and our own apps stay Rust.
+C++ (and C) is allowed in programs outside the core system, each running sandboxed as
+its own program with only the grants of its row: games (Steam and Epic titles,
+recompiled ports), DXVK, vkd3d-proton, Mesa/NVK, and ported engines such as V8. We do
+not rewrite third-party games in Rust. Such a program reaches SexOS only through its C
+library (`crates/sex-libc`) and our Rust interfaces, never through new kernel calls made
+for it. Toolchain: the SexOS sysroot (`scripts/build_sysroot.sh`: clang configuration,
+linker driver, sex-libc with its start code, libc++/libc++abi/libunwind with exceptions
+and RTTI) and `sdk/cmake/sexos-toolchain.cmake`; `apps/cxxhello` is the pattern and its
+test.

@@ -17,35 +17,118 @@ extern crate alloc;
 use alloc::string::String;
 
 pub mod a11y;
+#[forbid(unsafe_code)]
+pub mod arena_layout;
 mod build;
 #[forbid(unsafe_code)]
+pub mod chart_widget;
+#[forbid(unsafe_code)]
 pub mod coach;
+#[forbid(unsafe_code)]
+pub mod code_editor;
+#[forbid(unsafe_code)]
+pub mod command_bar;
+#[forbid(unsafe_code)]
+pub mod design_tokens;
+pub mod dnd;
+#[forbid(unsafe_code)]
+pub mod dnd_overlay;
 mod draw;
 pub mod edit;
 mod events;
+#[forbid(unsafe_code)]
+pub mod focus_ring;
 pub mod geom;
 pub mod i18n;
 pub mod icons;
 pub mod input;
+#[forbid(unsafe_code)]
+pub mod layout_cache;
 pub mod menu;
+#[forbid(unsafe_code)]
+pub mod motion_presets;
+pub mod nav_chrome;
 mod overlays;
 pub mod paint;
 #[cfg(feature = "sexos")]
 pub mod sexos;
+pub mod split_view;
+#[forbid(unsafe_code)]
+pub mod spring_anim;
 pub mod text;
 pub mod theme;
 mod ui;
+pub mod virtual_list;
 pub mod widget;
 
+pub use arena_layout::{
+    AlignItems, ArenaNodeId, EdgeInsets, FlexDirection, JustifyContent, LayoutArena, LayoutNode,
+    LayoutStyle, SolveStats,
+};
+pub use chart_widget::{
+    compute_nice_scale, AxisBounds, AxisTick, BarRect, ChartLayout, ChartSeries, ChartWidget,
+    Crosshair, DataPoint, HitPoint, LegendItem, LegendLayout, LegendPosition, SeriesGeometry,
+    SeriesKind,
+};
 pub use coach::{Coach, CoachControls, CoachStep};
+pub use code_editor::{
+    tokenize, BracketKind, BracketMatch, CodeEditorModel, Cursor, GutterMetrics, IndentConfig,
+    Language, PieceTable, TokenKind, TokenSpan, DEFAULT_COALESCE_WINDOW_MS,
+    DEFAULT_MAX_UNDO_HISTORY,
+};
+pub use command_bar::{
+    CommandBar, CommandBarCategory, CommandBarEntry, CommandBarLayout, CommandBarOutcome,
+    CommandBarPayload, CommandBarRow,
+};
+pub use design_tokens::{
+    contrast_ratio, relative_luminance, ColorTokens, ContrastFailure, DesignTokens,
+    ElevationTokens, RadiusScale, ShadowSpec, SpacingScale, TypeRamp, TypeStyle,
+    WCAG_AA_LARGE_TEXT, WCAG_AA_NORMAL_TEXT, WCAG_AAA_LARGE_TEXT, WCAG_AAA_NORMAL_TEXT,
+};
+pub use dnd::{
+    DragOutcome, DragPayload, DragSession, DragState, DropTarget, QuickOpen, QuickOpenAction,
+    QuickOpenItem, QuickOpenKind, QuickOpenMatch, DRAG_THRESHOLD_PX,
+};
+pub use dnd_overlay::{
+    compute_auto_scroll, AutoScrollConfig, AutoScrollDelta, AutoScrollEdges, DndOverlay,
+    DndOverlayEvent, DndOverlayState, DropEffect, DropZone, GhostCardLayout, HighlightRing,
+    LiquidGlassStyle,
+};
+pub use motion_presets::{
+    substep_240hz, MotionPolicy, SheetEvent, SheetLayout, SheetPresenter, SheetState, SpringSpec,
+    ToastAnchor, ToastEvent, ToastEventKind, ToastLifecycle, ToastSlotLayout, ToastStack,
+    TransitionPhase, WindowPose, WindowTransition, WindowTransitionKind, FRAME_DT_MS,
+    FRAME_DT_SECS, MOTION_HZ,
+};
+pub use focus_ring::{FocusDirection, FocusNode, FocusRingController, FocusTrapScope};
 pub use geom::{Point, Rect};
 pub use sex_font::Style as FontStyle;
+pub use split_view::{SplitAxis, SplitEvent, SplitLayout, SplitPane, SplitView};
+pub use spring_anim::{
+    MotionCurve, SpringAnimator, SpringConfig, DEFAULT_POSITION_EPSILON, DEFAULT_VELOCITY_EPSILON,
+};
 pub use text::Face;
 pub use i18n::{Arg, Strings};
 pub use input::{Button, Event, Key, Pointer, PointerKind, Shortcut};
+pub use layout_cache::{CacheStats, CachedLayout, Constraints, LayoutCache, LayoutKey, NodeId};
 pub use menu::{Command, Commands, Menu, MenuItem};
-pub use theme::{Color, Density, Mode, Theme};
+pub use nav_chrome::{
+    measure_items, parse_path_segments, place_in_viewport, place_submenu_in_viewport,
+    BreadcrumbBar, BreadcrumbClick, BreadcrumbItem, BreadcrumbLayout, BreadcrumbMetrics,
+    BreadcrumbSegment, ContextMenu, ContextMenuAction, ContextMenuItem, MenuMetrics,
+    MenuPlacement,
+};
+pub use overlays::{
+    CheatsheetLayout, CheatsheetRow, CheatsheetSection, ShortcutBinding, ShortcutCategory,
+    ShortcutRegistry, ToastEntry, ToastLevel, ToastQueue,
+};
+pub use theme::{Color, Density, Mode, Theme, ThemePreset};
 pub use ui::{DialogId, Ui};
+pub use virtual_list::{
+    CellValue, ColumnType, DataTableModel, HeaderCellRect, SortKey, SortOrder,
+    StickyHeaderGeometry, TableColumn, VirtualList, VisibleWindow, DEFAULT_HEADER_HEIGHT,
+    DEFAULT_OVERSCAN, MIN_ROW_HEIGHT,
+};
 pub use widget::{Align, ButtonStyle, Column, Fill, Id, Layout, ListModel, Rows, Selection, Tab, TextStyle};
 
 /// Something the person did that the program may want to act on.

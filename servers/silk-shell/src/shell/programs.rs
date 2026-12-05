@@ -20,7 +20,6 @@ fn program_rows()->impl Iterator<Item=(&'static app_catalog::Incarnation,usize,u
     app_catalog::INCARNATIONS.iter().filter(|row|row.app==app_catalog::App::Program&&row.ordinal!=0)
         .filter(|row|restricted_pool::normal()&&!restricted_routes::busy()&&!restricted_pool::reserved(row.target)||!restricted_routes::busy()&&restricted_pool::fresh_when_lost(row.target))
         .filter(|row|!sex_pdx::desktop_recording::ENABLED||row.target!=sex_pdx::desktop_recording::TARGET)
-        .filter(|row|row.ordinal<=sex_pdx::pixel_region::SMALL_MACHINE_ROWS||roomy_machine())
         .filter_map(|row|{let slot=row.activation_slot?;let info=sex_pdx::app_lifecycle::activation(slot,false).ok()?;Some((row,slot,info.state))})
 }
 pub(crate) fn program_launcher_status()->(bool,&'static str,&'static str){
@@ -53,21 +52,8 @@ pub(crate) unsafe fn open_program_in_active_scene()->bool{
     }
     false
 }
-/// Rows past `SMALL_MACHINE_ROWS` have pixels only where BOOT found room for them
-/// (`pixel_region::ROOMY_BYTES` free). Program memory free now is less than BOOT saw,
-/// and a 512 MiB margin covers memory BOOT hands back later, so this never offers a row
-/// BOOT gave no pixels. Asked once: the answer cannot change.
-fn roomy_machine()->bool{
-    static ROOMY:core::sync::atomic::AtomicU8=core::sync::atomic::AtomicU8::new(0);
-    use core::sync::atomic::Ordering::Relaxed;
-    if ROOMY.load(Relaxed)==0{
-        let roomy=sex_pdx::system_stats::overview().is_some_and(|o|o.free_pages.saturating_mul(4096)>=sex_pdx::pixel_region::ROOMY_BYTES+(512<<20));
-        ROOMY.store(1+roomy as u8,Relaxed);
-    }
-    ROOMY.load(Relaxed)==2
-}
 /// Why no row is free, row by row, for the log a refusal leaves.
-fn program_rows_record(){
+pub(crate) fn program_rows_record(){
     use sex_pdx::app_lifecycle as a;
     let mut states=[0u8;app_catalog::COUNT];let mut n=0;
     for row in app_catalog::INCARNATIONS.iter().filter(|r|r.app==app_catalog::App::Program&&r.ordinal!=0){
@@ -153,9 +139,10 @@ pub(crate) fn launch_place(target:u32)->Option<u8>{
     }
 }
 /// Tells Spindle, which keeps the session, about a program run (`sex_pdx::session_restore`).
-fn session_tell(kind:u64,target:u32,task:u32,value:u64){
+pub(crate) fn session_tell(kind:u64,target:u32,task:u32,value:u64){
     if app_catalog::by_target(target).is_none_or(|r|r.app!=app_catalog::App::Program){return}
-    let _=pdx_call(spindle_route_slot(),sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
+    // The boot console keeps the session, whichever console window is in front.
+    let _=pdx_call(app_catalog::boot_incarnation(app_catalog::App::Spindle).route_slot,sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
 }
 /// A program window moved to `scene`: Spindle's session follows it.
 pub(crate) unsafe fn session_placed(frame_surface:u64,scene:u8){
@@ -428,6 +415,11 @@ pub(crate) unsafe fn program_rebirth_poll(){
     }
 }
 pub(crate) unsafe fn open_browser_in_active_scene()->bool{
+    // The physical desktop's browser is the Kaleidoscope program; the BOOT reader stays dormant.
+    if sex_pdx::display_boot::quiet_desktop() { return spotlight_glue::start_program("kaleidoscope"); }
+    if sex_pdx::display_boot::quiet_desktop() {
+        return spotlight_glue::start_program("kaleidoscope");
+    }
     if app_catalog::count(app_catalog::App::Browser)>1 {
         let Ok(instance)=browser_activation_info(false)else{return false};
         if instance.state==1 {

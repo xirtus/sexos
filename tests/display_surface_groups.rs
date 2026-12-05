@@ -81,7 +81,7 @@ include!("fixtures/compositor_reference.rs");
  }}}
 }
 #[test]fn actual_toolbar_titles_keep_lowercase_at_natural_13px_metrics(){
- for (sid,title)in[(200,&b"Linen"[..]),(201,&b"Quil"[..]),(300,&b"Browser"[..]),(306,&b"Spindle"[..]),(308,&b"Quil"[..]),(309,&b"Quil"[..]),(310,&b"Quil"[..]),(311,&b"Quil"[..]),(312,&b"Quil"[..])]{
+ for (sid,title)in[(200,&b"Linen"[..]),(201,&b"Quil"[..]),(300,&b"Browser"[..]),(306,&b"Whorl"[..]),(308,&b"Quil"[..]),(309,&b"Quil"[..]),(310,&b"Quil"[..]),(311,&b"Quil"[..]),(312,&b"Quil"[..])]{
   let end=glyphs::ui_width(title,1).unwrap();let mut count=0;
   for y in 0..26{for x in 105..109+end+4{
    let alpha=if(5..21).contains(&y){glyphs::ui_coverage(title,x as i32-109,y-5,1).unwrap()}else{0};
@@ -501,7 +501,7 @@ fn glyph_footprint_covers_all_actual_ink_and_erases_empty_or_shorter_replacement
  for row in &app_catalog::INCARNATIONS {
   let(label,color)=match row.app {
    app_catalog::App::Quil=>("Quil",0x00cba6f7),
-   app_catalog::App::Spindle=>("Spindle",0x0089b4fa),
+   app_catalog::App::Spindle=>("Whorl",0x0089b4fa),
    app_catalog::App::Browser=>("Browser",0x005ed9c3),
    app_catalog::App::Program=>("Program",0x00f9e2af),
   };
@@ -1255,3 +1255,21 @@ unsafe fn seal_pending_text(index:usize,task:u32,sequence:u32,text:&[u8],selecti
  }
  SURFACES=[SURFACE_EMPTY;MAX_SURFACES];FRAME_GROUPS=FrameGroups::new();
 }}
+
+#[test]
+fn cold_boot_filters_early_and_late_app_paints_and_only_releases_quil_on_open() {
+    let mut groups = FrameGroups::new();
+    groups.begin_quiet_boot();
+    for (owner, sid) in [(9,156), (3,201), (3,200), (15,300)] {
+        let surface = surf(owner, sid);
+        assert!(groups.winner(&[surface], sid, 150, 150, 800, 600).is_none());
+    }
+    let modern = surf(42,359);
+    assert!(groups.independent(&modern));
+    groups.reveal_boot_frame(200);
+    groups.reveal_boot_frame(300);
+    assert!(groups.boot_hidden(200) && groups.boot_hidden(300));
+    groups.reveal_boot_frame(201);
+    assert!(groups.independent(&surf(3,201)));
+    assert!(!groups.boot_hidden(156));
+}

@@ -128,7 +128,9 @@ fn run(d: &[u8]) {
     let pool = sex_pdx::memory_region::RegionView { region_id: 2, virtual_address: base as u64, length: len as u64, dma_address: Some(base as u64) };
     // Half the inputs run with an interrupt vector (period-end IOC, INTCTL, ack).
     let irq = gcap & 1 != 0;
-    if let Ok(mut h) = hda::Hda::open(view, pool, irq) {
+    // A quarter run as an AMD controller (ring memory flushed by hand, no DIP verbs).
+    let pci_vendor = if gcap & 6 == 6 { 0x1002 } else { 0x8086 };
+    if let Ok(mut h) = hda::Hda::open(view, pool, irq, pci_vendor) {
         let _ = (h.has_mic(), h.mic_inputs());
         for k in 0..hda::MAX_OUTPUTS { let _ = h.output(k); }
         let mut period = [0u8; hda::PERIOD_BYTES];

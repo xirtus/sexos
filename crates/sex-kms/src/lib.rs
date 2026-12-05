@@ -13,8 +13,10 @@
 #![no_std]
 extern crate alloc;
 
+pub mod atomic_modeset;
 pub mod commit;
 pub mod edid;
+pub mod edid_parser;
 pub mod layout;
 pub mod mode;
 pub mod model;

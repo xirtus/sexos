@@ -92,6 +92,7 @@ pub enum Op {
     /// `=~`: contains (a leading `^` anchors at the start, a trailing `$` at the end).
     Match,
     NotMatch,
+    Contains,
     In,
     NotIn,
     StartsWith,
@@ -119,6 +120,7 @@ impl Op {
             ">=" => Op::Ge,
             "=~" => Op::Match,
             "!~" => Op::NotMatch,
+            "contains" => Op::Contains,
             "in" => Op::In,
             "not-in" => Op::NotIn,
             "starts-with" => Op::StartsWith,
@@ -141,7 +143,7 @@ impl Op {
             Op::Or => 1,
             Op::Xor => 2,
             Op::And => 3,
-            Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Match | Op::NotMatch | Op::In | Op::NotIn
+            Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Match | Op::NotMatch | Op::Contains | Op::In | Op::NotIn
             | Op::StartsWith | Op::EndsWith => 5,
             Op::Add | Op::Sub | Op::Concat => 6,
             Op::Mul | Op::Div | Op::Mod => 7,

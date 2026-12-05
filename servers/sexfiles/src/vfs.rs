@@ -66,11 +66,19 @@ static DISKFS_BRIDGE_BUF_LEN: AtomicU64 = AtomicU64::new(0);
 
 /// Bytes of the block buffer one command may move; 0 until the buffer is viewed.
 pub(crate) fn diskfs_bridge_buf_len() -> u64 {
-    if diskfs_bridge_get_buf_va() == u64::MAX { return 0; }
+    if diskfs_bridge_buf_peek() == u64::MAX { return 0; }
     DISKFS_BRIDGE_BUF_LEN.load(Ordering::Relaxed)
 }
 
+/// The block buffer for any use. Its holder may write anything into it, so the file
+/// data a sequential reader keeps there (`fs_service::held`) is dropped first.
 pub(crate) fn diskfs_bridge_get_buf_va() -> u64 {
+    crate::fs_service::held::drop_all();
+    diskfs_bridge_buf_peek()
+}
+
+/// The block buffer for file data reads, which keep track of what it holds themselves.
+pub(crate) fn diskfs_bridge_buf_peek() -> u64 {
     let va = DISKFS_BRIDGE_BUF_VA.load(Ordering::Relaxed);
     if va != 0 && va != u64::MAX {
         if DISKFS_BRIDGE_REUSE_PRINTED.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {

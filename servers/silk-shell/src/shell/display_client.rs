@@ -410,6 +410,8 @@ pub(crate) unsafe fn workspace_refresh_poll() {
     }
 }
 pub(crate) unsafe fn linen_async_poll() {
+    // The BOOT Linen list is dormant on the physical desktop: nothing would answer.
+    if sex_pdx::display_boot::quiet_desktop() { return; }
     if let Some(request) = LINEN_ASYNC.request() {
         if pdx_call_checked(sex_pdx::SLOT_LINEN, request.opcode, request.args[0], request.args[1], request.args[2]).is_ok() {
             LINEN_ASYNC.sent();

@@ -80,15 +80,27 @@ impl<'a> Device<'a> for Collect {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// The text of one page.
-pub fn page_text(page: &Page<'_>) -> PageText {
+/// The text of one page, reusing `cache` across pages of the same document.
+pub fn page_text_with_cache<'a>(page: &'a Page<'a>, cache: &InterpreterCache<'a>) -> PageText {
     let (w, h) = page.render_dimensions();
     let transform = page.initial_transform(true).to_kurbo();
-    let cache = InterpreterCache::new();
-    let mut context = Context::new(transform, Rect::new(0.0, 0.0, w as f64, h as f64), &cache, page.xref(), InterpreterSettings::default());
+    let mut context = Context::new(transform, Rect::new(0.0, 0.0, w as f64, h as f64), cache, page.xref(), InterpreterSettings::default());
     let mut device = Collect { out: PageText::default(), last: None };
     interpret_page(page, &mut context, &mut device);
     device.out
+}
+
+/// The text of one page.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn page_text(page: &Page<'_>) -> PageText {
+    let cache = InterpreterCache::new();
+    page_text_with_cache(page, &cache)
+}
+
+/// The text of every page in `pdf`, sharing one [`InterpreterCache`] for font/resource reuse.
+pub fn all_pages(pdf: &hayro::hayro_syntax::Pdf) -> Vec<PageText> {
+    let cache = InterpreterCache::new();
+    pdf.pages().iter().map(|p| page_text_with_cache(p, &cache)).collect()
 }
 
 #[cfg(test)]

@@ -114,3 +114,38 @@ pub const AUX_SW_DATA_SHIFT: u32 = 8;
 pub const AUX_SW_DATA_MASK: u32 = 0xFF << AUX_SW_DATA_SHIFT;
 pub const AUX_SW_INDEX_SHIFT: u32 = 16;
 pub const AUX_SW_AUTOINCREMENT_DISABLE: u32 = 1 << 31;
+
+// HUBP cursor fetch, instance 0 (same stride as HUBP; same offsets DCN 2.1 to 3.5.1).
+pub const CURSOR_CONTROL: u32 = 0x0678;
+pub const CURSOR_SURFACE_ADDRESS: u32 = 0x0679;
+pub const CURSOR_SURFACE_ADDRESS_HIGH: u32 = 0x067A;
+pub const CURSOR_SIZE: u32 = 0x067B;
+pub const CURSOR_POSITION: u32 = 0x067C;
+pub const CURSOR_HOT_SPOT: u32 = 0x067D;
+pub const CURSOR_DST_OFFSET: u32 = 0x067F;
+/// HUBPREQn_CURSOR_SETTINGS: 0x065B on DCN 3.5, 0x065C on 3.1, 0x065E on 2.x (HUBP stride).
+pub const fn cursor_settings(l: Layout) -> u32 { match l { Layout::Dcn35 => 0x065B, Layout::Dcn31 => 0x065C, Layout::Dcn20 => 0x065E } }
+/// CURSOR0_CHUNK_HDL_ADJUST (bits 9:8): amdgpu's `hubp2_cursor_set_attributes` writes 3
+/// ("used to shift the cursor chunk request deadline") with DST_Y_OFFSET 0.
+pub const CURSOR_SETTINGS_VALUE: u32 = 3 << 8;
+
+pub const CURSOR_ENABLE: u32 = 1 << 0;
+pub const CURSOR_MODE_SHIFT: u32 = 8;
+pub const CURSOR_MODE_MASK: u32 = 7 << CURSOR_MODE_SHIFT;
+/// CURSOR_MODE / CUR0_MODE value: 32-bit ARGB, alpha not premultiplied.
+pub const CURSOR_MODE_ARGB_UNPREMULTIPLIED: u32 = 3;
+pub const CURSOR_PITCH_SHIFT: u32 = 16;
+pub const CURSOR_PITCH_MASK: u32 = 3 << CURSOR_PITCH_SHIFT;
+pub const CURSOR_LINES_PER_CHUNK_SHIFT: u32 = 24;
+pub const CURSOR_LINES_PER_CHUNK_MASK: u32 = 0x1F << CURSOR_LINES_PER_CHUNK_SHIFT;
+pub const CURSOR_FIELD9: u32 = 0x1FF;
+pub const CURSOR_POSITION_FIELD: u32 = 0x3FFF;
+pub const CURSOR_DST_X_MASK: u32 = 0x1FFF;
+
+// DPP cursor blend (CNVC_CUR), instance 0. DCN 3.x moved it 0x11 dwords up.
+pub const DPP_STRIDE: u32 = 0x16B;
+pub const fn cnvc_cursor_control(l: Layout) -> u32 { match l { Layout::Dcn20 => 0x0CE0, _ => 0x0CF1 } }
+pub const fn dpp(i: u32, reg: u32) -> u32 { at(reg + i * DPP_STRIDE) }
+pub const CUR0_ENABLE: u32 = 1 << 0;
+pub const CUR0_MODE_SHIFT: u32 = 4;
+pub const CUR0_MODE_MASK: u32 = 7 << CUR0_MODE_SHIFT;

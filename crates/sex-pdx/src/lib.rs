@@ -15,6 +15,7 @@ pub mod browser_sources;
 pub mod uiir;
 pub mod display_ready;
 pub mod shell_ready;
+pub mod boot_routes;
 pub mod memory_region;
 pub mod screen_capture;
 pub mod screen_share;
@@ -895,11 +896,9 @@ pub fn uiir_consumer(peer: u32) -> Result<uiir::Consumer, u64> {
     Ok(unsafe { uiir::Consumer::attach(ring as *const u8, cursor as *mut u8) })
 }
 
-// ── MemLend buffer cap ABI (SEXBLOCK_BUFFER_LEND_CAP_IMPLEMENT_PHASE_A_V1) ──
+// Numbers 50 and 51 were memory-lend calls the kernel never served; a service lends a
+// page with `app_lifecycle::lend`.
 pub const SYS_MAP_PCI_BAR: u64 = 43;
-pub const SYS_GRANT_MEM_LEND: u64 = 50; // rdi=domain_slot rsi=length(4096) rdx=lend_slot → producer_va
-pub const SYS_MAP_MEM_LEND:   u64 = 51; // rdi=cap_slot → consumer_va
-pub const MEM_LEND_PERM_RW:   u64 = 0x3;
 
 pub fn sys_map_pci_bar(cap_slot: u64, bar_index: u64, map_size: u64) -> u64 {
     let va: u64;
@@ -917,40 +916,6 @@ pub fn sys_map_pci_bar(cap_slot: u64, bar_index: u64, map_size: u64) -> u64 {
         );
     }
     va
-}
-
-pub fn sys_grant_mem_lend(domain_slot: u64, length: u64, lend_slot: u64) -> u64 {
-    let ret: u64;
-    unsafe {
-        core::arch::asm!(
-            "syscall",
-            in("rax") SYS_GRANT_MEM_LEND,
-            in("rdi") domain_slot,
-            in("rsi") length,
-            in("rdx") lend_slot,
-            lateout("rax") ret,
-            out("rcx") _,
-            out("r11") _,
-            options(nostack),
-        );
-    }
-    ret
-}
-
-pub fn sys_map_mem_lend(cap_slot: u64) -> u64 {
-    let ret: u64;
-    unsafe {
-        core::arch::asm!(
-            "syscall",
-            in("rax") SYS_MAP_MEM_LEND,
-            in("rdi") cap_slot,
-            lateout("rax") ret,
-            out("rcx") _,
-            out("r11") _,
-            options(nostack),
-        );
-    }
-    ret
 }
 
 // ── Block DMA protocol (SLOT_BLOCK, namespace B0-BF assigned) ──
@@ -978,6 +943,10 @@ pub const BLOCK_LAYOUT_LOCKED: u64 = 4;
 /// Power is going: flush, then tell the disk (NVMe shutdown notification) so it can park
 /// safely; every later read or write is refused. Files sends it during power off/restart.
 pub const BLOCK_SHUTDOWN: u64 = 8;
+/// Files' direct read: arg0 = byte offset, arg1 = bytes (whole sectors, at most
+/// BLOCK_MAX_RUN), arg2 = device address of a waiting program's memory Files lent to
+/// the driver's devices (dma_lend::lend_client). The data goes there and nowhere else.
+pub const BLOCK_READ_DEVICE: u64 = 9;
 
 // Block protocol status codes — returned as pdx_reply value.
 pub const BLOCK_OK:           u64 = 0; // Success
@@ -1299,6 +1268,7 @@ pub mod usb_disk;
 pub mod usb_net;
 pub mod bt_hci;
 pub mod nvidia_gpu;
+pub mod audio_dsp;
 pub mod bt_bonds;
 pub mod bt_audio;
 pub mod bt_ui;
@@ -1329,6 +1299,7 @@ pub mod silk_ctl;
 pub mod wasm_layout;
 pub mod window_motion;
 pub mod launch;
+pub mod places;
 pub mod restricted_helper;
 pub mod restricted_job;
 pub mod restricted_helper_journal;
@@ -1382,6 +1353,7 @@ pub mod vm;
 pub mod gate;
 pub mod stream;
 pub mod console_relay;
+pub mod console_remote;
 pub mod file_chooser;
 pub mod facts;
 pub mod bg_apps;

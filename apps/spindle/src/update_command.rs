@@ -7,7 +7,7 @@ use crate::fs_commands::{FS, UPDATE_STATUS};
 use crate::Scrollback;
 use sex_pdx::fs as w;
 
-pub const DEFAULT_BASE: &[u8] = b"https://github.com/xirtus/sexos/releases/latest/download/";
+pub const DEFAULT_BASE: &[u8] = b"https://github.com/Xaebia/sexos/releases/latest/download/";
 const NAMES: [&[u8]; 3] = [b"sexos-update.txt", b"sexos-update.sig", b"sexos-boot.img"];
 const FILES: [&[u8]; 3] = [b"/sexos-update.txt", b"/sexos-update.sig", b"/sexos-boot.img"];
 

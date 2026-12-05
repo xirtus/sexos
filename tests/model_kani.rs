@@ -6,9 +6,10 @@
 //! Run: cd fuzz/models && cargo kani
 use crate::ipc_ring::RingBuffer;
 use crate::inbox::Inbox;
+use crate::inbox_small::Inbox as SmallInbox;
 use crate::scheduler_queue::{BoundedQueue, PushError};
 
-// unwind(130): the inbox looks at up to CALLERS (128) entries per lookup.
+// unwind(130): the full-size inbox looks at up to CALLERS (128) entries per lookup.
 
 /// No domain id can spend an answer on a fresh inbox.
 #[kani::proof]
@@ -21,12 +22,14 @@ fn an_answer_needs_a_call() {
 }
 
 /// One accepted call permits exactly one answer, to that caller only; the kernel's
-/// own events (caller 0) and refused calls permit none.
+/// own events (caller 0) and refused calls permit none. Every caller id and every other
+/// id, on the inbox with room for 4 callers (`inbox_small`: at full size CBMC runs the
+/// runner out of memory); unwind(6) covers its lookups.
 #[kani::proof]
-#[kani::unwind(130)]
+#[kani::unwind(6)]
 #[kani::solver(cadical)]
 fn one_call_one_answer_to_that_caller() {
-    let inbox = Inbox::new();
+    let inbox = SmallInbox::new();
     let caller: u32 = kani::any();
     let other: u32 = kani::any();
     let open: bool = kani::any();
@@ -35,6 +38,30 @@ fn one_call_one_answer_to_that_caller() {
     if other != caller { assert!(!inbox.settle(other)); }
     assert_eq!(inbox.settle(caller), open && caller != 0);
     assert!(!inbox.settle(caller));
+}
+
+/// Two callers keep separate counts wherever their entries land, the same slot
+/// included: each is answered as often as it called, and an answer that could not be
+/// delivered is owed again exactly once.
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::solver(cadical)]
+fn two_callers_stay_separate_and_a_refund_is_exact() {
+    let inbox = SmallInbox::new();
+    let a: u32 = kani::any();
+    let b: u32 = kani::any();
+    kani::assume(a != 0 && b != 0 && a != b);
+    assert!(inbox.post([2, a as u64, 0, 0, 0, 0], a, || true));
+    assert!(inbox.post([2, b as u64, 0, 0, 0, 0], b, || true));
+    assert!(inbox.post([2, b as u64, 0, 0, 0, 0], b, || true));
+    assert!(inbox.settle(b));
+    inbox.refund(b);
+    assert!(inbox.settle(a));
+    inbox.sent(a);
+    assert!(!inbox.settle(a));
+    assert!(inbox.settle(b));
+    assert!(inbox.settle(b));
+    assert!(!inbox.settle(b));
 }
 
 /// Run queue, N=2: any 5-step sequence of push/steal behaves as a bounded FIFO,

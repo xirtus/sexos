@@ -33,6 +33,136 @@ pub const ACCENT_TINTS: [(&str, i32); 4] = [
     ("Ice Cyan", 0x0038_BDF8),
 ];
 
+/// Surface specification for each curated Tatami system theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeSpec {
+    pub name: &'static str,
+    pub sidebar: u32,
+    pub canvas: u32,
+    pub card: u32,
+    pub well: u32,
+    pub control: u32,
+    pub hairline: u32,
+    pub text: u32,
+    pub text_dim: u32,
+    pub default_accent: u32,
+    pub light: bool,
+}
+
+/// The 5 curated SexOS system themes (`Noir`, `Alabaster`, `Nord`, `Tokyo Night`, `Rose Pine`).
+pub const SYSTEM_THEMES: [ThemeSpec; 5] = [
+    ThemeSpec {
+        name: "Noir",
+        sidebar: NOIR_SIDEBAR,
+        canvas: NOIR_CANVAS,
+        card: NOIR_CARD,
+        well: NOIR_WELL,
+        control: NOIR_CONTROL,
+        hairline: NOIR_HAIRLINE,
+        text: NOIR_TEXT,
+        text_dim: NOIR_TEXT_DIM,
+        default_accent: 0x00F4_3F5E,
+        light: false,
+    },
+    ThemeSpec {
+        name: "Alabaster",
+        sidebar: 0x00F1_F3F6,
+        canvas: 0x00FA_FBFC,
+        card: 0x00FF_FFFF,
+        well: 0x00EA_EDF2,
+        control: 0x00E4_E8EE,
+        hairline: 0x00D8_DEE7,
+        text: 0x0011_1827,
+        text_dim: 0x0052_6075,
+        default_accent: 0x003D_7EFF,
+        light: true,
+    },
+    ThemeSpec {
+        name: "Nord",
+        sidebar: 0x0024_2933,
+        canvas: 0x002E_3440,
+        card: 0x003B_4252,
+        well: 0x0027_2C36,
+        control: 0x0043_4C5E,
+        hairline: 0x004C_566A,
+        text: 0x00EC_EFF4,
+        text_dim: 0x00D8_DEE9,
+        default_accent: 0x0088_C0D0,
+        light: false,
+    },
+    ThemeSpec {
+        name: "Tokyo Night",
+        sidebar: 0x0016_161E,
+        canvas: 0x001A_1B26,
+        card: 0x0024_283B,
+        well: 0x0015_161E,
+        control: 0x0029_2E42,
+        hairline: 0x003B_4261,
+        text: 0x00C0_CAF5,
+        text_dim: 0x007A_A2F7,
+        default_accent: 0x007A_A2F7,
+        light: false,
+    },
+    ThemeSpec {
+        name: "Rose Pine",
+        sidebar: 0x0019_1724,
+        canvas: 0x001F_1D2E,
+        card: 0x0026_233A,
+        well: 0x0017_1521,
+        control: 0x0031_2E48,
+        hairline: 0x0040_3D52,
+        text: 0x00E0_DEF4,
+        text_dim: 0x0090_8CAA,
+        default_accent: 0x00EB_6F92,
+        light: false,
+    },
+];
+
+/// Builds a `CandyPalette` for any of the 5 curated system themes.
+pub fn theme_palette(index: usize, mode: Mode, accent_raw: i32) -> CandyPalette {
+    if mode == Mode::HighContrast {
+        return CandyPalette::high_contrast();
+    }
+    let spec = &SYSTEM_THEMES[index % SYSTEM_THEMES.len()];
+    let raw = (accent_raw as u32) & 0x00FF_FFFF;
+    let accent = if raw == 0 || raw == 0x00D6_336C {
+        spec.default_accent
+    } else {
+        raw
+    };
+    let hover_mix = if spec.light { 0x0000_0000 } else { 0x00FF_FFFF };
+    CandyPalette {
+        mode: if spec.light { Mode::Light } else { Mode::Dark },
+        bg: spec.canvas,
+        panel: spec.sidebar,
+        toolbar_top: spec.canvas,
+        toolbar_bottom: spec.sidebar,
+        card: spec.card,
+        well: spec.well,
+        control: spec.control,
+        control_hover: mix_rgb(spec.control, hover_mix, 24),
+        control_pressed: mix_rgb(spec.control, 0x0008_0A10, 32),
+        accent,
+        accent_hover: mix_rgb(accent, 0x00FF_FFFF, 32),
+        accent_pressed: mix_rgb(accent, 0x0008_0A10, 44),
+        danger: 0x00EF_4444,
+        danger_hover: 0x00F8_7171,
+        danger_pressed: 0x00DC_2626,
+        selection: mix_rgb(spec.card, accent, 54),
+        hairline: spec.hairline,
+        rim: spec.hairline,
+        rim_accent: mix_rgb(accent, 0x00FF_FFFF, 72),
+        specular: mix_rgb(spec.card, hover_mix, 18),
+        text: spec.text,
+        text_dim: spec.text_dim,
+        text_disabled: mix_rgb(spec.text_dim, spec.card, 96),
+        text_on_accent: if contrast_on_dark(accent) { 0x000B_0D12 } else { 0x00FF_FFFF },
+        mint: 0x0010_B981,
+        honey: 0x00F5_9E0B,
+        sky: 0x0038_BDF8,
+    }
+}
+
 /// Builds a macOS Noir `CandyPalette` (for both Dark and Light setting values, Noir
 /// keeps the signature `#0B0D12`/`#11141D`/`#181C28` surfaces while respecting High
 /// Contrast accessibility mode and live accent tint).

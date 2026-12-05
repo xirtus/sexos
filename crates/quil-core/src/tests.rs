@@ -439,7 +439,7 @@ fn vscode_and_emacs_keys() {
     let mut k = Keys::default();
     assert_eq!(k.lookup(Keymap::VsCode, Press::ctrl_shift('p')), Lookup::Run(Command::Palette));
     assert_eq!(k.lookup(Keymap::VsCode, Press::ctrl('d')), Lookup::Run(Command::AddNextOccurrence));
-    assert_eq!(k.lookup(Keymap::VsCode, Press { k: K::Named(Named::Down), ctrl: true, shift: true }), Lookup::Run(Command::AddCursorBelow));
+    assert_eq!(k.lookup(Keymap::VsCode, Press { k: K::Named(Named::Down), ctrl: true, shift: true, alt: false }), Lookup::Run(Command::AddCursorBelow));
     assert_eq!(k.lookup(Keymap::Emacs, Press::ctrl('x')), Lookup::Pending);
     assert_eq!(k.lookup(Keymap::Emacs, Press::ctrl('s')), Lookup::Run(Command::Save));
     assert_eq!(k.lookup(Keymap::Emacs, Press::ctrl('s')), Lookup::Run(Command::Find));
@@ -633,4 +633,23 @@ fn word_line_selection_and_line_delete_helpers() {
     ed.set_cursor(14);
     ed.delete_to_line_start();
     assert_eq!(ed.text(), b"first\ngamma\nthird");
+}
+
+#[test]
+fn kde_keys_are_kates() {
+    let mut k = Keys::default();
+    let run = |k: &mut Keys, p| k.lookup(Keymap::Kde, p);
+    assert_eq!(run(&mut k, Press::ctrl('r')), Lookup::Run(Command::Replace));
+    assert_eq!(run(&mut k, Press::ctrl('g')), Lookup::Run(Command::GotoLine));
+    assert_eq!(run(&mut k, Press::ctrl('d')), Lookup::Run(Command::ToggleComment));
+    assert_eq!(run(&mut k, Press::ctrl_shift('z')), Lookup::Run(Command::Redo));
+    assert_eq!(run(&mut k, Press::ctrl('y')), Lookup::Unbound);
+    assert_eq!(run(&mut k, Press::ctrl_alt('i')), Lookup::Run(Command::Palette));
+    assert_eq!(run(&mut k, Press::key(Named::Down, true, false, true)), Lookup::Run(Command::DuplicateLine));
+    assert_eq!(run(&mut k, Press::key(Named::Down, false, true, true)), Lookup::Run(Command::AddCursorBelow));
+    // Ctrl+Shift+Home selects to the top, so it is not a command.
+    assert_eq!(run(&mut k, Press::key(Named::Home, true, true, false)), Lookup::Unbound);
+    assert_eq!(run(&mut k, Press::ctrl('=')), Lookup::Run(Command::ZoomIn));
+    assert_eq!(crate::keymap::describe(Keys::binding(Keymap::Kde, Command::Palette).unwrap()), "Ctrl+Alt+I");
+    assert_eq!(crate::keymap::describe(Press::key(Named::F(3), false, true, false)), "Shift+F3");
 }
