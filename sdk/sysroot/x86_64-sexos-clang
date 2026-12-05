@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+# C compiler for SexOS programs: clang with the sysroot's configuration.
+here=$(cd "$(dirname "$0")" && pwd)
+exec "${SEXOS_CLANG:-clang}" --config="$here/../x86_64-sexos.cfg" "$@"
