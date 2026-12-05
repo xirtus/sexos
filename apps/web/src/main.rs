@@ -110,6 +110,9 @@ const FETCH_BUDGET_MS: u64 = 4;
 const ANIMATION_FRAME_MS: u64 = 33;
 /// What a load the person stopped ends with.
 const STOPPED: &[u8] = b"Stopped.";
+/// How long page timers wait after an address-bar key, and for how long in a row.
+const BAR_HOLD_MS: u64 = 120;
+const BAR_HOLD_MAX_MS: u64 = 1000;
 
 /// Frames put on screen, counted for the `[web.pace]` line.
 static FRAMES_SHOWN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -3500,6 +3503,10 @@ pub extern "C" fn _start() -> ! {
     web_record!("[web.voyeur.register] sent={}", registered as u8);
     let mut queued: Option<Event> = None;
     let mut pace = Pace::default();
+    // While the person types in the address bar, the page's timers wait a moment
+    // after each key so the next key is taken at once, not behind page work
+    // (for at most a second in a row, so the page is never starved).
+    let (mut bar_until, mut bar_since) = (0u64, 0u64);
     loop {
         b.stop = false;
         b.settle();
@@ -3515,6 +3522,7 @@ pub extern "C" fn _start() -> ! {
         let event = if let Some(e) = queued.take().or_else(|| if b.download_events.is_empty() { None } else { Some(b.download_events.remove(0)) }) { e } else if !b.backlog.is_empty() { b.backlog.remove(0) } else { match b.next_due() {
             Some(due) => {
                 let now = sex_pdx::get_ticks();
+                let due = if bar_until > now && now - bar_since < BAR_HOLD_MAX_MS { due.max(bar_until) } else { due };
                 // Agent control caps the wait so its requests are read; without it the
                 // window sleeps until the page's next timer, as before.
                 let capped = b.agent.on() && due > now && due - now > look;
@@ -3550,6 +3558,13 @@ pub extern "C" fn _start() -> ! {
             Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_) => {}
         }
         pace.event(began);
+        let now = sex_pdx::get_ticks();
+        if b.editing.is_some() {
+            if bar_until <= now { bar_since = now; }
+            bar_until = now + BAR_HOLD_MS;
+        } else {
+            bar_until = 0;
+        }
     }
 }
 

@@ -30,3 +30,12 @@ or the Stop button ends the load; a click on the tabs or toolbar, a Control/Alt
 shortcut or closing the window ends it too and is kept (with everything else read
 meanwhile) in `Browser::backlog` for the main loop. Log: `[web.stop] kept=N`. Scripts
 that run long are not interruptible yet. x17 proof owed.
+
+## Address bar keys go ahead of page timers (same day)
+
+Andreas: clicking and typing in the address bar is slow. The page's timers, scripts
+and layout share the loop with the bar, so each key waited behind page work. While
+the bar is being edited, page timers now wait 120 ms after each key (at most one
+second in a row), so the next key is handled at once. A click that lands while a
+long script or layout is already running still waits for it; `[web.pace]`
+`worst_tick_ms` on the x17 will size that.
