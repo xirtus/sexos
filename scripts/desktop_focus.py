@@ -65,9 +65,14 @@ def _spindle_arrival(trace):
     return None
 
 
+# One Tab per open window at most: Shell shows up to 40 frames (MAX_FRAMES), and the
+# program heap gate opens all 32 program rows at once.
+FOCUS_TRAVERSAL_BOUND = 64
+
+
 def focus_surface(sid, text, key):
     spindle_restore_used = False
-    for _ in range(24):
+    for _ in range(FOCUS_TRAVERSAL_BOUND):
         ids = re.findall(r'\[shell.focus.set\] id=(\d+)', text())
         current = int(ids[-1]) if ids else 0
         if current == sid:
