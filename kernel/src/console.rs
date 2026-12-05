@@ -58,11 +58,6 @@ const LOG_BYTES: usize = sex_pdx::crash_log::LOG_TAIL_BYTES;
 struct Log { bytes: [u8; LOG_BYTES], written: usize }
 static LOG: Mutex<Log> = Mutex::new(Log { bytes: [0; LOG_BYTES], written: 0 });
 
-/// The last `out.len()` bytes logged, oldest first; returns how many were copied.
-pub fn log_tail(out: &mut [u8]) -> usize {
-    let log = match LOG.try_lock() { Some(l) => l, None => return 0 };
-    copy_tail(&log, out)
-}
 /// The first HEAD_BYTES logged, kept whole: the start is where a PC with no serial port
 /// says what hardware it found (devices, disks, Wi-Fi), and the ring above has long
 /// moved past it by the time anyone asks. Spindle's `hw` reads it.

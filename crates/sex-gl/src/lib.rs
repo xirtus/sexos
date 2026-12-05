@@ -6,11 +6,75 @@
 #![no_std]
 extern crate alloc;
 
+pub mod canvas_gl_bridge;
 pub mod exec;
 pub mod glsl;
+pub mod gltf_loader_web;
 pub mod gpu;
+pub mod post_process;
 pub mod program;
 pub mod raster;
+pub mod threejs_materials;
+pub mod threejs_scene_graph;
+pub mod webgl2_ext;
+pub mod webgl2_glsl300;
+pub mod webgpu_compute;
+pub mod webxr_stereo;
+pub mod wgsl_webgpu_render;
+
+pub use gltf_loader_web::{
+    parse_glb, trs_to_mat4, GltfAlphaMode, GltfAnimChannel, GltfAnimPath, GltfError,
+    GltfInterpolation, GltfMesh, GltfNode, GltfPbrMaterial, GltfPrimitive, GltfSkin,
+    GltfThreeJsRenderable, GltfWebScene, CHUNK_TYPE_BIN, CHUNK_TYPE_JSON, GLB_HEADER_LEN,
+    GLB_MAGIC, GLB_VERSION,
+};
+pub use post_process::{
+    aces_filmic_safe, sanitize_hdr_channel, PostProcessConfig, PostProcessError,
+    PostProcessPipeline,
+};
+
+pub use canvas_gl_bridge::{
+    Canvas3dAttributes, Canvas3dContext, Canvas3dError, Canvas3dStats, CanvasContextKind,
+    CanvasLifecycleEvent, ContextLossReason, ContextLossState, DisplaySurfaceView, Rgba8Swapchain,
+    ThreeJsMesh, ThreeJsPassParams, ThreeJsPassReport, ThreeJsVertex, WebGpuDispatchReport,
+    WebXrStereoReport,
+};
+
+pub use threejs_materials::{
+    aces_filmic_tone_map, brdf_blinn_phong, brdf_ggx, d_ggx, distance_attenuation,
+    encode_output_rgba8, f_schlick, f_schlick_roughness, f_schlick_scalar, linear_to_srgb,
+    linear_to_srgb_channel, mat4_identity, mat4_look_at, mat4_mul, mat4_mul_vec4, mat4_ortho,
+    pack_rgba8_u32, shade_basic, shade_lambert, shade_phong, shade_physical, shade_standard,
+    shade_surface, spot_attenuation, srgb_to_linear, srgb_to_linear_channel, tone_map,
+    v_ggx_smith_correlated, AmbientLight, DirectionalLight, HemisphereLight, MeshBasicMaterial,
+    MeshLambertMaterial, MeshPhongMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PointLight,
+    RenderOutputConfig, SceneLights, ShaderOutput, ShadowMap2D, SpotLight, SurfaceInput,
+    ThreeMaterial, ToneMapping, DEFAULT_DIELECTRIC_F0, MIN_ROUGHNESS, RECIPROCAL_PI,
+};
+pub use webgl2_ext::{
+    CubeFace, CubeMapTexture, FilterMode, InstanceAttribOffset, InstancedDrawCall,
+    InstancedDrawKind, MipLevel, MipTexture, Std140Layout, Std140Type, UboBinding,
+    UboBindingTable, UboError, VertexArrayObject, VertexArrayTable, VertexAttribBinding, WrapMode,
+};
+pub use webgpu_compute::{
+    execute_render_bundles, BarrierTracker, BindGroup, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutEntry, BindingResource, BindingType, BufferAccess, BufferUsage, ComputePass,
+    ComputePassSummary, ComputePipeline, DispatchRecord, HazardKind, IndexFormat, MemoryBarrier,
+    RenderBundle, RenderBundleCommand, RenderBundleDescriptor, RenderBundleEncoder,
+    RenderBundleSink, ShaderStage, ShaderStageFlags, TextureFormat, WebGpuError, WorkgroupAxis,
+    MAX_BINDINGS_PER_GROUP, MAX_BIND_GROUPS, MAX_COMPUTE_WORKGROUPS_PER_DIMENSION,
+    MAX_STORAGE_BUFFER_BINDING_SIZE, MAX_UNIFORM_BUFFER_BINDING_SIZE, MAX_VERTEX_BUFFERS,
+    MIN_STORAGE_BUFFER_OFFSET_ALIGNMENT, MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+};
+pub use webxr_stereo::{
+    quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate_vec3, quat_slerp,
+    xr_mat4_mul, xr_mat4_mul_vec4, FoveationConfig, FoveationGrid, FoveationTier, ProjectionZMode,
+    XrEye, XrFov, XrFrame, XrGamepadButton, XrGamepadState, XrHandJoint, XrHandPose, XrHandedness,
+    XrInputEvent, XrInputEventKind, XrInputSource, XrInputTracker, XrJointPose, XrReferenceSpace,
+    XrRenderState, XrRigidTransform, XrSession, XrSessionMode, XrTargetRayMode, XrView,
+    XrViewerPose, XrViewport, XrVisibilityState, DEFAULT_DEPTH_FAR, DEFAULT_DEPTH_NEAR,
+    DEFAULT_FLOOR_HEIGHT_METERS, DEFAULT_IPD_METERS, XR_HAND_JOINT_COUNT,
+};
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;

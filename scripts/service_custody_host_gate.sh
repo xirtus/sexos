@@ -291,6 +291,7 @@ rustc --edition=2021 -A dead_code --test tests/screenshot.rs -o "$TEST_DIR/scree
 "$TEST_DIR/screenshot"
 rustc --edition=2021 -A dead_code --test tests/tray.rs -o "$TEST_DIR/tray"
 "$TEST_DIR/tray"
+bash scripts/display_tray_redraw_host_gate.sh
 rustc --edition=2021 -A dead_code --test tests/window_motion.rs -o "$TEST_DIR/window-motion"
 rustc --edition=2021 -A dead_code --test tests/launch.rs -o "$TEST_DIR/launch"
 rustc --edition=2021 -A dead_code --test tests/session_restore.rs -o "$TEST_DIR/session-restore"

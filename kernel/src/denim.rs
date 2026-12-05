@@ -34,6 +34,17 @@ pub fn holds(target: u32, va: u64) -> bool {
             .is_some_and(|leaf| unsafe { core::ptr::read_volatile(leaf as *const u64) } == d::out_marker(target))
 }
 
+/// Whether this one of a kind of fault line is logged (`which`: 0 trap, 1 pending,
+/// 2 completed): the first four, then each doubling. A heap read back through Denim
+/// faults once a page, millions of times, and three lines per fault cost far more than
+/// the fault (17 us a byte under nested KVM, 87 us on a 115200 baud UART): the lines
+/// held page-ins to a few hundred a second.
+pub fn logged(which: usize) -> bool {
+    static SEEN: [core::sync::atomic::AtomicU64; 3] = [const { core::sync::atomic::AtomicU64::new(0) }; 3];
+    let n = SEEN[which].fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    n <= 4 || n.is_power_of_two()
+}
+
 fn post(func_id: u64, target: u32, page: u64, token: u64) -> Result<(), u64> {
     let denim = crate::ipc::DOMAIN_REGISTRY.get(d::DENIM_PD).ok_or(d::DENIED)?;
     if crate::ipc::notify(denim, func_id, [target as u64, page, token]) { Ok(()) } else { Err(d::RETRY) }

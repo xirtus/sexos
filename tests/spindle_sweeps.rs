@@ -149,3 +149,10 @@ fn profile_name_parsing() {
     assert_eq!(parse_profile_name(b"turbo"), None);
     assert_eq!(parse_profile_name(b"quiet extra"), None);
 }
+
+#[test]
+fn parse_sweep_disk_needs_a_path() {
+    assert_eq!(parse_sweep_args(b"disk /data/zebra/model.gguf"), Some(SweepKind::Disk(b"/data/zebra/model.gguf")));
+    assert_eq!(parse_sweep_args(b"DISK /a"), Some(SweepKind::Disk(b"/a")));
+    assert_eq!(parse_sweep_args(b"disk"), None);
+}

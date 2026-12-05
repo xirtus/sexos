@@ -40,9 +40,9 @@ use ui::{
 
 const TRAY_ID: u8 = 0;
 /// The agents the host bridge can run behind ACP (`tether/agent`): its own names, and
-/// what the toolbar shows. Claude and Antigravity both drive SexOS through the bridge's
-/// MCP tools, gated by this app's capability tier and kill switch.
-const AGENTS: [(&str, &str); 2] = [("antigravity", "Antigravity"), ("claude", "Claude")];
+/// what the toolbar shows. Antigravity (Gemini), Claude and Codex all drive SexOS through
+/// the bridge's MCP tools, gated by this app's capability tier and kill switch.
+const AGENTS: [(&str, &str); 3] = [("antigravity", "Antigravity"), ("claude", "Claude"), ("codex", "Codex")];
 const MAX_READ_BYTES: usize = 256 * 1024;
 const CONFIG_PATH: &[u8] = b"tether.cfg";
 /// Send a Ping every 10s so `sexnet`'s 30s smoltcp inactivity timeout never drops an idle link.
@@ -310,6 +310,65 @@ impl TetherApp {
             );
         }
         self.update_tray();
+    }
+
+    /// The `console` RPC: one line for the system console (Whorl), through Files' console
+    /// desk, as the Spindle tether would type it. Files refuses lines that write disks or
+    /// boot entries (`console_relay::remote_refused`); this checks first to say why.
+    /// Waits for the line to end (`timeout_ms`, default 120 s, at most 300 s) and answers
+    /// with its exit code and output.
+    fn console_line(&mut self, id: u64, req_json: &str) -> String {
+        use sex_pdx::console_relay as c;
+        let line = json_get_str(req_json, "line").unwrap_or_default();
+        let line = line.trim();
+        if line.is_empty() { return rpc_err_json(id, "bad_request", "console needs a line"); }
+        if c::remote_refused(line.as_bytes()) {
+            self.push_console(format!("[console] refused from the tether: {}", line));
+            return rpc_err_json(id, "console_refused", "This writes disks or boot entries: type it at the machine.");
+        }
+        let timeout = json_get_u64(req_json, "timeout_ms").unwrap_or(120_000).clamp(1_000, 300_000);
+        self.push_console(format!("[console] {}", line));
+        match files::direct::relay::console_ask_at(0, line.as_bytes()) {
+            Ok(()) => {}
+            Err(sex_pdx::fs::PENDING) => return rpc_err_json(id, "console_busy", "The system console is running another line; try again."),
+            Err(sex_pdx::fs::DENIED) => return rpc_err_json(id, "console_refused", "Files refused this line from the Tether."),
+            Err(e) => return rpc_err_json(id, "console_error", &format!("console desk: {:?}", e)),
+        }
+        let start = sex_pdx::get_ticks();
+        let mut out: Vec<u8> = Vec::new();
+        let mut picked = false;
+        loop {
+            let (state, code, bytes) = match files::direct::relay::console_take_at(0) {
+                Ok(t) => t,
+                Err(e) => return rpc_err_json(id, "console_error", &format!("console desk: {:?}", e)),
+            };
+            if out.len() < MAX_READ_BYTES { out.extend_from_slice(&bytes[..bytes.len().min(MAX_READ_BYTES - out.len())]); }
+            match state {
+                c::RUNNING => picked = true,
+                c::ENDED => {
+                    let text = String::from_utf8_lossy(&out).into_owned();
+                    sex_pdx::serial_record!("[tether.console.done] code={} bytes={}", code, out.len());
+                    return rpc_ok_json(id, &format!("{{\"code\":{},\"output\":\"{}\"}}", code, json_escape(&text)));
+                }
+                // Nothing of ours on the desk any more: it ended and was collected, or went stale.
+                c::NONE if picked => {
+                    let text = String::from_utf8_lossy(&out).into_owned();
+                    return rpc_ok_json(id, &format!("{{\"code\":0,\"output\":\"{}\"}}", json_escape(&text)));
+                }
+                _ => {}
+            }
+            let waited = sex_pdx::get_ticks().saturating_sub(start);
+            if !picked && waited > 15_000 {
+                return rpc_err_json(id, "console_unavailable", "The system console (Whorl) did not pick the line up. Is it running? Super+Enter opens it.");
+            }
+            if waited > timeout {
+                let text = String::from_utf8_lossy(&out).into_owned();
+                return rpc_ok_json(id, &format!("{{\"code\":null,\"still_running\":true,\"output\":\"{}\"}}", json_escape(&text)));
+            }
+            // Ask Files again in 25 ms, not in a tight loop.
+            let next = sex_pdx::get_ticks() + 25;
+            while sex_pdx::get_ticks() < next { sex_pdx::sys_yield(); }
+        }
     }
 
     /// Asks the bridge for the chosen agent, then opens an ACP session with it.
@@ -1105,6 +1164,7 @@ impl TetherApp {
                     Err(e) => rpc_err_json(id, "fs_error", &format!("update failed: {:?}", e)),
                 }
             }
+            RpcMethod::Console => self.console_line(id, req_json),
             other => rpc_err_json(
                 id,
                 "not_yet_wired",
@@ -1135,11 +1195,34 @@ impl TetherApp {
         self.input.clear();
         self.sync_input_mode();
 
+        // The Spindle tether script's commands, run here: `/run LINE` (or `$ LINE`) hands any
+        // line to the system console; `/update URL`, `/restart` and `/hw [TEXT]` are its
+        // usual ones. The same refusals apply as from the Mac.
+        let console = if let Some(rest) = text.strip_prefix("/run ").or_else(|| text.strip_prefix("$ ")) {
+            Some(String::from(rest.trim()))
+        } else if text == "/restart" {
+            Some(String::from("restart"))
+        } else if let Some(rest) = text.strip_prefix("/update") {
+            Some(format!("update {}", rest.trim()).trim().into())
+        } else if let Some(rest) = text.strip_prefix("/hw") {
+            Some(format!("hw {}", rest.trim()).trim().into())
+        } else { None };
+        if let Some(line) = console {
+            self.push_chat(format!("$ {}", line));
+            let reply = self.console_line(0, &format!("{{\"line\":\"{}\"}}", json_escape(&line)));
+            let shown = json_get_str(&reply, "output").or_else(|| json_get_str(&reply, "message")).unwrap_or_default();
+            for l in shown.lines().take(200) { self.push_chat(String::from(l)); }
+            if reply.contains("\"still_running\":true") { self.push_chat("(still running in the system console)"); }
+            return;
+        }
+
         if let Some(rest) = text.strip_prefix("/agent") {
             let want = rest.trim();
+            // "gemini" is Antigravity's model; "chatgpt" and "openai" mean Codex.
+            let want = match want.to_ascii_lowercase().as_str() { "gemini" => "antigravity", "chatgpt" | "openai" => "codex", _ => want };
             match AGENTS.iter().position(|(k, n)| want.eq_ignore_ascii_case(k) || want.eq_ignore_ascii_case(n)) {
                 Some(i) => self.select_agent(window, i),
-                None => self.push_chat("Usage: /agent claude | /agent antigravity"),
+                None => self.push_chat("Usage: /agent claude | /agent codex | /agent antigravity"),
             }
             return;
         }
@@ -1479,7 +1562,8 @@ pub extern "C" fn _start() -> ! {
         app.save_config(&mut window);
     }
     app.push_chat("SexOS Tether v2 — Antigravity / Claude ACP client & remote machine control");
-    app.push_chat("Agent: click the agent pill or type /agent claude | /agent antigravity");
+    app.push_chat("Agent: click the agent pill or type /agent claude | /agent codex | /agent antigravity");
+    app.push_chat("System: /run LINE (or $ LINE) runs it in the system console; /update URL, /restart, /hw [TEXT]");
     app.push_chat("On your Mac/host:  tether-bridge serve");
     app.push_chat("Here:              /connect <HOST_IP> <6_DIGIT_PIN>   (or click Host pill)");
     app.update_tray();

@@ -1,0 +1,4 @@
+../../etc/passwd?token=secret#frag
+..\..\windows\system32\CON.txt
+.../.env
+archive.tar.gz

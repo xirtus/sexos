@@ -240,7 +240,7 @@ def main():
             expect('mkdir /0open', r'\[spindle.fs.result\] kind=3 status=0')
             expect('write /0open/a.txt opened from files', r'\[spindle.fs.result\] kind=8 status=0')
             s = len(t()); line('files /0open'); m = g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)', s, 60); fsid = int(m[3])
-            g['wait'](r'\[files.app.list\] dir=/0open count=1\b', s, 60); g['wait'](rf'\[display.text.committed\] target={m[1]} ', s, 60); time.sleep(1)
+            g['wait'](r'\[files.app.list\] dir=/0open count=1\b', s, 60); g['wait'](rf'\[display.app.pixels\] target={m[1]} ', s, 60); time.sleep(1)
             rows, st = [], []
             for run in range(a.runs):
                 g['focus'](fsid); time.sleep(.6)

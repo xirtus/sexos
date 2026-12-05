@@ -4,8 +4,11 @@
 //! gave them. Spindle keeps the list (it started those runs) in `PATH`; Shell tells it
 //! which run started, where its window is and when it ended.
 //!
-//! Shell -> Spindle `OP_SESSION`: arg0 = `STARTED` | `PLACED` | `ENDED`,
+//! Shell -> Spindle `OP_SESSION`: arg0 = `STARTED` | `PLACED` | `ENDED` | `SHOWN`,
 //! arg1 = row << 32 | task, arg2 = the Files ticket (`STARTED`) or workspace (`PLACED`).
+//! Only runs that showed a window (`SHOWN`) come back: a console command (`zebra pull`,
+//! a benchmark) belongs to the terminal that ran it, not to the session.
+//! Shell sends these to the boot console, which alone keeps the session.
 //! Spindle -> Shell: `program_store::OP_RUN`'s flags carry `scene_flags(workspace)` for a
 //! restored run, and Shell opens its window there.
 
@@ -13,6 +16,10 @@ pub const OP_SESSION: u64 = 0x5A;
 pub const STARTED: u64 = 1;
 pub const PLACED: u64 = 2;
 pub const ENDED: u64 = 3;
+/// The run's window was drawn for the first time.
+pub const SHOWN: u64 = 4;
+/// A restored run that needs the network waits this long for it, then starts anyway.
+pub const NETWORK_WAIT_TICKS: u64 = 150_000;
 /// The session file, in Spindle's filesystem.
 pub const PATH: &[u8] = b"/.session";
 /// Runs a session keeps.

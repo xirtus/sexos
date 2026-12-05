@@ -32,24 +32,42 @@ def main():
   q.key('ret')
  def measure(n):
   g['focus'](153);time.sleep(1)
-  out=[]
+  out=[];traces=[]
   for i in range(n):
    # Read only what the guest wrote since the key: rereading the whole log every
    # half millisecond costs the host a CPU the emulated cores need.
    f=open(serial,'rb');f.seek(0,2);new=b'';k='abcdefghijklmnopqrstuvwxyz'[i%26]
-   t0=time.monotonic();q.key(k)
+   t0=time.monotonic();q.key(k);marks=[((time.monotonic()-t0)*1000,0)]
    while not re.search(COMMIT.encode(),new):
     if time.monotonic()-t0>10:raise TimeoutError(f'key {i} never reached the screen')
-    time.sleep(.0005);new+=f.read()
+    time.sleep(.0005);chunk=f.read()
+    # When each piece of the log reached the host, for `trace`.
+    if chunk:new+=chunk;marks.append(((time.monotonic()-t0)*1000,len(new)))
    f.close()
-   out.append((time.monotonic()-t0)*1000);time.sleep(.08)
+   out.append((time.monotonic()-t0)*1000);traces.append((marks,new));time.sleep(.08)
   # Clear the line again so the next command starts clean.
   for _ in range(n):q.key('backspace');time.sleep(.02)
-  return out
+  return out,traces
+ def trace(name,xs,traces):
+  """Where one key's time went: the log lines between the key and its pixels, each
+  with the millisecond its last byte reached the host, for a median key and for the
+  slowest ones. A line that arrives long after the one before it names the stage that
+  waited. A median key leaves out lines less than 2 ms apart; a key a quarter slower
+  than the median (up to three of them) shows every line, since the extra work it met
+  is named by a line of its own."""
+  order=sorted(range(len(xs)),key=lambda i:xs[i]);mid=order[len(order)//2]
+  slow=[i for i in order[-3:] if xs[i]>=1.25*xs[mid]] or order[-1:]
+  for label,i in [('median',mid)]+[('slow',i) for i in reversed(slow)]:
+   marks,new=traces[i];at=0;last=0.0;shown=[];every=label=='slow' and xs[i]>=1.25*xs[mid]
+   for line in new.split(b'\n')[:-1]:
+    at+=len(line)+1;ms=next(m for m,size in marks if size>=at)
+    if every or ms-last>=2 or re.search(COMMIT.encode(),line):shown.append(f'{ms:7.1f} +{ms-last:5.1f} {line[:150 if every else 60].decode(errors="replace").strip()}')
+    last=ms
+   print(f'--- {name} {label} key {i}: {xs[i]:.1f} ms, key sent in {marks[0][0]:.1f} ms, {len(new)} log bytes, {new.count(10)} lines ---');print('\n'.join(shown[-90:]),flush=True)
  def summary(xs):return {'keys':len(xs),'p50_ms':round(pct(xs,.5),1),'p95_ms':round(pct(xs,.95),1),'p99_ms':round(pct(xs,.99),1),'max_ms':round(max(xs),1)}
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(2)
-  idle=measure(a.keys)
+  idle,idle_traces=measure(a.keys)
   s=len(t())
   for i in range(a.busy):
    # One at a time: each must be running before the next is asked for.
@@ -65,7 +83,8 @@ def main():
    surface=int(starts[i])+317;w=time.time()+30
    while not re.search(rf'\[shell\.focus\.set\] id={surface}\r?\n',t()[typed:]) and time.time()<w:time.sleep(.2)
   time.sleep(3)
-  loaded=measure(a.keys)
+  loaded,loaded_traces=measure(a.keys)
+  trace('idle',idle,idle_traces);trace('loaded',loaded,loaded_traces)
   still=len(re.findall(r'\[bench\.spin\.done\]',t()[s:]))
   res={'idle':summary(idle),'loaded':summary(loaded),'busy_programs':a.busy,'spins_finished_during':still,'cores':os.environ.get('SEXOS_GATE_CORES','1')}
   (a.out/'latency.json').write_text(json.dumps(res))

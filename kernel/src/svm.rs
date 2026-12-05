@@ -99,6 +99,7 @@ const SEGMENTS: [usize; 8] = [0x400, 0x410, 0x420, 0x430, 0x440, 0x450, 0x470, 0
 const GDTR: usize = 0x460; const IDTR: usize = 0x480; const CPL: usize = 0x4CB; const GUEST_EFER: usize = 0x4D0;
 const CR4: usize = 0x548; const GUEST_CR3: usize = 0x550; const CR0: usize = 0x558; const DR7: usize = 0x560; const DR6: usize = 0x568;
 const RFLAGS: usize = 0x570; const RIP: usize = 0x578; const RSP: usize = 0x5D8; const RAX: usize = 0x5F8;
+const STAR: usize = 0x600; const LSTAR: usize = 0x608; const CSTAR: usize = 0x610; const SFMASK: usize = 0x618;
 const KERNEL_GS: usize = 0x620; const CR2: usize = 0x640; const PAT: usize = 0x668;
 
 struct Vmcb(*mut u8);
@@ -108,11 +109,11 @@ impl Vmcb {
 }
 
 /// One VMRUN and #VMEXIT on this core. `key` names the vCPU (for the TLB), `extra` is
-/// its CR2 and KERNEL_GS_BASE, which `State` does not carry, and the core it last ran on
-/// plus one (0 = never ran). Restores PKRU (guest
+/// its CR2, which `State` does not carry, and the core it last ran on plus one (0 = never
+/// ran); `msrs` are its SYSCALL MSRs and KERNEL_GS_BASE, which VMLOAD/VMSAVE swap. Restores PKRU (guest
 /// WRPKRU) and EFER; VMRUN and VMLOAD restore the rest of the host.
-pub unsafe fn enter(c: &Caps, core: usize, key: u64, st: &mut abi::State, extra: &mut [u64; 3], ncr3: u64, event: u32, error: u32,
-    exit: &mut abi::Exit) -> Result<(u32, u32), (u64, u64)> {
+pub unsafe fn enter(c: &Caps, core: usize, key: u64, st: &mut abi::State, extra: &mut [u64; 3], msrs: &mut abi::SyscallMsrs, ncr3: u64,
+    event: u32, error: u32, exit: &mut abi::Exit) -> Result<(u32, u32), (u64, u64)> {
     use x86_64::registers::control::Cr4;
     let (Some(vmcb), Some(host), Some(hsave)) = (region(core * 3), region(core * 3 + 1), region(core * 3 + 2)) else { return Err((abi::EXHAUSTED, 0)) };
     let v = Vmcb(hhdm(vmcb) as *mut u8);
@@ -123,7 +124,7 @@ pub unsafe fn enter(c: &Caps, core: usize, key: u64, st: &mut abi::State, extra:
     let moved = extra[2] != core as u64 + 1;
     extra[2] = core as u64 + 1;
     let flush = (SEEN[core].swap(generation, Ordering::AcqRel) != generation) | (LAST[core].swap(key, Ordering::AcqRel) != key) | moved;
-    load(c, &v, st, extra, ncr3, event, error, flush);
+    load(c, &v, st, extra, msrs, ncr3, event, error, flush);
     let cr4 = Cr4::read_raw();
     let pkru = if cr4 & CR4_PKE != 0 { crate::pku::rdpkru() } else { 0 };
     let efer = rdmsr(EFER);
@@ -132,10 +133,10 @@ pub unsafe fn enter(c: &Caps, core: usize, key: u64, st: &mut abi::State, extra:
     sexos_svm_enter(&mut st.regs, vmcb, host);
     Msr::new(EFER).write(efer);
     if cr4 & CR4_PKE != 0 { crate::pku::wrpkru(pkru); }
-    Ok(save(c, &v, st, extra, exit))
+    Ok(save(c, &v, st, extra, msrs, exit))
 }
 
-unsafe fn load(c: &Caps, v: &Vmcb, st: &abi::State, extra: &[u64; 3], ncr3: u64, event: u32, error: u32, flush: bool) {
+unsafe fn load(c: &Caps, v: &Vmcb, st: &abi::State, extra: &[u64; 3], msrs: &abi::SyscallMsrs, ncr3: u64, event: u32, error: u32, flush: bool) {
     v.w(INTERCEPT_3, svm::INTERCEPT_3); v.w(INTERCEPT_4, svm::INTERCEPT_4);
     v.w(IOPM, c.iopm); v.w(MSRPM, c.msrpm);
     v.w(ASID, 1u32);
@@ -156,11 +157,12 @@ unsafe fn load(c: &Caps, v: &Vmcb, st: &abi::State, extra: &[u64; 3], ncr3: u64,
     v.w(DR7, 0x400u64); v.w(DR6, 0xFFFF_0FF0u64);
     v.w(RFLAGS, (st.regs.rflags & 0x003F_7FD5) | 2);
     v.w(RIP, st.regs.rip); v.w(RSP, st.regs.rsp); v.w(RAX, st.regs.rax);
-    v.w(KERNEL_GS, extra[1]); v.w(CR2, extra[0]);
+    v.w(STAR, msrs.star); v.w(LSTAR, msrs.lstar); v.w(CSTAR, msrs.cstar); v.w(SFMASK, msrs.sfmask);
+    v.w(KERNEL_GS, msrs.kernel_gs_base); v.w(CR2, extra[0]);
     v.w(PAT, 0x0007_0406_0007_0406u64);
 }
 
-unsafe fn save(c: &Caps, v: &Vmcb, st: &mut abi::State, extra: &mut [u64; 3], exit: &mut abi::Exit) -> (u32, u32) {
+unsafe fn save(c: &Caps, v: &Vmcb, st: &mut abi::State, extra: &mut [u64; 3], msrs: &mut abi::SyscallMsrs, exit: &mut abi::Exit) -> (u32, u32) {
     st.regs.rax = v.r(RAX); st.regs.rsp = v.r(RSP); st.regs.rip = v.r(RIP); st.regs.rflags = v.r(RFLAGS);
     st.cr0 = v.r(CR0); st.guest_cr3 = v.r(GUEST_CR3); st.cr4 = v.r(CR4);
     st.efer = v.r::<u64>(GUEST_EFER) & !EFER_SVME;
@@ -171,7 +173,7 @@ unsafe fn save(c: &Caps, v: &Vmcb, st: &mut abi::State, extra: &mut [u64; 3], ex
     st.idtr_limit = v.r(IDTR + 4); st.idtr_base = v.r(IDTR + 8);
     st.interruptibility = (v.r::<u64>(SHADOW) & 1) as u32;
     st.activity = 0;
-    extra[0] = v.r(CR2); extra[1] = v.r(KERNEL_GS);
+    extra[0] = v.r(CR2); msrs.kernel_gs_base = v.r(KERNEL_GS);
     let code: u64 = v.r(EXIT_CODE);
     let t = svm::translate(code, v.r(EXIT_INFO1), v.r(EXIT_INFO2), st.regs.rip, c.nrips.then(|| v.r(NEXT_RIP)));
     *exit = abi::Exit { reason: t.reason, instruction_len: t.instruction_len, qualification: t.qualification,

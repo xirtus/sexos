@@ -273,9 +273,11 @@ pub fn console_desk(r: w::Request, slot: u64) -> u64 {
 }
 
 /// One request from program row `k` (`launcher`: it holds `+launch`). `slot` is its region.
+/// `remote`: the row is the system Tether's, which may hand lines to the console desk and
+/// nothing else a launcher may, and never a line `console_relay::remote_refused` names.
 /// `confine` spells a path the row names as the absolute path of a folder it holds that
 /// exists, with no space in it (SET_CWD).
-pub fn handle(k: usize, launcher: bool, r: w::Request, slot: u64, confine: impl FnOnce(&[u8], &mut [u8; w::PATH_BYTES]) -> Option<usize>) -> u64 {
+pub fn handle(k: usize, launcher: bool, remote: bool, r: w::Request, slot: u64, confine: impl FnOnce(&[u8], &mut [u8; w::PATH_BYTES]) -> Option<usize>) -> u64 {
     let Ok(view) = sex_pdx::memory_region_view(slot, 0, w::REGION_BYTES as u64, QUERY_VIEW | READ | WRITE) else { return w::reply(r.seq, w::IO, 0) };
     let region = unsafe { core::slice::from_raw_parts_mut(view.virtual_address as *mut u8, w::REGION_BYTES) };
     let data = &mut region[w::PATH_BYTES..w::CACHE_AT];
@@ -337,7 +339,12 @@ pub fn handle(k: usize, launcher: bool, r: w::Request, slot: u64, confine: impl 
             }
         }
         c::CONSOLE_ASK | c::CONSOLE_TAKE => {
-            if !launcher { return w::reply(r.seq, w::DENIED, 0); }
+            if !launcher && !remote { return w::reply(r.seq, w::DENIED, 0); }
+            if !launcher && op == c::CONSOLE_ASK && c::remote_refused(&data[..want]) {
+                sex_pdx::serial_record!("[files.desk.remote.refused] row={} bytes={}", k, want);
+                return w::reply(r.seq, w::DENIED, 0);
+            }
+            if !launcher { sex_pdx::serial_record!("[files.desk.remote] row={} op={}", k, op); }
             desk_ask(relay_id(k, at), op, r, data)
         }
         c::DETACH | c::ADOPT | c::YARNS | c::YARN_STOP => {

@@ -131,7 +131,14 @@ pub extern "C" fn sys_abort() -> ! {
 
 static HEAP: sex_app::heap::Heap = sex_app::heap::Heap::new(sex_app::heap::Window::new());
 
-fn layout(size: usize, align: usize) -> Option<std::alloc::Layout> { std::alloc::Layout::from_size_align(size, align).ok() }
+/// Blocks this big start on a page, so a file read into one can go straight from the
+/// drive (`files` direct reads need page-aligned buffers). Same rule on every call, so
+/// free and realloc see the alignment the block was made with.
+const PAGE_ALIGNED_FROM: usize = 1 << 20;
+fn layout(size: usize, align: usize) -> Option<std::alloc::Layout> {
+    let align = if size >= PAGE_ALIGNED_FROM { align.max(4096) } else { align };
+    std::alloc::Layout::from_size_align(size, align).ok()
+}
 
 #[no_mangle]
 pub extern "C" fn sys_malloc(size: usize, align: usize) -> *mut u8 {
@@ -148,7 +155,14 @@ pub extern "C" fn sys_alloc_zeroed(size: usize, align: usize) -> *mut u8 {
 #[no_mangle]
 pub unsafe extern "C" fn sys_realloc(ptr: *mut u8, size: usize, align: usize, new_size: usize) -> *mut u8 {
     use std::alloc::GlobalAlloc;
-    layout(size, align).map_or(core::ptr::null_mut(), |l| unsafe { HEAP.realloc(ptr, l, new_size) })
+    let (Some(old), Some(new)) = (layout(size, align), layout(new_size, align)) else { return core::ptr::null_mut() };
+    if old.align() == new.align() { return unsafe { HEAP.realloc(ptr, old, new_size) }; }
+    // Crossing PAGE_ALIGNED_FROM: a new block with the other alignment.
+    let to = unsafe { HEAP.alloc(new) };
+    if !to.is_null() {
+        unsafe { core::ptr::copy_nonoverlapping(ptr, to, size.min(new_size)); HEAP.dealloc(ptr, old); }
+    }
+    to
 }
 #[no_mangle]
 pub unsafe extern "C" fn sys_free(ptr: *mut u8, size: usize, align: usize) {

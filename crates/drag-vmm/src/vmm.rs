@@ -29,7 +29,7 @@ use crate::policy::{self, MsrKind, MsrStore};
 use crate::uart::{self, LineBuffer, Uart};
 use crate::virtio::{Blk, Disk};
 use crate::x86;
-use sex_pdx::vm::{self, exit, Exit, State};
+use sex_pdx::vm::{self, exit, Exit, State, SyscallMsrs};
 
 /// The kernel's `SYS_VM`, or a test double.
 pub trait Vcpu {
@@ -38,6 +38,10 @@ pub trait Vcpu {
     fn get_state(&mut self, st: &mut State) -> Result<(), u64>;
     fn set_state(&mut self, st: &State) -> Result<(), u64>;
     fn inject(&mut self, vector: u8, kind: u32, error: Option<u32>) -> Result<(), u64>;
+    /// The guest's SYSCALL MSRs and KERNEL_GS_BASE as the kernel switches them (`OP_VCPU_MSRS`).
+    /// A vCPU without them (older kernels, test cells) keeps them in the VMM's store only.
+    fn get_msrs(&mut self, _m: &mut SyscallMsrs) -> Result<(), u64> { Err(vm::UNAVAILABLE) }
+    fn set_msrs(&mut self, _m: &SyscallMsrs) -> Result<(), u64> { Err(vm::UNAVAILABLE) }
 }
 
 /// What the machine needs from the program around it.
@@ -397,8 +401,28 @@ impl<D: Disk> Machine<D> {
             }
             MsrKind::Tsc => host.tsc(),
             MsrKind::Stored(read_only) => {
-                if write && !read_only { self.msrs.write(index, value); }
-                self.msrs.read(index)
+                let mut sys = SyscallMsrs::default();
+                if sys.field(index).is_some() {
+                    // The kernel holds the live values: the guest's SWAPGS changes KERNEL_GS_BASE.
+                    if cpu.get_msrs(&mut sys).is_err() {
+                        for i in [SyscallMsrs::STAR, SyscallMsrs::LSTAR, SyscallMsrs::CSTAR, SyscallMsrs::SFMASK, SyscallMsrs::KERNEL_GS_BASE] {
+                            if let Some(f) = sys.field(i) { *f = self.msrs.read(i); }
+                        }
+                    }
+                    if write {
+                        if let Some(f) = sys.field(index) { *f = value; }
+                        if !sys.valid() { return self.exception(cpu, VECTOR_GP, Some(0)); }
+                        match cpu.set_msrs(&sys) {
+                            Ok(()) | Err(vm::UNAVAILABLE) => {}
+                            Err(status) => return Flow::Stop(Stop::Hypervisor { status }),
+                        }
+                        self.msrs.write(index, value);
+                    }
+                    sys.field(index).map_or(0, |f| *f)
+                } else {
+                    if write && !read_only { self.msrs.write(index, value); }
+                    self.msrs.read(index)
+                }
             }
             MsrKind::State => {
                 let mut st = match Self::state(cpu, exit) { Ok(s) => s, Err(f) => return f };
@@ -483,6 +507,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct Script {
         pub exits: Vec<Exit>,
+        /// The kernel's copy of the SYSCALL MSRs; None = a kernel without `OP_VCPU_MSRS`.
+        pub msrs: Option<SyscallMsrs>,
         pub state: State,
         pub loads: Vec<(bool, sex_pdx::vm::Regs)>,
         pub injected: Vec<(u8, u32, Option<u32>)>,
@@ -511,6 +537,10 @@ pub(crate) mod tests {
             if self.event { return Err(5); }
             self.event = true;
             self.injected.push((vector, kind, error)); self.injected_at.push(self.state.regs.rip); Ok(())
+        }
+        fn get_msrs(&mut self, m: &mut SyscallMsrs) -> Result<(), u64> { *m = self.msrs.ok_or(vm::UNAVAILABLE)?; Ok(()) }
+        fn set_msrs(&mut self, m: &SyscallMsrs) -> Result<(), u64> {
+            match &mut self.msrs { Some(k) => { *k = *m; Ok(()) } None => Err(vm::UNAVAILABLE) }
         }
     }
 
@@ -606,6 +636,39 @@ pub(crate) mod tests {
         assert_eq!(cpu.state.segments[5].base, 0x1_2345_0000);
         assert_eq!(m.tpr, 0xA);
         assert_eq!(cpu.loads[9].1.rbx, 0xA);
+    }
+
+    #[test]
+    fn syscall_msrs_live_in_the_kernel() {
+        let mut m = machine();
+        let mut cpu = Script { state: crate::boot::long_mode(0x10_0200), msrs: Some(SyscallMsrs::default()), ..Script::default() };
+        let msr = |reason, ecx, rdx, rax| { let mut e = plain(reason, 2); e.regs.rip = 0x2000; e.regs.rcx = ecx; e.regs.rdx = rdx; e.regs.rax = rax; e };
+        cpu.exits.push(msr(exit::WRMSR, 0xC000_0082, 0xFFFF_FFFF, 0x8100_0000)); // LSTAR
+        cpu.exits.push(msr(exit::WRMSR, 0xC000_0081, 0x0023_0010, 0));          // STAR
+        cpu.exits.push(msr(exit::WRMSR, 0xC000_0082, 0x0000_8000, 0));          // non-canonical LSTAR: #GP
+        cpu.exits.push(msr(exit::RDMSR, 0xC000_0102, 0, 0));                    // KERNEL_GS_BASE after a guest SWAPGS
+        let mut log = Log::default();
+        assert_eq!(m.run(&mut cpu, &mut log, 3), Stop::Host);
+        // The guest's SWAPGS happens between exits: the kernel's copy changes, the VMM's store does not.
+        cpu.msrs.as_mut().unwrap().kernel_gs_base = 0xFFFF_8880_0001_0000;
+        m.run(&mut cpu, &mut log, 100);
+        let k = cpu.msrs.unwrap();
+        assert_eq!(k.lstar, 0xFFFF_FFFF_8100_0000, "LSTAR reached the kernel");
+        assert_eq!(k.star, 0x0023_0010_0000_0000);
+        assert_eq!(cpu.injected, [(VECTOR_GP, vm::EVENT_EXCEPTION, Some(0))], "non-canonical LSTAR refused");
+        let last = cpu.loads.last().unwrap().1;
+        assert_eq!((last.rdx << 32) | last.rax, 0xFFFF_8880_0001_0000, "KERNEL_GS_BASE read from the kernel");
+    }
+
+    #[test]
+    fn syscall_msrs_fall_back_to_the_store() {
+        let mut m = machine();
+        let mut cpu = Script { state: crate::boot::long_mode(0x10_0200), ..Script::default() };
+        let msr = |reason, ecx, rdx, rax| { let mut e = plain(reason, 2); e.regs.rip = 0x2000; e.regs.rcx = ecx; e.regs.rdx = rdx; e.regs.rax = rax; e };
+        cpu.exits.push(msr(exit::WRMSR, 0xC000_0084, 0, 0x4700));
+        cpu.exits.push(msr(exit::RDMSR, 0xC000_0084, 0, 0));
+        m.run(&mut cpu, &mut Log::default(), 100);
+        assert_eq!(cpu.loads[2].1.rax, 0x4700);
     }
 
     #[test]
