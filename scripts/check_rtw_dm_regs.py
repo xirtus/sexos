@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-"""Compare crates/sex-wifi-rtw/src/dm_regs.rs, rfk_regs.rs and hostif_regs.rs
+"""Compare crates/sex-wifi-rtw/src/dm_regs.rs, rfk_regs.rs, hostif_regs.rs and
+channel_regs.rs
 with the Linux rtw89 headers.
 
 Every `pub const NAME: T = value;` in those files carries the exact Linux
@@ -25,7 +26,7 @@ BASE = ("https://raw.githubusercontent.com/torvalds/linux/" + LINUX_COMMIT
         + "/drivers/net/wireless/realtek/rtw89/")
 HEADERS = ["reg.h", "mac.h", "phy.h", "core.h", "fw.h", "txrx.h", "pci.h", "cam.h"]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RUST = [os.path.join(ROOT, "crates", "sex-wifi-rtw", "src", name) for name in ("dm_regs.rs", "rfk_regs.rs", "hostif_regs.rs")]
+RUST = [os.path.join(ROOT, "crates", "sex-wifi-rtw", "src", name) for name in ("dm_regs.rs", "rfk_regs.rs", "hostif_regs.rs", "channel_regs.rs")]
 
 CONST = re.compile(r"^pub const (\w+): (\w+) = (.+);$")
 DEFINE = re.compile(r"^\s*#define\s+(\w+)\s+(.+?)\s*$")

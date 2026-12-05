@@ -110,6 +110,11 @@ pub struct SimChip {
     /// The firmware's capability report (the four C2H data registers);
     /// None: the firmware never answers a register message.
     pub phycap: Option<[u32; 4]>,
+    /// The IQK engine (NCTL) reports every one-shot done: its report byte
+    /// (BB 0xbff8, bits 7:0) reads 0x55.
+    pub nctl_ok: bool,
+    /// NCTL commands started (writes to BB 0x8000, R_NCTL_CFG).
+    pub nctl_cmds: Vec<u32>,
     /// The firmware never clears the H2C register trigger.
     pub h2creg_stuck: bool,
     /// Register messages taken: the four H2C data registers.
@@ -183,7 +188,7 @@ impl SimChip {
             swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, rf: [[0; 256]; 2], rf_log: Vec::new(),
             swsi_read_reads: Some(0), swsi_read: None, rck_code: None, rx_dck_ok: false, rx_dck_tia: BTreeMap::new(),
             dack_msbk: None, hfc_lost_pages: 0, fw_acks: false, h2c_reject: BTreeMap::new(), c2h_sent: 0,
-            c2h_dropped: 0, phycap: None, h2creg_stuck: false, h2creg: Vec::new() }
+            c2h_dropped: 0, phycap: None, h2creg_stuck: false, h2creg: Vec::new(), nctl_ok: false, nctl_cmds: Vec::new() }
     }
 
     /// A chip whose RF calibrations answer: DRCK done with code 0x15, the
@@ -212,6 +217,7 @@ impl SimChip {
         self.dack_msbk = Some(msbk);
         self.rck_code = Some([0x15, 0x0a]);
         self.rx_dck_ok = true;
+        self.nctl_ok = true;
     }
 
     /// The MSBK pattern of `rfk_ready`.
@@ -566,6 +572,7 @@ impl SimChip {
                 self.swsi_read = Some((v, self.swsi_read_reads.unwrap_or(u32::MAX)));
                 self.regs.insert(off, value);
             }
+            0x1_8000 => { self.nctl_cmds.push(value); self.regs.insert(off, value); }
             _ => { self.regs.insert(off, value); }
         }
     }
@@ -613,6 +620,7 @@ impl Mmio for SimChip {
                 None => self.reg(off),
             },
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
+            0x1_bff8 if self.nctl_ok => (self.reg(off) & !0xff) | 0x55,
             // DAC calibration read-back: the MSBK entry selected for this path and I/Q.
             0x1_c05c | 0x1_c080 | 0x1_c15c | 0x1_c180 if self.dack_msbk.is_some() => {
                 let (p, iq, sel) = match off {

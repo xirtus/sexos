@@ -180,3 +180,5 @@ pub const R_BT_DYN_DC_EST_EN: u32 = 0x441C;
 pub const B_BT_DYN_DC_EST_EN_MSK: u32 = bit(31);
 pub const R_GNT_BT_WGT_EN: u32 = 0x0C6C;
 pub const B_GNT_BT_WGT_EN: u32 = bit(21);
+pub const R_P0_TSSI_TRK: u32 = 0x5818;
+pub const B_P0_TSSI_TRK_EN: u32 = bit(30);
