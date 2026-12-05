@@ -258,6 +258,8 @@ else
             awk -F'\t' '{t+=$2} END {printf "[gate.build.time] total %ds over %d stages\n", t, NR}' target/build-stage-times.tsv
             sort -t$'\t' -k2,2nr target/build-stage-times.tsv | head -25 | sed 's/^/[gate.build.time] /'
         fi
+        # Layout-seed relinks (programs whose code held refused bytes at the default layout).
+        grep -a '^\[layout\]' "$BUILD_LOG" | tail -40 || true
     else
         BUILD_GATE="FAIL"
         echo "[gate] BUILD: FAIL"
