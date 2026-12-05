@@ -1,0 +1,20 @@
+[package]
+name = "sex-kernel-arm64"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS AArch64 bring-up image (QEMU virt): entry, MMU, GICv3, timer, PDX mechanism, POE detection. Its own crate: no line of it is in the x86 kernel."
+
+[features]
+# Gates the image bin, so host and x86 builds of the workspace skip it.
+arm64 = []
+# Fail-closed halt if S1POE is absent (default off: banner + continue with
+# isolation=none).
+arm64-require-poe = []
+
+[[bin]]
+name = "sex-kernel-arm64"
+path = "src/main.rs"
+required-features = ["arm64"]
+test = false
+bench = false

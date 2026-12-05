@@ -27,8 +27,8 @@ ALLOWED={
                   # POSIX is a library): a launch over sex_app::launch, no process table.
                   ('crates/sex-libc/src/posix_process.rs','waitpid','let r = unsafe { sys_process_wait(id, (options & WNOHANG == 0) as i32'),
                   ('crates/sex-libc/src/posix_process.rs','getpid','pub unsafe extern "C" fn getpid() -> c_int { unsafe { sys_process_self() as c_int } }')],
- 'ttbr_write':[('kernel/src/arch/aarch64/mmu.rs','init','TTBR0_ADDR = t0_l0 as u64;'),
-               ('kernel/src/arch/aarch64/smp.rs','sex_arm_ap_main','let b0 = super::mmu::ttbr0_pa();\n        let b1 = super::mmu::ttbr1_pa();')],
+ 'ttbr_write':[('kernel-arm64/src/mmu.rs','init','TTBR0_ADDR = t0_l0 as u64;'),
+               ('kernel-arm64/src/smp.rs','sex_arm_ap_main','let b0 = super::mmu::ttbr0_pa();\n        let b1 = super::mmu::ttbr1_pa();')],
 }
 PATTERNS={
  'cr3_write':re.compile(r'Cr3::write|\bmov\s+cr3\b|\bmov\s+%?\w+\s*,\s*%?cr3\b',re.I),
