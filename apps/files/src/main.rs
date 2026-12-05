@@ -759,6 +759,8 @@ impl App {
                 sex_pdx::serial_record!("[files.app.answered] program={} path={}", shown(&q.program), path.as_deref().map(shown).unwrap_or("-"));
                 self.status = match &path { Some(p) => format!("Gave {} to {}.", shown(p), shown(&q.program)), None => format!("Told {} no.", shown(&q.program)) };
             }
+            // Answered or given up meanwhile (another Loom window, or the program closed).
+            Err(e) if e == sex_pdx::fs::NOT_FOUND => self.status = format!("{} no longer needs an answer.", shown(&q.program)),
             Err(e) => self.status = format!("Couldn't answer: {}.", shown(files::message(e))),
         }
     }

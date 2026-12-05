@@ -373,8 +373,11 @@ name = "assuit"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "sex-font",
+ "sex-icons",
  "sex-office",
  "sex-std",
+ "sex-theme",
  "sha2 0.10.9",
  "wordcraft-engine",
 ]
@@ -8157,6 +8160,8 @@ name = "sex-office"
 version = "0.1.0"
 dependencies = [
  "sex-font",
+ "sex-icons",
+ "sex-pdx",
 ]
 
 [[package]]

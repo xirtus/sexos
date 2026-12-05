@@ -1792,28 +1792,54 @@ pub mod files {
             (ticket, n)
         })
     }
+    /// How far the last [`pick`] got, for a program to show when it ends without an
+    /// answer: the log's newest part can roll over before anyone reads it.
+    static PICK_STAGE: AtomicU32 = AtomicU32::new(0);
+    static PICK_SHELL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    const STAGES: [&str; 6] = ["not asked", "Files refused", "Files asked", "Shell told", "cancelled with Esc", "answered"];
+    /// The last pick's stage and Shell's reply to the show request, e.g.
+    /// `"Shell told, Shell=ok 0"`.
+    pub fn last_pick() -> alloc::string::String {
+        let stage = STAGES.get(PICK_STAGE.load(Ordering::Relaxed) as usize).copied().unwrap_or("?");
+        let shell = PICK_SHELL.load(Ordering::Relaxed);
+        if PICK_STAGE.load(Ordering::Relaxed) >= 3 {
+            alloc::format!("{stage}, Shell={}", if shell >> 63 == 0 { alloc::format!("ok {shell}") } else { alloc::format!("err {:x}", shell & !(1 << 63)) })
+        } else { alloc::string::String::from(stage) }
+    }
     pub fn pick<'a>(window: &mut Window, mode: Pick, suggestion: &[u8], out: &'a mut [u8; w::PATH_BYTES]) -> Result<&'a [u8], Error> {
         let n = suggestion.len().min(w::PICK_HINT_MAX);
         let code = match mode { Pick::Open => w::PICK_OPEN, Pick::Save => w::PICK_SAVE, Pick::Folder => w::PICK_FOLDER };
         let ticket = exchange(Some(&mut *window), w::PICK, b"", 0, n as u64, |r| {
             r[0] = code;
             r[1..1 + n].copy_from_slice(&suggestion[..n]);
-        }, |ticket, _| ticket)?;
+        }, |ticket, _| ticket).inspect_err(|e| {
+            PICK_STAGE.store(1, Ordering::Relaxed);
+            sex_pdx::serial_record!("[files.pick.client] stage=refused mode={} status={}", code, e)
+        })?;
+        PICK_STAGE.store(2, Ordering::Relaxed);
+        sex_pdx::serial_record!("[files.pick.client] stage=asked mode={} ticket={} target={} task={}", code, ticket, window.target, window.task);
         // Loom is the dialog: Shell brings it up now and hands focus back afterwards.
-        picker_note(window, sex_pdx::file_chooser::OP_PICKER_SHOW, code);
+        let shown = picker_note(window, sex_pdx::file_chooser::OP_PICKER_SHOW, code);
+        PICK_SHELL.store(match shown { Ok(v) => v & !(1 << 63), Err(e) => e | (1 << 63) }, Ordering::Relaxed);
+        PICK_STAGE.store(3, Ordering::Relaxed);
+        sex_pdx::serial_record!("[files.pick.client] stage=shell-told ticket={} result={:x?}", ticket, shown);
         let answer = wait_picked(window, ticket, out);
-        picker_note(window, sex_pdx::file_chooser::OP_PICKER_DONE, code);
+        let _ = picker_note(window, sex_pdx::file_chooser::OP_PICKER_DONE, code);
+        if answer.is_ok() { PICK_STAGE.store(5, Ordering::Relaxed); }
+        sex_pdx::serial_record!("[files.pick.client] stage=done ticket={} ok={}", ticket, answer.is_ok() as u8);
         let len = answer?;
         Ok(&out[..len])
     }
     /// Tells Shell about this run's file question (`sex_pdx::file_chooser::OP_PICKER_*`).
-    fn picker_note(window: &Window, op: u64, code: u8) {
+    /// The call's result for the record.
+    fn picker_note(window: &Window, op: u64, code: u8) -> Result<u64, u64> {
         for _ in 0..200 {
             match sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, op, window.target as u64, window.task as u64, code as u64) {
                 Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
-                _ => return,
+                r => return r,
             }
         }
+        Err(sex_pdx::ERR_SERVICE_NOT_READY)
     }
     /// Waits for Files' answer to `ticket`: the chosen path's length in `out`.
     fn wait_picked(window: &mut Window, ticket: u32, out: &mut [u8; w::PATH_BYTES]) -> Result<usize, Error> {
@@ -1834,6 +1860,13 @@ pub mod files {
                 while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
                     if let Some(event) = window.event(&m) {
                         let close = matches!(event, super::Event::Close);
+                        // Esc in the asking window gives up the question: the window has
+                        // the keys only when no dialog came up, and it must never lock.
+                        if matches!(event, super::Event::Key(k) if k.code == crate::doc::key::ESC && !k.control && !k.alt) {
+                            PICK_STAGE.store(4, Ordering::Relaxed);
+                            sex_pdx::serial_record!("[files.pick.client] stage=esc ticket={}", ticket);
+                            return Err(w::DENIED);
+                        }
                         if let Some(slot) = window.held.iter_mut().find(|e| e.is_none()) { *slot = Some(event); }
                         if close { return Err(w::DENIED); }
                     }
