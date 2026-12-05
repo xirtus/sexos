@@ -12,6 +12,7 @@ place; to retire a pin, delete its line. Order within a kind does not matter.
       a reviewed whole kernel Rust tree digest, kept as a review receipt
 """
 PINS = (
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:040dfefd9ff3163af5a35fbc10384f844f220b78b354636c1ff80c869ab91cd6'),  # pixel pages commit on first touch beside service stacks, merged with K1e part 1 (no wait change), 2026-12-03
 
     ('timed', 'servers/sexnet/src/main.rs', '3ac29a9aab2ba98dfa43170eb3e278842abcfc6df2dc7f6816d617bff9d334f7'),  # keychain grant words from Files (NET_OP) handled in the receive loop; two-tick envelope unchanged (PR 1087), 2026-12-04
 
@@ -27,9 +28,13 @@ PINS = (
 
     ('timed', 'servers/sexnet/src/main.rs', 'd0e0605f6f7c5afae22e9615ead0fc89f36ebc90c62a58dd931a82cf009e2d52'),  # 16-slot web_replies queue for multi-flow concurrency (receive loop & two-tick envelope unchanged; Gemini #827), 2026-11-26
 
+    ('timed', 'servers/sexnet/src/main.rs', 'bb01fc073f1faf0939a889d9fee79017578f1798a4d00c447a9d411520dec1c6'),  # Wi-Fi: burst of frames into the stack per turn, all TX out each turn, receive pacing counters (receive loop waits and two-tick envelope unchanged; #970), 2026-11-30
+
+    ('timed', 'servers/sexnet/src/main.rs', 'f6b21ecfbf51aad901523fac63b1bc0bb6425480cdd46ebdcd322c50d9a6f279'),  # backlog batch: Wi-Fi turn/sleep counters (#1085) beside the Leeloo keychain grant words (#1087); receive loop and two-tick envelope unchanged, 2026-12-05
     ('timed', 'servers/sexnet/src/main.rs', '548118e9055f1a358dfcbb0f303a48b54b03aa959dadf058a4333f5e819e639e'),  # Wi-Fi: burst of frames into the stack per turn, all TX out each turn (receive loop waits and two-tick envelope unchanged; #970), 2026-11-30
 
     ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:1d542707990dbc6e22a06b6637ebe2f7e85716630fa91796e33dfadb97c1251b'),  # OP_BELL_PCM constant added (wait wrappers unchanged; Gemini #827), 2026-11-26
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:5c359e10a71ca2cf039bd2a03a2c146009287893452f0595860b57eb227923cd'),  # BLOCK_READ_DEVICE constant (direct reads; no wait change), 2026-11-30
 
     ('timed', 'servers/sexusb/src/main.rs', '02894ade100c69b36260c70e9d4b0bac12da2136466b429d6cfb60cca1335bc0'),  # declares deadline class (syscall 104) at start; quiet predicate unchanged (Gemini #819), 2026-11-25
 
@@ -303,4 +308,6 @@ PINS = (
 
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
 
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:aefb24b15d2e2e6f42690238d02a6fbdd6ef1410b988c003744be5a6b936790a'),  # the trap line of a page Denim holds is logged sparsely (no wait change), 2026-12-03
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a31c89b600a7497bff6aa2f84153b81e33aab589c919903e866d6d17e5182883'),  # backlog image: lazy pixel pages (#943) + sparse Denim trap log (#1027) together; no wait change, 2026-12-04
 )

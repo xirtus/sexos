@@ -18,3 +18,5 @@ sex-font = { path = "../../crates/sex-font" }
 vellum-edit = { path = "../../crates/vellum-edit" }
 # --thumb's shrinking, shared with Gaze.
 sex-image = { path = "../../crates/sex-image" }
+# The unsaved-changes question, drawn as the office apps draw it.
+sex-office = { path = "../../crates/sex-office" }

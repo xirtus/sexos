@@ -79,7 +79,7 @@ pub fn storage(data: &[u8], out: &mut [u8]) -> usize {
             Some(b"whole") => ", SexOS's alone.\n",
             Some(b"store") => ", shared with other systems: SexOS uses its own partition.\n",
             Some(b"foreign") => ", another system's disk: SexOS only reads it.\n",
-            Some(b"locked") => ": the installer changed it, so nothing is written until reboot.\n",
+            Some(b"locked") => ": grafting changed it, so nothing is written until reboot.\n",
             _ => ".\n",
         });
     }

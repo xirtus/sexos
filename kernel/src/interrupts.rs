@@ -739,13 +739,18 @@ pub extern "C" fn page_fault_handler(stack_frame: &mut InterruptStackFrame, erro
             Some(false) => { serial_println!("[service.stack.overflow] pd={} addr={:#x} rip={:#x}", cur_pd, fault_addr, fault_rip); }
             None => {}
         }
+        // A program's pixel page, or Display's view of one, is made on first touch.
+        if crate::pixel_pages::commit(cur_pd as u32, fault_addr) == Some(true) { return; }
     }
     // A fault inside a gate call is the callee's: the caller gets PEER_DIED.
     if unsafe { crate::gate::unwind(stack_frame, 14, error_code, fault_addr) } { return; }
     let recoverable = crate::scheduler::fault_transaction::eligible_user_fault(
         fault_addr, error_code, fault_cs);
-    serial_println!("[paging.fault.trap] pd={} addr={:#x} rip={:#x} error={:#x} eligible={}",
-        cur_pd, fault_addr, fault_rip, error_code, recoverable as u8);
+    // A page Denim holds faults once on its way back: those are logged sparsely.
+    if !crate::denim::holds(cur_pd as u32, fault_addr) || crate::denim::logged(0) {
+        serial_println!("[paging.fault.trap] pd={} addr={:#x} rip={:#x} error={:#x} eligible={}",
+            cur_pd, fault_addr, fault_rip, error_code, recoverable as u8);
+    }
 
     let core_id = crate::core_local::CoreLocal::get().core_id;
     let sched = &crate::scheduler::SCHEDULERS[core_id as usize];

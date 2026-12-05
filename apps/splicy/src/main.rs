@@ -1063,6 +1063,12 @@ mod program {
         // argument (`run splicy @talk.webm @talk.words`); otherwise it is looked for beside the clip.
         let words_arg: Option<String> = tokens.next().map(|w| String::from_utf8_lossy(w).into_owned());
         if path.is_empty() {
+            // Without a clip, Splicy is its full editor window: Splicy Studio, when it is on
+            // the disk. This window then goes, so no text window is left behind.
+            if sex_app::launch::run(b"splicy-studio", b"", false, 0).is_ok() {
+                sex_pdx::serial_record!("[splicy.studio.handoff] started");
+                window.close()
+            }
             say(&mut window, "Splicy edits a clip by editing its transcript.\n\nUsage: run splicy @talk.webm @talk.words");
             loop {
                 if let Event::Close = window.next() {

@@ -68,6 +68,9 @@ pub enum RpcMethod {
     SnapshotList,
     SnapshotRestore,
     OtaPush,
+    /// A command line for the system console (Whorl), run as if typed there: `update`,
+    /// `restart`, `hw`, `wifi`... SexOS refuses lines that write disks or boot entries.
+    Console,
     WaveReview,
 }
 
@@ -92,6 +95,7 @@ impl RpcMethod {
             Self::SnapshotList => "snapshot_list",
             Self::SnapshotRestore => "snapshot_restore",
             Self::OtaPush => "ota_push",
+            Self::Console => "console",
             Self::WaveReview => "wave_review",
         }
     }
@@ -116,6 +120,7 @@ impl RpcMethod {
             "snapshot_list" => Some(Self::SnapshotList),
             "snapshot_restore" => Some(Self::SnapshotRestore),
             "ota_push" => Some(Self::OtaPush),
+            "console" => Some(Self::Console),
             "wave_review" => Some(Self::WaveReview),
             _ => None,
         }
@@ -139,7 +144,7 @@ impl RpcMethod {
             | Self::Hotswap
             | Self::SnapshotCreate
             | Self::SnapshotRestore => CapabilityMode::Dev,
-            Self::SilkCtl | Self::InputInject | Self::OtaPush => CapabilityMode::FullControl,
+            Self::SilkCtl | Self::InputInject | Self::OtaPush | Self::Console => CapabilityMode::FullControl,
         }
     }
 

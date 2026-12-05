@@ -15,6 +15,7 @@ pub mod autofill;
 pub mod settings;
 pub mod keychain;
 pub mod text_field;
+pub mod doc;
 
 pub use text_field::{
     RichTextInput, TextFieldEvent, TextFieldPalette, TextFieldRect, TextMode,
@@ -1202,8 +1203,48 @@ pub mod files {
         direct::read_at_held(Some(window), path, offset, out)
     }
     /// Replaces the file with `data`, of any size: it goes over in pieces as big as the
-    /// shared region holds. Creates it if needed.
+    /// shared region holds. Creates it if needed. The bytes go to the file's saving name
+    /// (`sex_pdx::fs::saving`) and are renamed over it in one commit, so a crash, a full
+    /// disk or a failed piece leaves the old file whole. Only where the saving name or
+    /// the rename is refused is the file cut short and written in place, as before.
     pub fn write(window: &mut Window, path: &[u8], data: &[u8]) -> Result<(), Error> {
+        let mut temp = [0u8; w::PATH_BYTES];
+        if let Some(n) = w::saving::name(path, &mut temp) {
+            if let Some(done) = replace(window, path, &temp[..n], data) { return done; }
+        }
+        write_in_place(window, path, data)
+    }
+    /// `write` through `temp`. None: the saving name was refused before anything about
+    /// `path` changed, so the caller writes in place instead.
+    fn replace(window: &mut Window, path: &[u8], temp: &[u8], data: &[u8]) -> Option<Result<(), Error>> {
+        // A saving name left by a crash is the only thing in the way: it goes first.
+        let _ = exchange_tries(Some(&mut *window), w::REMOVE, temp, 0, 0, 0, |_| {}, |_, _| ());
+        if exchange_tries(Some(&mut *window), w::CREATE, temp, 0, 0, 0, |_| {}, |_, _| ()).is_err() { return None; }
+        let drop_temp = |window: &mut Window| { let _ = exchange_tries(Some(window), w::REMOVE, temp, 0, 0, 0, |_| {}, |_, _| ()); };
+        match direct::write_at_held(Some(&mut *window), temp, 0, data) {
+            Ok(n) if n == data.len() => {}
+            Ok(_) => { drop_temp(window); return Some(Err(w::NO_SPACE)); }
+            Err(e) => { drop_temp(window); return Some(Err(e)); }
+        }
+        let rename = |window: &mut Window| -> Result<(), Error> {
+            let mut both = [0u8; w::PATH_BYTES];
+            both[..temp.len()].copy_from_slice(temp);
+            both[temp.len() + 1..temp.len() + 1 + path.len()].copy_from_slice(path);
+            exchange(Some(window), w::RENAME, &both[..temp.len() + 1 + path.len()], 0, 0, |_| {}, |_, _| ())
+        };
+        match rename(window) {
+            Ok(()) => Some(Ok(())),
+            // FAT, exFAT and ext4 under /media rename onto no existing name: the old
+            // file goes, then the new one takes its name. Only that moment is unsafe, and
+            // the new bytes are whole under the saving name throughout.
+            Err(w::EXISTS) if exchange(Some(&mut *window), w::STAT, path, 0, 0, |_| {}, |_, d| !direct::Stat::decode(d).dir) == Ok(true) =>
+                Some(exchange(Some(&mut *window), w::REMOVE, path, 0, 0, |_| {}, |_, _| ()).and_then(|_| rename(window))),
+            // `path` is a folder, or the rename itself is refused: nothing of `path`
+            // changed, so the plain write decides (and reports a folder as before).
+            Err(_) => { drop_temp(window); None }
+        }
+    }
+    fn write_in_place(window: &mut Window, path: &[u8], data: &[u8]) -> Result<(), Error> {
         match exchange(Some(&mut *window), w::STAT, path, 0, 0, |_| {}, |_, _| ()) {
             Ok(_) => { exchange(Some(&mut *window), w::TRUNCATE, path, 0, 0, |_| {}, |_, _| ())?; }
             Err(w::NOT_FOUND) => { exchange(Some(&mut *window), w::CREATE, path, 0, 0, |_| {}, |_, _| ())?; }
@@ -1256,16 +1297,101 @@ pub mod files {
                 n
             }).unwrap_or(0)
         }
-        pub(super) fn read_at_held(mut hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+        /// Direct reads (`w::READ_DIRECT`) stay on until one is refused or a few fail
+        /// their checksums; then reads go through the shared region as before.
+        static DIRECT_OFF: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        /// TSC cycles spent per step of reads, for the one line a long read logs:
+        /// offering the buffer, waiting for Files, checking sums, ordinary reads.
+        static SPENT: [core::sync::atomic::AtomicU64; 4] = [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+        fn tsc() -> u64 { unsafe { core::arch::x86_64::_rdtsc() } }
+        fn spent(step: usize, since: u64) { SPENT[step].fetch_add(tsc().wrapping_sub(since), core::sync::atomic::Ordering::Relaxed); }
+        /// Shortest read worth a direct read: below it the copies cost less than the loan.
+        const DIRECT_MIN: usize = 1 << 20;
+        /// Whole blocks from `offset` straight into `out` (page-aligned, as long as the
+        /// file reads), the drive writing this program's memory; each block's checksum is
+        /// checked here. None: read through the region instead.
+        fn read_direct(hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
+            use core::sync::atomic::Ordering::Relaxed;
+            let want = (out.len() as u64).min(w::DIRECT_MAX) & !4095;
+            let va = out.as_ptr() as u64;
+            let t0 = tsc();
+            // The drive may write here once; without an IOMMU there is nothing to offer.
+            let offered = sex_pdx::dma_lend::offer(va, want);
+            spent(0, t0);
+            let t1 = tsc();
+            if let Err(e) = offered {
+                // Said once, so a machine where direct reads never start shows why.
+                if DIRECT_OFF.swap(u32::MAX, Relaxed) != u32::MAX {
+                    sex_pdx::serial_record!("[app.direct.off] offer status={:#x} va={:#x} bytes={}", e, va, want);
+                }
+                return None;
+            }
+            let answer = exchange(hold, w::READ_DIRECT, path, offset, want, |d| d[..8].copy_from_slice(&va.to_le_bytes()), |n, d| {
+                let word = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap_or([0; 8]));
+                if word(0) != w::DIRECT_DONE {
+                    // Answered as an ordinary READ: the bytes are in the region.
+                    let n = (n as usize).min(out.len()).min(d.len());
+                    out[..n].copy_from_slice(&d[..n]);
+                    return Some(n);
+                }
+                let bytes = word(8) as usize;
+                if bytes > want as usize || bytes != n as usize * 4096 || 16 + n as usize * 8 > d.len() { return None; }
+                spent(1, t1);
+                let t2 = tsc();
+                let good = w::verify_direct_blocks(&out[..bytes], &d[16..16 + n as usize * 8]);
+                spent(2, t2);
+                good.then_some(bytes)
+            });
+            match answer {
+                Ok(Some(n)) => Some(n),
+                Ok(None) => { DIRECT_OFF.fetch_add(1, Relaxed); None }
+                // A Files without direct reads: stop asking. Any other refusal comes back
+                // again from the ordinary READ.
+                Err(e @ (w::INVALID | w::UNSUPPORTED)) => {
+                    DIRECT_OFF.store(u32::MAX, Relaxed);
+                    sex_pdx::serial_record!("[app.direct.off] files status={:#x}", e);
+                    None
+                }
+                Err(_) => None,
+            }
+        }
+        pub(super) fn read_at_held(hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+            // A long read says where its time went: one line per read of 64 MiB or more.
+            if out.len() < 64 << 20 { return read_pieces(hold, path, offset, out); }
+            use core::sync::atomic::Ordering::Relaxed;
+            let before = SPENT.each_ref().map(|c| c.load(Relaxed));
+            let (t, ticks) = (tsc(), sex_pdx::get_ticks());
+            let got = read_pieces(hold, path, offset, out);
+            let k = |i: usize| SPENT[i].load(Relaxed).wrapping_sub(before[i]) >> 20;
+            sex_pdx::serial_record!("[app.read.long] bytes={} got={} ticks={} mcycles={} offer={} files={} sums={} plain={}",
+                out.len(), got.unwrap_or(0), sex_pdx::get_ticks().wrapping_sub(ticks), tsc().wrapping_sub(t) >> 20, k(0), k(1), k(2), k(3));
+            got
+        }
+        fn read_pieces(mut hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
             let mut done = 0;
             while done < out.len() {
-                let want = (out.len() - done).min(w::IO_MAX);
+                let at = offset + done as u64;
+                let rest = &mut out[done..];
+                let direct = rest.len() >= DIRECT_MIN && DIRECT_OFF.load(core::sync::atomic::Ordering::Relaxed) < 3;
+                if direct && at % 4096 == 0 && rest.as_ptr() as u64 % 4096 == 0 {
+                    if let Some(got) = read_direct(hold.as_deref_mut(), path, at, rest) {
+                        if got == 0 { break; }
+                        done += got;
+                        continue;
+                    }
+                }
+                // A buffer that lines up with the file a little later: read up to there.
+                let skew = (4096 - at % 4096) % 4096;
+                let lined = direct && (rest.as_ptr() as u64 + skew) % 4096 == 0 && skew != 0;
+                let want = if lined { skew as usize } else { (out.len() - done).min(w::IO_MAX) };
                 let piece = &mut out[done..done + want];
+                let t = tsc();
                 let got = exchange(hold.as_deref_mut(), w::READ, path, offset + done as u64, want as u64, |_| {}, |n, d| {
                     let n = (n as usize).min(want);
                     piece[..n].copy_from_slice(&d[..n]);
                     n
                 })?;
+                spent(3, t);
                 done += got;
                 if got < want { break; }
             }
@@ -1654,6 +1780,24 @@ pub mod files {
             r[0] = code;
             r[1..1 + n].copy_from_slice(&suggestion[..n]);
         }, |ticket, _| ticket)?;
+        // Loom is the dialog: Shell brings it up now and hands focus back afterwards.
+        picker_note(window, sex_pdx::file_chooser::OP_PICKER_SHOW, code);
+        let answer = wait_picked(window, ticket, out);
+        picker_note(window, sex_pdx::file_chooser::OP_PICKER_DONE, code);
+        let len = answer?;
+        Ok(&out[..len])
+    }
+    /// Tells Shell about this run's file question (`sex_pdx::file_chooser::OP_PICKER_*`).
+    fn picker_note(window: &Window, op: u64, code: u8) {
+        for _ in 0..200 {
+            match sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, op, window.target as u64, window.task as u64, code as u64) {
+                Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
+                _ => return,
+            }
+        }
+    }
+    /// Waits for Files' answer to `ticket`: the chosen path's length in `out`.
+    fn wait_picked(window: &mut Window, ticket: u32, out: &mut [u8; w::PATH_BYTES]) -> Result<usize, Error> {
         loop {
             let picked = exchange(Some(&mut *window), w::PICKED, b"", ticket as u64, 0, |_| {}, |len, d| {
                 let len = (len as usize).min(w::PATH_BYTES).min(d.len());
@@ -1661,7 +1805,7 @@ pub mod files {
                 len
             });
             match picked {
-                Ok(len) => return Ok(&out[..len]),
+                Ok(len) => return Ok(len),
                 Err(w::PENDING) => {}
                 Err(e) => return Err(e),
             }

@@ -30,6 +30,8 @@ mod page_cache;
 #[allow(dead_code)]
 mod ipc_v2;
 mod organize;
+mod layout;
+mod layout_core;
 mod recording_role;
 mod recording_image;
 mod recording_journal;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! WAIT/WAKE timer and run-end model. The source assertions make a change to the
 //! production protocol require a deliberate review of this model.
+#[path = "../kernel/src/worker_placement.rs"]
+mod worker_placement;
+
 use proptest::prelude::*;
 use sexos_kernel_models::program_workers_model::{Phase, World};
 

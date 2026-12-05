@@ -6,10 +6,8 @@
 //! The region holds two pages. A program paints the page Display is not showing and
 //! names it in [`OP`]; Display reads only the page named last, and answers with
 //! [`shown`] once it has switched, so the program never paints a page that is on
-//! screen and Display never shows a frame half drawn. With room to spare BOOT makes
-//! each page a whole screen; on a small machine the region is one screen and its
-//! pages are halves, and a window too big for a half shows the [`WHOLE`] region,
-//! painted in place.
+//! screen and Display never shows a frame half drawn. Each page is a whole screen.
+//! A window too big for a page shows the [`WHOLE`] region, painted in place.
 use crate::app_catalog::{App, INCARNATIONS};
 
 /// Every page holds at least an 800 by 600 picture. BOOT sizes each page to the
@@ -28,17 +26,10 @@ pub const fn bytes_for_screen(width: u64, height: u64) -> u64 {
     let want = (width * height * 4 + (1 << 20) - 1) & !((1 << 20) - 1);
     if want > BYTES { want } else { BYTES }
 }
-/// The region length BOOT grants for a screen of `width` by `height`: [`PAGES`] whole
-/// screens when memory is `roomy`, else one screen split into two half pages.
-pub const fn region_for_screen(width: u64, height: u64, roomy: bool) -> u64 {
-    if roomy { PAGES * bytes_for_screen(width, height) } else { bytes_for_screen(width, height) }
-}
-/// Machines with at least this much free memory at boot get whole-screen pages.
-pub const ROOMY_BYTES: u64 = 1536 << 20;
-/// Program rows a machine below [`ROOMY_BYTES`] gives pixels to at boot. Rows past it
-/// wait for pixel pages made at first present, so a small machine is not spent on
-/// windows nobody opens; Shell does not offer them there.
-pub const SMALL_MACHINE_ROWS: u8 = 8;
+/// The region length BOOT grants every program row for a screen of `width` by
+/// `height`: [`PAGES`] whole screens. No memory backs a page until it is first touched,
+/// and the run's pages go back when it ends, so rows nobody opens cost nothing.
+pub const fn region_for_screen(width: u64, height: u64) -> u64 { PAGES * bytes_for_screen(width, height) }
 /// [`OP`]'s page for the whole region from its start, painted in place: for a frame
 /// bigger than a page.
 pub const WHOLE: u64 = 2;

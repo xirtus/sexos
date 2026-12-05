@@ -65,8 +65,19 @@ impl Bringup {
                 Ok(id) => id,
                 Err(rx::Error::BadBuffer(id)) => { self.bad_buffer = Some(id); if took { self.rx.kick(r); } return Err(id); }
             };
-            dma.read(Rx::buffer(&self.layout, id).offset, &mut page);
-            for p in hcmd::packets(&page).take(if one { 1 } else { usize::MAX }) {
+            let at = Rx::buffer(&self.layout, id).offset;
+            // One packet per page (AX210): read only its bytes, not the whole page.
+            // DMA memory may be mapped uncached, where every read goes to the bus:
+            // reading 4 KiB for a 100-byte ACK notification or a 1.5 KiB frame
+            // cost more than everything else a frame takes.
+            let n = if one {
+                dma.read(at, &mut page[..8]);
+                let len = (u32::from_le_bytes([page[0], page[1], page[2], page[3]]) & hcmd::FRAME_SIZE_MASK) as usize;
+                let n = (4 + len).clamp(8, page.len());
+                if n > 8 { dma.read(at + 8, &mut page[8..n]); }
+                n
+            } else { dma.read(at, &mut page); page.len() };
+            for p in hcmd::packets(&page[..n]).take(if one { 1 } else { usize::MAX }) {
                 seen += 1;
                 visit(&p);
             }

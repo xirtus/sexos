@@ -67,13 +67,15 @@ def main():
         # Files, given the whole filesystem, answers the questions.
         s = len(t()); line('files'); m = launched(s); fa_target, fa_sid = m[1], int(m[3])
         g['wait'](r'\[files.app.ready\] target=\d+ task=\d+ root=/ portal=1', s, 60)
-        g['wait'](rf'\[display.text.committed\] target={fa_target} ', s, 60); time.sleep(1)
+        g['wait'](rf'\[display.app.pixels\] target={fa_target} ', s, 60); time.sleep(1)
         # Jot, holding nothing but its own folder, types and asks to save.
         s = len(t()); line('run jot'); m = launched(s); jot_sid = int(m[3]); g['wait'](r'\[jot.ready\]', s, 60); time.sleep(2)
         g['focus'](jot_sid); time.sleep(.5); keys(FIRST); time.sleep(.5)
         s = len(t()); chord('s', 'shift')
         g['wait'](r'\[files.pick.asked\] row=\d+ mode=1 ', s, 30)
         g['wait'](r'\[files.app.question\] program=jot mode=Save', s, 30)
+        # Shell brought Loom up as the dialog (it was already running here).
+        g['wait'](r'\[shell.picker.show\] target=\d+ mode=1 loom_focused=1 ', s, 30)
         # In Files (at /): Ctrl+S names a file in the folder shown (names have no '/');
         # the suggestion is cleared first.
         g['focus'](fa_sid); time.sleep(.5)
@@ -86,6 +88,8 @@ def main():
         g['wait'](r'\[files.pick.granted\] row=\d+ path=/picked.txt', s2, 30)
         g['wait'](r'\[files.app.answered\] program=jot path=/picked.txt', s2, 30)
         g['wait'](r'\[jot.picked\] path=@/picked.txt', s2, 30)
+        # Focus went back to Jot once it had its answer.
+        g['wait'](r'\[shell.picker.done\] target=\d+ focus_back=1 ', s2, 30)
         m = g['wait'](r'\[jot.saved\] bytes=(\d+) ', s2, 60)
         result['first_bytes'] = int(m[1])
         assert int(m[1]) in (len(FIRST), len(FIRST) + 1), m[0]

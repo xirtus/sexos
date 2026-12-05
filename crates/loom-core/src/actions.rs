@@ -273,7 +273,7 @@ pub fn builtin_actions() -> Vec<UserAction> {
             id: String::from("open-in-splicy"),
             name: String::from("Open in Splicy"),
             category: String::from("Video"),
-            program: String::from("/bin/splicy"),
+            program: String::from("/bin/splicy-studio"),
             args_template: vec![String::from("@files")],
             extensions: vec_strings(&[
                 "mp4", "mkv", "mov", "webm", "avi", "wav", "flac", "mp3", "splicy",

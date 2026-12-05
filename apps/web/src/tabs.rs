@@ -55,6 +55,8 @@ pub struct Tab {
     pub group: Option<usize>,
     /// A restored tab's address, loaded when it is first shown.
     pub restore: Option<String>,
+    /// The tab agent control drives (at most one). Stays with the slot, like `group`.
+    pub agent: bool,
 }
 
 impl Tab {
@@ -73,7 +75,7 @@ impl Tab {
             url: String::new(), history: Vec::new(), forward: Vec::new(), scroll: 0, focus: None, hover_css: false,
             import_map: Vec::new(), script_scroll: 0, view, frames: Vec::new(), images: Vec::new(), svgs: Vec::new(),
             moving: Vec::new(), frames_shown: 0, find: None, find_at: 0, marks: Vec::new(), title: String::new(), laid_zoom: sex_html::style::zoom(), blocked: 0,
-            jar: Default::default(), storage: Default::default(), jarbox: Jarbox::Own, group: None, restore: None,
+            jar: Default::default(), storage: Default::default(), jarbox: Jarbox::Own, group: None, restore: None, agent: false,
         }
     }
 }
@@ -108,7 +110,8 @@ impl Browser {
     pub(super) fn tab_labels(&self) -> Vec<String> {
         (0..self.strip_len()).map(|i| {
             let (title, url) = if i == self.active { (self.page.title.as_str(), self.url.as_str()) } else { (self.tabs[i].title.as_str(), self.tabs[i].url.as_str()) };
-            String::from(if !title.is_empty() { title } else if url.is_empty() { "New tab" } else { url.trim_start_matches("https://").trim_start_matches("http://") })
+            let label = if !title.is_empty() { title } else if url.is_empty() { "New tab" } else { url.trim_start_matches("https://").trim_start_matches("http://") };
+            if self.tabs[i].agent && self.agent.on() { alloc::format!("{} · {label}", super::agent::NAME) } else { String::from(label) }
         }).collect()
     }
 
