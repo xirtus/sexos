@@ -39,7 +39,7 @@ def ld_command():
     chosen = os.environ.get('SEXOS_LD')
     if chosen:
         return chosen.split()
-    for name in ('ld.lld', 'ld.lld-18', 'ld.lld-19', 'ld.lld-20'):
+    for name in ('ld.lld', 'ld.lld-21', 'ld.lld-20', 'ld.lld-19', 'ld.lld-18'):
         if shutil.which(name):
             return [name]
     if shutil.which('rust-lld'):

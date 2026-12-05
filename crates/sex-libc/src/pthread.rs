@@ -31,29 +31,31 @@ pub struct Thread {
     id: u32,
     result: *mut c_void,
     handle: Option<JoinHandle>,
+    /// The worker's stack (lowest address, bytes); (0, 0) for the main task.
+    stack: (usize, usize),
     detached: bool,
     values: [*mut c_void; KEYS],
 }
 pub type pthread_t = *mut Thread;
 type Start = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 
-static mut MAIN: Thread = Thread { id: 1, result: core::ptr::null_mut(), handle: None, detached: false, values: [core::ptr::null_mut(); KEYS] };
+static mut MAIN: Thread = Thread { id: 1, result: core::ptr::null_mut(), handle: None, stack: (0, 0), detached: false, values: [core::ptr::null_mut(); KEYS] };
 static NEXT_ID: AtomicU32 = AtomicU32::new(2);
 /// The control-block word holding the calling worker's `Thread`.
 const SELF_SLOT: usize = 1;
 
-#[repr(C)] pub struct pthread_attr_t { words: [u64; 7] }
-#[repr(C)] pub struct pthread_mutex_t { words: [u32; 10] }
-#[repr(C)] pub struct pthread_mutexattr_t { kind: c_uint }
+#[repr(C)] pub struct pthread_attr_t { pub(crate) words: [u64; 7] }
+#[repr(C)] pub struct pthread_mutex_t { pub(crate) words: [u32; 10] }
+#[repr(C)] pub struct pthread_mutexattr_t { pub(crate) kind: c_uint }
 #[repr(C)] pub struct pthread_cond_t { words: [u32; 12] }
-#[repr(C)] pub struct pthread_condattr_t { value: c_uint }
-#[repr(C)] pub struct pthread_rwlock_t { words: [u32; 14] }
+#[repr(C)] pub struct pthread_condattr_t { pub(crate) value: c_uint }
+#[repr(C)] pub struct pthread_rwlock_t { pub(crate) words: [u32; 14] }
 pub type pthread_once_t = c_int;
 pub type pthread_key_t = c_uint;
 
-fn atom(word: &u32) -> &AtomicU32 { unsafe { &*(word as *const u32 as *const AtomicU32) } }
-fn wait(word: &AtomicU32, expected: u32) { t::wait(word.as_ptr(), expected); }
-fn wake(word: &AtomicU32, count: u64) { t::wake(word.as_ptr(), count); }
+pub(crate) fn atom(word: &u32) -> &AtomicU32 { unsafe { &*(word as *const u32 as *const AtomicU32) } }
+pub(crate) fn wait(word: &AtomicU32, expected: u32) { t::wait(word.as_ptr(), expected); }
+pub(crate) fn wake(word: &AtomicU32, count: u64) { t::wake(word.as_ptr(), count); }
 
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
 pub extern "C" fn pthread_self() -> pthread_t {
@@ -85,7 +87,7 @@ pub unsafe extern "C" fn pthread_create(out: *mut pthread_t, attr: *const pthrea
     reap();
     let (stack, detached) = if attr.is_null() { (0, false) } else { unsafe { ((*attr).words[0] as usize, (*attr).words[1] != 0) } };
     let stack = if stack == 0 { thread::STACK_BYTES } else { stack };
-    let th = Box::into_raw(Box::new(Thread { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), result: core::ptr::null_mut(), handle: None, detached, values: [core::ptr::null_mut(); KEYS] }));
+    let th = Box::into_raw(Box::new(Thread { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), result: core::ptr::null_mut(), handle: None, stack: (0, 0), detached, values: [core::ptr::null_mut(); KEYS] }));
     let job = Job(th, start, arg);
     let spawned = thread::spawn_with_stack(stack, move || {
         let job = job;
@@ -97,7 +99,7 @@ pub unsafe extern "C" fn pthread_create(out: *mut pthread_t, attr: *const pthrea
     });
     match spawned {
         Ok(handle) => {
-            unsafe { (*th).handle = Some(handle); *out = th; }
+            unsafe { (*th).stack = handle.stack(); (*th).handle = Some(handle); *out = th; }
             if detached { let _held = REAP.lock(); unsafe { (*core::ptr::addr_of_mut!(DETACHED)).push(th) }; }
             0
         }
@@ -139,6 +141,46 @@ pub unsafe extern "C" fn pthread_join(th: pthread_t, result: *mut *mut c_void) -
     if let Some(h) = handle { h.join(); }
     if !result.is_null() { unsafe { *result = (*th).result; } }
     drop(unsafe { Box::from_raw(th) });
+    0
+}
+
+/// GNU: joins `th` only if it has finished (EBUSY otherwise).
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn pthread_tryjoin_np(th: pthread_t, result: *mut *mut c_void) -> c_int {
+    if th.is_null() || th == pthread_self() || unsafe { (*th).detached } { return crate::EINVAL; }
+    if unsafe { (*th).handle.as_ref() }.is_some_and(|h| !h.finished()) { return EBUSY; }
+    unsafe { pthread_join(th, result) }
+}
+
+/// GNU: joins `th`, waiting until `at` (CLOCK_REALTIME) at the latest.
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn pthread_timedjoin_np(th: pthread_t, result: *mut *mut c_void, at: *const crate::time::timespec) -> c_int {
+    let mut round = 0;
+    loop {
+        match unsafe { pthread_tryjoin_np(th, result) } {
+            EBUSY => {}
+            r => return r,
+        }
+        if crate::pthread_ext::left_ms(0, at).is_none() { return ETIMEDOUT; }
+        thread::pause(round);
+        round += 1;
+    }
+}
+
+/// GNU: the attributes of a running thread, including its stack (JavaScriptCore's
+/// garbage collector scans it). The main task's stack is not known to the library:
+/// the call fails with ENOSYS there, and callers fall back to their own bounds.
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn pthread_getattr_np(th: pthread_t, a: *mut pthread_attr_t) -> c_int {
+    if th.is_null() { return crate::EINVAL; }
+    let (low, bytes) = unsafe { (*th).stack };
+    if bytes == 0 { return crate::ENOSYS; }
+    unsafe {
+        (*a).words = [0; 7];
+        (*a).words[0] = bytes as u64;
+        (*a).words[1] = (*th).detached as u64;
+        (*a).words[2] = low as u64;
+    }
     0
 }
 
@@ -191,17 +233,17 @@ pub unsafe extern "C" fn pthread_mutexattr_destroy(_a: *mut pthread_mutexattr_t)
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
 pub unsafe extern "C" fn pthread_mutexattr_settype(a: *mut pthread_mutexattr_t, kind: c_int) -> c_int {
     if !(0..=2).contains(&kind) { return crate::EINVAL; }
-    unsafe { (*a).kind = kind as c_uint }; 0
+    unsafe { (*a).kind = ((*a).kind & !0xff) | kind as c_uint }; 0
 }
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
 pub unsafe extern "C" fn pthread_mutex_init(m: *mut pthread_mutex_t, a: *const pthread_mutexattr_t) -> c_int {
-    unsafe { (*m).words = [0; 10]; if !a.is_null() { (*m).words[0] = (*a).kind; } }
+    unsafe { (*m).words = [0; 10]; if !a.is_null() { (*m).words[0] = (*a).kind & 0xff; } }
     0
 }
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
 pub unsafe extern "C" fn pthread_mutex_destroy(_m: *mut pthread_mutex_t) -> c_int { 0 }
 
-fn me() -> u32 { unsafe { (*pthread_self()).id } }
+pub(crate) fn me() -> u32 { unsafe { (*pthread_self()).id } }
 
 fn lock_word(lock: &AtomicU32) {
     if lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() { return; }
@@ -261,10 +303,10 @@ pub unsafe extern "C" fn pthread_condattr_init(a: *mut pthread_condattr_t) -> c_
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
 pub unsafe extern "C" fn pthread_condattr_destroy(_a: *mut pthread_condattr_t) -> c_int { 0 }
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
-pub unsafe extern "C" fn pthread_condattr_setclock(a: *mut pthread_condattr_t, clock: c_int) -> c_int { unsafe { (*a).value = clock as c_uint }; 0 }
+pub unsafe extern "C" fn pthread_condattr_setclock(a: *mut pthread_condattr_t, clock: c_int) -> c_int { unsafe { (*a).value = ((*a).value & 1 << 31) | clock as c_uint }; 0 }
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
 pub unsafe extern "C" fn pthread_cond_init(c: *mut pthread_cond_t, a: *const pthread_condattr_t) -> c_int {
-    unsafe { (*c).words = [0; 12]; if !a.is_null() { (*c).words[1] = (*a).value; } }
+    unsafe { (*c).words = [0; 12]; if !a.is_null() { (*c).words[1] = (*a).value & 0x7fff_ffff; } }
     0
 }
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]

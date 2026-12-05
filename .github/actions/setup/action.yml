@@ -47,7 +47,7 @@ runs:
       # timed out twice on PR #433 inside `apt-get install ffmpeg`). Every later apt call
       # in the job reads this too: give up on a dead connection fast and retry.
       printf 'Acquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Retries "5";\n' | sudo tee /etc/apt/apt.conf.d/99sexos-ci-net >/dev/null
-      pkgs="ripgrep clang lld llvm wabt nasm musl-dev cmake ninja-build meson acpica-tools mtools gdisk dosfstools ruby"
+      pkgs="ripgrep clang lld llvm clang-20 lld-20 llvm-20 wabt nasm musl-dev cmake ninja-build meson acpica-tools mtools gdisk dosfstools ruby"
       if [[ "${{ inputs.qemu }}" == true ]]; then pkgs="$pkgs xorriso qemu-system-x86"; fi
       sudo apt-get update -qq
       sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $pkgs
@@ -120,9 +120,10 @@ runs:
     with:
       path: |
         target/libcxx/lib
+        target/libcxx/bin
         target/libcxx/include
         target/libcxx/include-c
-      key: libcxx-${{ hashFiles('scripts/build_libcxx.sh') }}
+      key: libcxx-${{ hashFiles('scripts/build_libcxx.sh', 'scripts/sexos_clang.sh') }}
   - name: Build libc++ for programs
     if: inputs.media == 'true'
     shell: bash

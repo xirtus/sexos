@@ -22,9 +22,14 @@ fn main() {
     }
     println!("cargo:rustc-cfg=libcxx");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let resource = String::from_utf8(Command::new("clang").arg("-print-resource-dir").output().unwrap().stdout).unwrap();
+    // The clang that built this libc++ (its headers refuse older ones), else PATH's.
+    let tool = |name: &str| {
+        let pinned = cxx.join("bin").join(name);
+        if pinned.exists() { pinned } else { PathBuf::from(name) }
+    };
+    let resource = String::from_utf8(Command::new(tool("clang")).arg("-print-resource-dir").output().unwrap().stdout).unwrap();
     let obj = out.join("demo.o");
-    let status = Command::new("clang++")
+    let status = Command::new(tool("clang++"))
         .args(["--target=x86_64-unknown-none-elf", "-nostdinc", "-nostdinc++", "-std=c++20", "-O2", "-fPIC"])
         .args(["-ffunction-sections", "-fdata-sections", "-fno-exceptions", "-msse2", "-mno-avx", "-mno-red-zone", "-fno-stack-protector"])
         .arg("-isystem").arg(cxx.join("include/c++/v1"))

@@ -1,0 +1,89 @@
+name: C/C++ sysroot
+
+# The shared C and C++ toolchain for ports (docs/sdk/C_CXX_TOOLCHAIN.md): clang 20,
+# libc++ 20, sex-libc, CMake/Meson/pkg-config, ICU. Builds it once, checks that a
+# CMake project (apps/cxxhello) and a Meson project (sdk/meson/smoke) link, and keeps
+# the result as the artifact `sexos-sysroot` for port threads (WebKit, Mesa, ...).
+# Not part of the merge gate: it runs when the toolchain changes, nightly, or by hand.
+on:
+  pull_request:
+    paths:
+    - 'scripts/build_libcxx.sh'
+    - 'scripts/build_sysroot.sh'
+    - 'scripts/sexos_clang.sh'
+    - 'scripts/sysroot_headers.py'
+    - 'scripts/sysroot_packages/**'
+    - 'sdk/sysroot/**'
+    - 'sdk/cmake/**'
+    - 'sdk/meson/**'
+    - 'crates/sex-libc/**'
+    - 'crates/sex-crt/**'
+    - 'apps/cxxhello/**'
+    - '.github/workflows/sysroot.yml'
+  push:
+    branches: [master]
+    paths:
+    - 'scripts/build_libcxx.sh'
+    - 'scripts/build_sysroot.sh'
+    - 'scripts/sexos_clang.sh'
+    - 'scripts/sysroot_packages/**'
+    - 'sdk/**'
+    - 'crates/sex-libc/**'
+    - 'crates/sex-crt/**'
+  workflow_dispatch:
+
+concurrency:
+  group: sysroot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sysroot:
+    name: Sysroot builds and links
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Tools
+      run: |
+        sudo apt-get update -qq
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+          clang-20 lld-20 llvm-20 clang lld llvm musl-dev cmake ninja-build meson pkgconf
+        rustup show
+    - name: Rust std sources cache
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: sysroot
+    - name: libc++ cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          target/libcxx/lib
+          target/libcxx/bin
+          target/libcxx/include
+          target/libcxx/include-c
+        key: libcxx-${{ hashFiles('scripts/build_libcxx.sh', 'scripts/sexos_clang.sh') }}
+    - name: ICU cache
+      uses: actions/cache@v4
+      with:
+        path: target/sysroot-packages
+        key: sysroot-packages-${{ hashFiles('scripts/sysroot_packages/**', 'scripts/build_libcxx.sh', 'scripts/sexos_clang.sh') }}
+    - name: Build the sysroot (with ICU)
+      run: SEXOS_SYSROOT_PACKAGES="icu" bash scripts/build_sysroot.sh
+    - name: CMake project links (apps/cxxhello)
+      run: bash scripts/build_sysroot_program.sh apps/cxxhello cxxhello "$RUNNER_TEMP/cxxhello"
+    - name: Meson project links (sdk/meson/smoke, ICU through pkg-config)
+      run: |
+        meson setup "$RUNNER_TEMP/meson-smoke" sdk/meson/smoke --cross-file target/sexos-sysroot/meson-cross.ini
+        meson compile -C "$RUNNER_TEMP/meson-smoke"
+        python3 scripts/key_bytes.py "$RUNNER_TEMP/meson-smoke/smoke"
+    - name: What the C library still lacks
+      run: |
+        missing=target/sexos-sysroot/lib/sexos-libc-missing.txt
+        echo "C functions the headers declare that sex-libc lacks: $(grep -v '^#' $missing | cut -d: -f2 | wc -w)" | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Pack the sysroot
+      run: tar -C target -czf "$RUNNER_TEMP/sexos-sysroot.tar.gz" sexos-sysroot
+    - uses: actions/upload-artifact@v4
+      with:
+        name: sexos-sysroot
+        retention-days: 30
+        path: ${{ runner.temp }}/sexos-sysroot.tar.gz

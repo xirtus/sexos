@@ -17,7 +17,7 @@ lib/sexos-libc-missing.txt (porting work starts there).
 
   sysroot_headers.py SYSROOT
 """
-import json, subprocess, sys
+import json, os, subprocess, sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -25,7 +25,7 @@ NOTE = ' __attribute__((__unavailable__("not in SexOS\'s C library (sex-libc) ye
 
 
 def provided(libc):
-    out = subprocess.run(['llvm-nm', '--defined-only', '--extern-only', str(libc)],
+    out = subprocess.run([os.environ.get('SEXOS_NM', 'llvm-nm'), '--defined-only', '--extern-only', str(libc)],
                          capture_output=True, text=True, check=True).stdout
     return {p[2] for p in (l.split() for l in out.splitlines()) if len(p) == 3 and p[1] in 'TWDBRVi'}
 
@@ -34,7 +34,7 @@ def declarations(sysroot, header):
     """(file, insertion offset, name) of each function declaration (no body) the header
     brings in, in files under the sysroot's include folder."""
     inc = sysroot / 'include'
-    cmd = ['clang', '--target=x86_64-unknown-none-elf', '-x', 'c', '-std=gnu11', '-fsyntax-only',
+    cmd = [os.environ.get('SEXOS_CLANG', 'clang'), '--target=x86_64-unknown-none-elf', '-x', 'c', '-std=gnu11', '-fsyntax-only',
            '-nostdlibinc', '-idirafter', str(inc), '-D_GNU_SOURCE', '-D_ALL_SOURCE', '-D__sexos__',
            '-Xclang', '-ast-dump=json', str(header)]
     r = subprocess.run(cmd, capture_output=True, text=True)

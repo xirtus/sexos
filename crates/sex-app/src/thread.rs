@@ -98,6 +98,8 @@ unsafe fn spawn_boxed(job: Box<dyn FnOnce() + Send + '_>, bytes: usize) -> Resul
 impl JoinHandle {
     /// Waits for the worker to finish.
     pub fn join(self) { drop(self) }
+    /// The worker's stack: lowest address and size in bytes (it grows down from the end).
+    pub fn stack(&self) -> (usize, usize) { (self._stack.as_ptr() as usize, self._stack.len() * 16) }
     /// Whether the worker has finished, so dropping this handle will not wait.
     pub fn finished(&self) -> bool { self.packet.done.load(Ordering::Acquire) != 0 }
     fn wait(&self) {
