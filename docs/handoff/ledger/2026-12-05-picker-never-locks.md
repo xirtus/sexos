@@ -9,3 +9,9 @@ and Assuit took no more keys (waiting in `sex_app::files::pick` for an answer th
   dropping a request silently.
 - Assuit: shows "Choose where to save in Loom (Esc cancels)" before asking; `[assuit.save-as.ask]`.
 Root cause still open until the x17 records come back.
+
+## Follow-up: the stage shows on screen
+x17 v332: `hw assuit` found nothing. `hw` reads the log's first 256 KiB and its newest 64 KiB,
+so later app lines roll out within seconds on a busy boot. `sex_app::files::last_pick()` now
+names how far the last pick got (Files refused / Files asked / Shell told + Shell's reply /
+cancelled with Esc / answered), and Assuit shows it: "Save As cancelled (Shell told, Shell=ok 0)".
