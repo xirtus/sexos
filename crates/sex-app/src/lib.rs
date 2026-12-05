@@ -1223,13 +1223,91 @@ pub mod files {
     pub fn write(window: &mut Window, path: &[u8], data: &[u8]) -> Result<(), Error> {
         let mut temp = [0u8; w::PATH_BYTES];
         if let Some(n) = w::saving::name(path, &mut temp) {
-            if let Some(done) = replace(window, path, &temp[..n], data) { return done; }
+            if let Some(done) = replace(window, path, &temp[..n], data, None) { return done; }
         }
         write_in_place(window, path, data)
     }
+    /// How a document was saved, for its revision history.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Saved {
+        /// The person asked (Ctrl+S, Save As): always kept as a version.
+        ByHand,
+        /// Autosave: Files keeps at most one version per ten minutes of these.
+        Auto,
+    }
+    /// `write` for a document: the same atomic replace, and Files keeps the file it
+    /// replaces as a version (revision history; `versions`). Settings, caches and other
+    /// files a program keeps for itself use `write`, which keeps nothing. Where Files keeps
+    /// no versions (volumes under /media, an older Files) this is `write`.
+    pub fn save_document(window: &mut Window, path: &[u8], data: &[u8], how: Saved) -> Result<(), Error> {
+        let mut temp = [0u8; w::PATH_BYTES];
+        if let Some(n) = w::saving::name(path, &mut temp) {
+            let kind = match how { Saved::ByHand => w::versions::SAVED, Saved::Auto => w::versions::AUTO };
+            if let Some(done) = replace(window, path, &temp[..n], data, Some(kind)) { return done; }
+        }
+        write_in_place(window, path, data)
+    }
+
+    /// One kept version of a document (newest first from `versions`).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Version {
+        /// When the version stopped being current: Unix seconds (0 if the clock was unknown).
+        pub stamp: u64,
+        pub size: u64,
+        /// Saved by hand (Ctrl+S), autosaved, or what was there before a restore.
+        pub kind: VersionKind,
+        /// Files' name for it: pass it back to `read_version`, `restore_version`, `drop_version`.
+        pub name: alloc::vec::Vec<u8>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum VersionKind { Saved, Autosaved, BeforeRestore }
+    /// The document's kept versions, newest first. Empty where none are kept.
+    pub fn versions(window: &mut Window, path: &[u8]) -> Result<alloc::vec::Vec<Version>, Error> {
+        let mut out = alloc::vec::Vec::new();
+        let mut cursor = 0u64;
+        loop {
+            let next = exchange(Some(&mut *window), w::VERSIONS, path, cursor, 0, |_| {}, |len, page| {
+                let page = &page[..(len as usize).min(page.len())];
+                for e in w::versions::entries(page) {
+                    let kind = match e.kind as u64 { w::versions::SAVED => VersionKind::Saved, w::versions::AUTO => VersionKind::Autosaved, _ => VersionKind::BeforeRestore };
+                    out.push(Version { stamp: e.stamp, size: e.size, kind, name: e.name.to_vec() });
+                }
+                w::versions::next(page)
+            });
+            match next {
+                Ok(0) => return Ok(out),
+                Ok(n) => cursor = n,
+                Err(w::UNSUPPORTED) => return Ok(out),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    /// A kept version's bytes, whole.
+    pub fn read_version(window: &mut Window, path: &[u8], version: &Version) -> Result<alloc::vec::Vec<u8>, Error> {
+        let name = &version.name[..];
+        let mut out = alloc::vec::Vec::with_capacity(version.size as usize);
+        loop {
+            let at = out.len() as u64;
+            let got = exchange(Some(&mut *window), w::VERSION_READ, path, at, name.len() as u64,
+                |d| d[..name.len()].copy_from_slice(name),
+                |n, d| { let n = (n as usize).min(d.len()); out.extend_from_slice(&d[..n]); n })?;
+            if got == 0 || out.len() as u64 >= version.size { return Ok(out); }
+        }
+    }
+    /// The version becomes the document again; what the document held is kept as a
+    /// version first, so this can be undone.
+    pub fn restore_version(window: &mut Window, path: &[u8], version: &Version) -> Result<(), Error> {
+        let name = &version.name[..];
+        exchange(Some(&mut *window), w::VERSION_SET, path, w::versions::RESTORE, name.len() as u64, |d| d[..name.len()].copy_from_slice(name), |_, _| ())
+    }
+    /// The version is removed for good.
+    pub fn drop_version(window: &mut Window, path: &[u8], version: &Version) -> Result<(), Error> {
+        let name = &version.name[..];
+        exchange(Some(&mut *window), w::VERSION_SET, path, w::versions::DROP, name.len() as u64, |d| d[..name.len()].copy_from_slice(name), |_, _| ())
+    }
     /// `write` through `temp`. None: the saving name was refused before anything about
     /// `path` changed, so the caller writes in place instead.
-    fn replace(window: &mut Window, path: &[u8], temp: &[u8], data: &[u8]) -> Option<Result<(), Error>> {
+    fn replace(window: &mut Window, path: &[u8], temp: &[u8], data: &[u8], version: Option<u64>) -> Option<Result<(), Error>> {
         // A saving name left by a crash is the only thing in the way: it goes first.
         let _ = exchange_tries(Some(&mut *window), w::REMOVE, temp, 0, 0, 0, |_| {}, |_, _| ());
         if exchange_tries(Some(&mut *window), w::CREATE, temp, 0, 0, 0, |_| {}, |_, _| ()).is_err() { return None; }
@@ -1239,12 +1317,22 @@ pub mod files {
             Ok(_) => { drop_temp(window); return Some(Err(w::NO_SPACE)); }
             Err(e) => { drop_temp(window); return Some(Err(e)); }
         }
+        let mut both = [0u8; w::PATH_BYTES];
+        both[..temp.len()].copy_from_slice(temp);
+        both[temp.len() + 1..temp.len() + 1 + path.len()].copy_from_slice(path);
+        let both = &both[..temp.len() + 1 + path.len()];
         let rename = |window: &mut Window| -> Result<(), Error> {
-            let mut both = [0u8; w::PATH_BYTES];
-            both[..temp.len()].copy_from_slice(temp);
-            both[temp.len() + 1..temp.len() + 1 + path.len()].copy_from_slice(path);
-            exchange(Some(window), w::RENAME, &both[..temp.len() + 1 + path.len()], 0, 0, |_| {}, |_, _| ())
+            exchange(Some(window), w::RENAME, both, 0, 0, |_| {}, |_, _| ())
         };
+        // A document save: the rename keeps what it replaces (revision history). Where
+        // Files keeps no versions it says so before changing anything: plain rename.
+        if let Some(kind) = version {
+            match exchange(Some(&mut *window), w::SAVE_VERSION, both, kind, 0, |_| {}, |_, _| ()) {
+                Ok(()) => return Some(Ok(())),
+                Err(w::UNSUPPORTED | w::INVALID) => {}
+                Err(e) => { drop_temp(window); return Some(Err(e)); }
+            }
+        }
         match rename(window) {
             Ok(()) => Some(Ok(())),
             // FAT, exFAT and ext4 under /media rename onto no existing name: the old
