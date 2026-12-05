@@ -46,6 +46,11 @@ fn lease_call(slot: u64, op: u64, seen: u64, flags: u64) -> (u64, u64, u64, u64,
         out("rcx") _, out("r11") _, options(nostack)); }
     (status, a, b, c, d)
 }
+/// The held device's PCI subsystem ids (vendor, device); refused while the lease is parked.
+#[cfg(target_arch = "x86_64")]
+pub fn subsystem(slot: u64) -> Result<(u16, u16), u64> {
+    match lease_call(slot, QUERY_SUBSYSTEM, 0, 0) { (0, v, d, _, _) => Ok((v as u16, d as u16)), (s, ..) => Err(s) }
+}
 /// The hand-over state of the lease in `slot`.
 #[cfg(target_arch = "x86_64")]
 pub fn lease(slot: u64) -> Result<LeaseState, u64> {

@@ -105,7 +105,7 @@ pub extern "C" fn _start() -> ! {
             while sex_pdx::get_ticks() < until && !sex_pdx::pci_command::lease(l.slot).is_ok_and(|s| s.wanted) { sex_pdx::sys_yield(); }
             let released = sex_pdx::pci_command::lease_release(l.slot).is_ok();
             let after = sex_pdx::pci_command::lease(l.slot).ok();
-            Record::new("saddle.handover").num("slot", l.slot).flag("released", released).flag("refused_after", lease(l.slot).is_err())
+            Record::new("saddle.handover").num("slot", l.slot).flag("released", released).flag("refused_after", sex_pdx::pci_command::subsystem(l.slot).is_err())
                 .num("generation", after.map_or(0, |s| s.generation as u64)).emit(&mut Serial);
         }
     }
