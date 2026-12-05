@@ -21,7 +21,8 @@ Before: Assuit (WordCraft's craft-proof) checked English against the built-in Mo
   which IME exists: Pinyin yes, Zhuyin and Kana-Kanji not yet);
   button, Built in / Grafted / Grafting… states, licence and size per row
   (`apps/settings/src/languages.rs`, I/O in `lang_packs.rs`).
-- Assuit: craft-proof embeds SCOWL English (US/UK/CA/AU) from `assets/craft-i18n`
+- Assuit: craft-proof embeds SCOWL American English (+0.65 MB; all four Englishes were +2.6 MB
+  and overflowed the 63 MiB program-store gate in Boot and runtime gates) from `assets/craft-i18n`
   (`.cargo/config.toml` CRAFT_I18N_DIR, CRAFT_PROOF_EMBED=en); reads grafted packs from
   `@/Machine/LanguagePacks` at start (`[assuit.language-packs]` record).
 - Licences recorded in `docs/LANGUAGE_PACKS.md`.
