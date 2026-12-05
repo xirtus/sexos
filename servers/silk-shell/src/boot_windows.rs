@@ -14,7 +14,7 @@ static mut SPINDLE_SINCE: u64 = 0;
 const SPINDLE_GIVE_UP_TICKS: u64 = 20_000;
 /// When boot first owed Spindle, and whether the wait was reported.
 static mut WAIT_SINCE: u64 = 0;
-static mut WAIT_TOLD: bool = false;
+static mut WAIT_TOLD: u8 = 0;
 
 pub(super) unsafe fn initialize() {
     sex_pdx::serial_record!("[shell.boot.quiet] desktop={} restarts={}",
@@ -45,8 +45,10 @@ pub(super) unsafe fn poll() {
     let now = sex_pdx::get_ticks();
     if WAIT_SINCE == 0 { WAIT_SINCE = now.max(1); }
     // Once, if Spindle is still owed after a few seconds: what it waits for.
-    if !WAIT_TOLD && now.wrapping_sub(WAIT_SINCE) >= 5_000 {
-        WAIT_TOLD = true;
+    let waited = now.wrapping_sub(WAIT_SINCE);
+    if (WAIT_TOLD == 0 && waited >= 5_000) || (WAIT_TOLD == 1 && waited >= 30_000) {
+        WAIT_TOLD += 1;
+        program_rows_record();
         sex_pdx::serial_record!("[shell.boot.spindle.wait] locked={} config={} reading={} rebirth={} asker={} records={} free_row={} restricted={}",
             crate::lock::locked() as u8, crate::config_watch::current() as u8, PROGRAM_READING as u8, PROGRAM_REBIRTH.is_some() as u8,
             LAUNCH_ASKER.is_some() as u8, (RECORD_SPAWN_WANTED != 0) as u8, program_free_row().is_some() as u8, restricted_routes::busy() as u8);
