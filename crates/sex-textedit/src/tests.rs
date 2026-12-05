@@ -515,10 +515,10 @@ fn rich_editor_context_menu_right_click_and_ctrl_click_with_spell_actions() {
     assert!(menu.divider_after.is_some());
     assert_eq!(menu.items[0].label, "receive");
     assert!(menu.items[0].prominent);
-    assert!(menu.items.iter().any(|i| i.label == "Cut" && i.shortcut == "⌘X" && i.enabled));
-    assert!(menu.items.iter().any(|i| i.label == "Copy" && i.shortcut == "⌘C" && i.enabled));
-    assert!(menu.items.iter().any(|i| i.label == "Paste" && i.shortcut == "⌘V" && i.enabled));
-    assert!(menu.items.iter().any(|i| i.label == "Select All" && i.shortcut == "⌘A" && i.enabled));
+    assert!(menu.items.iter().any(|i| i.label == "Cut" && i.shortcut == "Ctrl+X" && i.enabled));
+    assert!(menu.items.iter().any(|i| i.label == "Copy" && i.shortcut == "Ctrl+C" && i.enabled));
+    assert!(menu.items.iter().any(|i| i.label == "Paste" && i.shortcut == "Ctrl+V" && i.enabled));
+    assert!(menu.items.iter().any(|i| i.label == "Select All" && i.shortcut == "Ctrl+A" && i.enabled));
 
     let fix_action = menu.items[0].action.clone();
     ed.execute_context_action(fix_action, None);

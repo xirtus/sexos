@@ -77,6 +77,8 @@ jobs:
       run: bash scripts/dev/check_root_allowlist.sh --strict
     - name: Rust image builder host tests
       run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
+    - name: rustfmt, for the kernel code budget
+      run: rustup component add rustfmt
     - name: Host proof regressions
       run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
     - name: Other systems' filesystems (FAT, exFAT, ext4, NTFS) on the host
@@ -107,6 +109,8 @@ jobs:
       run: bash scripts/sof_host_gate.sh
     - name: Intel audio DSP lease (sex_pdx::audio_dsp slots, regions, firmware names) on the host
       run: cargo test --locked -p sex-pdx --test audio_dsp
+    - name: Ruffle, the shared context menu (wire, layout, keyboard and pointer navigation) on the host
+      run: cargo test --locked -p sex-pdx --test ruffle
     - name: Driver SDK (Harness), its edu template driver, fuzz hooks and the hardware list on the host
       run: bash scripts/driver_sdk_host_gate.sh
     - name: USB isochronous endpoints and UVC camera detection on the host
@@ -115,8 +119,12 @@ jobs:
       run: bash scripts/rtc_host_gate.sh
     - name: Rounded window corners and soft shadows (Display decoration pass) on the host
       run: bash scripts/display_decor_host_gate.sh
+    - name: Display library modules (damage regions, cursor plane, glass, pacing, colour) and SilkBar status pills on the host
+      run: bash scripts/display_modules_host_gate.sh
     - name: Deadline scheduling class (earliest first, share of each window) on the host
       run: bash scripts/scheduler_deadline_host_gate.sh
+    - name: SilkBar idle-wake planner (stretched quiet sleeps, clock cadence credit) on the host
+      run: rustc --edition=2021 --test servers/silkbar/src/idle_wake.rs -o "$RUNNER_TEMP/silkbar_idle_wake" && "$RUNNER_TEMP/silkbar_idle_wake"
     - name: Velvet game rules and Weft input integration
       run: cargo test --locked -p velvet --no-default-features
     - name: Moan Weft app and project editing
@@ -133,6 +141,8 @@ jobs:
       run: bash scripts/moan_host_gate.sh
     - name: Bell sound rate conversion on the host
       run: bash scripts/sound_host_gate.sh
+    - name: Input gesture, keymap-layer and pointer modules on the host
+      run: bash scripts/input_modules_host_gate.sh
     - name: Qupid keep-watching logic (episodes, skip and up-next cards) on the host
       run: bash scripts/qupid_host_gate.sh
     - name: Qupid Kodi repositories (addons.xml, versions, dependencies, checksums, addon zips) on the host
@@ -166,7 +176,7 @@ jobs:
     - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
       run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
-      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features
+      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features && cargo build --locked -p sexport --no-default-features
     - name: Signed package format and store catalog
       run: cargo test --locked -p sex-pkg
     - name: Spreadeagle workbook engine and office painting (host)
@@ -222,7 +232,7 @@ jobs:
         cargo test --locked -p sex-pdx --test speech_voice
         cargo test --locked -p sex-pdx --test a11y
     - name: Screen sharing wire, picker layout, bank and Shell custody on the host
-      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image
+      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image && cargo test --locked -p sex-pdx --test boot_routes
     - name: Tatami settings pages and pointer settings wire on the host
       run: cargo test --locked -p settings && cargo test --locked -p sex-pdx --test pointer_settings
     - name: Denim page compression (compressed RAM codec)
@@ -250,11 +260,11 @@ jobs:
     - name: Web Audio graph (mixing, params, filters, analyser FFT, microphone and stream taps) on the host
       run: cargo test --locked -p sex-webaudio
     - name: Multipass accounts, Shibari keeper (link fixtures, tokens never leave)
-      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau && cargo test --locked -p sex-pdx --test lock_name --test wink_advert
+      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau -p leeloo-keychain && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau,keychain && cargo test --locked -p sex-pdx --test lock_name --test wink_advert --test wink_lock && cargo test --locked -p wink
     - name: Valentine mail (IMAP IDLE + SMTP send-then-receive fixture, MIME, threads)
       run: cargo test --locked -p sex-mail
-    - name: SexOS filesystem check and repair (injected faults)
-      run: cargo test --locked --release -p sexfs --features repair --lib
+    - name: SexOS filesystem check and repair (injected faults), versions kept on save
+      run: cargo test --locked --release -p sexfs --features repair --lib && cargo test --locked --release -p sexfs --test keep_versions && cargo test --locked -p sex-pdx --test versions
     - name: SexOS filesystem against a model (small and at scale, verify after every operation), power cuts, atomic replace and the overwrite regression (negative controls)
       run: bash scripts/sexfs_host_gate.sh
     - name: Corset disks, GPT editor, FAT32/exFAT/SexFS formatters, SMART and BDSM encryption on the host
@@ -343,6 +353,11 @@ jobs:
       run: cargo test --locked -p sex-laptop
     - name: Touchpad model (I2C HID, report descriptors, contacts, gestures)
       run: cargo test --locked -p sex-hid-touch
+    - name: Game controllers (Xbox GIP and 360, DualSense, DualShock 4, HID gamepads) and their program words
+      run: |
+        cargo test --locked -p sex-gamepad -p sex-bt
+        rustc --edition=2021 --test crates/sex-pdx/src/app_pad.rs --crate-name app_pad -o "$RUNNER_TEMP/app-pad" && "$RUNNER_TEMP/app-pad"
+        rustc --edition=2021 --test crates/sex-pdx/src/bt_hci.rs --crate-name bt_hci -o "$RUNNER_TEMP/bt-hci" && "$RUNNER_TEMP/bt-hci"
     - name: DesignWare I2C bus (simulated controller)
       run: cargo test --locked -p sex-i2c-dw
     - name: PCIe power management (ASPM, L1 substates, LTR, D-states on a simulated config space)
@@ -1215,6 +1230,10 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/decor-source.img"
         python3 scripts/window_decorations_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/decor-source.img" --out "$RUNNER_TEMP/sexos-desktop/decorations"
+    - name: Ruffle context menu (desktop right-click, hover, arrows, Esc, Menu key, Shift+F10, a row chosen)
+      run: |
+        truncate -s 256M "$RUNNER_TEMP/ruffle-source.img"
+        python3 scripts/ruffle_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/ruffle-source.img" --out "$RUNNER_TEMP/sexos-desktop/ruffle"
     - name: Program tray items (a menu row reaches the program) and a notification's inline reply
       run: |
         truncate -s 256M "$RUNNER_TEMP/tray-items-source.img"

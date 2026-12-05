@@ -43,7 +43,7 @@ impl Face {
 }
 
 /// Mixes `color` over `under` by coverage `a` (0..=255), per channel.
-fn blend(under: u32, color: u32, a: u32) -> u32 {
+pub fn blend(under: u32, color: u32, a: u32) -> u32 {
     let mix = |s: u32| ((((color >> s) & 0xFF) * a + ((under >> s) & 0xFF) * (255 - a)) / 255) << s;
     mix(16) | mix(8) | mix(0)
 }

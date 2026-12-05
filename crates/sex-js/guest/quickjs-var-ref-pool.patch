@@ -1,0 +1,68 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -244,6 +244,10 @@
+ 
+ struct JSRuntime {
+     JSMallocFunctions mf;
++    /* Ref cells on this idle list are no longer reachable from JS or the GC.
++       Keep a small bounded reserve charged to this runtime's heap. */
++    struct JSVarRef *idle_var_refs[8];
++    unsigned idle_var_ref_count;
+     JSMallocState malloc_state;
+     const char *rt_info;
+ 
+@@ -5467,6 +5471,14 @@
+ {
+ }
+ 
++static JSVarRef *alloc_var_ref(JSContext *ctx)
++{
++    JSRuntime *rt = ctx->rt;
++    if (rt->idle_var_ref_count)
++        return rt->idle_var_refs[--rt->idle_var_ref_count];
++    return js_malloc(ctx, sizeof(JSVarRef));
++}
++
+ static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+ {
+     if (var_ref) {
+@@ -5478,7 +5490,10 @@
+             } else {
+                 list_del(&var_ref->header.link); /* still on the stack */
+             }
+-            js_free_rt(rt, var_ref);
++            if (rt->idle_var_ref_count < countof(rt->idle_var_refs) && !rt->in_free)
++                rt->idle_var_refs[rt->idle_var_ref_count++] = var_ref;
++            else
++                js_free_rt(rt, var_ref);
+         }
+     }
+ }
+@@ -6057,6 +6072,9 @@
+ 
+ void JS_RunGC(JSRuntime *rt)
+ {
++    /* Return idle cells under GC pressure and at runtime teardown. */
++    while (rt->idle_var_ref_count)
++        js_free_rt(rt, rt->idle_var_refs[--rt->idle_var_ref_count]);
+     /* decrement the reference of the children of each object. mark =
+        1 after this pass. */
+     gc_decref(rt);
+@@ -15940,7 +15958,7 @@
+         }
+     }
+     /* create a new one */
+-    var_ref = js_malloc(ctx, sizeof(JSVarRef));
++    var_ref = alloc_var_ref(ctx);
+     if (!var_ref)
+         return NULL;
+     var_ref->header.ref_count = 1;
+@@ -28530,7 +28548,7 @@
+ static JSVarRef *js_create_module_var(JSContext *ctx, bool is_lexical)
+ {
+     JSVarRef *var_ref;
+-    var_ref = js_malloc(ctx, sizeof(JSVarRef));
++    var_ref = alloc_var_ref(ctx);
+     if (!var_ref)
+         return NULL;
+     var_ref->header.ref_count = 1;

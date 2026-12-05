@@ -20,3 +20,5 @@ vellum-edit = { path = "../../crates/vellum-edit" }
 sex-image = { path = "../../crates/sex-image" }
 # The unsaved-changes question, drawn as the office apps draw it.
 sex-office = { path = "../../crates/sex-office" }
+sex-theme = { path = "../../crates/sex-theme" }
+unicode-segmentation = "1"

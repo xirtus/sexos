@@ -1,0 +1,38 @@
+{
+ "comment": "SexOS's own Language packs, built by scripts/build_scowl_packs.py and served from the commit that added them. scripts/language_packs_catalog.py merges these with WordCraft's index.",
+ "packs": [
+  {
+   "locale": "en-gb",
+   "name": "English (United Kingdom)",
+   "size": 167362,
+   "sha256": "4629e0e48e4ed0871a846e920178e4ac2575781ad168a8a358cb10dbbd5e60c5",
+   "licence": "LicenseRef-SCOWL",
+   "source": "https://github.com/storytold/craft-i18n/tree/ab8340cb813cbae12398ba1a67fce195a2212a7e/language-data/en-gb",
+   "base": "https://raw.githubusercontent.com/Xaebia/sexos/ca6c878ae054726c0067ae5beaa0d49812b1a4e6/assets/language-packs/scowl/",
+   "spelling": true,
+   "hyphenation": false
+  },
+  {
+   "locale": "en-ca",
+   "name": "English (Canada)",
+   "size": 167330,
+   "sha256": "bf9a881b5e461157c02dde13c87fc8e947d101e98fe25312b6cbe6f07d8e8a35",
+   "licence": "LicenseRef-SCOWL",
+   "source": "https://github.com/storytold/craft-i18n/tree/ab8340cb813cbae12398ba1a67fce195a2212a7e/language-data/en-ca",
+   "base": "https://raw.githubusercontent.com/Xaebia/sexos/ca6c878ae054726c0067ae5beaa0d49812b1a4e6/assets/language-packs/scowl/",
+   "spelling": true,
+   "hyphenation": false
+  },
+  {
+   "locale": "en-au",
+   "name": "English (Australia)",
+   "size": 168056,
+   "sha256": "648227df1c34a4264de3b47eebcd189298779b27e5c64c0eb7e1082a3c55e8a8",
+   "licence": "LicenseRef-SCOWL",
+   "source": "https://github.com/storytold/craft-i18n/tree/ab8340cb813cbae12398ba1a67fce195a2212a7e/language-data/en-au",
+   "base": "https://raw.githubusercontent.com/Xaebia/sexos/ca6c878ae054726c0067ae5beaa0d49812b1a4e6/assets/language-packs/scowl/",
+   "spelling": true,
+   "hyphenation": false
+  }
+ ]
+}

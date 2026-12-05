@@ -237,7 +237,7 @@ pub unsafe fn open_settings_from_ui() -> bool {
     true
 }
 
-unsafe fn dispatch_action(action: MenuAction) {
+pub unsafe fn dispatch_action(action: MenuAction) {
     use sex_pdx::sound_mixer as mixer;
     match action {
         MenuAction::None => {}
@@ -263,11 +263,7 @@ unsafe fn dispatch_action(action: MenuAction) {
             let _ = crate::open_mesh_in_active_scene();
         }
         MenuAction::LaunchFiles => {
-            if sex_pdx::display_boot::quiet_desktop() {
-                let _ = crate::open_loom();
-            } else if !launch_named_program("loom", false) {
-                let _ = crate::open_linen_in_active_scene();
-            }
+            let _ = crate::open_loom();
         }
         MenuAction::LaunchSettings | MenuAction::DisplaySettings | MenuAction::NetworkSettings => {
             let _ = open_settings_from_ui();
@@ -489,17 +485,16 @@ pub unsafe fn button(button: u8, pressed: bool) -> bool {
         {
             return open;
         }
-        // Right-clicking the desktop background opens the frosted Noir Desktop Context Menu.
+        // Right-clicking the desktop background opens the desktop's Ruffle menu.
         if y >= crate::desktop_bar_height() && matches!(crate::hit_test_at(x, y), crate::HitTarget::None) {
             crate::bg_apps_glue::close("desktop_context");
             if crate::TRAY_VIEW.menu != sex_pdx::tray::Menu::None {
                 crate::tray_close();
             }
             crate::wifi_popover_glue::close("right_click");
-            let st = build_state(MenuKind::DesktopContext, x, y);
-            (*core::ptr::addr_of_mut!(CTRL)).open(st);
-            send_menu();
-            sex_pdx::serial_record!("[shell.silkbar_menu] open=1 kind=desktop_context x={} y={}", x, y);
+            if (*core::ptr::addr_of_mut!(CTRL)).close() { send_menu(); }
+            // Ruffle, the shared context menu, shows the desktop's menu.
+            crate::ruffle_glue::open_desktop(x, y, false);
             return true;
         }
         if open {

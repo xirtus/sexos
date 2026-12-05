@@ -80,7 +80,7 @@ pub mod app_lifecycle {
 #[path="../servers/sexdisplay/src/paint_batch.rs"]mod paint_batch;
 use paint_batch::{Content,Plan,Dirty};
 // Host double: the decoration pass's per-frame window cache (nothing to gather here).
-mod decor{pub fn begin_frame(_:usize,_:usize,_:&crate::scene::SceneSnapshot){} pub fn end_frame(){}}
+mod decor{pub fn begin_frame(_:usize,_:usize,_:&crate::scene::SceneSnapshot){} pub fn end_frame(){} pub fn cycles_now()->u64{0} pub fn part(_:usize,_:u64){}}
 use surface_lifecycle::{Surface,SURFACE_EMPTY,MAX_SURFACES};
 // Actual Main pure background conversion, observed without changing its result.
 // Actual SceneSnapshot calls this once for each capture attempt after bounds.
@@ -167,6 +167,8 @@ mod window_menu{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod silkbar_menus{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize,_:&crate::scene::SceneSnapshot){}}
 mod bg_apps{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:&silkbar_model::SilkBar,_:u32,_:usize){}pub fn bar_fg_at(_:usize,_:usize,_:&silkbar_model::SilkBar,_:&crate::scene::SceneSnapshot,_:u32)->Option<u32>{None}}
 mod meta_hub{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
+// Full screen (sexdisplay fullscreen.rs) is never on in these frames.
+mod fullscreen{pub fn active(_:&crate::scene::SceneSnapshot)->Option<usize>{None} pub fn blit(_:*mut u32,_:usize,_:usize,_:usize)->bool{false}}
 mod noir_spaces{pub fn flush_pending_capture(_:Option<&[u32]>,_:usize,_:usize,_:usize){}}
 mod wifi_popover{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod spotlight{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn draw_center(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None} pub fn center_glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None}}

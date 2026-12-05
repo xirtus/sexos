@@ -37,7 +37,7 @@ pub enum Bullet { Disc, Circle, Square }
 pub enum Item {
     Rect { x: i32, y: i32, w: i32, h: i32, color: u32, radius: i32 },
     Text { x: i32, baseline: i32, font: FontKey, color: u32, text: String, underline: bool, strike: bool },
-    Image { x: i32, y: i32, w: i32, h: i32, src: String, alt: String },
+    Image { x: i32, y: i32, w: i32, h: i32, src: String, alt: String, pixelated: bool },
     Bullet { x: i32, y: i32, size: i32, color: u32, kind: Bullet },
 }
 
@@ -893,14 +893,19 @@ impl<'a> Layout<'a> {
     }
 
     fn list_index(&self, n: NodeId) -> i32 {
-        if let Some(v) = self.dom.attr(n, "value").and_then(|v| v.trim().parse().ok()) { return v; }
         let parent = self.dom.nodes[n].parent.unwrap_or(0);
-        let mut i: i32 = self.dom.attr(parent, "start").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
-        for c in self.dom.element_children(parent) {
-            if c == n { break; }
-            if self.display(c) == Display::ListItem { i += 1; }
+        let mut ordinal = self.dom.attr(parent, "start").and_then(html_integer).unwrap_or(1);
+        for child in self.dom.element_children(parent) {
+            if self.display(child) != Display::ListItem { continue; }
+            if self.dom.tag(child) == Some("li") {
+                if let Some(value) = self.dom.attr(child, "value").and_then(html_integer) {
+                    ordinal = value;
+                }
+            }
+            if child == n { break; }
+            ordinal = ordinal.saturating_add(1);
         }
-        i
+        ordinal
     }
 
     /// An inline `<svg>`'s own size: its viewBox (its width and height attributes are
@@ -924,12 +929,16 @@ impl<'a> Layout<'a> {
     fn flow(&mut self, n: NodeId, cx: i32, cy: i32, cw: i32) -> (i32, Option<i32>) {
         let s = self.style(n).unwrap();
         let gap = if s.display == Display::Flex { s.gap } else { 0 };
-        let mut y = cy;
+        // Empty generated blocks can reserve room with percentage padding.
+        let [before, after] = s.generated.map(|block| block.map_or(0, |block| {
+            block.padding.into_iter().map(|length| length.or_zero(cw).max(0)).sum()
+        }));
+        let mut y = cy + before;
         let mut pending_margin = 0;
         let mut first_baseline = None;
         let mut inline_run: Vec<NodeId> = Vec::new();
         let children = self.flat_children(n);
-        let mut first_block = true;
+        let mut first_block = before == 0;
         for c in children.iter().copied().chain(core::iter::once(usize::MAX)) {
             if c != usize::MAX && self.out_of_flow(c) {
                 // Placed by its containing block; without offsets it sits where it would have.
@@ -971,7 +980,7 @@ impl<'a> Layout<'a> {
             first_block = false;
         }
         y += pending_margin.max(0);
-        (y - cy, first_baseline)
+        (y - cy + after, first_baseline)
     }
 
     /// Children with `display: contents` unwrapped.
@@ -992,7 +1001,11 @@ impl<'a> Layout<'a> {
         let cs = self.style(container).unwrap();
         let mut pieces = Vec::new();
         let mut space_before = true;
+        // A block's own ::before and ::after text opens its first line and closes its last.
+        let (first, last) = { let kids = &self.dom.nodes[container].children; (kids.first().copied(), kids.last().copied()) };
+        if run.first().copied() == first { if let Some(text) = &cs.generated_text[0] { self.text_pieces(text, cs, &mut pieces, &mut space_before); } }
         for &n in run { self.collect(n, cs, &mut pieces, &mut space_before, w); }
+        if run.last().copied() == last { if let Some(text) = &cs.generated_text[1] { self.text_pieces(text, cs, &mut pieces, &mut space_before); } }
         while matches!(pieces.last(), Some(Piece::Space { breakable: true, .. })) { pieces.pop(); }
         if pieces.iter().all(|p| matches!(p, Piece::Space { .. } | Piece::Anchor(_) | Piece::Open(_) | Piece::Close(_) | Piece::Abs(_))) {
             for p in pieces { match p { Piece::Anchor(id) => self.anchors.push((id, y)), Piece::Abs(n) => self.abs.push((n, x, y)), _ => {} } }
@@ -1039,7 +1052,9 @@ impl<'a> Layout<'a> {
                 if boxed { out.push(Piece::Open(n)); }
                 let left = s.margin[LEFT].or_zero(0) + s.padding[LEFT].or_zero(0) + s.border[LEFT];
                 if left > 0 { out.push(Piece::Gap(left)); }
+                if let Some(text) = &s.generated_text[0] { self.text_pieces(text, s, out, space_before); }
                 for &c in &self.dom.nodes[n].children { self.collect(c, s, out, space_before, cw); }
+                if let Some(text) = &s.generated_text[1] { self.text_pieces(text, s, out, space_before); }
                 let right = s.margin[RIGHT].or_zero(0) + s.padding[RIGHT].or_zero(0) + s.border[RIGHT];
                 if right > 0 { out.push(Piece::Gap(right)); }
                 if boxed { out.push(Piece::Close(n)); }
@@ -1146,7 +1161,7 @@ impl<'a> Layout<'a> {
                 let w = w.max(s.min_width.resolve(cw).unwrap_or(0));
                 let h = h.max(match s.min_height { Len::Pct(_) | Len::Mix(..) => self.def_h.and_then(|d| s.min_height.resolve(d)).unwrap_or(0), m => m.resolve(0).unwrap_or(0) });
                 let alt = String::from(self.dom.attr(n, "alt").unwrap_or(""));
-                if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt }); }
+                if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt, pixelated: s.pixelated_images }); }
                 (w + s.border[LEFT] + s.border[RIGHT], h + s.border[TOP] + s.border[BOTTOM])
             }
             "input" | "select" | "textarea" if s.display != Display::None => self.control(n, s, tag, Some(cw)),
@@ -1155,7 +1170,9 @@ impl<'a> Layout<'a> {
                 let (_, bp, _) = sum_h(s, 0);
                 // Atomic preparation happens at the origin, but percentages still
                 // resolve against the real containing block's content width.
-                let width = match s.width.resolve(cw) { Some(w) => if s.box_sizing_border { w } else { w + bp }, None => max.clamp(min, max.max(min)) };
+                let width = match s.width.resolve(cw) { Some(w) => if s.box_sizing_border { w } else { w + bp }, // Shrink to fit: as wide as the content wants, but no wider than the
+                    // line it sits in unless its longest word needs that.
+                    None => if cw > 0 { max.min(cw - m_l - m_r).max(min) } else { max.max(min) } };
                 let r = self.block(n, 0, 0, width + m_l + m_r, Some(width));
                 (r.width - m_l - m_r, r.height)
             }
@@ -1746,16 +1763,27 @@ impl<'a> Layout<'a> {
     fn grid(&mut self, n: NodeId, cx: i32, cy: i32, cw: i32) -> (i32, Option<i32>) {
         let s = self.style(n).unwrap();
         let mut items: Vec<(NodeId, style::GridPlace)> = Vec::new();
+        let mut areas: Vec<Option<[usize; 4]>> = Vec::new();
         for c in self.flat_children(n) {
             match &self.dom.nodes[c].kind {
                 Kind::Text(t) if t.trim().is_empty() => continue,
                 Kind::Element { .. } if self.display(c) == Display::None => continue,
                 Kind::Element { .. } if self.out_of_flow(c) => { self.abs.push((c, cx, cy)); continue; }
-                Kind::Element { .. } => items.push((c, self.style(c).unwrap().grid_column)),
-                _ => items.push((c, style::GridPlace::default())),
+                Kind::Element { .. } => {
+                    let cs = self.style(c).unwrap();
+                    // An item in a named area takes that area's columns.
+                    let area = cs.grid_area.as_ref().and_then(|name| s.grid_areas.iter().find(|(n, _)| n == name)).map(|(_, a)| *a);
+                    areas.push(area);
+                    items.push((c, match area {
+                        Some([_, c0, _, cols]) => style::GridPlace { start: c0 as i32 + 1, end: (c0 + cols) as i32 + 1, span: 0 },
+                        None => cs.grid_column,
+                    }));
+                }
+                _ => { areas.push(None); items.push((c, style::GridPlace::default())); }
             }
         }
         let cols = self.grid_tracks(s, cw, &items);
+        if !s.grid_areas.is_empty() && !cols.is_empty() { return self.grid_by_areas(n, cx, cy, cw, &cols, &items, &areas); }
         let n_cols = cols.len();
         let mut xs = Vec::with_capacity(n_cols + 1);
         let mut x = cx;
@@ -1801,6 +1829,56 @@ impl<'a> Layout<'a> {
                 self.grid_row(n, &row, &xs, y, cw, Some((&heights, row_h)), &mut first);
             }
             y += row_h;
+        }
+        (y - cy, first)
+    }
+
+    /// A grid with `grid-template-areas`: items that name an area go to its cells (and
+    /// may span rows), the others fill the cells no area claims, row by row. Rows are
+    /// as tall as their content; an item spanning rows adds what it still needs to its
+    /// last row.
+    fn grid_by_areas(&mut self, n: NodeId, cx: i32, cy: i32, cw: i32, cols: &[i32], items: &[(NodeId, style::GridPlace)], areas: &[Option<[usize; 4]>]) -> (i32, Option<i32>) {
+        let s = self.style(n).unwrap();
+        let n_cols = cols.len();
+        let mut xs = Vec::with_capacity(n_cols + 1);
+        let mut x = cx;
+        for w in cols { xs.push(x); x += w + s.gap; }
+        xs.push(x);
+        // Cells that belong to a named area are not for the unnamed items.
+        let mut taken: Vec<Vec<bool>> = Vec::new();
+        let mut claim = |taken: &mut Vec<Vec<bool>>, r0: usize, c0: usize, rows: usize, span: usize| {
+            while taken.len() < r0 + rows { taken.push(alloc::vec![false; n_cols]); }
+            for row in &mut taken[r0..r0 + rows] { for cell in &mut row[c0..c0 + span] { *cell = true; } }
+        };
+        let fit = |a: [usize; 4]| { let c0 = a[1].min(n_cols - 1); [a[0], c0, a[2].max(1), a[3].clamp(1, n_cols - c0)] };
+        for (_, a) in &s.grid_areas { let [r0, c0, rows, span] = fit(*a); claim(&mut taken, r0, c0, rows, span); }
+        // (node, first row, first column, rows, columns), in document order.
+        let mut placed: Vec<(NodeId, usize, usize, usize, usize)> = Vec::with_capacity(items.len());
+        let mut next = (0usize, 0usize);
+        for ((c, _), area) in items.iter().zip(areas) {
+            let [r0, c0, rows, span] = match area {
+                Some(a) => fit(*a),
+                None => loop {
+                    let (r, col) = next;
+                    next = if col + 1 >= n_cols { (r + 1, 0) } else { (r, col + 1) };
+                    if taken.get(r).is_none_or(|row| !row[col]) { claim(&mut taken, r, col, 1, 1); break [r, col, 1, 1]; }
+                },
+            };
+            placed.push((*c, r0, c0, rows, span));
+        }
+        let rows = placed.iter().map(|p| p.1 + p.3).max().unwrap_or(0);
+        let mut heights = alloc::vec![0; placed.len()];
+        let mut row_y = Vec::with_capacity(rows);
+        let (mut y, mut first) = (cy, None);
+        for r in 0..rows {
+            row_y.push(y);
+            let mut row_h = 0;
+            for (k, &(c, r0, c0, span_rows, span)) in placed.iter().enumerate() {
+                if r0 == r { heights[k] = self.grid_row(n, &[(c, c0, span)], &xs, y, cw, None, &mut first)[0]; }
+                if r0 + span_rows - 1 == r { row_h = row_h.max(heights[k] - (y - row_y[r0])); }
+            }
+            y += row_h;
+            if row_h > 0 && r + 1 < rows { y += s.row_gap; }
         }
         (y - cy, first)
     }
@@ -1930,6 +2008,9 @@ impl<'a> Layout<'a> {
                     }
                 }
                 max = max.max(run);
+                // ::before and ::after text sits in the first and last line.
+                let extra: i32 = s.generated_text.iter().flatten().map(|t| self.host.text_width(t, font_of(s))).sum();
+                if extra > 0 { max += extra; min += extra; }
                 if s.white_space == WhiteSpace::NoWrap && !row_like { min = max; }
                 (min + bp + m, max + bp + m)
             }
@@ -1963,6 +2044,15 @@ fn transform(w: &str, t: Transform, cap: &mut bool) -> String {
             out
         }
     }
+}
+
+/// Native implementation of Blink's ParseHTMLInteger rules for signed HTML attributes.
+/// https://chromium.googlesource.com/chromium/src/+/3d81e41b6f3ac8bcae63b32e8145c9eb0cd60a2d/third_party/blink/renderer/core/html/parser/html_parser_idioms.cc
+fn html_integer(input: &str) -> Option<i32> {
+    let input = input.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let sign_len = usize::from(input.starts_with(['+', '-']));
+    let digits = input.as_bytes()[sign_len..].iter().take_while(|b| b.is_ascii_digit()).count();
+    input[..sign_len + digits].parse().ok()
 }
 
 fn itoa(n: i32) -> String { alloc::format!("{}", n) }

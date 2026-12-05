@@ -93,6 +93,10 @@ pub enum Note {
     HidFailed { handle: u16, code: u8 },
     /// One input report.
     Input { handle: u16, input: Input },
+    /// A game controller on classic HID said which it is.
+    PadReady { handle: u16, addr: Addr, kind: sex_gamepad::Kind },
+    /// Its input now.
+    Pad { handle: u16, state: sex_gamepad::State, battery: Option<sex_gamepad::Battery> },
     /// The headset's A2DP Sink record (from SDP).
     AudioSink { handle: u16, sink: sdp::A2dpSink },
     /// A stream is configured and its transport channel open: SBC coding and how many
@@ -174,12 +178,14 @@ struct Conn {
     remote: Option<(u16, Remote)>,
     /// Hands-Free (the headset's microphone).
     voice: Option<Box<voice::Voice>>,
+    /// A game controller on classic HID (its class of device says so).
+    pad: Option<hidp::PadLink>,
 }
 
 impl Conn {
     fn new(handle: u16, addr: Addr, addr_type: u8, le: bool, central: bool, hid: bool) -> Conn {
         Conn { handle, addr, addr_type, le, central, rx: Reassembly::default(), smp: None, ltk: None, encrypted: false, hid,
-            chans: Channels::default(), gatt: None, hid_ready: false, audio_wanted: false, audio: None, outstanding: 0, remote: None, voice: None }
+            chans: Channels::default(), gatt: None, hid_ready: false, audio_wanted: false, audio: None, outstanding: 0, remote: None, voice: None, pad: None }
     }
 }
 
@@ -201,6 +207,8 @@ pub struct Host {
     notes: VecDeque<Note>,
     conns: Vec<Conn>,
     seen: Vec<Found>,
+    /// Classes of device that paged us (a bonded controller reconnecting is not in `seen`).
+    paged: Vec<(Addr, u32)>,
     rng: Box<dyn FnMut(&mut [u8])>,
     ready_noted: bool,
     /// Devices we are connecting for HID (classic page or LE create connection sent).
@@ -216,12 +224,45 @@ impl Host {
     pub fn new(rng: Box<dyn FnMut(&mut [u8])>) -> Host {
         Host { bringup: Bringup::new(), ssp: Ssp::new(smp::io::DISPLAY_YES_NO, 0x03), io: smp::io::DISPLAY_YES_NO,
             auth: smp::AUTH_BONDING | smp::AUTH_MITM, bonds: Bonds::default(), commands: VecDeque::new(), acl: VecDeque::new(), credits: 1, free: [0; 2], audio_wanted: Vec::new(),
-            notes: VecDeque::new(), conns: Vec::new(), seen: Vec::new(), rng, ready_noted: false, wanted: Vec::new(), le_connecting: None, sco_out: VecDeque::new() }
+            notes: VecDeque::new(), conns: Vec::new(), seen: Vec::new(), paged: Vec::new(), rng, ready_noted: false, wanted: Vec::new(), le_connecting: None, sco_out: VecDeque::new() }
     }
 
     pub fn ready(&self) -> bool { self.bringup.ready() }
     pub fn info(&self) -> &Info { &self.bringup.info }
     pub fn devices(&self) -> &[Found] { &self.seen }
+
+    /// A game controller's interrupt-channel message.
+    fn pad_report(&mut self, handle: u16, payload: &[u8]) {
+        let Some(c) = self.conn(handle) else { return };
+        let addr = c.addr;
+        let Some(mut link) = c.pad else { return };
+        let (events, fresh) = hidp::pad_input(&mut link, payload);
+        c.pad = Some(link);
+        // A controller still sending short reports after many is asked again.
+        if link.kind.is_none() && link.short % 250 == 1 && link.short > 1 {
+            if let Some(control) = c.chans.by_psm(hidp::PSM_CONTROL).filter(|ch| ch.open).map(|ch| ch.remote) {
+                self.send_l2cap(handle, control, &hidp::pad_start());
+            }
+        }
+        for e in events.into_iter().flatten() {
+            match e {
+                hidp::PadEvent::Identified(kind) => self.notes.push_back(Note::PadReady { handle, addr, kind }),
+                hidp::PadEvent::State(state, battery) => self.notes.push_back(Note::Pad { handle, state, battery }),
+            }
+        }
+        if fresh { self.pad_output(handle, sex_gamepad::Out::default(), true); }
+    }
+
+    /// Rumble and light for a game controller on classic HID (`first` also takes the
+    /// light over from the controller's own start-up show).
+    pub fn pad_output(&mut self, handle: u16, out: sex_gamepad::Out, first: bool) {
+        let Some(c) = self.conn(handle) else { return };
+        let Some(mut link) = c.pad else { return };
+        let Some(interrupt) = c.chans.by_psm(hidp::PSM_INTERRUPT).filter(|ch| ch.open).map(|ch| ch.remote) else { return };
+        let Some(m) = hidp::pad_output(&mut link, out, first) else { return };
+        c.pad = Some(link);
+        self.send_l2cap(handle, interrupt, &m);
+    }
     pub fn note(&mut self) -> Option<Note> { self.notes.pop_front() }
 
     /// Bonds read back from storage.
@@ -739,6 +780,10 @@ impl Host {
             Event::Other { code: code::EV_CONNECTION_REQUEST, params } if params.len() >= 10 => {
                 let addr = Addr(params[..6].try_into().unwrap());
                 if self.sco_request(addr, params[9]) { return; }
+                let class = u32::from_le_bytes([params[6], params[7], params[8], 0]);
+                self.paged.retain(|p| p.0 != addr);
+                if self.paged.len() >= 16 { self.paged.remove(0); }
+                self.paged.push((addr, class));
                 // Classic devices may page us only if bonded (a keyboard reconnecting).
                 if params[9] == 1 && self.bonds.classic_for(&addr).is_some() {
                     let mut p = addr.0.to_vec();
@@ -854,8 +899,16 @@ impl Host {
                         if c.hid_ready { continue; }
                         c.hid_ready = true;
                         let addr = c.addr;
+                        let class = self.seen.iter().find(|s| s.addr == addr).and_then(|s| s.class)
+                            .or_else(|| self.paged.iter().find(|p| p.0 == addr).map(|p| p.1));
+                        if class.is_some_and(hidp::is_pad_class) {
+                            // A game controller: no boot protocol; its full reports, which
+                            // say which controller it is (Note::PadReady comes with the first).
+                            if let Some(c) = self.conn(handle) { c.pad = Some(hidp::PadLink::default()); }
+                            self.send_l2cap(handle, control, &hidp::pad_start());
+                            continue;
+                        }
                         self.send_l2cap(handle, control, &[hidp::SET_PROTOCOL_BOOT]);
-                        let class = self.seen.iter().find(|s| s.addr == addr).and_then(|s| s.class);
                         // Minor class: bit 6 keyboard, bit 7 pointing device (both when unknown).
                         let minor = class.map(|c| (c >> 2) as u8 & 0x30).unwrap_or(0x30);
                         let (keyboard, pointer) = (minor & 0x10 != 0 || minor == 0, minor & 0x20 != 0 || minor == 0);
@@ -1119,6 +1172,7 @@ impl Host {
                     avdtp::PSM => self.on_avdtp(handle, cid, payload),
                     avrcp::PSM => self.on_avctp(handle, cid, payload),
                     rfcomm::PSM => self.voice_data(handle, cid, payload),
+                    hidp::PSM_INTERRUPT if c.pad.is_some() => self.pad_report(handle, payload),
                     hidp::PSM_INTERRUPT => {
                         if let Some(input) = hidp::input(payload) { self.notes.push_back(Note::Input { handle, input }); }
                     }

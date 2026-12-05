@@ -320,7 +320,10 @@ impl Usb {
                     if let Some(at) = at { self.bt_buttons[at] = if buttons & 7 == 0 { (0, 0) } else { (d, buttons & 7) }; }
                     self.send_relative(0, 0, self.bt_held(), dx as i32, dy as i32, wheel);
                 }
+                HidInput::PadConnected { device, kind, vendor, product } => self.pad_bt_connected(device, kind, vendor, product),
+                HidInput::Pad { device, buttons, sticks, triggers, battery } => self.pad_bt_state(device, buttons, sticks, triggers, battery),
                 HidInput::Gone { device } => {
+                    self.pads_bt_gone(device);
                     for k in self.bt_keys.iter_mut().filter(|k| k.0 == device.max(1)) { *k = (0, 0, 0); }
                     self.send_keys();
                     // A mouse that left with a button down: release it.

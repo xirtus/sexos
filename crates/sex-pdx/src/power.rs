@@ -57,6 +57,10 @@ pub const FW_SENSORS: u64 = 22;
 /// arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
 /// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | recovery_only << 17 | chain_len << 20 | vendor << 32,
 ///   chain bdfs 0..4 (16 bits each, root port first), chain bdfs 4..8, device id].
+/// Bits 17..=19 of the first `DGPU_INFO` word: powered now (a GPU its driver boots is
+/// listed too), a driver holds a lease behind the port, leases behind it change hands
+/// (`pci_command::LEASE_CLAIM`). `DGPU_PREPARE` answers `BUSY` while one is held, and the
+/// holder then reads `wanted` in its lease state.
 /// `DGPU_PORT_D3`: the root port above it to D3hot (only when the GPU is all behind it).
 /// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if GPU PCI config vanished;
 ///   returns [OK, cold, cold_generation, all_saved_functions_gone, saved_function_count].
@@ -73,6 +77,11 @@ pub const DGPU_RECOVERY_WAKE_READY: u64 = 5;
 /// `FW_CONTROL`: the next queued `CONTROL` word for the ACPI service -> [OK, word], or
 /// [UNAVAILABLE] when none is waiting.
 pub const FW_CONTROL: u64 = 24;
+/// `FW_HOTPLUG`: arg = index -> [OK, PCIe capability << 16 | bus << 8 | device << 3 | function]
+/// for the `index`th PCI Express hot-plug port BOOT recorded, `INVALID` past the last.
+/// `FW_PCI` lets the ACPI service write BARs, bridge buses and windows only on buses
+/// below one of these ports, which is how it numbers and places what arrives there.
+pub const FW_HOTPLUG: u64 = 25;
 /// PCI bus/device/function as 16 bits.
 pub const fn bdf(bus: u8, dev: u8, func: u8) -> u16 { (bus as u16) << 8 | ((dev as u16) & 31) << 3 | (func as u16 & 7) }
 /// A GPU's marketing name, for logs.
@@ -286,14 +295,25 @@ pub const THERMAL_PERFORMANCE: u8 = 4;
 pub const THERMAL_COOL: u8 = 5;
 pub const THERMAL_LOW_POWER: u8 = 6;
 pub const THERMAL_GMODE: u8 = 7;
-/// A discrete GPU parked in D3cold at boot, back on or off at run time, queued for the ACPI
-/// service: value = `DGPU_ON` or `DGPU_OFF` | index << 1 (the kernel's `FW_DGPU` list; the
-/// x17's RTX 3070 is index 0). On: firmware `_ON` for the port and the GPU, then the kernel
-/// restores the saved headers (`DGPU_RESTORE`). Off: the boot path again (`DGPU_PREPARE`,
-/// `_PS3`, `_OFF`). Logs `[sexacpi.gpu]`. `PROFILE` right is enough (Spindle's `gpu`).
+/// The hybrid graphics mode of a discrete GPU parked in D3cold at boot, queued for the
+/// ACPI service, which runs the power broker (`sex_laptop::dgpu_policy`): value = mode |
+/// index << 2 (the kernel's `FW_DGPU` list; the x17's RTX 3070 is index 0). `DGPU_AUTO`
+/// (the default): powered while something uses it (`CTL_DGPU_USE`), parked 10 s after the
+/// last use. `DGPU_ON`: kept powered. `DGPU_OFF`: integrated graphics only. `DGPU_AML`:
+/// log the firmware methods its power uses (`[sexacpi.aml]`). Power on is firmware `_ON`
+/// for the port and the GPU, then the kernel restores the saved headers (`DGPU_RESTORE`);
+/// off is the boot path again (`DGPU_PREPARE`, `_PS3`, `_OFF`). Logs `[sexacpi.gpu]` and
+/// `[sexacpi.gpu.policy]`. `PROFILE` right is enough (Spindle's `gpu`).
+/// ABI 2026-12-05: the index moved from bit 1 to bit 2 (only index 0 was ever sent).
 pub const CTL_DGPU: u64 = 8;
 pub const DGPU_OFF: u8 = 0;
 pub const DGPU_ON: u8 = 1;
+pub const DGPU_AUTO: u8 = 2;
+pub const DGPU_AML: u8 = 3;
+/// How much of the discrete GPU a reporter uses, as an absolute count, for the broker:
+/// value = kind (0 clients, 1 lit displays, 2 HDMI audio streams, 3 VM) | count << 2
+/// (`sex_laptop::dgpu_policy::use_value`). `PROFILE` right is enough.
+pub const CTL_DGPU_USE: u64 = 9;
 pub const BUTTON_FALLBACK_TICKS: u64 = 10_000;
 pub const fn control_word(command: u64, value: u8) -> u64 { command | (value as u64) << 8 }
 

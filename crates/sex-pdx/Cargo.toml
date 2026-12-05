@@ -17,3 +17,7 @@ default = []
 serde = ["dep:serde"]
 
 [lib]
+
+[dev-dependencies]
+# Files' revision history (servers/sexfiles/src/versions.rs) is tested here, on sexfs.
+sexfs = { path = "../sexfs" }

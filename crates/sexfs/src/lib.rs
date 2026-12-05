@@ -357,6 +357,9 @@ pub struct Fs<'a, D: Device> {
     meta_cursor: u64,
     clock: u64,
     changed: bool,
+    /// Counts tree edits, so a caller can tell an operation that failed before it
+    /// changed anything from one that needs a rollback.
+    edits: u64,
     poisoned: bool,
     value: [u8; VALUE_MAX],
     value_len: usize,
@@ -419,7 +422,7 @@ impl<'a, D: Device> Fs<'a, D> {
 
     fn empty(dev: D, mem: Memory<'a>, total: u64) -> Self {
         Fs { dev, mem, total, root: 0, next_id: 0, generation: 0, tx: 0, free: 0, pending_count: 0, pending_span: (usize::MAX, 0), cursor: SB_SLOTS, meta_cursor: total.saturating_sub(1), clock: 0,
-            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None,
+            changed: false, edits: 0, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None,
             memo: [const { core::cell::Cell::new(u32::MAX) }; MEMO], fresh_tail: None, fresh_block: u64::MAX, no_stretch: u64::MAX }
     }
 
@@ -700,6 +703,7 @@ impl<'a, D: Device> Fs<'a, D> {
     // ---- tree ----
     fn insert(&mut self, k: Key, val: &[u8]) -> Result<()> {
         self.changed = true;
+        self.edits += 1;
         let root = self.root;
         let result = self.insert_in(root, k, val, 0);
         self.unpin_all();
@@ -771,6 +775,7 @@ impl<'a, D: Device> Fs<'a, D> {
     }
     fn remove(&mut self, k: Key) -> Result<()> {
         self.changed = true;
+        self.edits += 1;
         let root = self.root;
         let result = self.remove_in(root, k, 0);
         self.unpin_all();
@@ -925,7 +930,9 @@ impl<'a, D: Device> Fs<'a, D> {
         Ok(())
     }
     /// The directory holding the last part of `path`, and that part.
-    fn parent<'p>(&mut self, path: &'p [u8]) -> Result<(u64, &'p [u8])> {
+    fn parent<'p>(&mut self, path: &'p [u8]) -> Result<(u64, &'p [u8])> { self.parent_from(ROOT, path) }
+    /// As `parent`, for a path that starts at the directory `base` instead of the root.
+    fn parent_from<'p>(&mut self, base: u64, path: &'p [u8]) -> Result<(u64, &'p [u8])> {
         let trimmed = trim(path);
         if trimmed.is_empty() { return Err(Error::Name); }
         let (head, name) = match trimmed.iter().rposition(|b| *b == b'/') {
@@ -933,12 +940,15 @@ impl<'a, D: Device> Fs<'a, D> {
             None => (&trimmed[..0], trimmed),
         };
         Self::valid_name(name)?;
-        let dir = self.walk(head)?;
+        let dir = self.walk_from(base, head)?;
         if self.inode(dir)?.0 != Kind::Dir { return Err(Error::NotDir); }
         Ok((dir, name))
     }
-    fn walk(&mut self, path: &[u8]) -> Result<u64> {
-        let mut at = ROOT;
+    /// The object `path` names from the object `base`. Every part is a plain name
+    /// (`valid_name` refuses `.` and `..`), and there are no links, so the walk only
+    /// goes down: what it finds is `base` or inside it.
+    fn walk_from(&mut self, base: u64, path: &[u8]) -> Result<u64> {
+        let mut at = base;
         for part in trim(path).split(|b| *b == b'/').filter(|p| !p.is_empty()) {
             Self::valid_name(part)?;
             if self.inode(at)?.0 != Kind::Dir { return Err(Error::NotDir); }
@@ -972,8 +982,9 @@ impl<'a, D: Device> Fs<'a, D> {
             off = next;
         }
     }
-    fn create_at(&mut self, path: &[u8], kind: Kind, now: u64) -> Result<u64> {
-        let (dir, name) = self.parent(path)?;
+    fn create_at(&mut self, path: &[u8], kind: Kind, now: u64) -> Result<u64> { self.create_from(ROOT, path, kind, now) }
+    fn create_from(&mut self, base: u64, path: &[u8], kind: Kind, now: u64) -> Result<u64> {
+        let (dir, name) = self.parent_from(base, path)?;
         if let Some((old, off)) = self.lookup_in(dir, name)? {
             // An entry whose object is gone (a cut-short write left it) is not in the way.
             if !self.dangling(old)? { return Err(Error::Exists); }
@@ -988,9 +999,20 @@ impl<'a, D: Device> Fs<'a, D> {
     }
     pub fn create(&mut self, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_at(path, Kind::File, now)) }
     pub fn mkdir(&mut self, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_at(path, Kind::Dir, now)) }
-    pub fn open(&mut self, path: &[u8]) -> Result<Stat> {
-        self.guarded(|f| { let id = f.walk(path)?; let (kind, size, mtime) = f.inode(id)?; Ok(Stat { id, kind, size, mtime }) })
+    pub fn open(&mut self, path: &[u8]) -> Result<Stat> { self.open_in(ROOT, path) }
+    // ---- by object: the same calls from a directory the caller holds by id ----
+    // An id names one object for the filesystem's whole life (`next_id` only grows), so
+    // a path walked from an id cannot be redirected by a rename above it, and reaches
+    // only that directory's contents.
+    /// The object `path` names from `base` (`path` empty: `base` itself).
+    pub fn open_in(&mut self, base: u64, path: &[u8]) -> Result<Stat> {
+        self.guarded(|f| { let id = f.walk_from(base, path)?; let (kind, size, mtime) = f.inode(id)?; Ok(Stat { id, kind, size, mtime }) })
     }
+    pub fn create_in(&mut self, base: u64, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_from(base, path, Kind::File, now)) }
+    pub fn mkdir_in(&mut self, base: u64, path: &[u8], now: u64) -> Result<u64> { self.guarded(|f| f.create_from(base, path, Kind::Dir, now)) }
+    /// The directory that would hold `path`'s last part, and that part: what a caller
+    /// checks before it changes an entry.
+    pub fn entry_in<'p>(&mut self, base: u64, path: &'p [u8]) -> Result<(u64, &'p [u8])> { self.guarded(|f| f.parent_from(base, path)) }
     pub fn stat(&mut self, id: u64) -> Result<Stat> {
         self.guarded(|f| { let (kind, size, mtime) = f.inode(id)?; Ok(Stat { id, kind, size, mtime }) })
     }
@@ -1241,9 +1263,10 @@ impl<'a, D: Device> Fs<'a, D> {
     fn dir_is_empty(&mut self, id: u64) -> Result<bool> {
         Ok(!matches!(self.seek(Key { id, kind: K_DIRENT, off: 0 })?, Some(k) if k.id == id && k.kind == K_DIRENT))
     }
-    pub fn remove_path(&mut self, path: &[u8]) -> Result<()> {
+    pub fn remove_path(&mut self, path: &[u8]) -> Result<()> { self.unlink_in(ROOT, path) }
+    pub fn unlink_in(&mut self, base: u64, path: &[u8]) -> Result<()> {
         self.guarded(|f| {
-            let (dir, name) = f.parent(path)?;
+            let (dir, name) = f.parent_from(base, path)?;
             let (id, off) = f.lookup_in(dir, name)?.ok_or(Error::NotFound)?;
             // A name whose object is gone can still be removed: the name was all that was left.
             if f.dangling(id)? { f.drop_blocks(id, 0)?; return f.drop_entry(dir, off); }
@@ -1258,12 +1281,14 @@ impl<'a, D: Device> Fs<'a, D> {
         })
     }
     /// Atomic at the next commit. A file already at `to` is replaced.
-    pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<()> {
+    pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<()> { self.rename_in(ROOT, from, ROOT, to) }
+    /// `rename`, each path from a directory held by id.
+    pub fn rename_in(&mut self, from_base: u64, from: &[u8], to_base: u64, to: &[u8]) -> Result<()> {
         self.guarded(|f| {
-            let (src_dir, src_name) = f.parent(from)?;
+            let (src_dir, src_name) = f.parent_from(from_base, from)?;
             let (id, src_off) = f.lookup_in(src_dir, src_name)?.ok_or(Error::NotFound)?;
             let (kind, _, _) = f.inode(id)?;
-            let (dst_dir, dst_name) = f.parent(to)?;
+            let (dst_dir, dst_name) = f.parent_from(to_base, to)?;
             if kind == Kind::Dir {
                 // A directory can't move inside itself.
                 let mut at = dst_dir;
@@ -1287,6 +1312,41 @@ impl<'a, D: Device> Fs<'a, D> {
             let _ = src_off;
             f.drop_entry(src_dir, src_off2)?;
             f.add_entry(dst_dir, dst_name, id, kind)
+        })
+    }
+    /// `rename`, except that a file already at `to` is not freed: it moves to `keep`,
+    /// whole and with its id, in the same commit. This is how a save keeps the version it
+    /// replaces without copying a byte. `keep`'s folder must exist and `keep` must be free;
+    /// both are checked before anything changes. Returns whether a file was kept (false:
+    /// nothing was at `to`, and this was a plain rename).
+    pub fn rename_keeping(&mut self, from: &[u8], to: &[u8], keep: &[u8]) -> Result<bool> {
+        self.guarded(|f| {
+            let (src_dir, src_name) = f.parent(from)?;
+            let (id, _) = f.lookup_in(src_dir, src_name)?.ok_or(Error::NotFound)?;
+            if f.inode(id)?.0 != Kind::File { return Err(Error::IsDir); }
+            let (dst_dir, dst_name) = f.parent(to)?;
+            let other = match f.lookup_in(dst_dir, dst_name)? {
+                None => None,
+                Some((other, _)) if other == id => return Ok(false),
+                Some((other, _)) => {
+                    if f.inode(other)?.0 == Kind::Dir { return Err(Error::IsDir); }
+                    Some(other)
+                }
+            };
+            if let Some(other) = other {
+                let (keep_dir, keep_name) = f.parent(keep)?;
+                if f.inode(keep_dir)?.0 != Kind::Dir { return Err(Error::NotDir); }
+                if f.lookup_in(keep_dir, keep_name)?.is_some() { return Err(Error::Exists); }
+                // Each lookup comes after the edit before it: a COW edit may shift a
+                // collision chain.
+                let (_, off) = f.lookup_in(dst_dir, dst_name)?.ok_or(Error::Corrupt)?;
+                f.drop_entry(dst_dir, off)?;
+                f.add_entry(keep_dir, keep_name, other, Kind::File)?;
+            }
+            let (_, src_off) = f.lookup_in(src_dir, src_name)?.ok_or(Error::Corrupt)?;
+            f.drop_entry(src_dir, src_off)?;
+            f.add_entry(dst_dir, dst_name, id, Kind::File)?;
+            Ok(other.is_some())
         })
     }
     /// Move one file only if `from` still names the object the caller inspected.
@@ -1392,7 +1452,15 @@ impl<'a, D: Device> Fs<'a, D> {
         Ok(())
     }
     /// Forget everything since the last commit, including after an error.
-    pub fn rollback(&mut self) -> Result<()> { self.load() }
+    /// Nothing to forget costs nothing: the reload walks every record on the disk
+    /// (seconds on a full one), and a request refused before it changed anything
+    /// (a name not found, a name taken) is the common case.
+    pub fn rollback(&mut self) -> Result<()> {
+        if !self.changed && !self.poisoned { return Ok(()); }
+        self.load()
+    }
+    /// Tree edits so far. Unchanged across a failed call: that call changed nothing.
+    pub fn edits(&self) -> u64 { self.edits }
     pub fn device(&mut self) -> &mut D { &mut self.dev }
     pub fn into_parts(self) -> (D, Memory<'a>) { (self.dev, self.mem) }
 

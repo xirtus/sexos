@@ -323,17 +323,6 @@ pub fn run_entrypoint(root: &Path) -> Result<(), String> {
     ];
     run_trace_inner(&canon_root, &spec_path, true, &sealed_env)?;
 
-    // 5) Build-time verification: staged `linen` must carry `linen.sexfiles100.audit.begin`
-    let linen_path = canon_root.join("iso_root/servers/linen");
-    let linen_bytes = fs::read(&linen_path)
-        .map_err(|_| "[FAIL] [SEXOS ENTRYPOINT] ERROR: staged linen missing".to_string())?;
-    let marker = b"linen.sexfiles100.audit.begin";
-    if !linen_bytes.windows(marker.len()).any(|w| w == marker) {
-        return Err(
-            "[FAIL] [SEXOS ENTRYPOINT] ERROR: staged linen missing sexfiles100 markers".to_string(),
-        );
-    }
-    println!("[SEXOS ENTRYPOINT] verification: staged linen markers present");
     println!("[SEXOS ENTRYPOINT] success");
     Ok(())
 }
@@ -701,6 +690,28 @@ fn run_trace_inner(
 
                 copy_artifact(root, src, dst)?;
                 receipts::finish(root, stage)?;
+            }
+            "sysroot_program" => {
+                // C/C++ programs: an ordinary CMake project linked by the SexOS sysroot
+                // (scripts/build_sysroot_program.sh, shared with the shell builder).
+                let field = |k: &str| {
+                    stage
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("[FAIL] sysroot_program missing {k}"))
+                };
+                let (project, program, dst) = (field("project")?, field("program")?, field("dest_artifact")?);
+                let rc = os::run_tool_streaming(
+                    "bash",
+                    &["scripts/build_sysroot_program.sh", project, program, dst],
+                    root,
+                    extra_base_env,
+                    &[],
+                )
+                .map_err(|e| format!("[FAIL] sysroot_program {program}: {e}"))?;
+                if rc != 0 {
+                    return Err(format!("[FAIL] sysroot_program {program} exited {rc}"));
+                }
             }
             "copy_file" => {
                 let src = stage

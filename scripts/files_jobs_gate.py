@@ -43,6 +43,8 @@ def main():
  def chord(key,*mods):q.cmd('send-key',{'keys':[{'type':'qcode','data':m} for m in mods]+[{'type':'qcode','data':key}],'hold-time':80})
  ctrl=lambda k:chord(k,'ctrl')
  def step(action,pattern,timeout=30):s=len(t());action();return g['wait'](pattern,s,timeout)
+ # Ctrl+T is a new tab (Dolphin's keys): the trash is reached through the location bar.
+ def trash():ctrl('l');time.sleep(.3);keys('/.Trash');q.key('ret')
  result={}
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(2)
@@ -80,7 +82,7 @@ def main():
   assert m[1]=='/0gate/dst/big.bin' and int(m[2])==SIZE and m[3]==BIG_SHA,(m[1],m[2],m[3],BIG_SHA)
   # 3. Trash, see it there with where it came from, restore, same checksum.
   step(lambda:q.key('delete'),r'\[files.app.trashed\] from=/0gate/dst/big.bin to=/.Trash/big.bin')
-  step(lambda:ctrl('t'),r'\[files.app.list\] dir=/.Trash count=1\b')
+  step(trash,r'\[files.app.list\] dir=/.Trash count=1\b')
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'files-trash.ppm')})
   step(lambda:ctrl('r'),r'\[files.app.restored\] from=/.Trash/big.bin to=/0gate/dst/big.bin')
   step(lambda:q.key('backspace'),r'\[files.app.list\] dir=/ count=')
@@ -98,7 +100,7 @@ def main():
   step(lambda:q.key('backspace'),r'\[files.app.list\] dir=/0gate count=2\b')
   q.key('down');time.sleep(.3)
   step(lambda:q.key('delete'),r'\[files.app.trashed\] from=/0gate/big.bin to=/.Trash/big.bin')
-  step(lambda:ctrl('t'),r'\[files.app.list\] dir=/.Trash count=1\b')
+  step(trash,r'\[files.app.list\] dir=/.Trash count=1\b')
   ctrl('e');time.sleep(.5)
   s=len(t());ctrl('e')
   g['wait'](r'\[files.app.job.done\] kind=Delete what=the trash ',s,120)

@@ -119,6 +119,16 @@ pub const DNS_STATS: u8 = 21;
 /// Query negotiated TLS ALPN (`value & 0xFF`) and resumption flag (`TLS_RESUMED_BIT`).
 pub const TLS_ALPN: u8 = 22;
 
+/// Send a request that names a Leeloo keychain entry (`{{secret NAME}}`) on a TLS flow
+/// whose handshake is done and that Files authorized for it (`sex_config::keychain::AUTHORIZE`): the region holds the
+/// request's first bytes (at most `SECRET_SEND_MAX`), value: their length. The service
+/// fills the value in only when the flow's TLS host is one the entry allows, sends all
+/// of it or nothing, and forgets the grant. Answers the length the caller gave; `WAIT`
+/// while the grant has not arrived or the session has no room yet; `DENIED` when there
+/// is no grant for the flow, the host does not match, or the request names another entry.
+pub const SEND_SECRET: u8 = 23;
+pub const SECRET_SEND_MAX: usize = 1024;
+
 /// Flag bit on `TLS_START`'s `value` requesting ALPN `["h2", "http/1.1"]` instead of `["http/1.1"]`.
 pub const TLS_ALPN_H2_FLAG: u64 = 1 << 16;
 pub const ALPN_NONE: u32 = 0;

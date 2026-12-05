@@ -59,7 +59,6 @@ pub const fn window_candy_hue(surface_id: u64, explicit_tint: u8) -> u32 {
     // Signature per-window auto assignment so distinct open windows each get a
     // subtle, harmonious candy tint from the same cohesive palette.
     let idx = match surface_id {
-        200 => 3, // Linen   -> Mint
         201 => 1, // Quil    -> Lavender
         202 => 6, // Mesh    -> Aqua
         203 => 4, // Collar  -> Peach

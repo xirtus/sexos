@@ -306,8 +306,6 @@ unsafe fn collect_state() -> State {
     }
 
     let custody = &*core::ptr::addr_of!(crate::APP_CUSTODY);
-    let use_loom = sex_pdx::display_boot::quiet_desktop();
-    let mut loom_listed = false;
     let mut seen_sids = [0u64; 16];
     let mut seen_n = 0usize;
 
@@ -331,8 +329,7 @@ unsafe fn collect_state() -> State {
             seen_n += 1;
         }
         let (store, store_len, kind, mut title, mut tlen) = app_identity(entry.target, sid);
-        let is_loom = &store[..store_len as usize] == b"loom";
-        if use_loom && is_loom { (title, tlen) = pack_fixed_name(b"Loom"); }
+        if &store[..store_len as usize] == b"loom" { (title, tlen) = pack_fixed_name(b"Loom"); }
         let parked = (frame.flags & crate::FRAME_FLAG_PARKED) != 0;
         if parked {
             if (st.parked_count as usize) < MAX_PARKED {
@@ -345,7 +342,6 @@ unsafe fn collect_state() -> State {
                     name_len: tlen,
                 };
                 st.parked_count += 1;
-                loom_listed |= is_loom;
             }
         } else if crate::surface_is_alive(sid) && (st.open_count as usize) < MAX_OPEN {
             st.open[st.open_count as usize] = OpenWindow {
@@ -357,11 +353,10 @@ unsafe fn collect_state() -> State {
                 name_len: tlen,
             };
             st.open_count += 1;
-            loom_listed |= is_loom;
         }
     }
 
-    // Include live shell-native workspace windows (Linen / Mesh) in Section 1: Open Windows.
+    // Include live shell-native workspace windows (Mesh) in Section 1: Open Windows.
     for slot in (*core::ptr::addr_of!(crate::FRAMES)).iter() {
         let Some(frame) = slot.as_ref() else { continue };
         if frame.scene_id == 0xFE || (frame.flags & crate::FRAME_FLAG_PARKED) != 0 {
@@ -374,11 +369,7 @@ unsafe fn collect_state() -> State {
         if sid == 0 || seen_sids[..seen_n].contains(&sid) || !crate::surface_is_alive(sid) {
             continue;
         }
-        let (title, tlen, kind) = if sid == crate::SURFACE_ID_LINEN {
-            if use_loom && loom_listed { continue; }
-            let (n, l) = pack_fixed_name(if use_loom { b"Loom" } else { b"Linen" });
-            (n, l, AppKind::Files)
-        } else if sid == 202 {
+        let (title, tlen, kind) = if sid == 202 {
             let (n, l) = pack_fixed_name(b"Mesh Graph");
             (n, l, AppKind::Generic)
         } else if sid == 203 {
@@ -753,7 +744,7 @@ unsafe fn force_quit_item(idx: usize) {
         };
         p.sid as u64
     };
-    if sid == 0 || (sid == crate::SURFACE_ID_LINEN && sex_pdx::display_boot::quiet_desktop()) {
+    if sid == 0 {
         return;
     }
     for slot in (*core::ptr::addr_of_mut!(crate::FRAMES)).iter_mut() {

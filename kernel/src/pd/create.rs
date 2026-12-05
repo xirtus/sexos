@@ -6,6 +6,8 @@ use crate::capabilities::engine::CapEngine;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 static NEXT_PD_ID: AtomicU64 = AtomicU64::new(1);
+/// A retired BOOT slot keeps its PD id unused, so catalog PD ids stay fixed.
+pub fn retire_boot_pd_id() { NEXT_PD_ID.fetch_add(1, Ordering::SeqCst); }
 const PD_CREATE_WATCHDOG_TICKS: u64 = 5_000_000; // temporary debug watchdog
 
 #[inline(always)]
@@ -122,9 +124,3 @@ pub fn create_boot_domain(elf_path:&str,requested_id:Option<u32>,layout:u8,domai
     Ok(pd_id)
 }
 
-/// spawn_from_elf: Ruthless Phase 24 implementation.
-pub fn spawn_from_elf(_elf_addr: u64, _elf_len: u64) -> Result<u32, &'static str> {
-    serial_println!("pd: spawn_from_elf called (Stubbed for Phase 24)");
-    // For now, redirect to silk-shell to maintain boot chain (Domain 4)
-    create_protection_domain("/servers/silk-shell", None, 4)
-}

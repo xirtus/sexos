@@ -3,7 +3,7 @@
 //! The CPU-only BOOT bank freezes an Intel front across later repaints.
 
 use sex_pdx::nvidia_desktop_strip::{
-    hash_opaque_pixels, Frame, Producer, FRAME_PIXELS, HASH_SEED, MAX_HEIGHT, MAX_WIDTH,
+    hash_opaque_pixels, Frame, Producer, FRAME_PIXELS, HASH_SEED, MAX_HEIGHT, MAX_WIDTH, MAX_ROWS,
 };
 
 /// Intel's successful hardware-plane position and its opaque ARGB sprite.
@@ -31,15 +31,29 @@ fn copy_opaque(dst: &mut [u32], src: &[u32]) -> u32 {
 /// The mailbox holds the previous acknowledged image. Compare while replacing
 /// it, using the exact opaque ARGB words PD53 will upload. Only cursor rows
 /// need the sprite test, including when a move exposes old cursor pixels.
-fn copy_changed(dst: &mut [u32], src: &[u32], cursor: Option<PlaneCursor>) -> bool {
-    let Some(cursor) =
-        cursor.filter(|c| (1..=4).contains(&c.scale) && c.x < MAX_WIDTH && c.y < MAX_HEIGHT)
-    else {
-        return copy_opaque(dst, src) != 0;
-    };
+fn copy_changed(dst: &mut [u32], src: &[u32], cursor: Option<PlaneCursor>) -> u32 {
+    let mut changed = 0;
+    for (strip, (output, input)) in dst.chunks_mut(MAX_ROWS * MAX_WIDTH)
+        .zip(src.chunks(MAX_ROWS * MAX_WIDTH)).enumerate() {
+        let y0 = strip * MAX_ROWS;
+        let y1 = y0 + output.len() / MAX_WIDTH;
+        let sprite = cursor.filter(|c| (1..=4).contains(&c.scale) && c.x < MAX_WIDTH
+            && c.y < y1 && c.y.saturating_add(16 * c.scale) > y0);
+        let diff = if let Some(cursor) = sprite {
+            copy_cursor_strip(output, input, y0, y1, cursor)
+        } else {
+            copy_opaque(output, input)
+        };
+        if diff != 0 { changed |= 1 << strip; }
+    }
+    changed
+}
+
+fn copy_cursor_strip(dst: &mut [u32], src: &[u32], y0: usize, y1: usize, cursor: PlaneCursor) -> u32 {
     let cols = (MAX_WIDTH - cursor.x).min(8 * cursor.scale);
-    let rows = (MAX_HEIGHT - cursor.y).min(16 * cursor.scale);
-    let top = cursor.y * MAX_WIDTH;
+    let first = y0.max(cursor.y);
+    let rows = y1.min(cursor.y + 16 * cursor.scale) - first;
+    let top = (first - y0) * MAX_WIDTH;
     let bottom = top + rows * MAX_WIDTH;
     let mut changes = copy_opaque(&mut dst[..top], &src[..top]);
     changes |= copy_opaque(&mut dst[bottom..], &src[bottom..]);
@@ -52,7 +66,7 @@ fn copy_changed(dst: &mut [u32], src: &[u32], cursor: Option<PlaneCursor>) -> bo
             &mut dst[right..row + MAX_WIDTH],
             &src[right..row + MAX_WIDTH],
         );
-        let bits = cursor.bitmap[y / cursor.scale];
+        let bits = cursor.bitmap[(first - cursor.y + y) / cursor.scale];
         for col in 0..cols {
             let pixel = if bits & (0x80 >> (col / cursor.scale)) != 0 {
                 cursor.color
@@ -63,7 +77,7 @@ fn copy_changed(dst: &mut [u32], src: &[u32], cursor: Option<PlaneCursor>) -> bo
             dst[left + col] = pixel;
         }
     }
-    changes != 0
+    changes
 }
 
 /// The Intel front is unchanged when `last_damage` has not advanced. In that
@@ -72,7 +86,7 @@ fn copy_changed(dst: &mut [u32], src: &[u32], cursor: Option<PlaneCursor>) -> bo
 /// draw the new one; overlap belongs entirely to the new rectangle.
 fn copy_cursor_delta(
     dst: &mut [u32], src: &[u32], old: Option<PlaneCursor>, new: Option<PlaneCursor>,
-) -> bool {
+) -> u32 {
     let bounds = |cursor: PlaneCursor| {
         ((1..=4).contains(&cursor.scale) && cursor.x < MAX_WIDTH && cursor.y < MAX_HEIGHT)
             .then(|| {
@@ -92,7 +106,7 @@ fn copy_cursor_delta(
                 }
                 let at = row * MAX_WIDTH + col;
                 let pixel = src[at] | OPAQUE;
-                changes |= dst[at] ^ pixel;
+                if dst[at] != pixel { changes |= 1 << (row / MAX_ROWS); }
                 dst[at] = pixel;
             }
         }
@@ -107,18 +121,19 @@ fn copy_cursor_delta(
                 } else {
                     src[at]
                 } | OPAQUE;
-                changes |= dst[at] ^ pixel;
+                if dst[at] != pixel { changes |= 1 << ((y + row) / MAX_ROWS); }
                 dst[at] = pixel;
             }
         }
     }
-    changes != 0
+    changes
 }
 
 pub struct SnapshotPublisher {
     bank: Producer,
     last_candidate: Option<(u64, Option<PlaneCursor>)>,
     last_cursor_delta: bool,
+    previous_changes: u32,
 }
 
 impl SnapshotPublisher {
@@ -134,6 +149,7 @@ impl SnapshotPublisher {
             bank,
             last_candidate: None,
             last_cursor_delta: false,
+            previous_changes: u32::MAX,
         }
     }
 
@@ -178,7 +194,7 @@ impl SnapshotPublisher {
             } else {
                 copy_changed(snapshot, pixels, cursor)
             };
-            if request != 1 && !changed {
+            if request != 1 && changed == 0 {
                 // Exact equality leaves the previous image and request intact.
                 return None;
             }
@@ -187,7 +203,10 @@ impl SnapshotPublisher {
             } else {
                 0
             };
+            let retained_strips = !(self.previous_changes | changed);
+            self.previous_changes = changed;
             Some(Frame {
+                retained_strips,
                 generation,
                 qualification_hash,
                 capture_ticks,
@@ -242,13 +261,43 @@ mod tests {
             bitmap: &[0x80; 16],
             color: 0x00ff_ffff,
         };
-        assert!(copy_changed(&mut dst, &src, Some(cursor)));
+        assert_ne!(copy_changed(&mut dst, &src, Some(cursor)), 0);
         src[0] = 0x87dc_ba12;
         src[1] = 0x0012_3456;
-        assert!(!copy_changed(&mut dst, &src, Some(cursor)));
+        assert_eq!(copy_changed(&mut dst, &src, Some(cursor)), 0);
         assert_eq!(&dst[..2], &[0xffff_ffff, 0xff12_3456]);
-        assert!(copy_changed(&mut dst, &src, None));
+        assert_ne!(copy_changed(&mut dst, &src, None), 0);
         assert_eq!(&dst[..2], &[0xffdc_ba12, 0xff12_3456]);
+    }
+
+    #[test]
+    fn retained_strips_reconstruct_alternating_surfaces_across_repaints() {
+        let mut data = vec![0u64; DATA_BYTES as usize / 8];
+        let mut ack = vec![0u64; ACK_BYTES as usize / 8];
+        let producer = unsafe { Producer::at(data.as_mut_ptr().cast(), ack.as_ptr().cast()) };
+        let mut consumer = unsafe { Consumer::at(data.as_ptr().cast(), ack.as_mut_ptr().cast()) };
+        let mut publisher = SnapshotPublisher::new(producer);
+        let mut front = vec![OPAQUE; FRAME_PIXELS];
+        let mut pair = [front.clone(), front.clone()];
+        let strip_len = MAX_ROWS * MAX_WIDTH;
+        for (i, row) in [0, 100, 1024, 256, 65, 300].into_iter().enumerate() {
+            front[row * MAX_WIDTH] ^= 1;
+            let request = consumer.request_after(i as u64).unwrap();
+            let damage = request;
+            publisher.step(1, damage, MAX_WIDTH, MAX_HEIGHT, &front, None, || 0).unwrap();
+            consumer.consume(request, |receipt, captured| {
+                let mut copied = 0;
+                for (strip, dest) in pair[i % 2].chunks_mut(strip_len).enumerate() {
+                    if i < 3 || receipt.retained_strips & (1 << strip) == 0 {
+                        dest.copy_from_slice(&captured[strip * strip_len..strip * strip_len + dest.len()]);
+                        copied += 1;
+                    }
+                }
+                if i >= 3 { assert_eq!(copied, 2); }
+                assert_eq!(pair[i % 2], front);
+                Ok::<_, ()>(())
+            }).unwrap().unwrap();
+        }
     }
 
     #[test]

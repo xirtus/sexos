@@ -83,11 +83,12 @@
 
 extern crate alloc;
 
+pub mod ai_skills;
 pub mod ast;
 mod builtins;
 mod complete;
-pub mod engine;
 pub mod editor;
+pub mod engine;
 pub mod ergonomics;
 pub mod error;
 mod eval;
@@ -95,6 +96,7 @@ pub mod formats;
 pub mod highlight;
 pub mod history;
 pub mod host;
+pub mod jobs;
 pub mod lexer;
 pub mod mem_host;
 pub mod parser;
@@ -112,18 +114,20 @@ pub mod width;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-pub use complete::{Completion, CompletionKind};
-pub use engine::{Engine, ExternalRequest, ExternalResult, Output, Step};
+pub use ai_skills::{AiSkill, SkillContext, SkillInvocation, SkillParseError, SkillRegistry};
+pub use complete::{help_flags_to_completions, parse_help_flags, Completion, CompletionKind, HelpFlag};
+pub use engine::{Engine, ExternalRequest, ExternalResult, Output, RcReport, Step};
 pub use error::{ShellError, Span};
 pub use highlight::Style;
 pub use host::{DirEntry, EntryKind, Host, JobId, JobInfo, JobState, ProcessInfo};
+pub use jobs::{DirStack, JobTable};
 pub use mem_host::MemHost;
 pub use value::{PathMember, Record, Value};
 
 impl Engine {
     /// Completions for the word that ends at `cursor` (a byte offset into `line`).
     pub fn complete(&self, line: &str, cursor: usize, host: &dyn Host) -> Vec<Completion> {
-        complete::complete(line, cursor, host, self.vars())
+        complete::complete_with_help(line, cursor, host, self.vars(), Some(self.help_cache()))
     }
 
     /// Completions including aliases, interactive terminal commands, and theme names.

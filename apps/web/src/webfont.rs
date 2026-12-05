@@ -28,7 +28,7 @@ fn usable(f: &FontFace) -> Option<&str> {
 impl Browser {
     /// Loads the fonts `faces` name ((the address their sheet came from, rule)) and adds
     /// their families.
-    pub(super) fn load_fonts(&mut self, faces: Vec<(String, FontFace)>) {
+    pub(super) fn load_fonts(&mut self, faces: Vec<(String, FontFace)>) -> bool {
         let mut found = Vec::new();
         let mut fetched = 0;
         for (base, face) in faces {
@@ -46,13 +46,15 @@ impl Browser {
                         Err(_) => None,
                     };
                     self.buf = Vec::new();
-                    sex_pdx::serial_record!("[web.font] family={} loaded={} url={}", face.family, n.is_some() as u8, url);
+                    web_record!("[web.font] family={} loaded={} url={}", face.family, n.is_some() as u8, url);
                     self.web_fonts.push((url, n));
                     n
                 }
             };
             if let Some(n) = number { found.push((face.family, face.bold, face.italic, n)); }
         }
-        if !found.is_empty() { sex_html::style::add_web_fonts(found); }
+        if found.is_empty() { return false; }
+        sex_html::style::add_web_fonts(found);
+        true
     }
 }

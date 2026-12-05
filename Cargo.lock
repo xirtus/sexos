@@ -373,8 +373,12 @@ name = "assuit"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "sex-font",
+ "sex-icons",
+ "sex-langpacks",
  "sex-office",
  "sex-std",
+ "sex-theme",
  "sha2 0.10.9",
  "wordcraft-engine",
 ]
@@ -917,11 +921,15 @@ dependencies = [
 name = "calendar"
 version = "0.1.0"
 dependencies = [
+ "dreamroot-core",
+ "libm",
  "sex-app",
  "sex-calendar",
  "sex-dav",
  "sex-fetch",
  "sex-font",
+ "sex-icons",
+ "sex-office",
  "sex-pdx",
  "sex-theme",
 ]
@@ -1967,6 +1975,7 @@ version = "0.1.0"
 dependencies = [
  "linked_list_allocator",
  "sex-bt",
+ "sex-gamepad",
  "sex-pdx",
 ]
 
@@ -2196,7 +2205,7 @@ dependencies = [
 [[package]]
 name = "dreamroot-core"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/dreamroot?rev=40ffa2d72cbcda868436c5ddbb9b07fd716802ea#40ffa2d72cbcda868436c5ddbb9b07fd716802ea"
+source = "git+https://github.com/xirtus/dreamroot?rev=c142033b67a6a489f6eecf83e12fbe5b712f8de8#c142033b67a6a489f6eecf83e12fbe5b712f8de8"
 
 [[package]]
 name = "driftspark"
@@ -4816,6 +4825,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leeloo-keychain"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leeloo-trousseau"
 version = "0.1.0"
 dependencies = [
@@ -4922,14 +4940,6 @@ name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
-
-[[package]]
-name = "linen"
-version = "0.1.0"
-dependencies = [
- "sex-object-model",
- "sex-pdx",
-]
 
 [[package]]
 name = "linesweeper"
@@ -6022,6 +6032,8 @@ dependencies = [
  "sex-image",
  "sex-office",
  "sex-std",
+ "sex-theme",
+ "unicode-segmentation",
  "vellum-edit",
 ]
 
@@ -6541,6 +6553,8 @@ name = "quil-core"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "miniz_oxide 0.9.1",
+ "sha1 0.10.7",
 ]
 
 [[package]]
@@ -7436,13 +7450,18 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "leeloo-keychain",
  "leeloo-trousseau",
  "leeloo-wink",
  "sex-app",
  "sex-config",
  "sex-fetch",
  "sex-font",
+ "sex-keymap",
+ "sex-l10n",
+ "sex-langpacks",
  "sex-pdx",
+ "sex-shape",
  "sex-theme",
 ]
 
@@ -7493,6 +7512,7 @@ version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
  "p256",
+ "sex-gamepad",
 ]
 
 [[package]]
@@ -7544,6 +7564,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-keychain",
  "leeloo-trousseau",
  "leeloo-wink",
 ]
@@ -7555,6 +7576,14 @@ dependencies = [
  "drag-vmm",
  "libc",
  "sex-pdx",
+]
+
+[[package]]
+name = "sex-crt"
+version = "0.1.0"
+dependencies = [
+ "sex-libc",
+ "sex-std",
 ]
 
 [[package]]
@@ -7663,6 +7692,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-gamepad"
+version = "0.1.0"
+
+[[package]]
 name = "sex-gate"
 version = "0.1.0"
 dependencies = [
@@ -7673,9 +7706,12 @@ dependencies = [
 name = "sex-gl"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libm",
  "naga",
  "pp-rs",
+ "sex-app",
+ "sex-pdx",
 ]
 
 [[package]]
@@ -7796,6 +7832,7 @@ dependencies = [
  "sex-webaudio",
  "sha2 0.10.9",
  "wasmi",
+ "wasmparser 0.228.0",
 ]
 
 [[package]]
@@ -7859,8 +7896,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-l10n"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-config",
+]
+
+[[package]]
 name = "sex-lanes"
 version = "0.1.0"
+
+[[package]]
+name = "sex-langpacks"
+version = "0.1.0"
+dependencies = [
+ "sex-archive",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "sex-laptop"
@@ -7947,6 +8000,8 @@ name = "sex-office"
 version = "0.1.0"
 dependencies = [
  "sex-font",
+ "sex-icons",
+ "sex-pdx",
 ]
 
 [[package]]
@@ -7965,6 +8020,7 @@ dependencies = [
  "sex-config",
  "sex-net-config",
  "sex-trust-config",
+ "sexfs",
  "spin",
  "x86_64",
 ]
@@ -8218,9 +8274,11 @@ name = "sex-web"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "serde_json",
  "sex-canvas",
  "sex-fetch",
  "sex-font",
+ "sex-gl",
  "sex-html",
  "sex-image",
  "sex-js",
@@ -8271,6 +8329,9 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "linked_list_allocator",
+ "sex-hotplug",
+ "sex-hwdb",
+ "sex-i2c-dw",
  "sex-laptop",
  "sex-pdx",
 ]
@@ -8321,6 +8382,7 @@ dependencies = [
  "sex-config",
  "sex-crypt",
  "sex-disk",
+ "sex-langpacks",
  "sex-object-model",
  "sex-organize",
  "sex-pdx",
@@ -8364,6 +8426,7 @@ name = "sexnet"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.1",
+ "leeloo-keychain",
  "libsys",
  "linked_list_allocator",
  "serde",
@@ -8374,6 +8437,37 @@ dependencies = [
  "sex-tls",
  "sex-wifi",
  "spin",
+]
+
+[[package]]
+name = "sexport"
+version = "0.1.0"
+dependencies = [
+ "sex-app",
+ "sex-fetch",
+ "sex-image",
+ "sex-pdx",
+ "sexport-ui",
+ "weft",
+]
+
+[[package]]
+name = "sexport-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/sexport?rev=d1b17dc03ecd28935ff6faa2e989ded446ca1d65#d1b17dc03ecd28935ff6faa2e989ded446ca1d65"
+dependencies = [
+ "sex-archive",
+ "sex-fetch",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "sexport-ui"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/sexport?rev=d1b17dc03ecd28935ff6faa2e989ded446ca1d65#d1b17dc03ecd28935ff6faa2e989ded446ca1d65"
+dependencies = [
+ "sexport-core",
+ "weft",
 ]
 
 [[package]]
@@ -8413,6 +8507,7 @@ dependencies = [
 name = "sexusb"
 version = "0.1.0"
 dependencies = [
+ "sex-gamepad",
  "sex-pdx",
  "sex-rt",
  "sex-thunderbolt",
@@ -8526,6 +8621,7 @@ dependencies = [
 name = "silk-shell"
 version = "0.1.0"
 dependencies = [
+ "leeloo-wink",
  "sex-config",
  "sex-graphics",
  "sex-ime",
@@ -8833,8 +8929,10 @@ dependencies = [
  "gridcraft-engine",
  "quick-xml 0.41.0",
  "serde_json",
+ "sex-font",
  "sex-office",
  "sex-std",
+ "sex-theme",
  "zip 3.0.0",
 ]
 
@@ -10752,6 +10850,8 @@ dependencies = [
  "hayro",
  "lopdf",
  "miniz_oxide 0.9.1",
+ "p256",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -11195,6 +11295,7 @@ dependencies = [
  "sex-app",
  "sex-font",
  "sex-icons",
+ "sex-l10n",
  "sex-pdx",
  "sex-theme",
  "taffy",
@@ -11556,6 +11657,15 @@ dependencies = [
  "x11-dl",
  "x11rb",
  "xkbcommon-dl",
+]
+
+[[package]]
+name = "wink"
+version = "0.1.0"
+dependencies = [
+ "leeloo-wink",
+ "sex-fetch",
+ "sex-std",
 ]
 
 [[package]]

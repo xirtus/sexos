@@ -2,6 +2,18 @@
 #![no_main]
 extern crate alloc;
 mod paging_probe;
+#[allow(dead_code)]
+mod audio_dsp;
+#[allow(dead_code)]
+mod eq;
+#[allow(dead_code)]
+mod convolver;
+#[allow(dead_code)]
+mod compressor_bus;
+#[allow(dead_code)]
+mod routing;
+#[allow(dead_code)]
+mod audio_pipeline;
 mod sound;
 mod restricted;
 mod resample;
@@ -685,6 +697,7 @@ pub extern "C" fn _start() -> ! {
                 && msg.arg0 == sex_pdx::nvidia_gpu::HDA_ELD_VERIFY_VERSION
                 && msg.arg1.is_power_of_two() && msg.arg2 < 4;
             let result = if valid { sound::open_ga104_route() } else { Err("invalid_request") };
+            if result.is_ok() { sound::follow_ga104_route(); }
             let reply = result.map_or(0, |epoch| sex_pdx::nvidia_gpu::HDA_ROUTE_READY | epoch);
             sex_pdx::serial_record!("[bell.hdmi.route.open] caller={} display={:#x} head={} valid={} result={:?} reply={:#018x}",
                 msg.caller_pd, msg.arg1, msg.arg2, valid as u8, result, reply);

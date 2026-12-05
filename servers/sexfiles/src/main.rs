@@ -25,7 +25,10 @@ mod restricted_io;
 mod restricted_control;
 mod restricted_load;
 mod restricted_data;
+mod handle_table;
 mod fs_service;
+mod versions;
+mod versions_plan;
 mod page_cache;
 #[allow(dead_code)]
 mod ipc_v2;
@@ -53,6 +56,7 @@ mod config_store;
 mod password_store;
 mod account_store;
 mod trousseau_store;
+mod keychain_store;
 mod bt_bonds;
 mod wink_adverts;
 mod gate_ping;

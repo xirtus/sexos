@@ -240,6 +240,84 @@ impl ReadIoStats {
             device_bytes: self.device_bytes.checked_sub(before.device_bytes)? })
     }
 }
+/// Handles: a folder or file a run holds open, named by a number Files gave it.
+///
+/// A handle names the object itself, not a path: it follows the object through any
+/// rename, and a path used with it is walked down from that object, one plain name at
+/// a time (no `..`, no links), so it reaches the object or its contents and nothing
+/// else. A handle carries rights (`open::READ`, `WRITE`, `MODIFY`); one opened through
+/// another never has more than the one it came from. Handles are a run's own: they end
+/// with the run, with the volume they are on (eject, home lock), and with Files' own
+/// run ([`BAD_HANDLE`]).
+///
+/// OPEN and CLOSE, and any of STAT, LIST, MKDIR, CREATE, REMOVE, RENAME, READ, WRITE and
+/// TRUNCATE with [`AT`] set in the kind, carry in the path area a handle (u32 LE,
+/// [`HANDLE_BYTES`]) and then a path relative to it; RENAME carries both handles, then
+/// the two paths with a NUL between. An empty path is the handle's own object. The handle
+/// [`NAMESPACE`] stands for the run's names as path requests spell them (its own
+/// folder, `@/granted/path`), so a first OPEN starts there.
+///
+/// REMOVE with [`AT`]: `offset` may be `open::FILE` or `open::DIR`, to remove the entry
+/// only if it is that (IS_DIR or NOT_DIR otherwise).
+///
+/// OPEN: `offset` holds [`open`] flags and rights. The reply's value is the new handle
+/// and the data area holds the object's STAT answer. CREATE with EXCL makes the entry
+/// or answers EXISTS in the one request.
+pub const OPEN: u8 = 54;
+/// Gives a handle back. The path area holds only the handle.
+pub const CLOSE: u8 = 55;
+/// Set in a request's kind: the path area starts with a handle.
+pub const AT: u8 = 0x80;
+pub const HANDLE_BYTES: usize = 4;
+pub const NAMESPACE: u32 = 0;
+/// The most handles one run holds at a time.
+pub const HANDLES_MAX: usize = 1023;
+/// The handle is not one this run holds: closed, revoked with its volume, or from
+/// before Files restarted.
+pub const BAD_HANDLE: u8 = 63;
+/// The run already holds [`HANDLES_MAX`] handles.
+pub const TOO_MANY: u8 = 64;
+pub mod open {
+    /// Make the entry if nothing has the name (a folder with `DIR`, else a file).
+    pub const CREATE: u64 = 1;
+    /// With `CREATE`: answer EXISTS if something has the name.
+    pub const EXCL: u64 = 1 << 1;
+    /// Cut an existing file to nothing. Needs `WRITE`.
+    pub const TRUNC: u64 = 1 << 2;
+    /// The object must be a folder (NOT_DIR otherwise).
+    pub const DIR: u64 = 1 << 3;
+    /// The object must be a file (IS_DIR otherwise).
+    pub const FILE: u64 = 1 << 4;
+    /// Read a file's bytes, list a folder, open what is inside it.
+    pub const READ: u64 = 1 << 8;
+    /// Change a file's bytes or length.
+    pub const WRITE: u64 = 1 << 9;
+    /// Add, remove and rename a folder's entries.
+    pub const MODIFY: u64 = 1 << 10;
+    pub const RIGHTS: u64 = READ | WRITE | MODIFY;
+    pub const FLAGS: u64 = CREATE | EXCL | TRUNC | DIR | FILE;
+}
+/// A request's path area in the handle form: the handle, then the relative path.
+pub fn split_handle(area: &[u8]) -> Option<(u32, &[u8])> {
+    let (head, rest) = area.split_first_chunk::<HANDLE_BYTES>()?;
+    Some((u32::from_le_bytes(*head), rest))
+}
+/// A path relative to a handle, cleaned into `out` as plain names joined by `/`: empty
+/// parts and `.` drop out; `..`, a NUL or a result too long for `out` refuse it. The
+/// result is empty for the handle's own object.
+pub fn relative(path: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut n = 0;
+    for part in path.split(|b| *b == b'/') {
+        if part.is_empty() || part == b"." { continue; }
+        if part == b".." || part.contains(&0) { return None; }
+        let sep = (n > 0) as usize;
+        if n + sep + part.len() > out.len() { return None; }
+        if sep == 1 { out[n] = b'/'; }
+        out[n + sep..n + sep + part.len()].copy_from_slice(part);
+        n += sep + part.len();
+    }
+    Some(n)
+}
 pub const PICK_OPEN: u8 = 0;
 pub const PICK_SAVE: u8 = 1;
 pub const PICK_FOLDER: u8 = 2;
@@ -279,7 +357,7 @@ pub fn message(status: u8) -> &'static [u8] {
         OK => b"ok", UNAVAILABLE => b"no filesystem on this disk", NOT_FOUND => b"not found", EXISTS => b"already exists",
         NOT_DIR => b"not a directory", IS_DIR => b"is a directory", NOT_EMPTY => b"directory not empty", NAME => b"bad name",
         NO_SPACE => b"disk full", IO => b"disk error", CORRUPT => b"damaged data found", DENIED => b"not allowed",
-        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", LOCKED => b"locked by another program", _ => b"invalid request",
+        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", LOCKED => b"locked by another program", BAD_HANDLE => b"no longer open", TOO_MANY => b"too many open files", _ => b"invalid request",
     }
 }
 
@@ -369,6 +447,58 @@ pub mod runs {
             assert!(is_grant(b"@/x") && is_grant(PACKAGES) && !is_grant(b"spin") && !is_grant(b"@"));
         }
     }
+}
+/// Revision history (`sex_app::files::save_document`, Files `versions.rs`). The path
+/// region holds `saving name\0document`, like RENAME; `offset` is the save's kind
+/// (`versions::SAVED`, `AUTO`). The saving name goes over the document and the file it
+/// replaces is kept as a version when the rules allow (value 1), in one commit. Volumes
+/// under /media answer UNSUPPORTED: the caller renames as before.
+pub const SAVE_VERSION: u8 = 56;
+/// A page of the document's versions, newest first, from index `offset`:
+/// `versions::LIST_HEAD` (next index, 0 = no more), then entries (`versions::entries`).
+pub const VERSIONS: u8 = 57;
+/// Bytes of one version from byte `offset`. Data in: the version's name, `length` bytes;
+/// data out: its bytes, up to `DATA_MAX`. The value is the count.
+pub const VERSION_READ: u8 = 58;
+/// `offset` `versions::RESTORE` (what the document held is kept as a version first) or
+/// `versions::DROP`; data: the version's name, `length` bytes.
+pub const VERSION_SET: u8 = 59;
+pub mod versions {
+    pub const SAVED: u64 = b's' as u64;
+    pub const AUTO: u64 = b'a' as u64;
+    /// A version made by restoring another.
+    pub const RESTORED: u8 = b'r';
+    pub const RESTORE: u64 = 0;
+    pub const DROP: u64 = 1;
+    pub const LIST_HEAD: usize = 8;
+    /// stamp (u64 Unix seconds), size (u64), kind, name length.
+    pub const ENTRY_HEAD: usize = 18;
+    pub const LIST_MAX: usize = 4000;
+    pub const NAME_MAX: usize = 20;
+    pub fn put(out: &mut [u8], stamp: u64, size: u64, kind: u8, name: &[u8]) {
+        out[..8].copy_from_slice(&stamp.to_le_bytes());
+        out[8..16].copy_from_slice(&size.to_le_bytes());
+        out[16] = kind;
+        out[17] = name.len() as u8;
+        out[ENTRY_HEAD..ENTRY_HEAD + name.len()].copy_from_slice(name);
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Entry<'a> { pub stamp: u64, pub size: u64, pub kind: u8, pub name: &'a [u8] }
+    /// The entries of a VERSIONS reply of `len` bytes (`page[..len]`).
+    pub fn entries(page: &[u8]) -> impl Iterator<Item = Entry<'_>> {
+        let mut at = LIST_HEAD;
+        core::iter::from_fn(move || {
+            if at + ENTRY_HEAD > page.len() { return None; }
+            let h = &page[at..];
+            let n = h[17] as usize;
+            if at + ENTRY_HEAD + n > page.len() { return None; }
+            let e = Entry { stamp: u64::from_le_bytes(h[..8].try_into().unwrap()), size: u64::from_le_bytes(h[8..16].try_into().unwrap()), kind: h[16], name: &h[ENTRY_HEAD..ENTRY_HEAD + n] };
+            at += ENTRY_HEAD + n;
+            Some(e)
+        })
+    }
+    /// The next page's index in a VERSIONS reply (0: none).
+    pub fn next(page: &[u8]) -> u64 { page.get(..8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())) }
 }
 /// Whole-file replace (`sex_app::files::write`): the new bytes go to `.NAME.saving`
 /// beside the file, then RENAME puts them over it in one commit, so a crash or a full

@@ -76,5 +76,3 @@ pub fn commit(pd: &crate::capability::ProtectionDomain, va: u64) -> Option<bool>
     Some(true)
 }
 
-/// For the fault report: whether `va` is `pd`'s stack guard page.
-pub fn is_guard(pd: u32, va: u64) -> bool { growth(pd).is_some_and(|(guard, _, _)| va & !0xfff == guard) }

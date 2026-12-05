@@ -386,6 +386,8 @@ pub fn refused(line: &[u8]) -> bool {
         // Files runs the graft when `go` is any of its words (`install` is its old name).
         Some(b"graft") | Some(b"install") => words.any(|w| w == b"go"),
         Some(b"format") | Some(b"mkfs") => true,
+        // Turning Tether's hands back on is the person's (turning them off is not refused).
+        Some(b"tether") => words.next() == Some(b"input") && words.next() == Some(b"on"),
         _ => false,
     }
 }
@@ -415,6 +417,9 @@ impl Tether {
 
     /// Connecting or connected.
     pub fn active(&self) -> bool { self.phase != Phase::Idle }
+    /// A live control tether (lines from the other computer run here): Tether's hands
+    /// may be held (`silk_command::Silk::hands`).
+    pub fn live_control(&self) -> bool { self.phase == Phase::Live && !self.sweep.active }
     /// Running a Wi-Fi benchmark sweep (`tether sweep`).
     pub fn sweeping(&self) -> bool { self.sweep.active }
     /// Has a network call out (the shared region is in use).
@@ -443,6 +448,17 @@ impl Tether {
                 sb.push(b"Usage: tether HOST[:PORT] (default port 7177), tether off");
                 sb.push(b"Wi-Fi test run: tether sweep HOST [ROUNDS] (results in /media/Ventoy/wifi-sweep.txt)");
                 sb.push(b"On the other computer: python3 scripts/tether_host.py");
+            }
+            return;
+        }
+        // Tether's hands: whether the tether may type and click (keys and pointer).
+        if args == b"input" || args.starts_with(b"input ") {
+            let silk = unsafe { &mut *core::ptr::addr_of_mut!(crate::silk_command::SILK) };
+            match trim(&args[5..]) {
+                b"on" => { silk.allow_hands(true); sb.push(b"tether: input on (while the tether is live it may type and click; the panel shows TH)."); }
+                b"off" => { silk.allow_hands(false); sb.push(b"tether: input off (the tether no longer types or clicks)."); }
+                b"" => sb.push(if silk.hands_held() { &b"tether: input on, hands held (TH in the panel)."[..] } else if silk.hands_allowed() { &b"tether: input on (hands are taken while a tether is live)."[..] } else { &b"tether: input off."[..] }),
+                _ => sb.push(b"Usage: tether input [on|off]"),
             }
             return;
         }

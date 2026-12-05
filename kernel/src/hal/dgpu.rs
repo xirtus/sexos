@@ -160,7 +160,6 @@ fn scan() -> Vec<Found> {
     out
 }
 
-pub fn powered_off(b: Bdf) -> bool { OFF.lock().iter().any(|o| !o.on && o.gpu.bus == b.bus && o.gpu.dev == b.dev) }
 
 /// BOOT: find discrete GPUs and park the ones nothing will drive in D3hot.
 /// `nvidia_driven`: the boot entry started `sexgpu-nv`, which boots NVIDIA GPUs
@@ -328,6 +327,12 @@ fn power_on(o: &mut Off) -> bool {
     true
 }
 
+/// The power group (index in the `FW_DGPU` list) a function on `bus` belongs to, and
+/// whether it is powered now.
+pub fn group(bus: u8) -> Option<(u8, bool)> {
+    OFF.lock().iter().enumerate().find(|(_, o)| o.gpu.bus == bus).map(|(i, o)| (i as u8, o.on))
+}
+
 fn pack(b: Bdf) -> u64 { w::bdf(b.bus, b.dev, b.func) as u64 }
 
 fn quarantined_gpu_dma_quiet() -> bool {
@@ -383,9 +388,10 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
     let Some(o) = list.get_mut(index) else { return [w::INVALID, 0, 0, 0, 0] };
     match op {
         w::DGPU_INFO => {
+            let (enrolled, held) = crate::lease_handover::group_state(index as u8);
             let mut words = [0u64; 2];
             for (i, b) in o.chain.iter().take(8).enumerate() { words[i / 4] |= pack(*b) << ((i % 4) * 16); }
-            [w::OK, pack(o.gpu) | (o.port_alone as u64) << 16 | (o.recovery_only as u64) << 17 | (o.chain.len().min(8) as u64) << 20 | (o.vendor as u64) << 32,
+            [w::OK, pack(o.gpu) | (o.port_alone as u64) << 16 | (o.recovery_only as u64) << 17 | (held as u64) << 18 | (enrolled as u64) << 19 | (o.chain.len().min(8) as u64) << 20 | (o.vendor as u64) << 32,
              words[0], words[1], o.device as u64]
         }
         w::DGPU_PORT_D3 if o.port_alone && !o.on => {
@@ -417,6 +423,7 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             || (o.cold && o.cold_generation > 0 && crate::service_restart::gpu_crash_power_cut_ready()
                 && quarantined_gpu_dma_quiet())) => {
             let on = power_on(o);
+            if on { crate::lease_handover::power_restored(index as u8); }
             if on && o.recovery_only && cfg!(feature = "diagnostic-gpu-elf-swap") {
                 // The explicit cold-wake diagnostic is past quarantine and
                 // verified physical power loss. Observe reset state without
@@ -452,7 +459,14 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             }
             [w::OK, on as u64, on as u64, 0, 0]
         }
-        w::DGPU_PREPARE if o.on && (!o.recovery_only || crash_power_cut_qualified(o)) && prepare(o) => [w::OK, 0, 0, 0, 0],
+        // Admission for a power cut: refused while a driver holds a lease behind it.
+        w::DGPU_PREPARE if o.on && (!o.recovery_only || crash_power_cut_qualified(o)) => {
+            if !crate::lease_handover::power_cut(index as u8) {
+                serial_println!("[gpu.power] at={} action=prepare ok=0 reason=lease_held", o.gpu);
+                return [w::BUSY, 0, 0, 0, 0];
+            }
+            if prepare(o) { [w::OK, 0, 0, 0, 0] } else { [w::INVALID, 0, 0, 0, 0] }
+        }
         _ => [w::INVALID, 0, 0, 0, 0],
     }
 }

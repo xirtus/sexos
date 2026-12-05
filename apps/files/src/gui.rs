@@ -38,6 +38,8 @@ const PAGE_UP: u8 = 0x49;
 const PAGE_DOWN: u8 = 0x51;
 const F9: u8 = 0x43;
 const F10: u8 = 0x44;
+const F3: u8 = 0x3D;
+const KEY_W: u8 = 0x11;
 const KEY_A: u8 = 0x1E;
 const KEY_DOT: u8 = 0x34;
 const KEY_L: u8 = 0x26;
@@ -54,6 +56,10 @@ struct PlaceRow { label: String, path: Vec<u8>, icon: &'static str, section: &'s
 
 struct MenuState { x: i32, y: i32, rows: Vec<(String, &'static str, Option<Cmd>, bool, bool)> }
 
+/// A menu the system shows (Ruffle): its token, the command of each id (id - 1), and
+/// the same menu for the window to show itself if the Shell refuses it.
+struct SystemMenu { token: u32, cmds: Vec<Cmd>, fallback: MenuState }
+
 pub struct Gui {
     painter: Painter,
     layout: Layout,
@@ -62,18 +68,19 @@ pub struct Gui {
     preview: bool,
     pub hidden: bool,
     pub sort: (Sort, bool),
-    back: Vec<Vec<u8>>,
-    forward: Vec<Vec<u8>>,
+    pub(crate) back: Vec<Vec<u8>>,
+    pub(crate) forward: Vec<Vec<u8>>,
     /// A back/forward step is under way: the move is not new history.
-    stepping: bool,
-    last_cwd: Vec<u8>,
+    pub(crate) stepping: bool,
+    pub(crate) last_cwd: Vec<u8>,
     /// Selected names in the folder shown.
-    sel: BTreeSet<Vec<u8>>,
-    anchor: usize,
-    scroll: i32,
-    follow: bool,
+    pub(crate) sel: BTreeSet<Vec<u8>>,
+    pub(crate) anchor: usize,
+    pub(crate) scroll: i32,
+    pub(crate) follow: bool,
     hover: Option<Hit>,
     menu: Option<MenuState>,
+    ruffle: Option<SystemMenu>,
     press: Option<(i32, i32, Option<Hit>)>,
     last_click: (u64, Option<Hit>),
     /// The text field being typed into: its caret and the other end of its selection.
@@ -95,18 +102,59 @@ pub struct Gui {
     drop_target: Option<usize>,
     /// The window was drawn as the GUI at least once (pixels shown).
     drawn: bool,
+    /// Folder tabs: every tab's place; the active one's is live in `App` and refreshed on a switch.
+    pub(crate) tabs: Vec<crate::tabs::Tab>,
+    pub(crate) tab: usize,
+    /// Tabs closed this run, newest last, for Ctrl+Shift+T.
+    pub(crate) closed: Vec<crate::tabs::Tab>,
+    /// Split view (F3): the other pane.
+    pub(crate) pane: Option<crate::tabs::Pane>,
+    /// Compress dialog: the format chosen (0 zip, 1 tar.gz, 2 tar.zst, 3 tar).
+    pub(crate) pack_format: usize,
 }
 
 fn key(code: u8, shift: bool, control: bool) -> Key { Key::new(code, shift, control) }
+
+/// The Menu key (Shift+F10 opens the context menu too).
+const MENU_KEY: u8 = 0x5D;
+
+/// The icon of a menu row's command (`sex_pdx::ruffle::icon`).
+fn menu_icon(cmd: Cmd) -> u8 {
+    use sex_app::menu::icon;
+    match cmd {
+        Cmd::Open => icon::FOLDER_OPEN,
+        Cmd::Cut => icon::CUT,
+        Cmd::Copy => icon::COPY,
+        Cmd::Paste => icon::PASTE,
+        Cmd::Rename | Cmd::BatchRename => icon::EDIT,
+        Cmd::Trash | Cmd::EmptyTrash => icon::TRASH,
+        Cmd::DeleteForever => icon::CLOSE,
+        Cmd::NewFolder => icon::FOLDER,
+        Cmd::Properties => icon::INFO,
+        Cmd::Compress => icon::DOWNLOAD,
+        Cmd::Extract => icon::UPLOAD,
+        Cmd::Tags => icon::STAR,
+        Cmd::Restore | Cmd::Undo => icon::UNDO,
+        Cmd::Eject => icon::ARROW_UP,
+        Cmd::ShowHidden => icon::EYE,
+        Cmd::Reload => icon::REFRESH,
+        Cmd::Find => icon::SEARCH,
+        Cmd::Network => icon::GLOBE,
+        Cmd::LockHome => icon::LOCK,
+        Cmd::Disks => icon::SAVE,
+        _ => icon::NONE,
+    }
+}
 
 impl Gui {
     pub fn new() -> Self {
         Gui {
             painter: Painter::new(), layout: Layout::default(), view: View::Details, sidebar: true, preview: true, hidden: false,
             sort: (Sort::Name, true), back: Vec::new(), forward: Vec::new(), stepping: false, last_cwd: Vec::new(), sel: BTreeSet::new(),
-            anchor: 0, scroll: 0, follow: true, hover: None, menu: None, press: None, last_click: (0, None), caret: 0, mark: None,
+            anchor: 0, scroll: 0, follow: true, hover: None, menu: None, ruffle: None, press: None, last_click: (0, None), caret: 0, mark: None,
             field_live: false, places: Vec::new(), places_at: 0, columns: Vec::new(), mtimes: BTreeMap::new(), space: String::new(),
             accent: look::ROSE, typed: (Vec::new(), 0), queue: VecDeque::new(), clip: Vec::new(), ask_delete: None, drop_target: None, drawn: false,
+            tabs: Vec::new(), tab: 0, closed: Vec::new(), pane: None, pack_format: 0,
         }
     }
     /// How the window was set up last time (view, panels, sort).
@@ -154,9 +202,9 @@ pub fn arrange(app: &mut App) {
 
 impl App {
     fn virtual_view(&self) -> bool { self.loom.inside.is_some() || self.loom.image.is_some() || self.loom.places.active() }
-    fn typing(&self) -> bool { self.input.is_some() || self.loom.prompt.is_some() }
+    pub(crate) fn typing(&self) -> bool { self.input.is_some() || self.loom.prompt.is_some() }
     fn tool_open(&self) -> bool { !matches!(self.loom.mode, crate::loom::Mode::None) }
-    fn picked_names(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn picked_names(&self) -> Vec<Vec<u8>> {
         let mut v: Vec<Vec<u8>> = self.entries.iter().filter(|e| self.gui.sel.contains(&e.name)).map(|e| e.name.clone()).collect();
         if v.is_empty() { if let Some(e) = self.entries.get(self.cursor) { v.push(e.name.clone()); } }
         v
@@ -411,6 +459,20 @@ impl App {
             },
             Cmd::PickCancel | Cmd::Cancel | Cmd::Stop => self.key(window, key(ESC, false, false)),
             Cmd::Ok => self.key(window, key(ENTER, false, false)),
+            Cmd::NewTab => self.tab_new(window, None, false),
+            Cmd::CloseTab => { let t = self.gui.tab; self.tab_close(window, t); }
+            Cmd::ReopenTab => self.tab_reopen(window),
+            Cmd::Split => self.split_toggle(window),
+            Cmd::OpenInTab => {
+                if let Some(e) = self.entries.get(self.cursor).filter(|e| e.dir) { let d = join(&self.cwd, &e.name); self.tab_new(window, Some(d), true); }
+            }
+            Cmd::CompressAs => {
+                let names = self.picked_names();
+                if names.is_empty() || self.virtual_view() { return; }
+                let stem = crate::archive::pack_stem(&self.entries, &names);
+                let paths = names.iter().map(|n| join(&self.cwd, n)).collect();
+                self.input = Some((Input::Compress(paths), stem));
+            }
         }
     }
 
@@ -453,6 +515,33 @@ impl App {
             return true;
         }
         if self.typing() { return self.field_key(k); }
+        // The Menu key and Shift+F10: the menu of the item under the cursor (or of the
+        // folder when it is empty), as a right click there would open it.
+        if (k.code == MENU_KEY || k.code == F10 && k.shift) && !k.control && !k.alt && self.confirm.is_none() && !self.loom.places.active() && !self.tool_open() {
+            let item = (self.cursor < self.entries.len()).then_some(Hit::Item(self.cursor));
+            let r = item.and_then(|h| self.gui.layout.rect(h)).or_else(|| self.gui.layout.rect(Hit::Content)).unwrap_or_default();
+            let (x, y) = if item.is_some() { (r.x + 24, r.y + r.h) } else { (r.x + r.w / 2, r.y + 40) };
+            return self.context_menu(window, x, y, item.or(Some(Hit::Content)), true);
+        }
+        // Dolphin's tabs and split view.
+        if !self.tool_open() {
+            if k.control && !k.alt {
+                match (k.code, k.shift) {
+                    (crate::KEY_T, false) => { self.command(window, Cmd::NewTab); return true; }
+                    (crate::KEY_T, true) => { self.command(window, Cmd::ReopenTab); return true; }
+                    (KEY_W, false) if self.gui.tabs.len() > 1 => { self.command(window, Cmd::CloseTab); return true; }
+                    (PAGE_UP, false) if self.gui.tabs.len() > 1 => { self.tab_step(window, false); return true; }
+                    (PAGE_DOWN, false) if self.gui.tabs.len() > 1 => { self.tab_step(window, true); return true; }
+                    _ => {}
+                }
+            }
+            if k.alt && !k.control && (0x02..=0x0A).contains(&k.code) && self.gui.tabs.len() > 1 {
+                let to = (k.code - 0x02) as usize;
+                self.tab_show(window, to.min(self.gui.tabs.len() - 1));
+                return true;
+            }
+            if k.code == F3 && !k.control && !k.alt { self.command(window, Cmd::Split); return true; }
+        }
         // A network place's form and lists take every key themselves.
         if self.loom.places.active() { return false; }
         if self.tool_open() || self.disk_ask.is_some() && matches!(k.code, crate::KEY_Y | crate::KEY_N) && !k.control { return false; }
@@ -638,14 +727,29 @@ impl App {
                 }
                 let modal = self.typing() && !matches!(self.input, Some((Input::Search | Input::Location, _))) || self.confirm.is_some() || self.gui.ask_delete.is_some();
                 if modal {
-                    if let Some(Hit::Button(cmd)) = hit { self.command(window, cmd); }
+                    match hit {
+                        Some(Hit::Button(cmd)) => self.command(window, cmd),
+                        Some(Hit::Choice(i)) => self.gui.pack_format = i.min(crate::archive::FORMATS.len() - 1),
+                        _ => {}
+                    }
                     return true;
                 }
                 // Clicking away from the toolbar field ends it, as Esc would.
                 if matches!(self.input, Some((Input::Search | Input::Location, _))) && !matches!(hit, Some(Hit::Field) | Some(Hit::Search)) {
                     self.key(window, key(ESC, false, false));
                 }
-                if button == 2 { return self.context_menu(window, x, y, hit); }
+                if button == 2 { return self.context_menu(window, x, y, hit, false); }
+                // A middle click on a folder opens it in a tab behind this one, as in Dolphin.
+                if button == 1 {
+                    if let Some(Hit::Item(i)) = hit {
+                        if let Some(e) = self.entries.get(i).filter(|e| e.dir && !self.virtual_view()) {
+                            let dir = join(&self.cwd, &e.name);
+                            self.tab_new(window, Some(dir), true);
+                            return true;
+                        }
+                    }
+                    return false;
+                }
                 if button != 0 { return false; }
                 let now = sex_pdx::get_ticks();
                 let double = self.gui.last_click.1 == hit && hit.is_some() && now.saturating_sub(self.gui.last_click.0) <= DOUBLE_MS;
@@ -663,9 +767,14 @@ impl App {
                 let Some(pl) = self.gui.places.get(i) else { return };
                 let (path, trash, network) = (pl.path.clone(), pl.trash, pl.network);
                 if network { self.command(window, Cmd::Network); }
-                else if trash { for _ in 0..16 { if !self.virtual_view() { break; } self.key(window, key(ESC, false, false)); } self.key(window, key(crate::KEY_T, false, true)); }
+                else if trash { let t = join(&disk_root(&self.cwd), TRASH); self.gui_go(window, t); }
                 else { self.gui_go(window, path); }
             }
+            Hit::Tab(i) => self.tab_show(window, i),
+            Hit::TabClose(i) => self.tab_close(window, i),
+            Hit::NewTab => self.tab_new(window, None, false),
+            Hit::OtherPane => self.split_focus(window),
+            Hit::Choice(i) => self.gui.pack_format = i.min(crate::archive::FORMATS.len() - 1),
             Hit::Back => self.back(window),
             Hit::Forward => self.forward(window),
             Hit::Up => self.up(window),
@@ -687,7 +796,7 @@ impl App {
             Hit::Search => if self.input.is_none() { self.key(window, key(crate::KEY_F, false, true)); },
             Hit::More => {
                 let r = self.gui.layout.rect(Hit::More).unwrap_or_default();
-                self.context_menu(window, r.x, r.y + r.h + 4, Some(Hit::Content));
+                self.context_menu(window, r.x, r.y + r.h + 4, Some(Hit::Content), false);
             }
             Hit::Item(i) => {
                 if i >= self.entries.len() { return; }
@@ -799,7 +908,7 @@ impl App {
         true
     }
 
-    fn context_menu(&mut self, window: &mut Window, x: i32, y: i32, hit: Option<Hit>) -> bool {
+    fn context_menu(&mut self, window: &mut Window, x: i32, y: i32, hit: Option<Hit>, keyboard: bool) -> bool {
         let _ = window;
         let mut rows: Vec<(String, &'static str, Option<Cmd>, bool, bool)> = Vec::new();
         let sep = |rows: &mut Vec<(String, &'static str, Option<Cmd>, bool, bool)>| rows.push((String::new(), "", None, false, false));
@@ -814,6 +923,7 @@ impl App {
                 let archive = !e.dir && crate::archive::is_archive(&e.name);
                 rows.push((if e.dir { "Open".into() } else { "Open".into() }, "Enter", Some(Cmd::Open), n == 1, false));
                 if !e.dir && !virt { rows.push(("Open With\u{2026}".into(), "Ctrl+Shift+O", Some(Cmd::OpenWith), n == 1, false)); }
+                if e.dir && !virt { rows.push(("Open in New Tab".into(), "Middle click", Some(Cmd::OpenInTab), n == 1, false)); }
                 sep(&mut rows);
                 if in_trash {
                     rows.push(("Put Back".into(), "Ctrl+R", Some(Cmd::Restore), n == 1 && !busy, false));
@@ -828,8 +938,9 @@ impl App {
                     rows.push(("Paste".into(), "Ctrl+V", Some(Cmd::Paste), self.clip.is_some() && !busy, false));
                     sep(&mut rows);
                     rows.push(("Rename\u{2026}".into(), "F2", Some(Cmd::Rename), n == 1 && !busy, false));
-                    if archive { rows.push(("Extract Here".into(), "Ctrl+Shift+X", Some(Cmd::Extract), !busy, false)); }
-                    else { rows.push(("Compress to Zip".into(), "Ctrl+Shift+A", Some(Cmd::Compress), !busy, false)); }
+                    if archive && n == 1 { rows.push(("Extract Here".into(), "Ctrl+Shift+X", Some(Cmd::Extract), !busy, false)); }
+                    rows.push(("Compress to Zip".into(), "Ctrl+Shift+A", Some(Cmd::Compress), !busy, false));
+                    rows.push(("Compress\u{2026}".into(), "", Some(Cmd::CompressAs), !busy, false));
                     rows.push(("Tags\u{2026}".into(), "Ctrl+Shift+G", Some(Cmd::Tags), n == 1, false));
                     rows.push(("Rate \u{2605}\u{2605}\u{2605}\u{2605}\u{2605}".into(), "Ctrl+5", Some(Cmd::Rate(5)), n == 1, false));
                     rows.push(("Rate \u{2605}\u{2605}\u{2605}".into(), "Ctrl+3", Some(Cmd::Rate(3)), n == 1, false));
@@ -850,6 +961,12 @@ impl App {
                 rows.push(("Select All".into(), "Ctrl+A", Some(Cmd::SelectAll), !self.entries.is_empty(), false));
                 rows.push((if self.gui.hidden { "Hide Hidden Files".into() } else { "Show Hidden Files".into() }, "Alt+.", Some(Cmd::ShowHidden), !virt, false));
                 rows.push(("Reload".into(), "F5", Some(Cmd::Reload), true, false));
+                sep(&mut rows);
+                rows.push(("New Tab".into(), "Ctrl+T", Some(Cmd::NewTab), true, false));
+                if self.gui.tabs.len() > 1 { rows.push(("Close Tab".into(), "Ctrl+W", Some(Cmd::CloseTab), true, false)); }
+                if !self.gui.closed.is_empty() { rows.push(("Reopen Closed Tab".into(), "Ctrl+Shift+T", Some(Cmd::ReopenTab), true, false)); }
+                rows.push((if self.gui.pane.is_some() { "Close Split View".into() } else { "Split View".into() }, "F3", Some(Cmd::Split), true, false));
+                sep(&mut rows);
                 rows.push(("Undo".into(), "Ctrl+Z", Some(Cmd::Undo), !self.undo.is_empty() && !busy, false));
                 sep(&mut rows);
                 rows.push(("View as Icons".into(), "Ctrl+G", Some(Cmd::ViewAs(View::Icons)), self.gui.view != View::Icons, false));
@@ -875,8 +992,69 @@ impl App {
         let mut clean: Vec<(String, &'static str, Option<Cmd>, bool, bool)> = Vec::new();
         for r in rows { if r.0.is_empty() && clean.last().map_or(true, |l| l.0.is_empty()) { continue; } clean.push(r); }
         while clean.last().map_or(false, |l| l.0.is_empty()) { clean.pop(); }
-        self.gui.menu = Some(MenuState { x, y, rows: clean });
+        let kind = if matches!(hit, Some(Hit::Item(_))) { "item" } else { "folder" };
+        let menu = MenuState { x, y, rows: clean };
         self.gui.hover = None;
+        match self.show_system_menu(menu, keyboard) {
+            Ok(n) => sex_pdx::serial_record!("[files.app.menu] shown=1 kind={} rows={} keyboard={}", kind, n, keyboard as u8),
+            Err(menu) => { sex_pdx::serial_record!("[files.app.menu] shown=0 kind={}", kind); self.gui.menu = Some(menu); }
+        }
+        true
+    }
+
+    /// Shows `menu` through the system's menu (Ruffle): ratings and views become
+    /// submenus, the default action is bold, trash rows are red. Gives the menu back
+    /// when the Shell would not take it.
+    fn show_system_menu(&mut self, menu: MenuState, keyboard: bool) -> Result<usize, MenuState> {
+        use sex_app::menu::{icon, Anchor, Menu as Sys, TOP};
+        let anchor = if keyboard { Anchor::rect(menu.x, menu.y - 22, 1, 22) } else { Anchor::point(menu.x, menu.y) };
+        let mut m = Sys::new().at(anchor).accent(self.gui.accent & 0xFF_FFFF);
+        let mut cmds: Vec<Cmd> = Vec::new();
+        let (mut rating, mut views) = (None, None);
+        for r in &menu.rows {
+            let Some(cmd) = r.2 else { m.separator(TOP); continue };
+            cmds.push(cmd);
+            let id = cmds.len() as u16;
+            match cmd {
+                Cmd::Rate(n) => {
+                    let p = *rating.get_or_insert_with(|| m.submenu(TOP, "Rating").icon(icon::STAR).index());
+                    let label = match n { 0 => "No Rating", 1 => "1 Star", 2 => "2 Stars", 3 => "3 Stars", 4 => "4 Stars", _ => "5 Stars" };
+                    let _ = m.child(p, id, label).hint(r.1).enabled(r.3);
+                }
+                Cmd::ViewAs(v) => {
+                    let p = *views.get_or_insert_with(|| m.submenu(TOP, "View As").icon(icon::GRID).index());
+                    let label = r.0.strip_prefix("View as ").unwrap_or(&r.0);
+                    let _ = m.child(p, id, label).hint(r.1).radio(v == self.gui.view);
+                }
+                _ => {
+                    let row = m.item(id, &r.0).hint(r.1).icon(menu_icon(cmd)).enabled(r.3);
+                    let row = if r.4 { row.danger() } else { row };
+                    let _ = if cmd == Cmd::Open { row.default() } else { row };
+                }
+            }
+        }
+        let token = sex_app::menu::show(&mut m);
+        if token == 0 { return Err(menu); }
+        if let Some(old) = self.gui.ruffle.take() { let _ = sex_app::menu::close(old.token); }
+        let n = m.count as usize;
+        self.gui.ruffle = Some(SystemMenu { token, cmds, fallback: menu });
+        Ok(n)
+    }
+
+    /// The answer to the system menu ([`sex_app::Event::Menu`]). True when the window
+    /// should be drawn again.
+    pub(crate) fn gui_menu_event(&mut self, window: &mut Window, e: sex_app::menu::Event) -> bool {
+        let Some(sm) = self.gui.ruffle.take() else { return false };
+        if e.token() != sm.token { self.gui.ruffle = Some(sm); return false; }
+        match e {
+            sex_app::menu::Event::Chosen { id, .. } => {
+                let Some(cmd) = sm.cmds.get((id as usize).wrapping_sub(1)).copied() else { return false };
+                sex_pdx::serial_record!("[files.app.menu] chose={} cmd={:?}", id, cmd);
+                self.command(window, cmd);
+            }
+            sex_app::menu::Event::Dismissed { .. } => sex_pdx::serial_record!("[files.app.menu] dismissed=1"),
+            sex_app::menu::Event::Refused { .. } => { sex_pdx::serial_record!("[files.app.menu] refused=1"); self.gui.menu = Some(sm.fallback); }
+        }
         true
     }
 
@@ -957,18 +1135,24 @@ impl App {
             },
             (None, Some((crate::loom::Prompt::Tags(p), _))) => ("Tags".into(), format!("Tags for \u{201c}{}\u{201d}, with commas between.", shown(base(p))), "Save", "work, holiday"),
             (None, Some((crate::loom::Prompt::Compare, _))) => ("Compare Folders".into(), "Compare this folder with another (a path).".into(), "Compare", "/media/STICK/backup"),
+            (Some((Input::Compress(paths), _)), _) => ("Compress".into(), match paths.as_slice() {
+                [one] => format!("Pack \u{201c}{}\u{201d} into an archive here. Name it, then pick a format.", shown(base(one))),
+                many => format!("Pack {} items into one archive here. Name it, then pick a format.", many.len()),
+            }, "Compress", "Archive name"),
             _ => (String::new(), String::new(), "", ""),
         };
         let delete_msg = self.gui.ask_delete.as_ref().map(|p| format!("Delete {} items for good? They won't go to the Trash.", p.len()));
         let sheet = if let Some(msg) = &delete_msg {
-            Some(Sheet { title: "Delete Permanently?", message: msg, field: None, icon: "trash",
+            Some(Sheet { title: "Delete Permanently?", message: msg, field: None, icon: "trash", choices: Vec::new(), chosen: 0,
                 buttons: vec![Button { label: "Keep", cmd: Cmd::Keep, style: Style::Plain }, Button { label: "Delete", cmd: Cmd::Confirm, style: Style::Danger }] })
         } else if let Some(c) = &self.confirm {
             let (title, ok) = match c { Confirm::DeleteForever(_) => ("Delete Permanently?", "Delete"), Confirm::EmptyTrash(_) => ("Empty the Trash?", "Empty Trash") };
-            Some(Sheet { title, message: &self.status, field: None, icon: "trash",
+            Some(Sheet { title, message: &self.status, field: None, icon: "trash", choices: Vec::new(), chosen: 0,
                 buttons: vec![Button { label: "Keep", cmd: Cmd::Keep, style: Style::Plain }, Button { label: ok, cmd: Cmd::Confirm, style: Style::Danger }] })
         } else if !sheet_title.is_empty() {
-            Some(Sheet { title: &sheet_title, message: &sheet_msg, field: mk_field(sheet_hint), icon: "edit",
+            let packing = matches!(self.input, Some((Input::Compress(_), _)));
+            let choices = if packing { crate::archive::FORMATS.iter().map(|(_, l, d)| (*l, *d)).collect() } else { Vec::new() };
+            Some(Sheet { title: &sheet_title, message: &sheet_msg, field: mk_field(sheet_hint), icon: "edit", choices, chosen: self.gui.pack_format,
                 buttons: vec![Button { label: "Cancel", cmd: Cmd::Cancel, style: Style::Plain }, Button { label: sheet_ok, cmd: Cmd::Ok, style: Style::Primary }] })
         } else { None };
         let banner_text: Option<String>;
@@ -1004,6 +1188,17 @@ impl App {
         });
         let empty = if self.found.is_some() { "Nothing found" } else if base(&self.cwd) == TRASH { "The Trash is empty" } else { "This folder is empty" };
         let follow = self.gui.follow.then_some(self.cursor);
+        let tab_labels = self.tab_labels();
+        let tabs: Vec<look::TabLabel> = tab_labels.iter().map(|(l, a)| look::TabLabel { label: l.as_str(), active: *a }).collect();
+        let pane_title = self.gui.pane.as_ref().map(crate::tabs::pane_title).unwrap_or_default();
+        let pane_names: Vec<&str> = self.gui.pane.as_ref().map(|p| p.entries.iter().map(|e| shown(&e.name)).collect()).unwrap_or_default();
+        let other = self.gui.pane.as_ref().map(|p| look::OtherPane {
+            title: &pane_title, right: p.right, scroll: p.tab.scroll,
+            rows: p.entries.iter().enumerate().map(|(i, e)| Row {
+                name: pane_names[i], dir: e.dir, size: e.size, selected: p.tab.sel.contains(&e.name), cursor: false, target: false,
+                note: "", kind: sex_icons::file_for(&e.name, e.dir), modified: None, thumb: None,
+            }).collect(),
+        });
         let scene = Scene {
             crumbs, can_back: !self.gui.back.is_empty() || self.virtual_view(), can_forward: !self.gui.forward.is_empty(),
             can_up: self.found.is_some() || (self.cwd != self.root && self.cwd.len() > 1) || self.virtual_view(),
@@ -1011,6 +1206,7 @@ impl App {
             follow, scroll: self.gui.scroll, sort: self.gui.sort, search, location, search_label: "Search",
             status: &self.status, counts: &counts, space: &self.gui.space, progress, banner, sheet, menu,
             tool: tool.as_ref().map(|(t, s)| (*t, s.as_str())), preview, empty, hover: self.gui.hover, accent: self.gui.accent, scale: k,
+            tabs, other,
         };
         let px = window.frame(w, h);
         let mut canvas = Canvas { px: &mut px[..w * h], w, h };

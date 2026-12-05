@@ -125,6 +125,18 @@ pub unsafe extern "C" fn strcat(d: *mut c_char, s: *const c_char) -> *mut c_char
     d
 }
 
+/// Appends at most `n` characters of `s` to `d`, then a terminator.
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn strncat(d: *mut c_char, s: *const c_char, n: usize) -> *mut c_char {
+    unsafe {
+        let k = strnlen(s, n);
+        let end = d.add(len(d));
+        core::ptr::copy_nonoverlapping(s, end, k);
+        *end.add(k) = 0;
+    }
+    d
+}
+
 fn in_set(set: *const c_char, c: u8) -> bool {
     let mut p = set;
     loop {
@@ -225,6 +237,21 @@ pub unsafe extern "C" fn strtok_r(s: *mut c_char, delim: *const c_char, save: *m
 }
 
 static UNKNOWN: &[u8] = b"error\0";
+
+/// XSI `strerror_r` (musl's, and what libc++ expects): the text of `e` copied into
+/// `buf`, cut to fit. 0, or ERANGE when it had to be cut.
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn strerror_r(e: c_int, buf: *mut c_char, len: usize) -> c_int {
+    let text = unsafe { strerror(e) };
+    let n = unsafe { strnlen(text, usize::MAX) };
+    if len == 0 { return crate::ERANGE; }
+    let take = n.min(len - 1);
+    unsafe {
+        core::ptr::copy_nonoverlapping(text, buf, take);
+        *buf.add(take) = 0;
+    }
+    if take < n { crate::ERANGE } else { 0 }
+}
 
 /// The text for the errors the library itself reports (musl's wording); "error" for
 /// the rest.

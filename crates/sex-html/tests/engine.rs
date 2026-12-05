@@ -113,6 +113,18 @@ fn lists_get_markers() {
 }
 
 #[test]
+fn html_integer_attributes_determine_ordered_list_markers() {
+    let page = render(
+        "<ol start=' \t+12tail'><li>a<li value='-3.5'>b<li>c<li value=' 9'>d\
+         <li value='2147483648'>e<li value='2147483647'>f<li>g</ol>",
+        300, 600, &Fixed,
+    );
+    let markers: Vec<_> = texts(&page).into_iter().map(|(_, _, text)| text)
+        .filter(|text| text.ends_with('.')).collect();
+    assert_eq!(markers, ["12.", "-3.", "-2.", "-1.", "0.", "2147483647.", "2147483647."]);
+}
+
+#[test]
 fn tables_lay_cells_side_by_side() {
     let page = render("<table><tr><td>aa<td>bbbb</tr><tr><td>c<td>d</table>", 400, 600, &Fixed);
     let t = texts(&page);
@@ -555,4 +567,152 @@ fn percentage_heights_resolve_against_definite_heights() {
     let b = |id: &str| page.boxes[by_id(id)].unwrap();
     assert_eq!(b("m")[3], 200);
     assert!(b("g1")[3] < 200 && b("g2")[1] + b("g2")[3] <= 200 + 200);
+}
+
+#[test]
+fn supports_queries_preserve_fallback_for_missing_layout_features() {
+    let html = "<style>p { color: red }\
+        @supports (display: masonry) { p { color: blue } }\
+        @supports (display: flex) { p { color: green } }\
+        @supports not (display: masonry) { p { background-color: yellow } }\
+        @supports (display: flex) and (color: blue) { p { font-weight: bold } }\
+        @supports (display: flex) and (display: masonry) { p { color: black } }\
+        @supports (display: masonry) or (display: flex) { p { font-style: italic } }\
+        @supports (display: flex) or (display: masonry) and (color: blue) { p { color: black } }\
+        </style><p>fallback</p>";
+    let dom = parse::parse(html);
+    let styles = sex_html::styles(&dom, &[], 800, 600);
+    let p = styles[dom.find("p").unwrap()].as_ref().unwrap();
+    assert_eq!(p.color, 0xFF008000);
+    assert_eq!(p.background, 0xFFFFFF00);
+    assert!(p.bold);
+    assert!(p.italic);
+    assert!(css::supports_matches("(display: grid)"));
+    assert!(!css::supports_matches("(display: masonry)"));
+    assert!(!css::supports_matches("(unknown-property: value)"));
+    assert!(!css::supports_matches("(display: flex) and"));
+    assert!(css::supports_matches("((display: flex))"));
+    assert!(css::supports_matches("NOT (DISPLAY: MASONRY)"));
+}
+
+#[test]
+fn supports_handles_css_whitespace_and_bounded_nesting() {
+    for space in [" ", "\t", "\n", "\r", "\x0c"] {
+        assert!(css::supports_matches(&format!("NOT{space}(display: masonry)")));
+        assert!(css::supports_matches(&format!("(display:flex){space}and{space}(color:#AbCd)")));
+        assert!(css::supports_matches(&format!("(color:#xz0){space}or{space}(display:flex)")));
+    }
+    for query in ["not(display:masonry)", "(display:flex) and(display:flex)",
+                  "(display:flex) or invalid", "not (display:masonry) (display:flex)"] {
+        assert!(!css::supports_matches(query), "{query}");
+    }
+    let deep = format!("{}display:flex{}", "(".repeat(4096), ")".repeat(4096));
+    assert!(!css::supports_matches(&deep));
+    let css = format!("{}p{{color:red}}{}p{{color:blue}}",
+                      "@supports (display:flex){".repeat(1024), "}".repeat(1024));
+    assert_eq!(css::parse_sheet(&css, 800).rules.len(), 1);
+}
+
+#[test]
+fn servo_hex_colors_preserve_argb_bytes() {
+    for (value, expected) in [("#AbC", 0xffaabbcc), ("#abcd", 0xddaabbcc),
+                              ("#aBcDeF", 0xffabcdef), ("#AbCdEf01", 0x01abcdef)] {
+        assert_eq!(style::parse_color(value), Some(expected));
+    }
+    for value in ["#", "#12345", "#1122334z", "#ＦＦＦ"] {
+        assert_eq!(style::parse_color(value), None);
+    }
+}
+
+#[test]
+fn empty_generated_blocks_reserve_height_for_positioned_children() {
+    let dom = parse::parse(r#"
+        <style>
+            .tile { position: relative; width: 320px; overflow: hidden }
+            main[wide] .tile:before { display: block; content: ""; padding-top: 56.25% }
+            .tile::after { display: block; content: ''; padding-bottom: 5px }
+            .suppressed::after { content: none }
+            .thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; background: red }
+        </style>
+        <main wide>
+            <div id=tile class="tile suppressed"><div id=image class=thumbnail></div></div>
+            <div id=padded class=tile></div>
+        </main>
+    "#);
+    let styles = sex_html::styles(&dom, &[], 640, 480);
+    let page = sex_html::layout::layout(&dom, &styles, 640, &Fixed);
+    let by_id = |id| dom.descendants(0).into_iter().find(|&node| dom.attr(node, "id") == Some(id)).unwrap();
+    let dimensions = |name| {
+        let [_, _, w, h] = page.boxes[by_id(name)].unwrap();
+        (w, h)
+    };
+    assert_eq!(dimensions("tile"), (320, 180));
+    assert_eq!(dimensions("image"), (320, 180));
+    assert_eq!(dimensions("padded"), (320, 185));
+    let pseudo = sex_html::css::parse_selector("main[wide] .tile:before").unwrap();
+    assert!(!sex_html::css::matches(&dom, by_id("tile"), &pseudo));
+}
+
+#[test]
+fn visibility_inherit_replaces_an_earlier_hidden_declaration() {
+    let dom = parse::parse(r#"
+        <style>
+            .image { visibility: hidden; width: 40px; height: 20px }
+            .loaded { visibility: inherit }
+        </style>
+        <img id=ready class="image loaded" src=ready.png>
+        <img id=waiting class=image src=waiting.png>
+        <div style="visibility: hidden"><img id=hidden class="image loaded" src=hidden.png></div>
+    "#);
+    let styles = sex_html::styles(&dom, &[], 640, 480);
+    let page = sex_html::layout::layout(&dom, &styles, 640, &Fixed);
+    let sources: Vec<_> = page.items.iter().filter_map(|item| match item {
+        sex_html::layout::Item::Image { src, .. } => Some(src.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(sources, ["ready.png"]);
+}
+
+#[test]
+fn grid_template_areas_place_items_by_name_and_span_rows() {
+    // The page shell of Wikipedia's Vector 2022 skin, reduced: a side column next to
+    // the content, a full-width footer, and inside the content a panel spanning rows.
+    let html = "<style>
+        body { margin: 0 }
+        .page { display: grid; grid-template: min-content 1fr min-content / 200px minmax(0, 1fr);
+                grid-template-areas: 'notice notice' 'side content' 'footer footer'; }
+        .notice { grid-area: notice; height: 10px } .side { grid-area: side; height: 300px }
+        .content { grid-area: content; display: grid; grid-template-columns: minmax(0, 1fr) 100px;
+                   grid-template-areas: 'title panel' 'tools panel' 'text panel'; }
+        .footer { grid-area: footer; height: 20px }
+        .title { grid-area: title; height: 30px } .tools { grid-area: tools; height: 15px }
+        .text { grid-area: text; height: 500px } .panel { grid-area: panel; height: 100px }
+      </style>
+      <div class=page><div class=content><div class=panel id=panel></div><div class=title id=title></div>
+        <div class=tools id=tools></div><div class=text id=text></div></div>
+        <div class=side id=side></div><div class=notice id=notice></div><div class=footer id=footer></div></div>";
+    let page = render(html, 1000, 600, &Fixed);
+    let rect = |id: &str| page.anchors.iter().find(|(name, _)| name == id).map(|(_, y)| *y).unwrap_or_else(|| panic!("no #{id}"));
+    assert_eq!(rect("notice"), 0);
+    assert_eq!(rect("side"), 10);
+    assert_eq!(rect("title"), 10);
+    assert_eq!(rect("panel"), 10, "the panel starts beside the title and spans the rows");
+    assert_eq!(rect("tools"), 40);
+    assert_eq!(rect("text"), 55);
+    assert_eq!(rect("footer"), 555, "the footer is below the taller of side and content");
+}
+
+#[test]
+fn inline_block_list_in_a_table_cell_wraps_inside_the_cell() {
+    // Wikipedia's infobox: a comma-separated list is an inline-block <ul> of inline <li>.
+    let html = "<style>body { margin: 0; font-size: 16px } table { width: 300px; border-collapse: collapse } td, th { padding: 0 }
+        ul { display: inline-block; margin: 0; padding: 0; list-style: none } li { display: inline-block; padding: 0 4px 0 0 }
+        li:after { content: ', ' } li:last-child:after { content: none }</style>
+      <table><tr><th>Paradigms</th><td>Multi-paradigm: <ul><li>concurrent</li><li>functional</li><li>generic</li><li>imperative</li><li>structured</li></ul></td></tr></table>";
+    let page = render(html, 1000, 600, &Fixed);
+    for (x, baseline, text) in texts(&page) {
+        let width = text.chars().count() as i32 * 8;
+        assert!(x + width <= 300, "{text:?} at x={x} baseline={baseline} runs past the 300px table: {:?}", texts(&page));
+    }
+    assert!(texts(&page).iter().any(|(_, _, t)| t.ends_with(',')) && texts(&page).iter().any(|(_, _, t)| t == "structured"), "the list's commas are generated: {:?}", texts(&page));
 }

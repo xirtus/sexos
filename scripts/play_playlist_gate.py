@@ -62,11 +62,12 @@ def main():
   s,m=launch('run qupid @long.mp4',r'\[play.opened\] ')
   g['wait'](r'\[play.frame\] n=1[05]0 at_ms=(\d+)',s,120)
   g['focus'](int(m[3]));time.sleep(.3)
-  ss=len(t());q.key('spc');g['wait'](r'\[play.paused\] 1',ss,30)
+  sp=ss=len(t());q.key('spc');g['wait'](r'\[play.paused\] 1',ss,30)
   c=g['wait'](r'\[play.controls\] text=Paused  0:0(\d) / 0:08',ss,30)
   time.sleep(.5);q.cmd('screendump',{'filename':str(out/'paused.ppm')})
   ss=len(t());q.key('f11')
-  saved=g['wait'](r'\[play.resume.saved\] ms=(\d+) kept=1 ok=1',ss,60);left=int(saved[1])
+  # Saved when it paused (never while playing: a save holds the pictures up).
+  saved=g['wait'](r'\[play.resume.saved\] ms=(\d+) kept=1 ok=1',sp,60);left=int(saved[1])
   g['wait'](rf'\[app.private.retired\] target={m[1]} task={m[2]} ',ss,90)
   assert 3000<=left<=6500,f'left at {left} ms'
   # Opened again: it goes on from there.

@@ -119,6 +119,7 @@ pub struct Style {
     pub line_height: i32,
     pub align: Align,
     pub white_space: WhiteSpace,
+    pub pixelated_images: bool,
     pub underline: bool,
     pub strike: bool,
     pub transform: Transform,
@@ -133,6 +134,10 @@ pub struct Style {
     pub radius: i32,
     pub width: Len,
     pub height: Len,
+    pub(crate) generated: [Option<GeneratedBlock>; 2],
+    /// Plain text from `::before` and `::after` (`content: ", "`), set in the
+    /// element's own font and colour.
+    pub(crate) generated_text: [Option<String>; 2],
     pub min_width: Len,
     pub max_width: Len,
     pub min_height: Len,
@@ -162,6 +167,11 @@ pub struct Style {
     /// `repeat(auto-fill | auto-fit, track)`: the track, and whether empty tracks collapse.
     pub grid_auto: Option<(Track, bool)>,
     pub grid_column: GridPlace,
+    /// `grid-template-areas` of a grid container: each named area's cells as
+    /// (name, first row, first column, rows, columns), 0-based.
+    pub grid_areas: Vec<(String, [usize; 4])>,
+    /// `grid-area: name` of a grid item.
+    pub grid_area: Option<String>,
     pub box_sizing_border: bool,
     pub letter_spacing: i32,
     pub vertical_super: i8,
@@ -208,6 +218,7 @@ impl Style {
             line_height: 0,
             align: Align::Left,
             white_space: WhiteSpace::Normal,
+            pixelated_images: false,
             underline: false,
             strike: false,
             transform: Transform::None,
@@ -221,6 +232,8 @@ impl Style {
             radius: 0,
             width: Len::Auto,
             height: Len::Auto,
+            generated: [None; 2],
+            generated_text: [None, None],
             min_width: Len::Auto,
             max_width: Len::Auto,
             min_height: Len::Auto,
@@ -243,6 +256,8 @@ impl Style {
             grid_columns: Vec::new(),
             grid_auto: None,
             grid_column: GridPlace::default(),
+            grid_areas: Vec::new(),
+            grid_area: None,
             box_sizing_border: false,
             letter_spacing: 0,
             vars: Default::default(),
@@ -271,6 +286,7 @@ impl Style {
         s.line_height = parent.line_height;
         s.align = parent.align;
         s.white_space = parent.white_space;
+        s.pixelated_images = parent.pixelated_images;
         s.underline = parent.underline;
         s.strike = parent.strike;
         s.transform = parent.transform;
@@ -374,6 +390,8 @@ pub struct Cascade<'a> {
     pub animating: core::cell::Cell<bool>,
 }
 
+type CascadeDeclarations<'a> = (Vec<&'a Declaration>, Vec<&'a Declaration>);
+
 impl<'a> Cascade<'a> {
     /// `sheets[0]` is the user-agent sheet; the rest are the page's, in document order.
     pub fn new(sheets: Vec<&'a Sheet>) -> Self {
@@ -394,16 +412,17 @@ impl<'a> Cascade<'a> {
         c
     }
 
-    /// (normal, important) declarations in cascade order.
-    fn declarations(&self, dom: &Dom, node: NodeId) -> (Vec<&'a Declaration>, Vec<&'a Declaration>) {
-        let mut found: Vec<Applied> = Vec::new();
+    /// Declarations for the element, ::before and ::after in cascade order.
+    fn declarations(&self, dom: &Dom, node: NodeId) -> [CascadeDeclarations<'a>; 3] {
+        let mut found: [Vec<Applied>; 3] = Default::default();
         let mut consider = |list: Option<&Vec<(u16, u32, u16)>>| {
             for &(si, ri, xi) in list.into_iter().flatten() {
                 if self.sheets[si as usize].scope.is_some_and(|root| dom.style_scope(node) != root) { continue; }
                 let sel = &self.sheets[si as usize].rules[ri as usize].selectors[xi as usize];
-                if css::matches(dom, node, sel) {
+                if css::matches_element(dom, node, sel) {
                     let origin = if si == 0 { 0u64 } else { 1 };
-                    found.push(Applied { key: (origin << 62) | ((sel.specificity as u64) << 32) | ((si as u64) << 24), rule: ri, decl: si as u32 });
+                    let bucket = sel.parts.last().unwrap().generated.map_or(0, |pseudo| pseudo as usize);
+                    found[bucket].push(Applied { key: (origin << 62) | ((sel.specificity as u64) << 32) | ((si as u64) << 24), rule: ri, decl: si as u32 });
                 }
             }
         };
@@ -418,24 +437,69 @@ impl<'a> Cascade<'a> {
         }
         if let Some(tag) = dom.tag(node) { consider(self.by_tag.get(tag)); }
         consider(Some(&self.universal));
-        // Same selector matched through two buckets counts once; order is stable.
-        found.sort_by(|a, b| a.key.cmp(&b.key).then(a.decl.cmp(&b.decl)).then(a.rule.cmp(&b.rule)));
-        found.dedup_by(|a, b| a.key == b.key && a.rule == b.rule && a.decl == b.decl);
-        let mut normal = Vec::new();
-        let mut important = Vec::new();
-        for a in &found {
-            for d in &self.sheets[a.decl as usize].rules[a.rule as usize].declarations {
-                if d.important { important.push(d) } else { normal.push(d) }
+        found.map(|mut found| {
+            // Same selector matched through two buckets counts once; order is stable.
+            found.sort_by(|a, b| a.key.cmp(&b.key).then(a.decl.cmp(&b.decl)).then(a.rule.cmp(&b.rule)));
+            found.dedup_by(|a, b| a.key == b.key && a.rule == b.rule && a.decl == b.decl);
+            let mut normal = Vec::new();
+            let mut important = Vec::new();
+            for a in &found {
+                for d in &self.sheets[a.decl as usize].rules[a.rule as usize].declarations {
+                    if d.important { important.push(d) } else { normal.push(d) }
+                }
             }
-        }
-        (normal, important)
+            (normal, important)
+        })
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GeneratedBlock {
+    pub padding: [Len; 2],
+}
+
+/// `content: "text"` of a `::before` or `::after` that stays in the line: one plain
+/// string. Escapes (icon-font glyphs), counters, `attr()` and images are left out, and
+/// so is content that is taken out of the line or hidden.
+fn generated_text(declarations: &(Vec<&Declaration>, Vec<&Declaration>), parent: &Style) -> Option<String> {
+    let ordered: Vec<_> = declarations.0.iter().chain(declarations.1.iter()).collect();
+    let value = |name| {
+        let v = &ordered.iter().rev().find(|d| d.name == name)?.value;
+        substitute_vars(v, &parent.vars, 0)
+    };
+    let content = value("content")?;
+    let content = content.trim();
+    let quote = content.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let text = content[1..].strip_suffix(quote)?;
+    if text.is_empty() || text.contains(['\\', '"', '\'']) || text.chars().any(|c| c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c)) { return None; }
+    let unset = |name, plain: &[&str]| value(name).is_none_or(|v| plain.iter().any(|p| v.trim().eq_ignore_ascii_case(p)));
+    (unset("display", &["inline", "inline-block"]) && unset("position", &["static", "relative"]) && unset("float", &["none"])
+        && unset("visibility", &["visible"]) && unset("font-family", &[]) && unset("width", &["auto"]))
+        .then(|| String::from(text))
+}
+
+fn generated_block(declarations: (Vec<&Declaration>, Vec<&Declaration>), parent: &Style, ctx: &Ctx) -> Option<GeneratedBlock> {
+    let (normal, important) = declarations;
+    let ordered: Vec<_> = normal.into_iter().chain(important).collect();
+    let value = |name| {
+        let v = &ordered.iter().rev().find(|d| d.name == name)?.value;
+        substitute_vars(v, &parent.vars, 0)
+    };
+    let content = value("content")?;
+    if !matches!(content.trim(), "\"\"" | "''") || !value("display").is_some_and(|v| v.trim().eq_ignore_ascii_case("block")) { return None; }
+    let mut style = Style::inherit(parent);
+    for d in ordered {
+        let Some(value) = substitute_vars(&d.value, &parent.vars, 0) else { continue };
+        apply(&mut style, &Declaration { name: d.name.clone(), value, important: d.important }, ctx, false);
+    }
+    (style.position == Position::Static && style.float == Float::None)
+        .then_some(GeneratedBlock { padding: [style.padding[0], style.padding[2]] })
 }
 
 pub fn compute(dom: &Dom, cascade: &Cascade, node: NodeId, parent: &Style, root_font: i32, viewport: (i32, i32)) -> Style {
     let mut style = Style::inherit(parent);
     let Kind::Element { .. } = &dom.nodes[node].kind else { return style };
-    let (normal, important) = cascade.declarations(dom, node);
+    let [(normal, important), before, after] = cascade.declarations(dom, node);
     let inline = dom.attr(node, "style").map(css::parse_declarations).unwrap_or_default();
     let ctx = Ctx { parent, root_font, viewport };
     presentational_hints(dom, node, &mut style, &ctx);
@@ -520,6 +584,9 @@ pub fn compute(dom: &Dom, cascade: &Cascade, node: NodeId, parent: &Style, root_
         if style.display == Display::Inline { style.display = Display::Block; }
     }
     if style.float != Float::None && style.display == Display::Inline { style.display = Display::Block; }
+    style.generated_text = [generated_text(&before, &style), generated_text(&after, &style)];
+    let generated_ctx = Ctx { parent: &style, root_font, viewport };
+    style.generated = [generated_block(before, &style, &generated_ctx), generated_block(after, &style, &generated_ctx)];
     style
 }
 
@@ -670,7 +737,10 @@ fn parse_len(v: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
     if v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("none") || v == "initial" || v == "fit-content" || v == "max-content" || v == "min-content" { return Some(Len::Auto); }
     if let Some(inner) = v.strip_prefix("calc(").and_then(|r| r.strip_suffix(')')) { return parse_calc(inner, s, ctx); }
     if v.starts_with("min(") || v.starts_with("max(") || v.starts_with("clamp(") { return parse_calc(v, s, ctx); }
-    if let Some(inner) = v.strip_prefix("var(") { let _ = inner; return None; }
+    parse_length_literal(v, s, ctx)
+}
+
+fn parse_length_literal(v: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
     let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(v.len());
     let n = css::parse_number(&v[..end])?;
     let unit = v[end..].to_ascii_lowercase();
@@ -705,7 +775,8 @@ fn parse_len(v: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
 fn parse_calc(inner: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
     let toks = calc_tokens(inner)?;
     let mut at = 0;
-    let v = calc_sum(&toks, &mut at, s, ctx)?;
+    const MAX_CALC_DEPTH: u8 = 64;
+    let v = calc_sum(&toks, &mut at, s, ctx, MAX_CALC_DEPTH)?;
     if at != toks.len() { return None; }
     let (px, pct, num) = v;
     if num.is_some() { return if px == 0 && pct == 0 { Some(Len::Px(num.unwrap() as i32)) } else { None }; }
@@ -740,11 +811,11 @@ fn calc_tokens(t: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn calc_sum(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV> {
-    let mut v = calc_product(t, at, s, ctx)?;
+fn calc_sum(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx, depth: u8) -> Option<CalcV> {
+    let mut v = calc_product(t, at, s, ctx, depth)?;
     while let Some(op) = t.get(*at).map(String::as_str).filter(|o| *o == "+" || *o == "-") {
         *at += 1;
-        let w = calc_product(t, at, s, ctx)?;
+        let w = calc_product(t, at, s, ctx, depth)?;
         let k = if op == "+" { 1 } else { -1 };
         v = match (v.2, w.2) {
             (Some(a), Some(b)) => (0, 0, Some(a + k * b)),
@@ -758,11 +829,11 @@ fn calc_sum(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV>
     Some(v)
 }
 
-fn calc_product(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV> {
-    let mut v = calc_atom(t, at, s, ctx)?;
+fn calc_product(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx, depth: u8) -> Option<CalcV> {
+    let mut v = calc_atom(t, at, s, ctx, depth)?;
     while let Some(op) = t.get(*at).map(String::as_str).filter(|o| *o == "*" || *o == "/") {
         *at += 1;
-        let w = calc_atom(t, at, s, ctx)?;
+        let w = calc_atom(t, at, s, ctx, depth)?;
         v = match (op, v.2, w.2) {
             ("*", Some(a), Some(b)) => (0, 0, Some(a * b / 100)),
             ("*", None, Some(b)) => (v.0 * b / 100, v.1 * b / 100, None),
@@ -775,11 +846,11 @@ fn calc_product(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<Ca
     Some(v)
 }
 
-fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV> {
+fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx, depth: u8) -> Option<CalcV> {
     let tok = t.get(*at)?.as_str();
     *at += 1;
     if tok == "(" {
-        let v = calc_sum(t, at, s, ctx)?;
+        let v = calc_sum(t, at, s, ctx, depth.checked_sub(1)?)?;
         if t.get(*at).map(String::as_str) != Some(")") { return None; }
         *at += 1;
         return Some(v);
@@ -788,7 +859,7 @@ fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV
     if let Some(inner) = lower.strip_prefix("calc(").and_then(|r| r.strip_suffix(')')) {
         let toks = calc_tokens(inner)?;
         let mut i = 0;
-        let v = calc_sum(&toks, &mut i, s, ctx)?;
+        let v = calc_sum(&toks, &mut i, s, ctx, depth.checked_sub(1)?)?;
         return (i == toks.len()).then_some(v);
     }
     for f in ["min(", "max(", "clamp("] {
@@ -799,7 +870,7 @@ fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV
             let mut args = Vec::new();
             let mut i = 0;
             loop {
-                args.push(calc_sum(&toks, &mut i, s, ctx)?);
+                args.push(calc_sum(&toks, &mut i, s, ctx, depth.checked_sub(1)?)?);
                 match toks.get(i).map(String::as_str) { Some(",") => i += 1, None => break, _ => return None }
             }
             let all_px = args.iter().all(|a| a.1 == 0 && a.2.is_none());
@@ -809,7 +880,9 @@ fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV
         }
     }
     if let Ok(n) = tok.parse::<f64>() { return Some((0, 0, Some((n * 100.0) as i64))); }
-    match parse_len(tok, s, ctx)? {
+    // A token that is not a complete math function can only be a literal.
+    // Sending it through parse_len would try to parse the same function again.
+    match parse_length_literal(tok, s, ctx)? {
         Len::Px(p) => Some((p as i64, 0, None)),
         Len::Pct(p) => Some((0, p as i64, None)),
         Len::Mix(px, p) => Some((px as i64, p as i64, None)),
@@ -846,6 +919,32 @@ fn sides<T: Copy>(values: &[T]) -> Option<[T; 4]> {
 }
 
 /// Splits a value on top-level whitespace (keeping `rgb(1, 2, 3)` whole).
+/// `grid-template-areas`: one quoted string per row, one name per column, `.` for an
+/// empty cell. Each name's cells are taken as the rectangle that holds them all.
+fn grid_areas(v: &str) -> Vec<(String, [usize; 4])> {
+    let mut found: Vec<(String, [usize; 4])> = Vec::new();
+    let mut row = 0;
+    let mut rest = v;
+    while let Some(open) = rest.find(['\'', '"']) {
+        let quote = rest.as_bytes()[open] as char;
+        let Some(len) = rest[open + 1..].find(quote) else { break };
+        for (col, name) in rest[open + 1..open + 1 + len].split_ascii_whitespace().enumerate() {
+            if name.starts_with('.') { continue; }
+            match found.iter_mut().find(|(n, _)| n == name) {
+                Some((_, [r0, c0, rows, cols])) => {
+                    let (r1, c1) = ((*r0 + *rows).max(row + 1), (*c0 + *cols).max(col + 1));
+                    *r0 = (*r0).min(row); *c0 = (*c0).min(col);
+                    *rows = r1 - *r0; *cols = c1 - *c0;
+                }
+                None => found.push((String::from(name), [row, col, 1, 1])),
+            }
+        }
+        row += 1;
+        rest = &rest[open + len + 2..];
+    }
+    found
+}
+
 /// `grid-column-start`/`-end` value: a line number or `span N`.
 fn grid_line(v: &str, g: &mut GridPlace, start: bool) {
     let v = v.trim();
@@ -1329,6 +1428,11 @@ fn apply(s: &mut Style, d: &Declaration, ctx: &Ctx, font_only: bool) {
             }
         }
         "text-align" => s.align = match lv.as_str() { "center" | "-webkit-center" => Align::Center, "right" | "end" | "-webkit-right" => Align::Right, "justify" => Align::Justify, "left" | "start" => Align::Left, _ => s.align },
+        "image-rendering" => match lv.as_str() {
+            "pixelated" | "crisp-edges" => s.pixelated_images = true,
+            "auto" | "smooth" | "high-quality" => s.pixelated_images = false,
+            _ => {}
+        },
         "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" => s.white_space = match lv.as_str() {
             "pre" => WhiteSpace::Pre, "nowrap" => WhiteSpace::NoWrap, "pre-wrap" | "break-spaces" | "preserve" => WhiteSpace::PreWrap,
             "pre-line" => WhiteSpace::PreLine, "normal" | "wrap" | "collapse" => WhiteSpace::Normal, _ => s.white_space,
@@ -1355,7 +1459,12 @@ fn apply(s: &mut Style, d: &Declaration, ctx: &Ctx, font_only: bool) {
             "unset" => s.pointer_events = ctx.parent.pointer_events,
             _ => {},
         },
-        "visibility" => s.hidden = lv == "hidden" || lv == "collapse",
+        "visibility" => match lv.as_str() {
+            "hidden" | "collapse" => s.hidden = true,
+            "visible" | "initial" => s.hidden = false,
+            "unset" => s.hidden = ctx.parent.hidden,
+            _ => {},
+        },
         "margin" | "padding" => {
             let vals: Option<Vec<Len>> = words(v).iter().map(|w| parse_len(w, s, ctx)).collect();
             if let Some(sides) = vals.as_deref().and_then(sides) {
@@ -1604,7 +1713,14 @@ fn apply(s: &mut Style, d: &Declaration, ctx: &Ctx, font_only: bool) {
         "row-gap" | "grid-row-gap" => if let Some(Len::Px(p)) = parse_len(v, s, ctx) { s.row_gap = p },
         "grid-template-columns" => { let (t, a) = grid_tracks(v, s, ctx); s.grid_columns = t; s.grid_auto = a; }
         "grid-template" => if let Some((_, cols)) = v.split_once('/') { let (t, a) = grid_tracks(cols, s, ctx); s.grid_columns = t; s.grid_auto = a; },
+        "grid-template-areas" => s.grid_areas = grid_areas(v),
+        "grid-area" if !v.contains('/') && !v.trim().is_empty() && !v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '-') && !v.trim().starts_with("span ") => {
+            // A named area of the container's `grid-template-areas`.
+            s.grid_area = (lv != "auto").then(|| String::from(v.trim()));
+            s.grid_column = GridPlace::default();
+        }
         "grid-column" | "grid-area" => {
+            if d.name == "grid-area" { s.grid_area = None; }
             // grid-area is row-start / column-start / row-end / column-end.
             let parts: Vec<&str> = v.split('/').map(str::trim).collect();
             let (a, b) = if d.name == "grid-area" { (parts.get(1).copied().unwrap_or(""), parts.get(3).copied().unwrap_or("")) } else { (parts[0], parts.get(1).copied().unwrap_or("")) };
@@ -1633,6 +1749,7 @@ fn inherit_one(s: &mut Style, name: &str, p: &Style) {
     match name {
         "color" => s.color = p.color,
         "pointer-events" => s.pointer_events = p.pointer_events,
+        "visibility" => s.hidden = p.hidden,
         "background-color" | "background" => s.background = p.background,
         "font-size" => s.font_size = p.font_size,
         "font-weight" => s.bold = p.bold,
@@ -1678,15 +1795,8 @@ pub fn parse_color(v: &str) -> Option<u32> { parse_color_with(&v.trim().to_ascii
 pub fn parse_color_with(v: &str, current: u32) -> Option<u32> {
     let v = v.trim();
     if let Some(hex) = v.strip_prefix('#') {
-        let d: Option<Vec<u32>> = hex.chars().map(|c| c.to_digit(16)).collect();
-        let d = d?;
-        return Some(match d.len() {
-            3 => 0xFF00_0000 | (d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17,
-            4 => (d[3] * 17) << 24 | (d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17,
-            6 => 0xFF00_0000 | (d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5]),
-            8 => (d[6] << 4 | d[7]) << 24 | (d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5]),
-            _ => return None,
-        });
+        let (r, g, b, a) = crate::servo_color::parse_hash_color(hex.as_bytes()).ok()?;
+        return Some(u32::from_be_bytes([a, r, g, b]));
     }
     if let Some(args) = v.strip_prefix("rgba(").or(v.strip_prefix("rgb(")).and_then(|r| r.strip_suffix(')')) {
         let parts: Vec<&str> = args.split(|c: char| c == ',' || c == '/' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();

@@ -3,6 +3,11 @@ rustflags = ["-C", "target-cpu=generic"]
 
 [env]
 PKG_CONFIG_ALLOW_CROSS = "1"
+# Assuit's (and every Craft app's) checker, craft-proof, embeds its English spelling from
+# here: the SCOWL 2026.02.25 Hunspell dictionary for American English (MIT/BSD-style), copied from storytold/craft-i18n (assets/craft-i18n/README.md). Only
+# English is built in; every other language is a Language pack grafted from Settings.
+CRAFT_I18N_DIR = { value = "assets/craft-i18n", relative = true }
+CRAFT_PROOF_EMBED = "en"
 
 [unstable]
 json-target-spec = true

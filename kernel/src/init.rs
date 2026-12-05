@@ -2,7 +2,6 @@ use crate::serial_println;
 use x86_64::VirtAddr;
 
 pub static mut SEXDISPLAY_PD_ID: u32 = 0;
-const SLOT_USB_SEXINPUT: u64 = 9;
 
 // Pure typed INFO over actual BOOT table readback, never a fabricated runtime context.
 fn browser_source_task(pd:&crate::capability::ProtectionDomain)->u32 {
@@ -87,7 +86,6 @@ pub fn init() {
     let mut sexinput_id = 0;
     let mut sexusb_id = 0;
     let mut silkbar_id = 0;
-    let mut linen_id = 0;
     let mut sexstore_id = 0;
     let mut quil_id = 0;
     let mut sexbell_id = 0;
@@ -95,13 +93,14 @@ pub fn init() {
     let mut spindle_id = 0;
     let mut sexnet_id = 0;
     let mut kaleido_id = 0;
-    let mut kaleido_domain_id = 0;
     let mut sext_id = 0;
 
-    // Fixed Spawn Order (Deterministic IDs)
-    let module_paths = ["sexdisplay", "sexdrive", "silk-shell", "sexinput", "sexusb", "silkbar", "linen", "sexstore", "quil", "sexbell", "sexfiles", "spindle", "sexnet", "sext", "kaleidoscope"];
+    // Fixed Spawn Order (Deterministic IDs). Domain 7 (the retired Linen) stays empty.
+    let module_paths = ["sexdisplay", "sexdrive", "silk-shell", "sexinput", "sexusb", "silkbar", "", "sexstore", "quil", "sexbell", "sexfiles", "spindle", "sexnet", "sext", "kaleidoscope"];
     crate::app_resources::plan_boot_apps(&sex_pdx::app_catalog::TARGETS);
     for (i, target) in module_paths.iter().enumerate() {
+        // Retired slot (Linen): burn its PD id so every later PD keeps its id.
+        if target.is_empty() { crate::pd::create::retire_boot_pd_id(); continue; }
         let domain_id = (i + 1) as u8;
         for module in modules.modules() {
             let path = module.path();
@@ -144,8 +143,6 @@ pub fn init() {
                             sexusb_id = id;
                         } else if domain_id == 6 {
                             silkbar_id = id;
-                        } else if domain_id == 7 {
-                            linen_id = id;
                         } else if domain_id == 8 {
                             sexstore_id = id;
                             serial_println!("[kernel.sexstore.spawn] id={}", id);
@@ -169,7 +166,6 @@ pub fn init() {
                             serial_println!("[kernel.spawn.sext] id={} domain_id={}", id, domain_id);
                         } else if domain_id == 15 {
                             kaleido_id = id;
-                            kaleido_domain_id = domain_id;
                             serial_println!("[kernel.spawn.kaleidoscope] id={} domain_id={}", id, domain_id);
                         }
                     }
@@ -225,230 +221,18 @@ pub fn init() {
     let saddle_id = spawn_opt("/saddle", sex_pdx::pci_command::SADDLE_PD, sex_pdx::pci_command::SADDLE_KEY, "saddle", "senses");
     let sexgpu_id = spawn_opt(sex_pdx::nvidia_gpu::SERVICE_MODULE, sex_pdx::nvidia_gpu::GPU_PD, sex_pdx::nvidia_gpu::GPU_KEY, "sexgpu-nv", "core");
 
-    // Grant Phase 25 well-known capabilities
+    // The fixed service routes (`sex_pdx::boot_routes`), made here and never at run time.
     serial_println!("[bootgraph.phase25.begin]");
-    // Static BOOT_DAG return edges for authenticated display-ready messages.
-    // Runtime code only invokes these capabilities; it cannot mint routes.
     if sexdisp_id != 0 {
-        assert_eq!(sexdisp_id, sex_pdx::display_ready::DISPLAY_PD_ID,
-            "DISPLAY_READY_GENESIS_ID_MISMATCH");
-        if let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(sexdisp_id) {
-            for (slot, target, slot_name) in [
-                (sex_pdx::SLOT_SHELL, silkshell_id, "SLOT_SHELL"),
-                (sex_pdx::SLOT_SILKBAR, silkbar_id, "SLOT_SILKBAR"),
-            ] {
-                if target != 0 {
-                    pd.grant_capability(slot, crate::capability::CapabilityData::Domain(target));
-                    serial_println!(
-                        "[bootgraph.cap.grant from=kernel to={} slot={} target={} ok=1]",
-                        sexdisp_id, slot_name, target
-                    );
-                }
-            }
-        }
+        assert_eq!(sexdisp_id, sex_pdx::display_ready::DISPLAY_PD_ID, "DISPLAY_READY_GENESIS_ID_MISMATCH");
     }
-    // Static BOOT_DAG shell-ready return edge. Private shell slot 9 is free;
-    // slot 3 must retain the initial self-signal capability in this domain.
     if silkshell_id != 0 && sexinput_id != 0 {
-        assert_eq!(silkshell_id, sex_pdx::shell_ready::SHELL_PD_ID,
-            "SHELL_READY_GENESIS_ID_MISMATCH");
-        assert_eq!(sexinput_id, sex_pdx::shell_ready::INPUT_PD_ID,
-            "SHELL_READY_INPUT_ID_MISMATCH");
-        let pd = crate::ipc::DOMAIN_REGISTRY.get(silkshell_id)
-            .expect("SHELL_READY_GENESIS_SHELL_MISSING");
-        assert!(pd.find_capability(sex_pdx::shell_ready::SLOT_SHELL_INPUT_READY as u32).is_none(),
-            "SHELL_READY_INPUT_SLOT_COLLISION");
-        pd.grant_capability(sex_pdx::shell_ready::SLOT_SHELL_INPUT_READY, crate::capability::CapabilityData::Domain(sexinput_id));
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SHELL_INPUT_READY target={} ok=1]",
-            silkshell_id, sexinput_id
-        );
+        assert_eq!(silkshell_id, sex_pdx::shell_ready::SHELL_PD_ID, "SHELL_READY_GENESIS_ID_MISMATCH");
+        assert_eq!(sexinput_id, sex_pdx::shell_ready::INPUT_PD_ID, "SHELL_READY_INPUT_ID_MISMATCH");
     }
-    if sexdisp_id != 0 && silkshell_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-
-        if let Some(pd) = DOMAIN_REGISTRY.get(silkshell_id) {
-            pd.grant_capability(sex_pdx::SLOT_DISPLAY, CapabilityData::Domain(sexdisp_id));
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=1]",
-                silkshell_id, sexdisp_id
-            );
-            serial_println!(
-                "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_DISPLAY target={} ok=1",
-                silkshell_id, sexdisp_id
-            );
-            pd.grant_capability(sex_pdx::SLOT_SHELL,   CapabilityData::Domain(silkshell_id));
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SHELL target={} ok=1]",
-                silkshell_id, silkshell_id
-            );
-            serial_println!(
-                "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_SHELL target={} ok=1",
-                silkshell_id, silkshell_id
-            );
-            // Stage 2B: silk-shell can send workspace IPC to SilkBar
-            pd.grant_capability(sex_pdx::SLOT_SILKBAR, CapabilityData::Domain(silkbar_id));
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SILKBAR target={} ok=1 optional=1]",
-                silkshell_id, silkbar_id
-            );
-            serial_println!(
-                "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_SILKBAR target={} ok=1 optional=1",
-                silkshell_id, silkbar_id
-            );
-            if sexstore_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_SEXSTORE, CapabilityData::Domain(sexstore_id));
-                serial_println!("[kernel.sexstore.cap] shell={} store={}", silkshell_id, sexstore_id);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SEXSTORE target={} ok=1 optional=1]",
-                    silkshell_id, sexstore_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_SEXSTORE target={} ok=1 optional=1",
-                    silkshell_id, sexstore_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SEXSTORE target=missing ok=0 optional=1 reason=sexstore_absent]",
-                    silkshell_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_SEXSTORE target=missing ok=0 optional=1 reason=missing_target",
-                    silkshell_id
-                );
-            }
-            // Bell read-cap: silk-shell can call OP_BELL_LIST
-            if sexbell_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_BELL, CapabilityData::Domain(sexbell_id));
-                serial_println!("[kernel.sexbell.cap.shell] shell→bell slot=12");
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=1 optional=1]",
-                    silkshell_id, sexbell_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_BELL target={} ok=1 optional=1",
-                    silkshell_id, sexbell_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target=missing ok=0 optional=1 reason=sexbell_absent]",
-                    silkshell_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_BELL target=missing ok=0 optional=1 reason=missing_target",
-                    silkshell_id
-                );
-            }
-            // The panel tray reads Wi-Fi state (sex_pdx::wifi_status admits the Shell).
-            if sexnet_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_NET, CapabilityData::Domain(sexnet_id));
-                serial_println!("[bootgraph.cap.grant] from=kernel to={} slot=SLOT_NET target={} ok=1 optional=1", silkshell_id, sexnet_id);
-            }
-            serial_println!("✓ Phase 25: Capabilities granted to silk-shell");
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=pd_missing]",
-                silkshell_id, sexdisp_id
-            );
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SHELL target={} ok=0 optional=1 reason=pd_missing]",
-                silkshell_id, silkshell_id
-            );
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SILKBAR target={} ok=0 optional=1 reason=pd_missing]",
-                silkshell_id, silkbar_id
-            );
-            if sexstore_id != 0 {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SEXSTORE target={} ok=0 optional=1 reason=pd_missing]",
-                    silkshell_id, sexstore_id
-                );
-            }
-            if sexbell_id != 0 {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=0 optional=1 reason=pd_missing]",
-                    silkshell_id, sexbell_id
-                );
-            }
-        }
-
-        if sexinput_id != 0 {
-            if let Some(pd) = DOMAIN_REGISTRY.get(sexinput_id) {
-                // Static Binding: SLOT_INPUT -> Kernel INPUT_RING
-                pd.grant_capability(sex_pdx::SLOT_INPUT, CapabilityData::InputRing);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_INPUT target=input_ring ok=1]",
-                    sexinput_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_INPUT target=input_ring ok=1",
-                    sexinput_id
-                );
-                // Grant access to silk-shell for event forwarding
-                pd.grant_capability(sex_pdx::SLOT_SHELL, CapabilityData::Domain(silkshell_id));
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SHELL target={} ok=1]",
-                    sexinput_id, silkshell_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant] from=kernel to={} slot=SLOT_SHELL target={} ok=1",
-                    sexinput_id, silkshell_id
-                );
-                serial_println!("✓ Phase 25: Capabilities granted to sexinput");
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_INPUT target=input_ring ok=0 optional=1 reason=pd_missing]",
-                    sexinput_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SHELL target={} ok=0 optional=1 reason=pd_missing]",
-                    sexinput_id, silkshell_id
-                );
-            }
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to=missing slot=SLOT_INPUT target=input_ring ok=0 optional=1 reason=sexinput_absent]"
-            );
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to=missing slot=SLOT_SHELL target={} ok=0 optional=1 reason=sexinput_absent]",
-                silkshell_id
-            );
-        }
-
-        // Minimal USB input route: allow sexusb to send decoded mouse reports
-        // directly to sexinput over one dedicated domain slot.
-        if sexusb_id != 0 && sexinput_id != 0 {
-            if let Some(pd) = DOMAIN_REGISTRY.get(sexusb_id) {
-                pd.grant_capability(SLOT_USB_SEXINPUT, CapabilityData::Domain(sexinput_id));
-                serial_println!("✓ cap.route: sexusb->sexinput slot {}", SLOT_USB_SEXINPUT);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot={} target={} ok=1 optional=1]",
-                    sexusb_id, SLOT_USB_SEXINPUT, sexinput_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant] from=kernel to={} slot={} target={} ok=1 optional=1",
-                    sexusb_id, SLOT_USB_SEXINPUT, sexinput_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot={} target={} ok=0 optional=1 reason=pd_missing]",
-                    sexusb_id, SLOT_USB_SEXINPUT, sexinput_id
-                );
-            }
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot={} target={} ok=0 optional=1 reason=sexusb_or_sexinput_absent]",
-                sexusb_id, SLOT_USB_SEXINPUT, sexinput_id
-            );
-        }
-
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=sexdisplay_or_silkshell_absent]",
-            silkshell_id, sexdisp_id
-        );
-    }
+    let service_ids: sex_pdx::boot_routes::Ids = [0, sexdisp_id, sexdrive_id, silkshell_id, sexinput_id, sexusb_id,
+        silkbar_id, 0, sexstore_id, quil_id, sexbell_id, sexfiles_id, spindle_id, sexnet_id, sext_id, kaleido_id];
+    grant_routes(&sex_pdx::boot_routes::EARLY, &service_ids);
 
     // Discrete GPUs no driver owns yet are powered off before leases are made.
     crate::hal::dgpu::init(sexgpu_id != 0);
@@ -459,371 +243,7 @@ pub fn init() {
         crate::devmgr::init(sexdrive_id, sexdisp_id, sexusb_id, sexnet_id, sexbell_id, sexinput_id, sexgpu_id);
     }
 
-    // SilkBar delivery path: grant display capability independently of silk-shell.
-    // Otherwise SilkBar updates are silently blocked whenever silk-shell is absent.
-    if sexdisp_id != 0 && silkbar_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let Some(pd) = DOMAIN_REGISTRY.get(silkbar_id) {
-            pd.grant_capability(sex_pdx::SLOT_DISPLAY, CapabilityData::Domain(sexdisp_id));
-            serial_println!("✓ SilkBar v8: Capability SLOT_DISPLAY granted");
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=1]",
-                silkbar_id, sexdisp_id
-            );
-            // Bell polling cap: SilkBar needs SLOT_BELL for OP_BELL_LIST.
-            // This is a read-only LIST capability — SilkBar has no NOTIFY/CLOSE/ACTION.
-            // Bell server-side allowlist (BELL_LIST_ALLOWLIST) provides second gate.
-            if sexbell_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_BELL, CapabilityData::Domain(sexbell_id));
-                serial_println!("[kernel.sexbell.cap.silkbar] silkbar→bell slot=12");
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=1 optional=1]",
-                    silkbar_id, sexbell_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target=missing ok=0 optional=1 reason=sexbell_absent]",
-                    silkbar_id
-                );
-            }
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=pd_missing]",
-                silkbar_id, sexdisp_id
-            );
-        }
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=sexdisplay_or_silkbar_absent]",
-            silkbar_id, sexdisp_id
-        );
-    }
-
-    // Linen delivery path: grant display capability for placeholder surface.
-    if linen_id != 0 && sexdisp_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let Some(pd) = DOMAIN_REGISTRY.get(linen_id) {
-            pd.grant_capability(sex_pdx::SLOT_DISPLAY, CapabilityData::Domain(sexdisp_id));
-            serial_println!("✓ Phase 25: Capability SLOT_DISPLAY granted to linen");
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=1]",
-                linen_id, sexdisp_id
-            );
-            if sexfiles_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_STORAGE, CapabilityData::Domain(sexfiles_id));
-                serial_println!(
-                    "[kernel.cap.storage.linen] slot={} target_pd={}",
-                    sex_pdx::SLOT_STORAGE,
-                    sexfiles_id
-                );
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_STORAGE target={} ok=1 optional=1]",
-                    linen_id, sexfiles_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_STORAGE target=missing ok=0 optional=1 reason=sexfiles_absent]",
-                    linen_id
-                );
-            }
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=pd_missing]",
-                linen_id, sexdisp_id
-            );
-        }
-        
-        if silkshell_id != 0 {
-            if let Some(pd) = DOMAIN_REGISTRY.get(silkshell_id) {
-                pd.grant_capability(sex_pdx::SLOT_LINEN, CapabilityData::Domain(linen_id));
-                serial_println!("[kernel.cap.linen.route] shell->linen slot={}", sex_pdx::SLOT_LINEN);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_LINEN target={} ok=1 optional=1]",
-                    silkshell_id, linen_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_LINEN target={} ok=0 optional=1 reason=pd_missing]",
-                    silkshell_id, linen_id
-                );
-            }
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to=missing slot=SLOT_LINEN target={} ok=0 optional=1 reason=silkshell_absent]",
-                linen_id
-            );
-        }
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=linen_or_sexdisplay_absent]",
-            linen_id, sexdisp_id
-        );
-    }
-
-    // Quil route: grant silk-shell capability to ping Quil (no display caps).
-    if quil_id != 0 && silkshell_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let Some(pd) = DOMAIN_REGISTRY.get(silkshell_id) {
-            pd.grant_capability(sex_pdx::SLOT_QUIL, CapabilityData::Domain(quil_id));
-            serial_println!("[kernel.cap.quil.route] shell->quil slot={}", sex_pdx::SLOT_QUIL);
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_QUIL target={} ok=1 optional=1]",
-                silkshell_id, quil_id
-            );
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_QUIL target={} ok=0 optional=1 reason=pd_missing]",
-                silkshell_id, quil_id
-            );
-        }
-        
-        if sexdisp_id != 0 {
-            if let Some(pd) = DOMAIN_REGISTRY.get(quil_id) {
-                pd.grant_capability(sex_pdx::SLOT_DISPLAY, CapabilityData::Domain(sexdisp_id));
-                serial_println!("✓ Capability SLOT_DISPLAY granted to quil");
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=1]",
-                    quil_id, sexdisp_id
-                );
-                if sexfiles_id != 0 {
-                    pd.grant_capability(sex_pdx::SLOT_STORAGE, CapabilityData::Domain(sexfiles_id));
-                    serial_println!("[kernel.cap.storage.quil] quil->sexfiles slot={}", sex_pdx::SLOT_STORAGE);
-                    serial_println!(
-                        "[bootgraph.cap.grant from=kernel to={} slot=SLOT_STORAGE target={} ok=1 optional=1]",
-                        quil_id, sexfiles_id
-                    );
-                } else {
-                    serial_println!(
-                        "[bootgraph.cap.grant from=kernel to={} slot=SLOT_STORAGE target=missing ok=0 optional=1 reason=sexfiles_absent]",
-                        quil_id
-                    );
-                }
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=pd_missing]",
-                    quil_id, sexdisp_id
-                );
-            }
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=0 optional=1 reason=sexdisplay_absent]",
-                quil_id, sexdisp_id
-            );
-        }
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to={} slot=SLOT_QUIL target={} ok=0 optional=1 reason=quil_or_silkshell_absent]",
-            silkshell_id, quil_id
-        );
-    }
-
-    // Quil document controls need the same immutable orchestration edge
-    // already provisioned for its BOOT-reserved successor. Never mint at run time.
-    if quil_id!=0 && silkshell_id!=0 {
-        let pd=crate::ipc::DOMAIN_REGISTRY.get(quil_id).expect("BOOT_QUIL_MISSING");
-        assert!(pd.find_capability(sex_pdx::SLOT_SHELL as u32).is_none(),"BOOT_QUIL_SHELL_SLOT_OCCUPIED");
-        pd.grant_capability(sex_pdx::SLOT_SHELL,crate::capability::CapabilityData::Domain(silkshell_id));
-        serial_println!("[boot.app.route] target={} slot={} service={} runtime_mint=0",quil_id,sex_pdx::SLOT_SHELL,silkshell_id);
-    }
-
-    // Spindle route: grant silk-shell capability to send key events
-    // to Spindle terminal (domain 12) via SLOT_SPINDLE.
-    if spindle_id != 0 && silkshell_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let Some(pd) = DOMAIN_REGISTRY.get(silkshell_id) {
-            pd.grant_capability(sex_pdx::SLOT_SPINDLE, CapabilityData::Domain(spindle_id));
-            serial_println!("[kernel.cap.spindle.route] shell->spindle slot={}", sex_pdx::SLOT_SPINDLE);
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SPINDLE target={} ok=1 optional=1]",
-                silkshell_id, spindle_id
-            );
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SPINDLE target={} ok=0 optional=1 reason=pd_missing]",
-                silkshell_id, spindle_id
-            );
-        }
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SPINDLE target={} ok=0 optional=1 reason=spindle_or_silkshell_absent]",
-            silkshell_id, spindle_id
-        );
-    }
-
-    // Bell self-cap: grant SLOT_BELL to sexbell for listen (no external caps).
-    if sexbell_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let Some(pd) = DOMAIN_REGISTRY.get(sexbell_id) {
-            pd.grant_capability(sex_pdx::SLOT_BELL, CapabilityData::Domain(sexbell_id));
-            serial_println!("[kernel.sexbell.cap] self slot={}", sex_pdx::SLOT_BELL);
-            // Bell hands accepted notifications to the Shell, which shows them.
-            if silkshell_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_SHELL, CapabilityData::Domain(silkshell_id));
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SHELL target={} ok=1 optional=1 reason=notifications]",
-                    sexbell_id, silkshell_id
-                );
-            }
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=1 optional=1]",
-                sexbell_id, sexbell_id
-            );
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=0 optional=1 reason=pd_missing]",
-                sexbell_id, sexbell_id
-            );
-        }
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to=missing slot=SLOT_BELL target=missing ok=0 optional=1 reason=sexbell_absent]"
-        );
-    }
-
-    // Spindle capability grants: terminal console bridges (PD 12).
-    if spindle_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let Some(pd) = DOMAIN_REGISTRY.get(spindle_id) {
-            if sexdisp_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_DISPLAY, CapabilityData::Domain(sexdisp_id));
-                serial_println!("[kernel.cap.display.spindle] spindle->sexdisplay slot={}", sex_pdx::SLOT_DISPLAY);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target={} ok=1]",
-                    spindle_id, sexdisp_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_DISPLAY target=missing ok=0 optional=1 reason=sexdisplay_absent]",
-                    spindle_id
-                );
-            }
-            if sexfiles_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_STORAGE, CapabilityData::Domain(sexfiles_id));
-                serial_println!("[kernel.cap.storage.spindle] spindle->sexfiles slot={}", sex_pdx::SLOT_STORAGE);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_STORAGE target={} ok=1 optional=1]",
-                    spindle_id, sexfiles_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_STORAGE target=missing ok=0 optional=1 reason=sexfiles_absent]",
-                    spindle_id
-                );
-            }
-            if sexbell_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_BELL, CapabilityData::Domain(sexbell_id));
-                serial_println!("[kernel.cap.bell.spindle] spindle->sexbell slot={}", sex_pdx::SLOT_BELL);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=1 optional=1]",
-                    spindle_id, sexbell_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target=missing ok=0 optional=1 reason=sexbell_absent]",
-                    spindle_id
-                );
-            }
-            if linen_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_LINEN, CapabilityData::Domain(linen_id));
-                serial_println!("[kernel.cap.linen.spindle] spindle->linen slot={}", sex_pdx::SLOT_LINEN);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_LINEN target={} ok=1 optional=1]",
-                    spindle_id, linen_id
-                );
-            } else {
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_LINEN target=missing ok=0 optional=1 reason=linen_absent]",
-                    spindle_id
-                );
-            }
-            if silkshell_id != 0 {
-                pd.grant_capability(sex_pdx::SLOT_SHELL, CapabilityData::Domain(silkshell_id));
-                serial_println!("[kernel.cap.shell.spindle] spindle->silkshell slot={}", sex_pdx::SLOT_SHELL);
-                serial_println!(
-                    "[bootgraph.cap.grant from=kernel to={} slot=SLOT_SHELL target={} ok=1 optional=1]",
-                    spindle_id, silkshell_id
-                );
-            }
-            serial_println!("[kernel.cap.spindle] storage={} bell={} linen={} shell={}",
-                sexfiles_id != 0, sexbell_id != 0, linen_id != 0, silkshell_id != 0);
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_STORAGE target={} ok=0 optional=1 reason=pd_missing]",
-                spindle_id, sexfiles_id
-            );
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BELL target={} ok=0 optional=1 reason=pd_missing]",
-                spindle_id, sexbell_id
-            );
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_LINEN target={} ok=0 optional=1 reason=pd_missing]",
-                spindle_id, linen_id
-            );
-        }
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to=missing slot=SLOT_STORAGE target={} ok=0 optional=1 reason=spindle_absent]",
-            sexfiles_id
-        );
-    }
-
-    // SexFiles <-> SexUSB: Files asks for USB disks' sectors; SexUSB tells Files when
-    // a disk comes or goes. Both are enqueues; neither side waits on the other's loop.
-    if sexfiles_id != 0 && sexusb_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let (Some(files), Some(usb)) = (DOMAIN_REGISTRY.get(sexfiles_id), DOMAIN_REGISTRY.get(sexusb_id)) {
-            files.grant_capability(sex_pdx::usb_disk::SLOT, CapabilityData::Domain(sexusb_id));
-            usb.grant_capability(sex_pdx::usb_disk::SLOT, CapabilityData::Domain(sexfiles_id));
-            serial_println!("[kernel.cap.usb_disk] files={} usb={} slot={:#x}", sexfiles_id, sexusb_id, sex_pdx::usb_disk::SLOT);
-        }
-    }
-
-    // SexFiles → SexDrive block/DMA route: grant SLOT_BLOCK so DiskFS
-    // can send DmaCall messages to the block device server.
-    if sexfiles_id != 0 && sexdrive_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        if let Some(pd) = DOMAIN_REGISTRY.get(sexfiles_id) {
-            pd.grant_capability(sex_pdx::SLOT_BLOCK, CapabilityData::Domain(sexdrive_id));
-            serial_println!("[kernel.cap.block] sexfiles->sexdrive slot={}", sex_pdx::SLOT_BLOCK);
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BLOCK target={} ok=1 optional=1]",
-                sexfiles_id, sexdrive_id
-            );
-        } else {
-            serial_println!(
-                "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BLOCK target={} ok=0 optional=1 reason=pd_missing]",
-                sexfiles_id, sexdrive_id
-            );
-        }
-    } else {
-        serial_println!(
-            "[bootgraph.cap.grant from=kernel to={} slot=SLOT_BLOCK target={} ok=0 optional=1 reason=sexfiles_or_sexdrive_absent]",
-            sexfiles_id, sexdrive_id
-        );
-    }
-    if kaleido_id != 0 && sexnet_id != 0 {
-        use crate::ipc::DOMAIN_REGISTRY;
-        use crate::capability::CapabilityData;
-        serial_println!(
-            "[slot.net.grant.browser.begin] target=kaleidoscope slot=18 pd={}",
-            kaleido_domain_id
-        );
-        if let Some(pd) = DOMAIN_REGISTRY.get(kaleido_id) {
-            pd.grant_capability(sex_pdx::SLOT_NET, CapabilityData::Domain(sexnet_id));
-            serial_println!(
-                "[slot.net.grant.browser.ok] slot=18 kaleido_pd={}",
-                kaleido_domain_id
-            );
-        }
-    }
+    grant_routes(&sex_pdx::boot_routes::LATE, &service_ids);
     serial_println!("[kernel.sexnet.passive] spawned={} id={} slot_net_grant=0 browser_network=0",
         if sexnet_id != 0 { 1u64 } else { 0u64 }, sexnet_id as u64);
     serial_println!("[bootgraph.phase25.complete]");
@@ -890,6 +310,7 @@ pub fn init() {
     crate::boot_memory::init_uiir(silkshell_id, sexdisp_id);
     crate::boot_memory::init_text_regions(sexdisp_id);
     crate::boot_memory::init_pixel_regions(sexdisp_id);
+    crate::boot_memory::init_font_pack(sexdisp_id, silkshell_id);
     crate::boot_memory::init_screen_capture(sexdisp_id);
     crate::boot_memory::init_screen_share(sexdisp_id);
     #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
@@ -950,6 +371,11 @@ pub fn init() {
         let shell=crate::ipc::DOMAIN_REGISTRY.get(silkshell_id).expect("BOOT_SHELL_MISSING");
         assert!(shell.find_capability(sex_pdx::program_store::SHELL_ROUTE_SLOT as u32).is_none(),"BOOT_PROGRAM_ROUTE_SLOT");
         shell.grant_capability(sex_pdx::program_store::SHELL_ROUTE_SLOT,crate::capability::CapabilityData::Domain(sexfiles_id));
+        // Game controller rumble and lights: only the focused program's, checked by Shell.
+        if sexusb_id!=0{
+            assert!(shell.find_capability(sex_pdx::app_pad::SHELL_USB_SLOT as u32).is_none(),"BOOT_SHELL_PAD_SLOT");
+            shell.grant_capability(sex_pdx::app_pad::SHELL_USB_SLOT,crate::capability::CapabilityData::Domain(sexusb_id));
+        }
     }
     assert!(sext_id != 0 && kaleido_id != 0 && sexbell_id != 0, "BOOT_PAGING_DOMAINS_MISSING");
     // Replace the client's initial self-management edge at static genesis.
@@ -986,7 +412,7 @@ pub fn init() {
     for incarnation in sex_pdx::app_catalog::INCARNATIONS.iter().filter(|i|i.ordinal!=0||i.app==sex_pdx::app_catalog::App::Program) {
         let pd=crate::ipc::DOMAIN_REGISTRY.get(incarnation.target).unwrap();
         let spindle=incarnation.app==sex_pdx::app_catalog::App::Spindle;
-        for (slot,service) in [(sex_pdx::SLOT_DISPLAY,sexdisp_id),(sex_pdx::SLOT_STORAGE,sexfiles_id),(sex_pdx::SLOT_SHELL,silkshell_id),(sex_pdx::SLOT_LINEN,linen_id),(sex_pdx::SLOT_BELL,sexbell_id)].into_iter().take(if spindle{5}else{3}){
+        for (slot,service) in [(sex_pdx::SLOT_DISPLAY,sexdisp_id),(sex_pdx::SLOT_STORAGE,sexfiles_id),(sex_pdx::SLOT_SHELL,silkshell_id),(sex_pdx::SLOT_BELL,sexbell_id)].into_iter().take(if spindle{4}else{3}){
             // Every route slot must still be empty; nothing may collide.
             match pd.find_capability(slot as u32).map(|c|c.data) {
                 None=>{},
@@ -1129,27 +555,22 @@ pub fn init() {
         let files=crate::ipc::DOMAIN_REGISTRY.get(sexfiles_id).expect("BOOT_RECORD_FILES");
         assert!(files.find_capability(6).is_none(),"BOOT_RECORD_FILES_SHELL_COLLISION");
         files.grant_capability(6,crate::capability::CapabilityData::Domain(silkshell_id));
+        // Leeloo keychain grants (sex_config::keychain::NET_OP): values go to the network
+        // service from Files, never through the app whose request they fill.
+        assert!(files.find_capability(sex_pdx::config::schema::keychain::NET_SLOT as u32).is_none(),"BOOT_FILES_KEYCHAIN_COLLISION");
+        files.grant_capability(sex_pdx::config::schema::keychain::NET_SLOT,crate::capability::CapabilityData::Domain(sexnet_id));
     }
     // One-shot activation chain: each successor is bound to its exact predecessor.
     for incarnation in sex_pdx::app_catalog::INCARNATIONS.iter().filter(|i|i.ordinal!=0) {
         let predecessor=sex_pdx::app_catalog::predecessor(incarnation).expect("BOOT_SUCCESSOR_PREDECESSOR");
         crate::app_resources::reserve_successor_from(predecessor.target,incarnation.target,silkshell_id,incarnation.activation_slot.expect("BOOT_SUCCESSOR_ACTIVATION_SLOT"),if incarnation.target==sex_pdx::desktop_recording::TARGET{recorder_source}else{None});
     }
-    // Linen serves Spindle's existing async list/open/search route. A read-only
-    // lifecycle observer fences queued requests after death without owning an ACK.
-    let linen=crate::ipc::DOMAIN_REGISTRY.get(linen_id).expect("BOOT_LINEN_MISSING");
     let mut history_participants=[sex_pdx::history_recovery::Participant::EMPTY;sex_pdx::app_catalog::SPINDLE_COUNT];
     for(index,row)in sex_pdx::app_catalog::spindle_views().enumerate(){
         let domain=crate::ipc::DOMAIN_REGISTRY.get(row.target).expect("BOOT_HISTORY_DOMAIN");
         let main=domain.main_task.load(core::sync::atomic::Ordering::Acquire);
         assert!(!main.is_null(),"BOOT_HISTORY_MAIN_TASK");
-        let task=unsafe{(*main).id};
-        history_participants[index]=sex_pdx::history_recovery::Participant{target:row.target,task};
-        assert!(linen.find_capability(row.lifecycle_slot as u32).is_none(),"BOOT_HISTORY_OBSERVER_COLLISION");
-        linen.grant_capability(row.lifecycle_slot as u64,crate::capability::CapabilityData::AppLifecycle(
-            crate::app_resource_state::LifecycleGrant{target_pd:row.target,task_id:task,holder_pd:linen_id,
-                rights:crate::app_resource_state::QUERY,ack_bit:0}));
-        serial_println!("[boot.app.observer] holder={} target={} task={} slot={} query=1 ack=0 retire=0",linen_id,row.target,task,row.lifecycle_slot);
+        history_participants[index]=sex_pdx::history_recovery::Participant{target:row.target,task:unsafe{(*main).id}};
     }
     let files=crate::ipc::DOMAIN_REGISTRY.get(sexfiles_id).expect("BOOT_HISTORY_FILES");
     assert!(files.find_capability(sex_pdx::history_recovery::SLOT as u32).is_none());
@@ -1191,13 +612,13 @@ pub fn init() {
 
     serial_println!("init: Revoking kernel write access...");
 
-    // The old BOOT text apps (the diagnostic reader, Linen's object list, Quil's
+    // The old BOOT text apps (the diagnostic reader, Quil's
     // text console) keep their BOOT identity and grants on the physical desktop,
     // but their tasks stay dormant: no window, no boot proofs, no disk traffic
     // ahead of the Shell's settings read. Kaleidoscope, Loom and Quil run as programs.
     let quiet_desktop = sex_pdx::display_boot::quiet_desktop();
     for pd_id in 1..crate::program_records::BASE {
-        let dormant = [(kaleido_id, "kaleidoscope"), (linen_id, "linen"), (quil_id, "quil")];
+        let dormant = [(kaleido_id, "kaleidoscope"), (quil_id, "quil")];
         if let Some((_, name)) = dormant.iter().find(|(id, _)| quiet_desktop && *id != 0 && *id == pd_id) {
             serial_println!("[bootgraph.boot.dormant] target={} id={} reason=quiet_desktop", name, pd_id);
             continue;
@@ -1259,44 +680,28 @@ pub fn init() {
     serial_println!("init: Ready for Scheduler.");
 }
 
+/// Makes each route of a BOOT table whose services are present, and logs it.
+fn grant_routes(routes: &[sex_pdx::boot_routes::Route], ids: &sex_pdx::boot_routes::Ids) {
+    use sex_pdx::boot_routes::{Target, FRESH};
+    let mut log = |line: &str| { serial_println!("{}", line); };
+    for route in routes {
+        let held = route.ends(ids).and_then(|(to, target)| Some((crate::ipc::DOMAIN_REGISTRY.get(to)?, to, target)));
+        let Some((pd, to, target)) = held else { route.absent(ids, &mut log); continue };
+        // A route marked FRESH never replaces a capability: BOOT stops instead.
+        assert!(route.flags & FRESH == 0 || pd.find_capability(route.slot as u32).is_none(), "BOOT_ROUTE_SLOT_OCCUPIED");
+        pd.grant_capability(route.slot, match route.target {
+            Target::Domain(_) => crate::capability::CapabilityData::Domain(target),
+            Target::InputRing => crate::capability::CapabilityData::InputRing,
+        });
+        route.granted(to, target, &mut log);
+    }
+}
+
 fn pdx_spawn(name: &str, domain_id: u8) -> Result<u32, &'static str> {
     use crate::pd::create::create_protection_domain;
     create_protection_domain(name, None, domain_id)
 }
 
-pub unsafe fn jump_to_userland(pd_id: u32, entry: u64, pkru: u32, pku_key: u8) -> ! {
-    use crate::gdt;
-    let selectors = gdt::get_selectors();
-    
-    // User Code Segment (0x28) with RPL 3 = 0x2B
-    let user_cs = (selectors.user_cs.0 | 3) as u64;
-    // User Data Segment (0x20) with RPL 3 = 0x23
-    let user_ss = (selectors.user_ss.0 | 3) as u64;
-    
-    let rflags: u64 = 0x3202;
-    let stack_top = 0x_7000_0000_0000 + (pku_key as u64 * 0x100_0000) + (64 * 1024);
-
-    // crate::core_local::CoreLocal::get().set_pd(pd_id); // Deprecated, jump_to_userland is dead code
-
-    core::arch::asm!(
-        "xor eax, eax", "xor ecx, ecx", "xor edx, edx", "wrpkru", // God Mode
-        "push {ss}",
-        "push {rsp_val}",
-        "push {rflags}",
-        "push {cs}",
-        "push {rip}",
-        "mov eax, {target_pkru:e}", "xor ecx, ecx", "xor edx, edx", "wrpkru", // Isolation
-        "swapgs",
-        "iretq",
-        ss      = in(reg) user_ss,
-        rsp_val = in(reg) (stack_top & !0xFu64) - 64,
-        rflags  = in(reg) rflags,
-        cs      = in(reg) user_cs,
-        rip     = in(reg) entry,
-        target_pkru = in(reg) pkru,
-        options(noreturn)
-    );
-}
 
 /// Log the mode the firmware set, the monitor's size and the scale chosen, and
 /// the other modes on offer (the boot menu's native entry takes the monitor's

@@ -12,7 +12,19 @@ place; to retire a pin, delete its line. Order within a kind does not matter.
       a reviewed whole kernel Rust tree digest, kept as a review receipt
 """
 PINS = (
+
+    ('timed', 'servers/sexnet/src/main.rs', 'f6b21ecfbf51aad901523fac63b1bc0bb6425480cdd46ebdcd322c50d9a6f279'),  # x17-323 tree: keychain grant words from Files in the receive loop (envelope unchanged; PR 1087), 2026-12-05
+
+    ('timed', 'kernel/src/init.rs', 'fn-v1:c862b3b3ee47fc1abe012db4ebecb41c7952164767db0580a2d7764ab5da23f0'),  # x17-323 tree: Files gets the keychain NET_SLOT capability (no wait change; PR 1087), 2026-12-05
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:372de64a34c16989a1e1f4e02841647f1d6adca637e5cce5b56335a0ce4a635a'),  # SLOT_LINEN constant removed with the Linen service (no wait change), 2026-12-05
+
+    ('timed', 'kernel/src/init.rs', 'fn-v1:8ab7c22dd8852fd3034b1b6891aa838510d6998d3182a13edcd5f3fdb6c80b10'),  # Linen no longer spawned, routed or given observer grants (no wait change), 2026-12-05
+
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:040dfefd9ff3163af5a35fbc10384f844f220b78b354636c1ff80c869ab91cd6'),  # pixel pages commit on first touch beside service stacks, merged with K1e part 1 (no wait change), 2026-12-03
+
+    ('timed', 'servers/sexnet/src/main.rs', '3ac29a9aab2ba98dfa43170eb3e278842abcfc6df2dc7f6816d617bff9d334f7'),  # keychain grant words from Files (NET_OP) handled in the receive loop; two-tick envelope unchanged (PR 1087), 2026-12-04
+
+    ('timed', 'kernel/src/init.rs', 'fn-v1:7edd12e30dfa0994a59f4857c2ba2f620d0638226eefb8961d03b2a3fb30be02'),  # Files gets the Leeloo keychain NET_SLOT capability to sexnet in init() (no wait change; PR 1087), 2026-12-04
 
     ('timed', 'kernel/src/program_workers.rs', 'fn-v1:caee19c8fe550e0069e4dd0ab87f9263f730edc13c31b467011edd7c3ed9c2be'),  # thread pointer set also updates the per-core FS base cache (no wait change; Gemini #699), 2026-11-26
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:ed226ed78e3660e073a3dfd8862b6d71bd407826d686cbd19d4f1fb7c268fe62'),  # syscall entry reads PKRU once; GP report reads the per-core IRET snapshot (no wait change; Gemini #699), 2026-11-26
@@ -305,4 +317,9 @@ PINS = (
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:aefb24b15d2e2e6f42690238d02a6fbdd6ef1410b988c003744be5a6b936790a'),  # the trap line of a page Denim holds is logged sparsely (no wait change), 2026-12-03
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a31c89b600a7497bff6aa2f84153b81e33aab589c919903e866d6d17e5182883'),  # backlog image: lazy pixel pages (#943) + sparse Denim trap log (#1027) together; no wait change, 2026-12-04
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a6f08912b3a9032e9e43e19b19758254cf3fd8656514d69114ab0725728d20c6'),  # combined image: backlog PRs + Codex v316 (no wait change), 2026-12-04
+    ('timed', 'kernel/src/init.rs', 'fn-v1:17fb2a31d0ff957c25dc90c2b53f193ffec0add85eb104e7f398d072ffee7d95'),  # fixed service routes moved to the sex_pdx::boot_routes table; the Shell's SLOT_NET grant is a table row, sexnet_id feeds the ids array (no wait change), 2026-12-04
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:b7f592c9b2afb7124ead9f7f0b856d79bd17f0ce95ccbf88c93e59f4739a15d4'),  # dead memory-lend wrappers 50/51 removed (wait wrappers unchanged), 2026-12-04
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:e3305e01ef309bd8957176f4264cc01f3bcb15be25b582546c35436b2e381630'),  # x17 test image v323: 50/51 wrappers removed on the test/x17-322 tree (wait wrappers unchanged), 2026-12-04
+    ('timed', 'servers/sexusb/src/main.rs', '6e6272a5c0020fe8162f8b7cb34b364aa41be294c85798b29db28ac82145ce16'),  # gamepad output (rumble/light) messages handled in the loop; quiet predicate and waits unchanged (PR 1076), 2026-12-04
+
 )

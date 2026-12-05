@@ -340,6 +340,14 @@ fn looks_like_host(s: &str) -> bool {
 /// - Prepends `https://` for domain-like inputs (e.g. `example.com`, `en.wikipedia.org/wiki/Rust`).
 /// - Routes natural-language search queries (words without a dot, or containing spaces) to
 ///   DuckDuckGo HTML search (`https://html.duckduckgo.com/html/?q=...`).
+static OMNIBOX_SELECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Marks the whole address being edited as selected (or not): the bar draws it
+/// highlighted, and the browser replaces it with the next typed character.
+pub fn select_omnibox(all: bool) { OMNIBOX_SELECTED.store(all, core::sync::atomic::Ordering::Relaxed); }
+/// Whether the address being edited is selected as a whole.
+pub fn omnibox_selected() -> bool { OMNIBOX_SELECTED.load(core::sync::atomic::Ordering::Relaxed) }
+
 pub fn resolve_omnibox_input(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -728,6 +736,10 @@ pub enum ContextAction {
     ToggleShields,
     /// Agent control on or off: "Let Vegavis Use This Window".
     ToggleAgent,
+    /// The downloads page (Ctrl+J).
+    Downloads,
+    /// This site's settings: Shields, JavaScript, cookies and storage (Ctrl+Shift+E).
+    SiteSettings,
 }
 
 /// One row in the floating frosted lavender context menu.
@@ -1370,6 +1382,10 @@ pub fn frame_with(
             } else {
                 &shown[..shown.char_indices().last().map_or(0, |(i, _)| i)]
             };
+        }
+        // The whole address is selected (just focused, or Ctrl+A): typing replaces it.
+        if c.editing && omnibox_selected() && !shown.is_empty() {
+            bar.fill(text_left - 1, oy + 5, fonts.text_width(shown, font) + 2, oh - 10, 0xFFCF_C4FF, 2);
         }
         text_run(&mut bar, fonts, text_left, oy + 17, font, text_color, shown);
         if c.editing {

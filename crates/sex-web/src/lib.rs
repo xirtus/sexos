@@ -4,7 +4,7 @@
 //!
 //! Everything is integer arithmetic: glyphs come from `sex-font`'s integer rasterizer
 //! through its glyph cache, boxes and rounded corners are filled here with 4x4
-//! supersampled edges, pictures are scaled nearest-neighbour from `sex-image` output.
+//! supersampled edges, scaled pictures are filtered from `sex-image` output.
 //! Text widths used for layout and the pen positions used for painting come from the
 //! same function, so runs land exactly where layout put them.
 #![no_std]
@@ -52,8 +52,16 @@ pub mod page_pipeline;
 pub mod pku_tab_sandbox;
 pub mod privacy_shields;
 pub mod pwa_manifest;
+pub mod media_source;
 pub mod reader;
 pub mod selftest;
+pub mod download_history;
+pub mod download_pause;
+pub mod download_promotion;
+pub mod download_resume;
+pub mod private_diagnostics;
+pub mod site_data;
+pub mod site_scripts;
 pub mod session;
 pub mod session_tabs;
 pub mod sxui_bridge;
@@ -160,7 +168,7 @@ pub use cinema_handoff::{
     HandoffError, HandoffSecurityScope, StreamFormat, MAX_HANDOFF_CHAPTERS, MAX_SXCH_PACKET_BYTES,
     SXCH_MAGIC, SXCH_VERSION_V1,
 };
-pub use chrome::{
+pub use chrome::{select_omnibox, omnibox_selected,
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
     context_menu_hit_at, context_menu_rect, default_bookmarks, encode_query, frame_with,
     group_name, merge_bookmarks, permission_contains, permission_hit, permission_rects, resolve_omnibox_input, shields_pill_width, side_row_at,
@@ -350,10 +358,18 @@ pub fn measure(text: &str, font: FontKey) -> i32 {
     (pen - bold + 255) / 256
 }
 
+/// Face codes from here up are faces of the shared stack (`sex_font::stack`).
+const STACK: u8 = 200;
+
 impl<'a> Faces<'a> {
     /// A face by its code: SANS, MONO, or 2 + a web font's index.
     fn face(&self, code: u8) -> &'a Font<'static> {
-        match code { SANS => self.sans, MONO => self.mono, n => self.web.get(n as usize - 2).unwrap_or(self.sans) }
+        match code {
+            SANS => self.sans,
+            MONO => self.mono,
+            STACK.. => sex_font::stack::picked(code - STACK).unwrap_or(self.sans),
+            n => self.web.get(n as usize - 2).unwrap_or(self.sans),
+        }
     }
 
     /// The face a key draws with first.
@@ -370,7 +386,11 @@ impl<'a> Faces<'a> {
         for f in [first, a, b] {
             if let Some(g) = self.face(f).glyph(c as u32) { return Some((f, g)); }
         }
-        None
+        // Scripts the built-in faces lack (Georgian, Greek, Hebrew, CJK): the shared stack.
+        match sex_font::stack::pick(self.sans, c, font.bold) {
+            Some((_, g, n)) if n > 0 => Some((STACK + n, g)),
+            _ => None,
+        }
     }
 
     /// Pen advances, in 1/256 pixel, for each character of `text`: what layout measures
@@ -865,7 +885,7 @@ fn draw_item(target: &mut Target, fonts: &mut Fonts, item: &Item, bg: u32) {
                     target.fill(*x + t, *y + t, *size - 2 * t, *size - 2 * t, bg, (*size - 2 * t) / 2);
                 }
             },
-            Item::Image { x, y, w, h, src, alt } => image(target, fonts, *x, *y, *w, *h, src, alt),
+            Item::Image { x, y, w, h, src, alt, pixelated } => image(target, fonts, *x, *y, *w, *h, src, alt, *pixelated),
             Item::Text { x, baseline, font, color, text, underline, strike } => {
                 let width = text_run_measured(target, fonts, *x, *baseline, *font, *color, text);
                 if *underline || *strike {
@@ -886,9 +906,9 @@ pub fn repaint_pictures(page: &Page, fonts: &mut Fonts, pixels: &mut [u32], widt
     if !page.item_sticky.is_empty() || !page.item_transform.is_empty() { return false; }
     let Some(mut t) = column(pixels, width, height, scroll, x, w) else { return false };
     let (top, bottom) = (scroll, scroll + height - BAR);
-    let mut items: Vec<(i32, i32, i32, i32, &str, Option<[i32; 4]>)> = Vec::new();
+    let mut items: Vec<(i32, i32, i32, i32, &str, bool, Option<[i32; 4]>)> = Vec::new();
     for (i, item) in page.items.iter().enumerate() {
-        let Item::Image { x, y, w, h, src, .. } = item else { continue };
+        let Item::Image { x, y, w, h, src, pixelated, .. } = item else { continue };
         if !changed.iter().any(|c| c == src) || y + h <= top || *y >= bottom { continue; }
         // Anything painted later over the picture (a block pulled up by a negative
         // margin, say) would be lost: draw the whole frame then.
@@ -904,11 +924,11 @@ pub fn repaint_pictures(page: &Page, fonts: &mut Fonts, pixels: &mut [u32], widt
             }
         });
         if over { return false; }
-        items.push((*x, *y, *w, *h, src.as_str(), page.clip_of(i)));
+        items.push((*x, *y, *w, *h, src.as_str(), *pixelated, page.clip_of(i)));
     }
     let opaque = |src: &str| fonts.images.iter().find(|(s, _)| s == src).is_some_and(|(_, img)| img.pixels.iter().all(|p| p >> 24 == 255));
     if !items.iter().all(|i| opaque(i.4)) { return false; }
-    for (x, y, w, h, src, clip) in items { t.clip = clip; image(&mut t, fonts, x, y, w, h, src, ""); }
+    for (x, y, w, h, src, pixelated, clip) in items { t.clip = clip; image(&mut t, fonts, x, y, w, h, src, "", pixelated); }
     true
 }
 
@@ -925,7 +945,7 @@ pub fn column_below(pixels: &mut [u32], width: i32, height: i32, scroll: i32, x:
     Some(Target { pixels: &mut pixels[x as usize..], width: w, height, scroll, top, premul: false, clip: None, stride: width })
 }
 
-fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32, src: &str, alt: &str) {
+fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32, src: &str, alt: &str, pixelated: bool) {
     let Some((_, img)) = fonts.images.iter().find(|(s, _)| s == src) else {
         if src.starts_with("canvas:") { return; }
         // A video with no picture yet is black, as in other browsers.
@@ -941,11 +961,15 @@ fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32,
         }
         return;
     };
-    paint_image(target, img, x, y, w, h);
+    paint_image_as(target, img, x, y, w, h, pixelated);
 }
 
 /// Scales a decoded picture into the target with the same filtering as page images.
 pub fn paint_image(target: &mut Target, img: &Image, x: i32, y: i32, w: i32, h: i32) {
+    paint_image_as(target, img, x, y, w, h, false);
+}
+
+fn paint_image_as(target: &mut Target, img: &Image, x: i32, y: i32, w: i32, h: i32, pixelated: bool) {
     let (iw, ih) = (img.width as i64, img.height as i64);
     if iw == 0 || ih == 0 || w <= 0 || h <= 0 { return; }
     let sy0 = y - target.scroll + target.top;
@@ -957,6 +981,22 @@ pub fn paint_image(target: &mut Target, img: &Image, x: i32, y: i32, w: i32, h: 
     if tx0 >= tx1 || ty0 >= ty1 { return; }
     let premul = target.premul;
     let w64 = w as i64;
+    // A scaled picture is filtered (videos, canvases, photos) unless the page asks
+    // for hard pixels.
+    if !pixelated && (w64 != iw || h as i64 != ih) {
+        let columns: Vec<_> = (tx0..tx1).map(|tx| filter_axis(tx - x, iw, w)).collect();
+        for ty in ty0..ty1 {
+            let (y0, y1, fy) = filter_axis(ty - sy0, ih, h);
+            let row0 = &img.pixels[y0 * img.width..][..img.width];
+            let row1 = &img.pixels[y1 * img.width..][..img.width];
+            let start = (ty * target.stride + tx0) as usize;
+            for (dst, &(x0, x1, fx)) in target.pixels[start..].iter_mut().zip(&columns) {
+                let src = filtered_pixel([row0[x0], row0[x1], row1[x0], row1[x1]], fx, fy);
+                *dst = if premul { blend_premul(*dst, src, src >> 24) } else { blend(*dst, src, src >> 24) };
+            }
+        }
+        return;
+    }
     if w64 == iw {
         let sx_off = (tx0 - x) as usize;
         let span = (tx1 - tx0) as usize;
@@ -1014,6 +1054,37 @@ pub fn paint_image(target: &mut Target, img: &Image, x: i32, y: i32, w: i32, h: 
             }
         }
     }
+}
+
+// Map destination pixel centers to source centers in 8-bit fixed point.
+fn filter_axis(offset: i32, source: i64, dest: i32) -> (usize, usize, u32) {
+    let pos = (((2 * offset as i64 + 1) * source * 128 / dest as i64) - 128)
+        .clamp(0, (source - 1) * 256);
+    let lo = pos / 256;
+    (lo as usize, (lo + 1).min(source - 1) as usize, (pos % 256) as u32)
+}
+
+fn filtered_pixel(taps: [u32; 4], fx: u32, fy: u32) -> u32 {
+    let mut weights = [(256 - fx) * (256 - fy), fx * (256 - fy), (256 - fx) * fy, fx * fy];
+    // Video frames and JPEGs have full coverage. Fixed-point normalization saves
+    // three variable divisions per output pixel and keeps the same rounding.
+    if taps[0] & taps[1] & taps[2] & taps[3] >= 0xff00_0000 {
+        let channel = |shift: u32| -> u32 {
+            let total: u32 = (0..4).map(|i| ((taps[i] >> shift) & 255) * weights[i]).sum();
+            (total + 32768) >> 16
+        };
+        return 0xff00_0000 | (channel(16) << 16) | (channel(8) << 8) | channel(0);
+    }
+    // Weight colors by coverage so a transparent texel cannot introduce a fringe.
+    for (weight, pixel) in weights.iter_mut().zip(taps) { *weight *= pixel >> 24; }
+    let sum: u32 = weights.iter().sum();
+    if sum == 0 { return 0; }
+    let alpha = (sum + 32768) >> 16;
+    let channel = |shift: u32| -> u32 {
+        let total: u32 = (0..4).map(|i| ((taps[i] >> shift) & 255) * weights[i]).sum();
+        (total + sum / 2) / sum
+    };
+    (alpha << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
 /// Draws `text` with its pen starting at page (`x`, `baseline`).
@@ -1078,7 +1149,7 @@ impl Fonts {
             if let Ok(text) = core::str::from_utf8(bytes) { self.svgs.push((String::from(src), alloc::rc::Rc::from(text), (img.width as i32, img.height as i32))); }
         }
         self.images.push((String::from(src), alloc::rc::Rc::new(img)));
-        if self.moving.len() < MAX_MOVING && !svg::is_svg(bytes) {
+        if self.moving.len() < MAX_MOVING && matches!(sex_image::sniff(bytes), Some(sex_image::Format::Gif | sex_image::Format::Webp)) {
             let Ok(animation) = sex_image::Animation::open(alloc::rc::Rc::from(bytes), &PICTURE_LIMITS) else { return };
             if animation.frames() < 2 { return; }
             let count = animation.width * animation.height;
@@ -1115,6 +1186,49 @@ impl Fonts {
     }
 }
 
+/// Returns the encoded raster image carried in a data URL. Callers pass its
+/// bytes to the same bounded image decoder used for network responses.
+pub fn data_image_bytes(url: &str) -> Option<Vec<u8>> {
+    let url = url.trim();
+    if !url.get(..5)?.eq_ignore_ascii_case("data:") { return None; }
+    let data = &url[5..];
+    let (header, payload) = data.split_once(',')?;
+    let payload = payload.split('#').next()?.as_bytes();
+    if header.len() > 256 || payload.len() > 6 << 20 { return None; }
+    let mut params = header.split(';');
+    let mime = params.next()?.trim();
+    let base64 = params.next_back().is_some_and(|s| s.eq_ignore_ascii_case("base64"));
+    let mut unescaped = Vec::new();
+    let payload = if payload.contains(&b'%') {
+        let mut bytes = payload.iter().copied();
+        while let Some(b) = bytes.next() {
+            unescaped.push(if b == b'%' {
+                let high = (bytes.next()? as char).to_digit(16)?;
+                let low = (bytes.next()? as char).to_digit(16)?;
+                ((high << 4) | low) as u8
+            } else { b });
+        }
+        &unescaped
+    } else { payload };
+    let bytes = if base64 {
+        if payload.len() > PICTURE_LIMITS.max_input_bytes.div_ceil(3) * 4 { return None; }
+        sex_js::decode_base64(payload)?
+    } else {
+        if payload.len() > PICTURE_LIMITS.max_input_bytes { return None; }
+        payload.to_vec()
+    };
+    if bytes.len() > PICTURE_LIMITS.max_input_bytes { return None; }
+    let actual = match sex_image::sniff(&bytes) {
+        Some(sex_image::Format::Png) => "image/png",
+        Some(sex_image::Format::Jpeg) => "image/jpeg",
+        Some(sex_image::Format::Gif) => "image/gif",
+        Some(sex_image::Format::Webp) => "image/webp",
+        None if is_avif(&bytes) => "image/avif",
+        None => return None,
+    };
+    mime.eq_ignore_ascii_case(actual).then_some(bytes)
+}
+
 /// Decodes a picture for a page, shrunk to at most `max_w` x `max_h`.
 pub fn decode_image(bytes: &[u8], max_w: usize, max_h: usize) -> Option<Image> {
     if svg::is_svg(bytes) {
@@ -1125,7 +1239,11 @@ pub fn decode_image(bytes: &[u8], max_w: usize, max_h: usize) -> Option<Image> {
         let decode = unsafe { AVIF_DECODER }?;
         return decode(bytes, max_w, max_h);
     }
-    sex_image::decode(bytes, &PICTURE_LIMITS).ok()?.fit_within(max_w, max_h).ok()
+    let limits = match sex_image::sniff(bytes) {
+        Some(sex_image::Format::Jpeg | sex_image::Format::Png) => &STILL_PICTURE_LIMITS,
+        _ => &PICTURE_LIMITS,
+    };
+    sex_image::decode(bytes, limits).ok()?.fit_within(max_w, max_h).ok()
 }
 
 /// Decodes an AVIF picture fitted within a box. sex-image does not read AV1, so a
@@ -1149,6 +1267,19 @@ pub fn is_avif(bytes: &[u8]) -> bool {
 
 /// What a page's picture may be.
 const PICTURE_LIMITS: sex_image::Limits = sex_image::Limits { max_width: 4096, max_height: 4096, max_pixels: 2_000_000, max_input_bytes: 4 << 20 };
+// A 4K equirectangular sky or square 2K material fits in this many RGBA pixels.
+const STILL_PICTURE_LIMITS: sex_image::Limits = sex_image::Limits { max_pixels: 4096 * 2048, ..PICTURE_LIMITS };
+
+/// Retain the intrinsic dimensions of script-created still images while the document's
+/// decoded pictures fit in 192 MiB. HTML layout can choose its own smaller paint size.
+pub fn script_picture_fit(bytes: &[u8], retained_pixels: usize) -> Option<(usize, usize)> {
+    let (format, w, h) = sex_image::dimensions(bytes).ok()?;
+    if !matches!(format, sex_image::Format::Jpeg | sex_image::Format::Png) { return None; }
+    let pixels = w.checked_mul(h)?;
+    (pixels <= STILL_PICTURE_LIMITS.max_pixels && retained_pixels.checked_add(pixels)? <= 48 * 1024 * 1024)
+        .then_some((w, h))
+}
+
 
 /// The whole window: modern chrome showing `bar_text` (the address, or what is being typed,
 /// with a caret when `editing`), then `page` scrolled by `scroll`.

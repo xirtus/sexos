@@ -20,10 +20,6 @@ pub fn take_event(pd: &ProtectionDomain) -> [u64; 6] {
 /// rdx/r10/r8 the arguments.
 fn event_regs(e: [u64; 6]) -> [u64; 6] { [0, e[0], e[1] << 32 | (e[5] & 0xFFFF_FFFF), e[2], e[3], e[4]] }
 
-/// After a delivered call or reply: waits like syscall 53, then returns the first inbox
-/// event in registers. A task that does not sleep (a worker, or one with something
-/// already waiting) gets it at once; a sleeping one gets it when it next runs (`deliver`).
-pub unsafe fn wait_and_take(regs: &mut crate::interrupts::SyscallRegs) -> u64 { wait_and_take_from(regs, None, false) }
 
 /// Cross-core counters: answers caught spinning and spins that ran out, after a call
 /// (102) and after a reply (103), and the cycles the caught ones waited.

@@ -9,7 +9,9 @@
 //! Ctrl+Shift+P a private tab, Ctrl+Shift+1..4 a tab in a container, Ctrl+Shift+,
 //! tabs down the side (vertical tabs) or back across the bar, Ctrl+Shift+\\ split view,
 //! Ctrl+Shift+G the tab into a new group or out of its group (a click on a group's
-//! label folds it), Ctrl+Shift+B the side panel.
+//! label folds it), Ctrl+Shift+B the side panel, Ctrl+Shift+E site settings,
+//! Ctrl+Alt+J clears download history in the panel. Ctrl+Shift+/ opens Kaleidoscope's keyboard reference.
+//! On site settings, Ctrl+Alt+C clears only cookies and Ctrl+Alt+S clears only local storage.
 
 use super::{nav, profile::Jarbox, Browser, Nav};
 use sex_web::sex_html;
@@ -22,6 +24,11 @@ impl Browser {
     /// True when `key` (with Ctrl) was one of the browser's.
     pub(super) fn shortcut(&mut self, key: sex_pdx::app_key::Key) -> bool {
         match key.code {
+            // The reference is a built-in page, so it works without a network grant.
+            0x35 if key.shift => {
+                self.open("about:shortcuts", true);
+                web_record!("[web.shortcuts.opened] url=about:shortcuts");
+            }
             // Ctrl+T: a new tab; from a private tab it is private too, from a container
             // tab it is an ordinary one (as in Firefox).
             0x14 => { let b = if self.jarbox == Jarbox::Private { Jarbox::Private } else { Jarbox::Own }; self.new_tab(None, b) }
@@ -36,18 +43,28 @@ impl Browser {
             0x22 if key.shift => self.toggle_group(),
             // Ctrl+Shift+B: the side panel with the bookmarks, or closed.
             0x30 if key.shift => self.toggle_panel(),
+            // These actions require the browser's own site settings page. A
+            // site cannot trigger them by navigating to a crafted address.
+            0x2E if key.alt && !key.shift && super::site_settings::target(&self.url).is_some() => self.clear_site_part(sex_web::site_data::Part::Cookies),
+            0x1F if key.alt && !key.shift && super::site_settings::target(&self.url).is_some() => self.clear_site_part(sex_web::site_data::Part::Storage),
+            // Ctrl+Shift+E: settings for the current web site; press again to return.
+            0x12 if key.shift => {
+                let url = self.url.clone();
+                if let Some(site) = super::site_settings::target(&url) { self.open(&site, true); }
+                else if sex_fetch::Url::parse(&url).is_ok() { self.open(&super::site_settings::address(&url), true); }
+            }
             0x11 => self.close_tab(),
             // Next and previous go round the strip's tabs (not the side panel's page).
             0x51 => { let n = (self.active + 1) % self.strip_len(); self.show_tab(n); }
             0x49 => { let n = (self.active + self.strip_len() - 1) % self.strip_len(); self.show_tab(n); }
             0x02..=0x09 => { let i = (key.code - 0x02) as usize; if i < self.strip_len() { self.show_tab(i) } }
             0x0A => self.show_tab(self.strip_len() - 1),
-            0x26 => { self.editing = Some(self.url.clone()); self.suggestions.clear(); self.chosen = None; self.draw(); }
+            0x26 => { self.editing = Some(self.url.clone()); sex_web::select_omnibox(true); self.suggestions.clear(); self.chosen = None; self.draw(); }
             0x20 => {
                 let title = self.page.title.clone();
                 let url = self.url.clone();
                 let on = self.profile.toggle_bookmark(&url, &title);
-                sex_pdx::serial_record!("[web.bookmark] on={} count={} url={}", on as u8, self.profile.bookmarks.len(), url);
+                web_record!("[web.bookmark] on={} count={} url={}", on as u8, self.profile.bookmarks.len(), url);
                 self.draw();
             }
             0x21 => { self.finding = true; if self.find.is_none() { self.find = Some(String::new()); } self.draw(); }
@@ -65,27 +82,69 @@ impl Browser {
                 let url = self.url.clone();
                 match url.strip_prefix("about:reader?url=") {
                     Some(page) => { let page = super::extensions::decode(page); self.open(&page, true) }
-                    None if url.starts_with("http") => self.open(&alloc::format!("about:reader?url={}", encode(&url)), true),
+                    None if url.starts_with("http") => {
+                        // Use the DOM the person is actually reading. A second fetch
+                        // can return different text or lose authenticated state.
+                        let article = sex_web::reader::article(&self.doc.get().dom, &url);
+                        let page = match article {
+                            Some(a) => {
+                                web_record!("[web.reader] words={} title={} url={}", a.words, a.title, url);
+                                sex_web::reader::page(&a, &url)
+                            }
+                            None => {
+                                web_record!("[web.reader] words=0 url={}", url);
+                                super::message_page("No reader view", "This page has no article to show on its own.", &url)
+                            }
+                        };
+                        self.reader_pending = Some((url.clone(), page));
+                        self.open(&alloc::format!("about:reader?url={}", encode(&url)), true);
+                    }
                     None => {}
                 }
             }
             0x13 => { let u = self.url.clone(); self.open(&u, false); }
+            0x24 if key.alt => self.clear_download_history(),
             0x24 => self.open("about:downloads", true),
             // Ctrl+Shift+S: Shields down for this site, or up again; the page reloads.
             0x1F if key.shift => {
-                let url = self.url.clone();
+                let url = super::site_settings::target(&self.url).unwrap_or_else(|| self.url.clone());
                 self.shields.toggle(&mut self.window, &url);
-                self.open(&url, false);
+                let shown = self.url.clone();
+                self.open(&shown, false);
+            }
+            // Ctrl+Shift+Y: allow or block JavaScript for this exact origin.
+            0x15 if key.shift => {
+                let url = super::site_settings::target(&self.url).unwrap_or_else(|| self.url.clone());
+                self.toggle_site_scripts(&url);
+                let shown = self.url.clone();
+                self.open(&shown, false);
             }
             0x0E if key.shift => {
-                let url = self.url.clone();
+                let url = super::site_settings::target(&self.url).unwrap_or_else(|| self.url.clone());
                 self.profile.clear_site(&mut self.jar.borrow_mut(), &mut self.storage.borrow_mut(), &url);
                 self.code_store.forget(&mut self.window, &mut self.code_cache.borrow_mut(), &url);
-                sex_pdx::serial_record!("[web.site.cleared] url={}", url);
+                web_record!("[web.site.cleared] url={}", url);
+                if super::site_settings::target(&self.url).is_some() { let shown = self.url.clone(); self.open(&shown, false); }
             }
             _ => return false,
         }
         true
+    }
+
+    fn clear_site_part(&mut self, part: sex_web::site_data::Part) {
+        let Some(url) = super::site_settings::target(&self.url) else { return; };
+        let Some((cleared, kept)) = self.profile.clear_site_part(&mut self.window,
+            &mut self.jar.borrow_mut(), &mut self.storage.borrow_mut(),
+            self.jarbox, &url, part, super::wall()) else { return; };
+        let kind = match part { sex_web::site_data::Part::Cookies => "cookies", sex_web::site_data::Part::Storage => "storage" };
+        web_record!("[web.site.part-cleared] kind={} count={} kept={} url={}", kind, cleared, kept as u8, url);
+        if !kept {
+            self.status = Some("Site data changed here, but Files could not confirm the save.");
+            self.draw();
+            return;
+        }
+        let shown = self.url.clone();
+        self.open(&shown, false);
     }
 
     /// Lays every tab's pages out again at `percent` zoom, keeping the reading place.
@@ -98,7 +157,7 @@ impl Browser {
         self.scroll = ((at * self.page.height as i64 / 10_000) as i32).clamp(0, self.max_scroll());
         self.full_redraw = true;
         self.refind();
-        sex_pdx::serial_record!("[web.zoom] percent={} height={} items={}", percent, self.page.height, self.page.items.len());
+        web_record!("[web.zoom] percent={} height={} items={}", percent, self.page.height, self.page.items.len());
         self.draw();
     }
 
@@ -138,7 +197,7 @@ impl Browser {
             },
         }
         self.show_match();
-        sex_pdx::serial_record!("[web.find] query={} matches={} at={}", self.find.as_deref().unwrap_or(""), self.matches(), self.find_at);
+        web_record!("[web.find] query={} matches={} at={}", self.find.as_deref().unwrap_or(""), self.matches(), self.find_at);
         self.draw();
     }
 

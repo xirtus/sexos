@@ -31,6 +31,7 @@ pub mod observers_raf;
 pub mod parse;
 pub mod shadow_dom;
 pub mod stacking_scroll;
+mod servo_color;
 pub mod style;
 pub mod url;
 
@@ -165,6 +166,7 @@ pub fn styles_at(dom: &Dom, extra_css: &[&str], width: i32, height: i32, now_ms:
     let mut root_font = 16;
     // Document order: scripts may move nodes, so arena order is not tree order.
     let order = dom.descendants(Dom::ROOT);
+    let _index = dom.index_for_matching(&order);
     for &id in &order {
         if !matches!(dom.nodes[id].kind, Kind::Element { .. }) { continue; }
         let parent = dom.nodes[id].parent.and_then(|p| out[p].as_ref()).unwrap_or(&root);

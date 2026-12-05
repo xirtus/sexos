@@ -81,7 +81,7 @@ include!("fixtures/compositor_reference.rs");
  }}}
 }
 #[test]fn actual_toolbar_titles_keep_lowercase_at_natural_13px_metrics(){
- for (sid,title)in[(200,&b"Linen"[..]),(201,&b"Quil"[..]),(300,&b"Browser"[..]),(306,&b"Whorl"[..]),(308,&b"Quil"[..]),(309,&b"Quil"[..]),(310,&b"Quil"[..]),(311,&b"Quil"[..]),(312,&b"Quil"[..])]{
+ for (sid,title)in[(201,&b"Quil"[..]),(300,&b"Browser"[..]),(306,&b"Whorl"[..]),(308,&b"Quil"[..]),(309,&b"Quil"[..]),(310,&b"Quil"[..]),(311,&b"Quil"[..]),(312,&b"Quil"[..])]{
   let end=glyphs::ui_width(title,1).unwrap();let mut count=0;
   for y in 0..26{for x in 105..109+end+4{
    let alpha=if(5..21).contains(&y){glyphs::ui_coverage(title,x as i32-109,y-5,1).unwrap()}else{0};
@@ -408,6 +408,8 @@ mod window_menu{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod silkbar_menus{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize,_:&crate::scene::SceneSnapshot){}}
 mod bg_apps{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:&silkbar_model::SilkBar,_:u32,_:usize){}pub fn bar_fg_at(_:usize,_:usize,_:&silkbar_model::SilkBar,_:&crate::scene::SceneSnapshot,_:u32)->Option<u32>{None}}
 mod meta_hub{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
+// Full screen (sexdisplay fullscreen.rs) is never on in these scenes.
+mod fullscreen{pub fn active(_:&crate::scene::SceneSnapshot)->Option<usize>{None} pub fn blit(_:*mut u32,_:usize,_:usize,_:usize)->bool{false}}
 mod noir_spaces{pub fn flush_pending_capture(_:Option<&[u32]>,_:usize,_:usize,_:usize){}}
 mod wifi_popover{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod spotlight{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn draw_center(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None} pub fn center_glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None}}
@@ -422,7 +424,7 @@ fn draw_screen_share(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot)
 fn draw_frame_meter_hud(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot){}
 fn draw_tray_menu(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot){}
 // Rounded corners and shadows have their own gate (display_decor_host_gate.sh).
-mod decor{pub fn row(_:*mut u32,_:usize,_:usize,_:usize,_:usize,_:usize,_:&crate::scene::SceneSnapshot){}pub fn grow(r:crate::damage::Rect,_:usize,_:usize,_:usize,_:u32)->crate::damage::Rect{r}pub fn cycles_now()->u64{0}pub fn tally(_:usize,_:u64){}}
+mod decor{pub fn row(_:*mut u32,_:usize,_:usize,_:usize,_:usize,_:usize,_:&crate::scene::SceneSnapshot){}pub fn grow(r:crate::damage::Rect,_:usize,_:usize,_:usize,_:u32)->crate::damage::Rect{r}pub fn cycles_now()->u64{0}pub fn tally(_:usize,_:u64){}pub fn part(_:usize,_:u64){}}
 fn report_app_presented(){unsafe{DAMAGE_ORDER.push("presented");}}
 #[path="../servers/sexdisplay/src/paint_batch.rs"]mod paint_batch;
 use paint_batch::{Content,Plan};
@@ -519,7 +521,7 @@ fn glyph_footprint_covers_all_actual_ink_and_erases_empty_or_shorter_replacement
   }
   if row.shell_surface.is_some(){assert_eq!(desktop_style::native_canvas(row.target,row.frame()),None);}
  }
- assert_eq!(desktop_style::native_label(200),Some("Linen"));assert_eq!(desktop_style::native_indicator(200),Some(0x00a6e3a1));
+ assert_eq!(desktop_style::native_label(200),None);assert_eq!(desktop_style::native_indicator(200),None);
  for sid in [0,100,152,999,u64::MAX]{assert_eq!(desktop_style::native_label(sid),None);assert_eq!(desktop_style::native_indicator(sid),None);}
 }
 
@@ -801,7 +803,7 @@ fn reference_contrast(a:u32,b:u32)->f64{
  for background in[0,0xffffff,0xb4f7de,0x1e1e2e,0x757575,0x767676,0x808080,0xff0000,0x00ff00,0x0000ff]{
   // Neither shader token has this controlled post-blend color. This tests the
   // real compositor's background dependency, not the host shader implementation.
-  for sid in[200,201,300,306,301,307]{for tabs in[0,1,2]{
+  for sid in[201,300,306,301,307]{for tabs in[0,1,2]{
    // Tabs deliberately replace an opposite-luminance toolbar glass pixel.
    TEST_GLASS_BACKGROUND=Some(if tabs==0{background}else{if desktop_style::contrast_ink(background)==0{0}else{0xffffff}});
    TEST_BLEND_BACKGROUND=Some(background);

@@ -188,6 +188,14 @@ run_stage() {
       cp "$src" "$dst"
       python3 scripts/build_input_receipt.py finish "$stage"
       ;;
+    sysroot_program)
+      # C/C++ programs: an ordinary CMake project linked by the SexOS sysroot.
+      local project program dst
+      project="$(rg -n '^project\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
+      program="$(rg -n '^program\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
+      dst="$(rg -n '^dest_artifact\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
+      bash scripts/build_sysroot_program.sh "$project" "$program" "$dst"
+      ;;
     copy_file)
       local src dst
       src="$(rg -n '^src\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
@@ -236,6 +244,11 @@ run_stage() {
       bash scripts/fetch_sof_firmware.sh target/sof-firmware \
         || echo "[sof.firmware] note: fetch incomplete; the pack is empty"
       python3 scripts/make_sof_firmware_pack.py --firmware target/sof-firmware --out iso_root/firmware/sof.pack
+      ;;
+    font_pack)
+      # Every UI face in one SXFP pack, mapped read-only into every program at boot.
+      mkdir -p iso_root/firmware
+      cargo run -q --release -p sex-font --example make_font_pack -- iso_root/firmware/fonts.pack
       ;;
     boot_image)
       if [[ "${SEXOS_RECORDER:-0}" == "1" ]]; then

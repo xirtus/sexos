@@ -22,11 +22,14 @@ pub struct Tab {
     timer: Option<u64>,
     timeline: sex_html::Timeline,
     animating: bool,
-    canvases: sex_web::canvas::Canvases,
+    canvases: sex_web::canvas::PageCanvases,
     media: Vec<super::media::Media>,
+    watch_runtime: Option<super::watch_network::WatchRuntime>,
     media_loads: Vec<super::MediaLoad>,
     fetch_waiting: Vec<super::Pending>,
     fetch_going: Vec<(super::Pending, sex_app::net::Exchange)>,
+    pictures: super::Pictures,
+    layout_pacing: super::LayoutPacing,
     pub url: String,
     history: Vec<String>,
     forward: Vec<String>,
@@ -70,8 +73,8 @@ impl Tab {
             page: sex_html::render("", view.0, view.1, &b.fonts as &dyn Host),
             doc: Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock)),
             sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false,
-            canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_loads: Vec::new(),
-            fetch_waiting: Vec::new(), fetch_going: Vec::new(),
+            canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), watch_runtime: None, media_loads: Vec::new(),
+            fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), layout_pacing: Default::default(),
             url: String::new(), history: Vec::new(), forward: Vec::new(), scroll: 0, focus: None, hover_css: false,
             import_map: Vec::new(), script_scroll: 0, view, frames: Vec::new(), images: Vec::new(), svgs: Vec::new(),
             moving: Vec::new(), frames_shown: 0, find: None, find_at: 0, marks: Vec::new(), title: String::new(), laid_zoom: sex_html::style::zoom(), blocked: 0,
@@ -88,7 +91,10 @@ impl Browser {
         swap(&mut self.page, &mut t.page); swap(&mut self.doc, &mut t.doc); swap(&mut self.sheets, &mut t.sheets);
         swap(&mut self.timer, &mut t.timer); swap(&mut self.timeline, &mut t.timeline); swap(&mut self.animating, &mut t.animating);
         swap(&mut self.canvases, &mut t.canvases); swap(&mut self.media, &mut t.media); swap(&mut self.media_loads, &mut t.media_loads);
+        swap(&mut self.watch_runtime, &mut t.watch_runtime);
         swap(&mut self.fetch_waiting, &mut t.fetch_waiting); swap(&mut self.fetch_going, &mut t.fetch_going);
+        swap(&mut self.pictures, &mut t.pictures);
+        swap(&mut self.layout_pacing, &mut t.layout_pacing);
         swap(&mut self.url, &mut t.url); swap(&mut self.history, &mut t.history); swap(&mut self.forward, &mut t.forward);
         swap(&mut self.scroll, &mut t.scroll); swap(&mut self.focus, &mut t.focus); swap(&mut self.hover_css, &mut t.hover_css);
         swap(&mut self.import_map, &mut t.import_map); swap(&mut self.script_scroll, &mut t.script_scroll); swap(&mut self.view, &mut t.view);
@@ -123,12 +129,12 @@ impl Browser {
         // Showing a tab of a folded group unfolds it, as in Chrome.
         if let Some(g) = self.tabs[i].group.filter(|g| self.groups.get(*g).is_some_and(|g| g.folded)) {
             self.groups[g].folded = false;
-            sex_pdx::serial_record!("[web.group.folded] group={} on=0", g);
+            web_record!("[web.group.folded] group={} on=0", g);
         }
         // A tab outside the split ends it, as in Edge.
         // With the side panel open, the tab shown takes its place beside it.
         if let Some(p) = self.panel_slot().filter(|p| i != *p) { self.split = Some((i, p)); }
-        else if self.split.is_some_and(|(l, r)| i != l && i != r) { self.split = None; sex_pdx::serial_record!("[web.split] on=0 shown={}", i); }
+        else if self.split.is_some_and(|(l, r)| i != l && i != r) { self.split = None; web_record!("[web.split] on=0 shown={}", i); }
         // The tab going back pauses its sound and remembers its title.
         for m in self.media.iter_mut() { m.hush(); }
         let title = self.page.title.clone();
@@ -155,7 +161,7 @@ impl Browser {
         self.timers_changed();
         let title: Vec<u8> = self.page.title.bytes().take(16).collect();
         self.window.title(if title.is_empty() { b"Kaleidoscope" } else { &title });
-        sex_pdx::serial_record!("[web.tab.shown] index={} count={} url={}", i, self.tabs.len(), self.url);
+        sex_pdx::serial_record!("[web.tab.shown] index={} count={} url={}", i, self.tabs.len(), crate::PRIVATE_DIAGNOSTICS.address(&self.url));
         // A restored tab loads the first time it shows.
         if let Some(url) = self.tabs[i].restore.take() { return self.open(&url, false); }
         self.save_session();
@@ -166,6 +172,7 @@ impl Browser {
     /// showing `url` (or a blank page with the address bar ready for typing).
     pub(super) fn new_tab(&mut self, url: Option<&str>, jarbox: Jarbox) {
         if self.tabs.len() >= MAX_TABS || self.in_frame.is_some() { return; }
+        if jarbox == Jarbox::Private { crate::PRIVATE_DIAGNOSTICS.note_private(); }
         // New tabs go before the side panel's slot, and show beside the panel.
         let at = (self.active + 1).min(self.strip_len());
         self.split = None;
@@ -180,10 +187,10 @@ impl Browser {
         if self.panel { self.split = Some((at, self.tabs.len() - 1)); }
         self.show_tab(at);
         sex_pdx::serial_record!("[web.tab.opened] index={} count={} box={}", at, self.tabs.len(), jarbox.tag());
-        if let Some(g) = self.tabs[at].group { sex_pdx::serial_record!("[web.group.joined] tab={} group={}", at, g); }
+        if let Some(g) = self.tabs[at].group { web_record!("[web.group.joined] tab={} group={}", at, g); }
         match url {
             Some(u) => self.open(u, false),
-            None => { self.open("about:blank", false); self.editing = Some(String::new()); self.draw(); }
+            None => { self.open("about:blank", false); self.editing = Some(String::new()); sex_web::select_omnibox(false); self.draw(); }
         }
     }
 
@@ -205,7 +212,7 @@ impl Browser {
         self.repair_panel();
         // The last private tab took the private box's cookies and storage with it.
         if self.jarbox != Jarbox::Private && !self.tabs.iter().enumerate().any(|(i, t)| i != self.active && t.jarbox == Jarbox::Private) { self.profile.forget_private(); }
-        sex_pdx::serial_record!("[web.tab.closed] index={} count={} shown={}", going, self.tabs.len(), self.active);
+        web_record!("[web.tab.closed] index={} count={} shown={}", going, self.tabs.len(), self.active);
         self.save_session();
         self.draw();
     }
@@ -256,10 +263,12 @@ impl Browser {
     pub(super) fn drop_shown_page(&mut self) {
         let owner = self.doc.get().owner();
         self.ws_close_page(owner);
+        self.cancel_watch_network();
         self.drop_frames();
         self.cancel_fetches();
+        self.pictures.cancel(&mut self.window);
         for mut l in core::mem::take(&mut self.media_loads) { l.ex.cancel(&mut self.window); }
-        self.media.clear();
+        self.clear_media();
     }
 
     /// In a split view, paints the half that waits (as it last was) and the line
@@ -305,7 +314,7 @@ impl Browser {
     /// Moves tab slot `from` to `to`, the shown tab staying shown. Ends a split view.
     fn move_tab(&mut self, from: usize, to: usize) {
         if from == to || from >= self.tabs.len() || to >= self.tabs.len() { return; }
-        if !self.panel && self.split.take().is_some() { sex_pdx::serial_record!("[web.split] on=0 shown={}", self.active); }
+        if !self.panel && self.split.take().is_some() { web_record!("[web.split] on=0 shown={}", self.active); }
         let t = self.tabs.remove(from);
         self.tabs.insert(to, t);
         self.active = if self.active == from { to } else if from < self.active && to >= self.active { self.active - 1 } else if from > self.active && to <= self.active { self.active + 1 } else { self.active };
@@ -322,7 +331,7 @@ impl Browser {
                 let last = (0..self.tabs.len()).rev().find(|i| self.tabs[*i].group == Some(g)).unwrap_or(at);
                 self.tabs[at].group = None;
                 self.move_tab(at, last);
-                sex_pdx::serial_record!("[web.group.left] group={} from={} to={}", g, at, self.active);
+                web_record!("[web.group.left] group={} from={} to={}", g, at, self.active);
                 self.prune_groups();
                 // A split that ended gives the shown page the whole width again.
                 self.save_session();
@@ -333,7 +342,7 @@ impl Browser {
                 // The next colour no group has yet, as Chrome picks.
                 let colour = sex_web::GROUP_COLOURS.iter().copied().find(|c| !self.groups.iter().any(|g| g.colour == *c)).unwrap_or(sex_web::GROUP_COLOURS[self.groups.len() % 8]);
                 let name = sex_web::group_name(&self.url);
-                sex_pdx::serial_record!("[web.group] group={} tab={} name={}", self.groups.len(), at, name);
+                web_record!("[web.group] group={} tab={} name={}", self.groups.len(), at, name);
                 self.groups.push(sex_web::TabGroup { colour, name, folded: false });
                 self.tabs[at].group = Some(self.groups.len() - 1);
             }
@@ -355,7 +364,7 @@ impl Browser {
             self.show_tab(next);
         }
         self.groups[g].folded = on;
-        sex_pdx::serial_record!("[web.group.folded] group={} on={} tabs={}", g, on as u8, self.tabs.iter().filter(|t| t.group == Some(g)).count());
+        web_record!("[web.group.folded] group={} on={} tabs={}", g, on as u8, self.tabs.iter().filter(|t| t.group == Some(g)).count());
         self.save_session();
         self.draw();
     }
@@ -366,11 +375,11 @@ impl Browser {
     pub(super) fn start_naming(&mut self, g: usize) {
         if g >= self.groups.len() || self.in_frame.is_some() { return; }
         let old = self.groups[g].name.clone();
-        self.editing = Some(old.clone());
+        self.editing = Some(old.clone()); sex_web::select_omnibox(false);
         self.suggestions.clear();
         self.chosen = None;
         self.naming = Some((g, old));
-        sex_pdx::serial_record!("[web.group.naming] group={}", g);
+        web_record!("[web.group.naming] group={}", g);
         self.draw();
     }
 
@@ -384,7 +393,7 @@ impl Browser {
             0x1C => {
                 self.naming = None;
                 self.editing = None;
-                sex_pdx::serial_record!("[web.group.named] group={} name={} colour={:08x}", g, self.groups[g].name, self.groups[g].colour);
+                web_record!("[web.group.named] group={} name={} colour={:08x}", g, self.groups[g].name, self.groups[g].colour);
                 self.save_session();
             }
             0x48 | 0x50 | 0x67 | 0x6C => {
@@ -392,7 +401,7 @@ impl Browser {
                 let at = sex_web::GROUP_COLOURS.iter().position(|c| *c == self.groups[g].colour).unwrap_or(0);
                 let next = if matches!(key.code, 0x50 | 0x6C) { (at + 1) % n } else { (at + n - 1) % n };
                 self.groups[g].colour = sex_web::GROUP_COLOURS[next];
-                sex_pdx::serial_record!("[web.group.colour] group={} colour={:08x}", g, self.groups[g].colour);
+                web_record!("[web.group.colour] group={} colour={:08x}", g, self.groups[g].colour);
             }
             0x0E => { if let Some(t) = self.editing.as_mut() { t.pop(); } }
             _ => {
@@ -411,7 +420,7 @@ impl Browser {
             if self.tabs.iter().any(|t| t.group == Some(g)) { g += 1; continue; }
             self.groups.remove(g);
             for t in self.tabs.iter_mut() { if let Some(x) = t.group.as_mut().filter(|x| **x > g) { *x -= 1; } }
-            sex_pdx::serial_record!("[web.group.gone] group={} left={}", g, self.groups.len());
+            web_record!("[web.group.gone] group={} left={}", g, self.groups.len());
         }
     }
 }

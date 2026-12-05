@@ -122,25 +122,22 @@ rustc --edition=2021 --test tests/display_text_transaction.rs -o "$TEST_DIR/text
 "$TEST_DIR/text-transaction"
 rustc --edition=2021 --test tests/quil_view.rs -o "$TEST_DIR/quil-view"
 "$TEST_DIR/quil-view"
-python3 - "$TEST_DIR/workspace-refresh.rs" <<'PYWORKSPACE'
+python3 - <<'PYWORKSPACE'
+# The Linen list that consumed WORKSPACE_CHANGED is retired. Shell still
+# admits the notice only from a catalog member's stamped task, then absorbs it.
 from pathlib import Path
-import re,sys
-s=Path('servers/silk-shell/src/main.rs').read_text()
-parts=[]
-for name in ['workspace_refresh_receive','workspace_refresh_poll']:
- f=re.findall(r'^unsafe fn '+name+r'\b.*?^}',s,re.M|re.S);assert len(f)==1
- parts.append(f[0])
-Path(sys.argv[1]).write_text('\n'.join(parts))
-assert 'unsafe { workspace_refresh_poll(); shell_lifecycle_poll();' in s
-assert 'WORKSPACE_REFRESH_PENDING.iter().any(|p|*p)' in s
+import re
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
+f=re.sub(r'\s+','',shell_source.function('workspace_refresh_receive','.'))
+assert 'e.target==msg.caller_pd&&e.allows_operation(msg.caller_task,msg.type_id,[msg.arg0,msg.arg1,msg.arg2])' in f
 assert 'if workspace_refresh_receive(&msg) { continue; }' in s
+assert 'WORKSPACE_REFRESH_PENDING' not in s
 q=Path('servers/quil/src/main.rs').read_text()
 saved=q.index('if event.outcome == document_exchange::Outcome::Saved {');assert q.index('DOCUMENT_WORKSPACE.changed();',saved)<q.index('} else if',saved)
 assert 'DOCUMENT_WORKSPACE.close();DOCUMENT_IO.close();' in q
 assert 'DOCUMENT_WORKSPACE.pending()' in q and 'DOCUMENT_WORKSPACE.poll(' in q
 PYWORKSPACE
-WORKSPACE_REFRESH_SOURCE="$TEST_DIR/workspace-refresh.rs" rustc --edition=2021 --test tests/workspace_refresh.rs -o "$TEST_DIR/workspace-refresh"
-"$TEST_DIR/workspace-refresh"
 rustc --edition=2021 --test tests/boot_display.rs -o "$TEST_DIR/boot-display"
 rustc --edition=2021 --test tests/display_boot_scale.rs -o "$TEST_DIR/display-boot-scale"
 "$TEST_DIR/display-boot-scale"
@@ -159,15 +156,12 @@ bash "$ROOT_DIR/scripts/browser_wheel_host_gate.sh"
 bash "$ROOT_DIR/scripts/browser_reader_visibility_host_gate.sh"
 python3 - <<'PYPOLICY'
 from pathlib import Path
-s=Path('servers/silk-shell/src/main.rs').read_text()
-p=s[s.index('unsafe fn collar_check_operation('):s.index('// ── C2: Collar Grant Table')]
-assert p.index('if explicit_denial')<p.index('document_policy::allows(')
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
+p=shell_source.function('collar_check_operation','.')
+assert 'if explicit_denial' in p and 'document_policy' not in p
 assert 'grant.state != CollarGrantState::Active' in p
-f=s[s.index('unsafe fn open_linen_object_in_quil('):s.index('// ── C2: Collar-Gated')]
-assert f.index('obj.disk_path!=0&&obj.disk_path<3')<f.index('collar_check_operation(')
 PYPOLICY
-rustc --edition=2021 --test tests/document_policy.rs -o "$TEST_DIR/document-policy"
-"$TEST_DIR/document-policy"
 python3 - "$TEST_DIR/sector_write.rs" <<'PYSECTOR'
 import re,sys
 from pathlib import Path
@@ -217,7 +211,8 @@ print('[files.deferred] rejected=drop-caller-task')
 PYSTAMP
 python3 - <<'PYKEYS'
 from pathlib import Path
-s=Path('servers/silk-shell/src/main.rs').read_text()
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
 for number,name in [(100,'APP'),(101,'STATIC'),(102,'TEST3'),(103,'TEST4')]:
     assert f'static mut SURFACE_{number}_ALIVE: bool = false;' in s
     assert f'(SURFACE_ID_{name}, LifecycleState::Allocated),' in s
@@ -267,6 +262,11 @@ rustc --edition=2021 -A dead_code --test tests/window_groups.rs -o "$TEST_DIR/wi
 printf '#![no_std]\n#[path = "%s/crates/sex-pdx/src/silk_ctl.rs"] pub mod silk_ctl;\n' "$ROOT_DIR" > "$TEST_DIR/silk_ctl_pdx.rs"
 rustc --edition=2021 -A dead_code --crate-type=rlib --crate-name sex_pdx "$TEST_DIR/silk_ctl_pdx.rs" -o "$TEST_DIR/libsilk_ctl_pdx.rlib"
 rustc --edition=2021 -A dead_code --extern sex_pdx="$TEST_DIR/libsilk_ctl_pdx.rlib" --test tests/silk_ctl.rs -o "$TEST_DIR/silk-ctl"
+# Tether's hands: the Shell -> Input wire, Input's steps and the `silk key/type/click` words.
+printf '#![no_std]\n#[path = "%s/crates/sex-pdx/src/silk_ctl.rs"] pub mod silk_ctl;\n#[path = "%s/crates/sex-pdx/src/remote_input.rs"] pub mod remote_input;\n#[path = "%s/crates/sex-pdx/src/silk_input.rs"] pub mod silk_input;\n' "$ROOT_DIR" "$ROOT_DIR" "$ROOT_DIR" > "$TEST_DIR/remote_input_pdx.rs"
+rustc --edition=2021 -A dead_code --crate-type=rlib --crate-name sex_pdx "$TEST_DIR/remote_input_pdx.rs" -o "$TEST_DIR/libremote_input_pdx.rlib"
+rustc --edition=2021 -A dead_code --extern sex_pdx="$TEST_DIR/libremote_input_pdx.rlib" --test tests/remote_input.rs -o "$TEST_DIR/remote-input"
+"$TEST_DIR/remote-input"
 "$TEST_DIR/silk-ctl"
 # Wasm layout plugins (S4 follow-up): the wire and the Shell's bookkeeping and checks.
 rustc --edition=2021 -A dead_code --test tests/layout_plugin.rs -o "$TEST_DIR/layout-plugin"
@@ -305,7 +305,8 @@ rustc --edition=2021 -A dead_code --test tests/dnd.rs -o "$TEST_DIR/dnd"
 python3 - "$TEST_DIR/cursor.rs" "$TEST_DIR/cursor_status.rs" <<'PYCURSOR'
 from pathlib import Path
 import re,sys
-s=Path('servers/silk-shell/src/main.rs').read_text()
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
 parts=[]
 for name in ['flush_pending_cursor_send','send_cursor_checked']:
     f=re.findall(r'^unsafe fn '+name+r'\b.*?^}',s,re.M|re.S);assert len(f)==1;parts.append(f[0])
@@ -318,7 +319,7 @@ assert viewport.index('Notice::decode(')<viewport.index('DOCUMENT_DISPLAY.rebind
 restore=s[s.index('unsafe fn restore_minimized_frame('):s.index('unsafe fn native_child_geometry(')]
 assert restore.index('DOCUMENT_VIEWS[index].refresh();')<restore.index('set_frame_minimized(frame_id, false);')
 pending=s[s.index('if shell_ready_publisher.is_pending()'):s.index('pdx_listen_raw(0)',s.index('if shell_ready_publisher.is_pending()'))]
-for required in ['CURSOR_SEND_PENDING','WORKSPACE_REFRESH_PENDING.iter().any(|p|*p)','linen_text_can_progress()','APP_INPUT.pending()','CLIPBOARD_INTAKE.pending()','CLIPBOARD.pending()']:
+for required in ['CURSOR_SEND_PENDING','APP_INPUT.pending()','CLIPBOARD_INTAKE.pending()','CLIPBOARD.pending()']:
  assert required in pending,required
 PYCURSOR
 CURSOR_DELIVERY_SOURCE="$TEST_DIR/cursor.rs" CURSOR_STATUS_SOURCE="$TEST_DIR/cursor_status.rs" rustc --edition=2021 --test tests/desktop_cursor_delivery.rs -o "$TEST_DIR/cursor"

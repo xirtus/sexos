@@ -232,6 +232,7 @@ pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::
                 None => serial_println!("[sexacpi.charge.set] value={} supported=0", value),
             },
             w::CTL_DGPU => crate::dgpu_control(aml, gpus, value),
+            w::CTL_DGPU_USE => crate::dgpu_use(aml, gpus, value),
             w::CTL_PROFILE => if let (Some(a), Some(p)) = (awcc.as_mut(), sex_laptop::profile::Profile::from_u8(value)) { a.follow(aml, p) },
             w::CTL_THERMAL_PROFILE => {
                 use sex_laptop::awcc::Kind;

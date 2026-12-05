@@ -2,8 +2,17 @@
 /* sdltest: an ordinary SDL2 program. It opens a window and draws four coloured
  * quarters and a white middle with SDL_FillRect + SDL_UpdateWindowSurface. It plays
  * one second of a 440 Hz tone through SDL_OpenAudio + SDL_QueueAudio, checks the
- * timer, waits for a key and reports each step on standard output. */
+ * timer, waits for a key and reports each step on standard output. Game controllers
+ * are opened as they arrive and their buttons and sticks reported; pressing a
+ * button rumbles the controller and turns a light bar pink, and releasing it ends
+ * the wait as a key does.
+ *
+ * `sdltest fullscreen [seconds]` asks for a full-screen window instead, waits for the
+ * Shell to give it the whole screen, draws the same picture at the screen's top left
+ * on black, and skips the tone. */
 #include <SDL.h>
+#include <SDL_mixer.h>
+#include <SDL_vulkan.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,9 +40,10 @@ int main(int argc, char **argv)
     SDL_AudioSpec want, got;
     Sint16 *tone;
     Uint32 start, t0, t1, left;
-    int i, seconds = argc > 1 ? atoi(argv[1]) : 120;
+    int fs = argc > 1 && SDL_strcmp(argv[1], "fullscreen") == 0;
+    int i, seconds = argc > 1 + fs ? atoi(argv[1 + fs]) : 120;
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0) {
         printf("[sdltest] SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
@@ -41,12 +51,49 @@ int main(int argc, char **argv)
     printf("[sdltest] init version=%d.%d.%d video=%s audio=%s\n", v.major, v.minor, v.patch,
            SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
 
-    window = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);
+    printf("[sdltest] controllers=%d\n", SDL_NumJoysticks());
+    {
+        const SDL_version *m = Mix_Linked_Version();
+        int want = MIX_INIT_OGG | MIX_INIT_FLAC | MIX_INIT_MP3;
+        printf("[sdltest] mixer version=%d.%d.%d decoders=%s\n", m->major, m->minor, m->patch,
+               (Mix_Init(want) & want) == want ? "ogg,flac,mp3,wav" : "partial");
+        Mix_Quit();
+    }
+    if (SDL_Vulkan_LoadLibrary(NULL) == 0) {
+        printf("[sdltest] vulkan=linked\n");
+        SDL_Vulkan_UnloadLibrary();
+    } else {
+        printf("[sdltest] vulkan=none reason=%s\n", SDL_GetError());
+    }
+
+    window = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H,
+                              fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     if (!window) {
         printf("[sdltest] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return 1;
     }
-    surface = SDL_GetWindowSurface(window);
+    if (fs) {
+        /* The Shell answers with the whole screen as the window's area. */
+        int fw = 0, fh = 0;
+        start = SDL_GetTicks();
+        while (SDL_GetTicks() - start < 5000) {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) {
+            }
+            SDL_GetWindowSize(window, &fw, &fh);
+            if (fw > W && fh > H) {
+                break;
+            }
+            SDL_Delay(10);
+        }
+        printf("[sdltest] fullscreen w=%d h=%d flags=%#x\n", fw, fh, (unsigned)SDL_GetWindowFlags(window));
+        surface = SDL_GetWindowSurface(window);
+        if (surface) {
+            fill(surface, 0, 0, surface->w, surface->h, 0, 0, 0);
+        }
+    } else {
+        surface = SDL_GetWindowSurface(window);
+    }
     if (!surface) {
         printf("[sdltest] SDL_GetWindowSurface failed: %s\n", SDL_GetError());
         return 1;
@@ -66,6 +113,9 @@ int main(int argc, char **argv)
            (unsigned)pixel(surface, 10, H - 10), (unsigned)pixel(surface, W - 10, H - 10),
            (unsigned)pixel(surface, W / 2, H / 2));
 
+    if (fs) {
+        goto wait_key;
+    }
     t0 = SDL_GetTicks();
     SDL_Delay(100);
     t1 = SDL_GetTicks();
@@ -102,6 +152,7 @@ int main(int argc, char **argv)
     printf("[sdltest] audio drained left=%u ms=%u\n", (unsigned)left, (unsigned)(SDL_GetTicks() - start));
     SDL_CloseAudio();
 
+wait_key:
     printf("[sdltest] waiting for key\n");
     fflush(stdout);
     start = SDL_GetTicks();
@@ -127,6 +178,31 @@ int main(int argc, char **argv)
         }
         if (e.type == SDL_KEYUP) {
             printf("[sdltest] key up scancode=%d\n", (int)e.key.keysym.scancode);
+            break;
+        }
+        if (e.type == SDL_CONTROLLERDEVICEADDED) {
+            SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which);
+            printf("[sdltest] controller added index=%d name=%s type=%d\n", (int)e.cdevice.which,
+                   c ? SDL_GameControllerName(c) : "?", c ? (int)SDL_GameControllerGetType(c) : -1);
+        }
+        if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+            printf("[sdltest] controller removed id=%d\n", (int)e.cdevice.which);
+        }
+        if (e.type == SDL_CONTROLLERBUTTONDOWN) {
+            SDL_GameController *c = SDL_GameControllerFromInstanceID(e.cbutton.which);
+            int rumble = c ? SDL_GameControllerRumble(c, 0xC000, 0xC000, 300) : -1;
+            int light = c && SDL_GameControllerHasLED(c) ? SDL_GameControllerSetLED(c, 255, 40, 140) : -1;
+            printf("[sdltest] controller button down id=%d button=%s rumble=%d light=%d\n", (int)e.cbutton.which,
+                   SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button), rumble == 0, light == 0);
+        }
+        if (e.type == SDL_CONTROLLERAXISMOTION && (e.caxis.value > 16000 || e.caxis.value < -16000)) {
+            printf("[sdltest] controller axis id=%d axis=%s value=%d\n", (int)e.caxis.which,
+                   SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)e.caxis.axis), (int)e.caxis.value);
+        }
+        if (e.type == SDL_CONTROLLERBUTTONUP) {
+            printf("[sdltest] controller button up id=%d button=%s\n", (int)e.cbutton.which,
+                   SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button));
+            SDL_Delay(300); /* let the rumble be felt */
             break;
         }
     }

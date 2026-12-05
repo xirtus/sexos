@@ -95,6 +95,11 @@ commands! {
     KillLine => "Edit: Kill to Line End",
     DeleteForward => "Edit: Delete Forward",
     SetMark => "Selection: Set Mark",
+    GotoSymbol => "Go: Go to Symbol",
+    GotoDefinition => "Go: Go to Definition",
+    Complete => "Edit: Complete Word",
+    CheckBrackets => "Code: Check Brackets",
+    GitChanges => "Git: Changed Files",
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +142,8 @@ const KDE: &[(Press, Command)] = &[
     (n(Named::Backspace, true, false, false), Command::DeleteWordBack), (n(Named::Delete, true, false, false), Command::DeleteWordForward),
     (Press::ctrl('='), Command::ZoomIn), (Press::ctrl_shift('='), Command::ZoomIn), (Press::ctrl('+'), Command::ZoomIn),
     (Press::ctrl('-'), Command::ZoomOut), (Press::ctrl('0'), Command::ZoomReset),
+    (Press::ctrl(' '), Command::Complete), (n(Named::F(12), false, false, false), Command::GotoDefinition),
+    (Press::ctrl_alt('m'), Command::GotoSymbol), (Press::ctrl_alt('g'), Command::GitChanges),
 ];
 
 /// VS Code's default keys (Alt chords as Ctrl+Shift).
@@ -164,6 +171,8 @@ const VSCODE: &[(Press, Command)] = &[
     (Press { k: K::Named(Named::Backspace), ctrl: true, shift: false, alt: false }, Command::DeleteWordBack),
     (Press { k: K::Named(Named::Home), ctrl: true, shift: false, alt: false }, Command::DocStart),
     (Press { k: K::Named(Named::End), ctrl: true, shift: false, alt: false }, Command::DocEnd),
+    (Press::ctrl(' '), Command::Complete), (Press { k: K::Named(Named::F(12)), ctrl: false, shift: false, alt: false }, Command::GotoDefinition),
+    (Press::ctrl_shift('m'), Command::CheckBrackets),
 ];
 
 /// Emacs keys; `M-x` is Escape then `x`.
@@ -247,4 +256,53 @@ pub fn describe(p: Press) -> alloc::string::String {
         }),
     }
     s
+}
+
+/// The compact, scrollable reference shown inside Quil. Keep bindings sourced from
+/// the active keymap rather than maintaining a second list of key spellings.
+pub fn shortcut_rows(map: Keymap) -> alloc::vec::Vec<alloc::string::String> {
+    use alloc::{format, string::String, vec::Vec};
+    let mut rows = Vec::new();
+    rows.push(String::from("Ctrl+Shift+/  Help   Up/Down scroll   Esc close"));
+    for command in [
+        Command::Save, Command::SaveAs, Command::Open, Command::OpenFolder,
+        Command::NewTab, Command::CloseTab, Command::NextTab, Command::PrevTab,
+        Command::Undo, Command::Redo, Command::Find, Command::Replace,
+        Command::QuickOpen, Command::ProjectSearch, Command::Palette,
+        Command::ToggleTree, Command::AddCursorBelow, Command::AddNextOccurrence,
+        Command::SelectAllOccurrences, Command::ToggleComment,
+    ] {
+        let key = if map == Keymap::Emacs {
+            EMACS_CX.iter().find(|(_, c)| *c == command).map(|(p, _)| format!("Ctrl+X {}", describe(*p)))
+                .or_else(|| EMACS_META.iter().find(|(_, c)| *c == command).map(|(c, _)| format!("Esc {}", c.to_ascii_uppercase())))
+                .or_else(|| EMACS.iter().find(|(_, c)| *c == command).map(|(p, _)| describe(*p)))
+                .or_else(|| VSCODE.iter().find(|(p, c)| p.ctrl && p.shift && *c == command).map(|(p, _)| describe(*p)))
+        } else {
+            VSCODE.iter().find(|(_, c)| *c == command).map(|(p, _)| describe(*p))
+        };
+        if let Some(key) = key { rows.push(format!("{key:<20} {}", command.name())); }
+    }
+    if map == Keymap::Vim {
+        rows.push(String::from("Esc  Normal mode   i  Insert   :w  Save"));
+        rows.push(String::from("dd  Delete line   /  Search   u  Undo"));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod shortcut_help_tests {
+    use super::*;
+    #[test]
+    fn help_uses_active_bindings_and_includes_close_hint() {
+        let vs = shortcut_rows(Keymap::VsCode).join("\n");
+        assert!(vs.contains("Ctrl+S"));
+        assert!(vs.contains("File: Save"));
+        assert!(vs.contains("Ctrl+Shift+/  Help"));
+        let emacs = shortcut_rows(Keymap::Emacs).join("\n");
+        assert!(emacs.contains("Ctrl+X Ctrl+S"));
+        assert!(emacs.contains("Esc X"));
+        assert!(!emacs.contains("Ctrl+P                Go: Go to File"));
+        let vim = shortcut_rows(Keymap::Vim).join("\n");
+        assert!(vim.contains(":w  Save"));
+    }
 }

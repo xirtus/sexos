@@ -6,6 +6,7 @@ and lifecycle catalogs remain authority; labels and numeric IDs are only joins.
 """
 import argparse,ast,hashlib,json,os,re,shutil,socket,subprocess,threading,time
 from pathlib import Path
+import shell_source
 import clipboard_workflow_gate as input_gate
 import tls_responsiveness_gate as desktop
 from desktop_close_gate import QMP
@@ -40,7 +41,7 @@ def source_contract(root):
         'scripts/browser_gate_viewport.py','scripts/launcher_workflow_gate.py','scripts/tests/test_launcher_workflow_gate.py','scripts/check_launcher_pixels.py',
         'scripts/check_spindle_viewport_pixels.py','scripts/clipboard_workflow_gate.py','scripts/tls_responsiveness_gate.py',
         'scripts/network_contention_gate.py','scripts/check_tcp_capture.py','scripts/check_disk_persistence.py','scripts/check_desktop_pixels.py','crates/sex-pdx/src/desktop_style.rs','servers/quil/src/main.rs','servers/quil/src/view.rs','scripts/check_quil_ui_pixels.py','servers/silk-shell/src/desktop_content.rs','apps/kaleidoscope/src/main.rs')
- sources={name:(root/name).read_text()for name in paths};shell=sources[paths[0]];policy=sources[paths[1]];display=sources[paths[2]];groups=sources[paths[3]];app=sources[paths[5]];bar=sources[paths[9]]
+ sources={name:(root/name).read_text()for name in paths};sources.update(shell_source.read(root));shell=shell_source.flat(root);policy=sources[paths[1]];display=sources[paths[2]];groups=sources[paths[3]];app=sources[paths[5]];bar=sources[paths[9]]
  if not all(label in policy for label in('Open Spindle','Focus Spindle','Restore Spindle','Bring Here Spindle'))or 'launcher_focus_existing('not in shell or '[launcher.action]'not in shell:raise ValueError('truthful exact live launcher action wiring absent')
  if 'g.frame_seen || g.parent_required()'not in groups or '[display.child.parent_gate]'not in display or 'awaiting_parent(surface)'not in display:raise ValueError('exact pre-parent display policy binding absent')
  def constant(source,name):
@@ -66,12 +67,11 @@ def source_contract(root):
  if not initial or 'native_canvas(owner,surface_id)'not in display or '0x00303860u32'not in display:raise ValueError('native canvas/Browser source binding differs')
  palette_ink=re.search(r'PALETTE_TEXT.queue\(&v.bytes\[\.\.v.len\],(0x[\da-fA-F]+),',shell)
  header=re.search(r'v.line\(b"","([^"]+)",cols\)',policy)
- linen=sources['servers/silk-shell/src/desktop_content.rs']
  slim='launcher::text_with_metrics('in shell
  compact=lambda text:re.sub(r'\s+','',text)
- layout_ok=('row_y:m.title()+m.px(8)+2*line_h'in compact(linen) and 'letline_h=9*scale;'in compact(linen)
-            and 'ViewMetrics{ui:m.scale(),top:body.y,inset:body.x}'in compact(shell))if slim else 'row_y:36 + 2*line_h'in linen
- if not palette_ink or not header or not layout_ok or 'out.line(b"",cols)'not in linen:raise ValueError('launcher/Linen header erasure source model differs')
+ # The Linen list that shared the launcher's text colour is retired.
+ layout_ok='ViewMetrics{ui:m.scale(),top:body.y,inset:body.x}'in compact(shell)if slim else True
+ if not palette_ink or not header or not layout_ok:raise ValueError('launcher header erasure source model differs')
  if slim:
   style=sources['crates/sex-pdx/src/desktop_style.rs']
   for key,value in(('BAR',28),('TITLE',26),('RESIZE',8),('TARGET',24)):
@@ -450,7 +450,7 @@ def main():
    time.sleep(.02)
   q=QMP(sock)
   if args.resolution=='1024x768':wait(r'SexOS compact 1024x768',timeout=15);key('down');key('ret')
-  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[linen.disk.publish.done\]');wait(r'\[spindle.display.batch.admitted\] target=12 ')
+  wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[spindle.display.batch.admitted\] target=12 ')
   picture('boot-clean','boot')
   launcher(9,'Focus');start=len(text());key('ctrl','n');wait(r'\[quil.new.ok\] bytes=0',start)
   for index,char in enumerate(TARGETS[9]['marker'],1):

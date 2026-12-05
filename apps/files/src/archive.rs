@@ -362,23 +362,33 @@ impl App {
         self.cursor = cursor.min(self.entries.len().saturating_sub(1));
     }
 
-    /// Ctrl+Shift+A: packs the selected file or folder into `NAME.zip` beside it.
+    /// Ctrl+Shift+A: packs what is selected into a zip beside it (`NAME.zip` for one item).
     pub(crate) fn make_zip(&mut self, window: &mut Window) {
-        let Some(path) = self.selected() else { self.status = "Ctrl+Shift+A packs the selected file or folder into a zip: select one.".into(); return };
-        let dir_item = self.entries.get(self.cursor).is_some_and(|e| e.dir);
-        let name = base(&path).to_vec();
-        let mut zip_name = if dir_item { name.clone() } else {
-            match name.iter().rposition(|b| *b == b'.') { Some(i) if i > 0 => name[..i].to_vec(), _ => name.clone() }
-        };
-        zip_name.extend_from_slice(b".zip");
-        let to = self.free_name(window, &self.cwd.clone(), &zip_name, "copy");
+        let names = self.picked_names();
+        if names.is_empty() { self.status = "Ctrl+Shift+A packs the selected files and folders into a zip: select some.".into(); return; }
+        let stem = pack_stem(&self.entries, &names);
+        let paths = names.iter().map(|n| join(&self.cwd, n)).collect();
+        self.make_archive(window, paths, stem, OutputFormat::Zip);
+    }
+
+    /// The Compress dialog's answer: `paths` (all in the folder shown) packed into
+    /// `STEM.EXT` there, in `format`.
+    pub(crate) fn make_archive(&mut self, window: &mut Window, paths: Vec<Vec<u8>>, stem: Vec<u8>, format: OutputFormat) {
+        let Some(path) = paths.first().cloned() else { return };
+        let kind = match format { OutputFormat::Zip => "zip", OutputFormat::Tar => "tar", OutputFormat::TarGz => "tar.gz", OutputFormat::TarZst => "tar.zst" };
+        let mut zip_name = stem;
+        zip_name.push(b'.');
+        zip_name.extend_from_slice(kind.as_bytes());
+        let name = if paths.len() == 1 { base(&path).to_vec() } else { format!("{} items", paths.len()).into_bytes() };
+        let home = parent(&path);
+        let to = self.free_name(window, &home, &zip_name, "copy");
         let mut part_name = b".".to_vec();
         part_name.extend_from_slice(base(&to));
         part_name.extend_from_slice(b".part");
         let part = join(&parent(&to), &part_name);
-        // Everything to pack, relative to the folder the item is in.
+        // Everything to pack, relative to the folder the items are in.
         let mut items: Vec<(Vec<u8>, bool, u64, u64)> = Vec::new();
-        let mut stack = vec![path.clone()];
+        let mut stack: Vec<Vec<u8>> = paths.iter().rev().cloned().collect();
         while let Some(p) = stack.pop() {
             let Ok(st) = direct::stat(&at(&p)) else { continue };
             items.push((p.clone(), st.dir, st.size, st.modified));
@@ -389,8 +399,8 @@ impl App {
                 for k in kids { stack.push(join(&p, &k.name)); }
             }
         }
-        let cut = parent(&path).len() + if parent(&path) == b"/" { 0 } else { 1 };
-        let mut builder = ArchiveBuilder::new(OutputFormat::Zip);
+        let cut = home.len() + if home == b"/" { 0 } else { 1 };
+        let mut builder = ArchiveBuilder::new(format);
         let mut files_n = 0u64;
         for (p, dir, size, mtime) in &items {
             let rel = shown(&p[cut..]);
@@ -401,8 +411,8 @@ impl App {
             if let Err(e) = r { self.status = format!("Couldn't pack {}: {}.", rel, e); return; }
         }
         let _ = files::remove(window, &at(&part));
-        if let Err(e) = files::create(window, &at(&part)) { self.status = format!("Couldn't make the zip: {}.", shown(files::message(e))); return; }
-        sex_pdx::serial_record!("[files.app.archive.create.start] from={} to={} items={}", shown(&path), shown(&to), items.len());
+        if let Err(e) = files::create(window, &at(&part)) { self.status = format!("Couldn't make the {}: {}.", kind, shown(files::message(e))); return; }
+        sex_pdx::serial_record!("[files.app.archive.create.start] from={} to={} items={} format={}", shown(&path), shown(&to), items.len(), kind);
         let mut sink = FileSink { path: at(&part), offset: 0 };
         let mut ticker = Ticker::new("Packing", base(&to));
         let result = {
@@ -410,7 +420,9 @@ impl App {
             builder.write(&mut sink, &mut cb)
         };
         let end = match result {
-            Ok(_) => match files::rename(window, &at(&part), &at(&to)) { Ok(()) => End::Done, Err(e) => End::Failed(shown(files::message(e)).into()) },
+            // The whole archive is written out before it gets its name, so a visible
+            // archive is never a half-written one after a power cut.
+            Ok(_) => match files::sync(window).and_then(|_| files::rename(window, &at(&part), &at(&to))) { Ok(()) => End::Done, Err(e) => End::Failed(shown(files::message(e)).into()) },
             Err(sex_archive::Error::Cancelled) => End::Stopped,
             Err(e) => End::Failed(e.to_string()),
         };
@@ -423,12 +435,12 @@ impl App {
             End::Stopped => {
                 let _ = files::remove(window, &at(&part));
                 sex_pdx::serial_record!("[files.app.archive.cancelled] kind=create to={}", shown(&to));
-                self.status = "Stopped packing: no half-made zip was left.".into();
+                self.status = format!("Stopped packing: no half-made {} was left.", kind);
             }
             End::Failed(why) => {
                 let _ = files::remove(window, &at(&part));
                 sex_pdx::serial_record!("[files.app.archive.failed] kind=create to={} why={}", shown(&to), why);
-                self.status = format!("Couldn't pack {}: {}. No half-made zip was left.", shown(&name), why);
+                self.status = format!("Couldn't pack {}: {}. No half-made {} was left.", shown(&name), why, kind);
             }
         }
         let _ = files::sync(window);
@@ -439,3 +451,23 @@ impl App {
         self.status = status;
     }
 }
+
+/// What an archive of `names` is called before its extension: one item's name without
+/// its extension (a folder's whole name), or `Archive` for several.
+pub(crate) fn pack_stem(entries: &[Entry], names: &[Vec<u8>]) -> Vec<u8> {
+    match names {
+        [one] => {
+            let dir = entries.iter().any(|e| e.name == *one && e.dir);
+            if dir { one.clone() } else { match one.iter().rposition(|b| *b == b'.') { Some(i) if i > 0 => one[..i].to_vec(), _ => one.clone() } }
+        }
+        _ => b"Archive".to_vec(),
+    }
+}
+
+/// The Compress dialog's formats, in its order: (format, label, what it is for).
+pub(crate) const FORMATS: [(OutputFormat, &str, &str); 4] = [
+    (OutputFormat::Zip, "Zip", "Opens everywhere"),
+    (OutputFormat::TarGz, "Tar.gz", "Keeps permissions; Linux and macOS"),
+    (OutputFormat::TarZst, "Tar.zst", "Smallest and fastest to open"),
+    (OutputFormat::Tar, "Tar", "No compression"),
+];

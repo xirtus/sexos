@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Normal-image Quil document workflow through actual QMP input; never builds."""
 import argparse,pathlib,hashlib,json,subprocess,time,re,shutil,os,math
+import shell_source
 from alpha_evidence import Captures,contract,require_inputs,verify_frame,finish,replay,RTC,serial_text
 from network_contention_gate import frozen_binding
 from desktop_close_gate import QMP
@@ -8,7 +9,7 @@ from input_payload_profile import wait_releases
 
 def palette_commands(root):
  """Read descriptive command order from the sealed Shell source."""
- source=(pathlib.Path(root)/'servers/silk-shell/src/main.rs').read_text()
+ source=shell_source.flat(root)
  declarations=re.findall(r'\bconst COMMAND_LIST:\s*\[CommandDef;\s*(\d+)\]\s*=\s*\[(.*?)\n\];',source,re.S)
  if len(declarations)!=1:raise ValueError('missing/ambiguous actual palette command catalog')
  count,body=declarations[0];body=re.sub(r'//[^\n]*','',body)
@@ -88,7 +89,7 @@ def main():
   def focus(sid):return focus_surface(sid,text,key)
   if a.resolution=='1024x768':
    wait(r'SexOS compact 1024x768',timeout=10);q.key('down');q.key('ret')
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[linen.disk.publish.done\]')
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1')
   focus(201)
   from check_desktop_pixels import font_from_source
   from check_quil_ui_pixels import verify,view,wait_view

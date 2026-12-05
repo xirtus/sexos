@@ -10,7 +10,7 @@ use sex_pdx::{
     BLOCK_READ, BLOCK_WRITE, BLOCK_SYNC, BLOCK_CAPACITY, BLOCK_SHUTDOWN,
     BLOCK_RAW_READ, BLOCK_RAW_WRITE, BLOCK_LAYOUT, BLOCK_READ_DEVICE,
     BLOCK_ERR_BAD_CMD, BLOCK_ERR_BAD_LEN, BLOCK_ERR_NO_DEVICE,
-    BLOCK_SECTOR_SIZE, BLOCK_MAX_XFER, BLOCK_MAX_RUN, BLOCK_CMD_RUN,
+    BLOCK_SECTOR_SIZE, BLOCK_MAX_XFER, BLOCK_MAX_RUN, BLOCK_CMD_RUN, BLOCK_DEVICE_RUN,
 };
 
 
@@ -664,9 +664,11 @@ fn nvme_read_into_bounce(offset: u64, size: u64) -> u64 {
 /// of a program waiting for Files that Files lent to this driver's devices, as one batch
 /// of commands in flight. Single NVMe drives only; Files reads through its buffer otherwise.
 fn device_read(offset: u64, size: u64, address: u64) -> u64 {
-    if address == 0 || address % PAGE_SIZE != 0 || size == 0 || size > BLOCK_MAX_RUN
+    if address == 0 || address % PAGE_SIZE != 0 || size == 0 || size > BLOCK_DEVICE_RUN
         || size % NVME_LBA_BYTES != 0 || offset % NVME_LBA_BYTES != 0 { return BLOCK_ERR_BAD_LEN; }
     if (raid::serving() && !raid::raw()) || serving_ahci() || block_loan() == 0 { return BLOCK_ERR_NO_DEVICE; }
+    // One batch for the whole run, however long: commands are refilled as others finish.
+    if size > cmd_run() { note_mdts_split(false, size, cmd_run()); return nvme_batch(false, offset, size, address, address); }
     nvme_read_into_mapped_va(offset, size, address, address)
 }
 
@@ -930,7 +932,9 @@ fn nvme_read_into_mapped_va(offset: u64, size: u64, dst_va: u64, loan: u64) -> u
 /// stopped. A command that never completes quarantines everything still out.
 fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
     let run = cmd_run();
-    if size == 0 || size > BLOCK_MAX_RUN || run == 0 || run % NVME_LBA_BYTES != 0
+    // A direct read into lent program memory (loan != 0) may be one whole Files request.
+    let max = if loan != 0 && !write { BLOCK_DEVICE_RUN } else { BLOCK_MAX_RUN };
+    if size == 0 || size > max || run == 0 || run % NVME_LBA_BYTES != 0
         || offset % NVME_LBA_BYTES != 0 || size % NVME_LBA_BYTES != 0
         || offset.checked_add(size).is_none() || va == 0 || va == u64::MAX
         || (write && loan != 0) { return BLOCK_ERR_BAD_LEN; }
@@ -2163,7 +2167,13 @@ fn nvme_persist_read_proof() -> u64 {
 /// No data transfer. Completes successfully only after all previously written
 /// data is committed to non-volatile media (or CQE returns success in QEMU).
 /// Returns 0 on success, BLOCK_ERR_NO_DEVICE on failure.
+/// Flushes so far. A commit is two of them and they come many a second while files are
+/// saved, so only the first few and every power of two are logged (four lines a flush
+/// filled the boot log and cost more than the command).
 fn nvme_flush() -> u64 {
+    static FLUSHES:core::sync::atomic::AtomicU64=core::sync::atomic::AtomicU64::new(0);
+    let flushes=FLUSHES.fetch_add(1,Ordering::Relaxed)+1;
+    let logged=flushes<=8||flushes.is_power_of_two();
     if serving_ahci() { return ahci_flush(); }
     let io_sq_va: u64;
     let io_cq_va: u64;
@@ -2207,10 +2217,10 @@ fn nvme_flush() -> u64 {
         // CDW1: NSID=1.
         core::ptr::write_volatile(sqe_ptr.add(1), 1u32);
     }
-    serial_println!(
+    if logged { serial_println!(
         "[sexdrive.nvme.flush.submit] cid={} nsid=1 sq_tail={}",
         flush_cid as u64, sq_tail as u64
-    );
+    ); }
 
     compiler_fence(Ordering::SeqCst);
     sq_tail = (sq_tail + 1) % io_qdepth();
@@ -2223,7 +2233,7 @@ fn nvme_flush() -> u64 {
     let wait=nvme_wait_completion(io_cq_va,cq_head,flush_cid,cq_phase);
     let done=wait.result.is_ok();
     let dw3=if let Ok(completion)=wait.result{
-        serial_println!("[sexdrive.nvme.flush.cqe] cid={} phase={} dw3={:#x}",flush_cid,cq_phase,completion.dw3);
+        if logged { serial_println!("[sexdrive.nvme.flush.cqe] cid={} phase={} dw3={:#x}",flush_cid,cq_phase,completion.dw3); }
         completion.dw3
     }else{0};
     if !done {
@@ -2256,7 +2266,7 @@ fn nvme_flush() -> u64 {
         NVME_IO_STATE.cq_head = cq_head;
         NVME_IO_STATE.cq_phase = cq_phase;
     }
-    serial_println!("[sexdrive.nvme.flush.ok] cid={}", flush_cid as u64);
+    if logged { serial_println!("[sexdrive.nvme.flush.ok] cid={} flushes={}", flush_cid as u64, flushes); }
     0u64
 }
 
@@ -3960,8 +3970,10 @@ fn service_next_request(next: &mut Option<sex_pdx::PdxMessage>){
             device_read(offset, size, _buf_cap),
         BLOCK_SYNC => {
             let status=nvme_flush();
-            if serving_ahci(){sex_pdx::serial_record!("[sexdrive.sync.result] status={} actual_ahci_flush=1",status);}
-            else{sex_pdx::serial_record!("[sexdrive.sync.result] status={} actual_nvme_flush=1",status);}
+            if status!=0{
+                if serving_ahci(){sex_pdx::serial_record!("[sexdrive.sync.result] status={} actual_ahci_flush=1",status);}
+                else{sex_pdx::serial_record!("[sexdrive.sync.result] status={} actual_nvme_flush=1",status);}
+            }
             status
         }
         _ => {

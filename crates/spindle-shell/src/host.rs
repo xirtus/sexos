@@ -113,6 +113,11 @@ pub trait Host {
         let _ = id;
         Err(String::from("no such job"))
     }
+    /// Resumes a stopped job in the background (`bg`).
+    fn job_background(&mut self, id: JobId) -> Result<(), String> {
+        let _ = id;
+        Err(String::from("no such job"))
+    }
     /// `kill`
     fn kill_job(&mut self, id: JobId) -> Result<(), String> {
         let _ = id;

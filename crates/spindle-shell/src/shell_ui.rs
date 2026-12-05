@@ -72,6 +72,16 @@ pub fn complete_with_extras(
                 });
             }
         }
+        for (k, v) in engine.abbrs() {
+            if k.starts_with(partial) && !hits.iter().any(|h| h.text == *k) {
+                hits.push(Completion {
+                    replace: replace.clone(),
+                    text: k.clone(),
+                    kind: CompletionKind::Alias,
+                    description: format!("abbr -> {}", v),
+                });
+            }
+        }
         for &cmd in extra_cmds {
             if cmd.starts_with(partial) && !hits.iter().any(|h| h.text == cmd) {
                 hits.push(Completion {

@@ -14,7 +14,18 @@
 
 extern crate alloc;
 
+static PRIVATE_DIAGNOSTICS: sex_web::private_diagnostics::Policy = sex_web::private_diagnostics::Policy::new();
+
+/// Content-bearing browser diagnostics stop for this process after a private
+/// tab opens. A deferred callback can outlive its tab and run after a switch.
+macro_rules! web_record {
+    ($($arg:tt)*) => {
+        if crate::PRIVATE_DIAGNOSTICS.allow_content() { sex_pdx::serial_record!($($arg)*); }
+    };
+}
+
 mod download;
+mod watch_playback;
 mod webfont;
 mod media;
 mod fullscreen;
@@ -25,6 +36,7 @@ mod recorder;
 mod mse;
 mod keys;
 mod profile;
+mod state_file;
 mod shields;
 mod extensions;
 mod tabs;
@@ -37,6 +49,10 @@ mod http_cache;
 mod selftest;
 mod agent;
 mod agent_selftest;
+mod watch_data;
+mod watch_network;
+mod watch_ui;
+mod site_settings;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -57,6 +73,7 @@ const WELCOME: &str = include_str!("welcome.html");
 /// JavaScript on Canvas 2D, so they exercise the same engine as any web page.
 const BUILT_IN: &[(&str, &str)] = &[
     ("about:welcome", WELCOME),
+    ("about:shortcuts", include_str!("shortcuts.html")),
     ("about:blank", "<title></title>"),
     ("about:games", include_str!("games/index.html")),
     ("about:solitaire", include_str!("games/solitaire.html")),
@@ -77,12 +94,16 @@ fn first_page() -> &'static str {
 const SOURCE_MAX: usize = 4 << 20;
 const MAX_SHEETS: usize = 8;
 const MAX_IMAGES: usize = 128;
+/// Quick images can appear in the first paint; slower ones join the page later.
+const INITIAL_PICTURE_GRACE_MS: u64 = 250;
+const INITIAL_PICTURE_FLOWS: usize = 4;
 const MAX_REDIRECTS: usize = 6;
 const MAX_SCRIPTS: usize = 128;
 /// Most ES modules one page may load.
 const MAX_MODULES: usize = 256;
 /// Largest body a script's `fetch` may load (a game's data file, say).
 const FETCH_MAX: usize = 32 << 20;
+const PREFLIGHT_MAX: usize = 64 * 1024;
 /// Most bytes one script or module may have: app bundles (YouTube's is about 10 MB) run
 /// past what an HTML page or style sheet needs.
 const SCRIPT_MAX: usize = 32 << 20;
@@ -95,17 +116,97 @@ const MEDIA_LOAD_BUDGET_MS: u64 = 4;
 const FETCH_BUDGET_MS: u64 = 4;
 /// How often a running CSS animation is drawn (about 30 a second).
 const ANIMATION_FRAME_MS: u64 = 33;
+/// What a load the person stopped ends with.
+const STOPPED: &[u8] = b"Stopped.";
+/// How long page timers wait after an address-bar key, and for how long in a row.
+const BAR_HOLD_MS: u64 = 120;
+const BAR_HOLD_MAX_MS: u64 = 1000;
+
+/// Frames put on screen, counted for the `[web.pace]` line.
+static FRAMES_SHOWN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How smoothly the window ran: once a second with any work in it, one `[web.pace]`
+/// line says how many frames were shown, how long the loop was busy, and the longest
+/// single stretch spent on an input event and on a timer tick. Input waits behind
+/// whichever is running, so the worst stretch is the worst delay a key or click saw.
+#[derive(Default)]
+struct Pace { since: u64, busy: u64, worst_event: u64, worst_tick: u64, events: u32, ticks: u32 }
+
+impl Pace {
+    fn event(&mut self, began: u64) { let d = sex_pdx::get_ticks() - began; self.busy += d; self.worst_event = self.worst_event.max(d); self.events += 1; self.report(); }
+    fn tick(&mut self, began: u64) { let d = sex_pdx::get_ticks() - began; self.busy += d; self.worst_tick = self.worst_tick.max(d); self.ticks += 1; self.report(); }
+    fn report(&mut self) {
+        let now = sex_pdx::get_ticks();
+        if self.since == 0 { self.since = now; }
+        if now - self.since < 1000 { return; }
+        let frames = FRAMES_SHOWN.swap(0, core::sync::atomic::Ordering::Relaxed);
+        if frames > 0 || self.busy > 0 {
+            web_record!("[web.pace] ms={} frames={} busy_ms={} events={} worst_event_ms={} ticks={} worst_tick_ms={}", now - self.since, frames, self.busy, self.events, self.worst_event, self.ticks, self.worst_tick);
+        }
+        *self = Pace { since: now, ..Default::default() };
+    }
+}
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    sex_pdx::serial_record!("[web.fatal] {}", info);
+    web_record!("[web.fatal] {}", info);
     sex_pdx::task_finish(1);
 }
 
 fn clock() -> u64 { sex_pdx::get_ticks().saturating_mul(1_000_000) }
-/// Seconds since 1970, for cookie expiry. Programs have no civil clock yet, so this
-/// counts from the day this was written; cookies only need it to move forward.
-fn wall() -> u64 { 1_794_182_400 + sex_pdx::get_ticks() / 1000 }
+
+/// Stop asked while a page's own scripts run (see `script_stop`); cleared with
+/// `Browser::stop` when the main loop takes its next event.
+static SCRIPT_STOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// That Stop was a click in the bar: if it was on the Stop button, it is not also a Reload.
+static STOP_PRESS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static URGENT_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// The window (target, task) and the height of its bar, for `script_stop`.
+static WINDOW_IS: [core::sync::atomic::AtomicU32; 3] = [const { core::sync::atomic::AtomicU32::new(0) }; 3];
+
+/// The browser whose page script is being evaluated right now, for `script_stop` to
+/// keep its address bar alive (`Browser::serve_bar`); null otherwise.
+static SERVING: core::sync::atomic::AtomicPtr<Browser> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+/// The script being served is a loaded page's timers, not a loading page's own scripts:
+/// Escape and the Reload button then mean what they usually do.
+static SERVING_LOADED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Lends the browser to `script_stop` for the length of one script evaluation.
+struct Serving;
+impl Serving {
+    fn arm(browser: &mut Browser) -> Self { SERVING.store(browser, core::sync::atomic::Ordering::Relaxed); Serving }
+}
+impl Drop for Serving {
+    fn drop(&mut self) { SERVING.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed); }
+}
+
+/// The script engine asks this each time it reads its clock, so also in the middle of
+/// one long script: Escape, a Control or Alt shortcut, a click in the bar or tabs, or
+/// closing the window ends the page's loading scripts. What was pressed stays queued
+/// for the main loop, so the click or the shortcut then does its own work.
+fn script_stop() -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    if SCRIPT_STOP.load(Relaxed) { return true; }
+    let now = sex_pdx::get_ticks();
+    if now < URGENT_AT.load(Relaxed) + 16 { return false; }
+    URGENT_AT.store(now, Relaxed);
+    let browser = SERVING.load(Relaxed);
+    if !browser.is_null() {
+        // Armed by `Serving::arm` around one script evaluation: the browser is not
+        // otherwise touched until that evaluation returns.
+        if unsafe { (*browser).serve_bar() } { SCRIPT_STOP.store(true, Relaxed); return true; }
+        return false;
+    }
+    let seen = sex_app::urgent(WINDOW_IS[0].load(Relaxed), WINDOW_IS[1].load(Relaxed));
+    let press = seen.press.is_some_and(|(_, y)| y < WINDOW_IS[2].load(Relaxed) as i32);
+    if !(seen.escape || seen.shortcut || seen.close || press) { return false; }
+    if press { STOP_PRESS.store(true, Relaxed); }
+    SCRIPT_STOP.store(true, Relaxed);
+    sex_pdx::serial_record!("[web.stop] script=1 escape={} press={}", seen.escape as u8, press as u8);
+    true
+}
+/// Seconds since the Unix epoch, for cookie expiry.
+fn wall() -> u64 { sex_pdx::civil_time_ms().unwrap_or(0) / 1000 }
 
 /// A loaded reply: final address, status, header lines for scripts, body.
 struct Loaded { url: String, status: u16, headers: String, body: Vec<u8> }
@@ -142,7 +243,15 @@ struct MediaLoad {
     idle: bool,
 }
 
+struct FetchStream {
+    chunks: sex_fetch::ChunkScan,
+    bytes: usize,
+}
+
 struct Pending {
+    allow_stream: bool,
+    stream: Option<FetchStream>,
+    classic: Option<sex_js::ClassicScript>,
     secure_only: bool,
     id: u32, asked: String, since: u64, begun: u64, hops: usize,
     method: String, url: String, headers: Vec<(String, String)>, body: Vec<u8>, max: usize, script: Option<String>,
@@ -156,13 +265,27 @@ struct Pending {
     preflight_done: bool,
 }
 impl Pending {
+    fn log_fetch_error(&self, phase: &str, why: &'static [u8], preflight: bool, received: usize) {
+        sex_pdx::serial_record!("[web.fetch.error] id={} phase={} preflight={} request_body={} received={} limit={} why={}",
+            self.id, phase, preflight as u8, self.body.len(), received, if preflight { PREFLIGHT_MAX } else { self.max }, core::str::from_utf8(why).unwrap_or("?"));
+    }
+
     fn new(id: u32, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8], max: usize, script: Option<&str>) -> Pending {
         Pending {
-            id, asked: String::from(url), since: sex_pdx::get_ticks(), begun: 0, hops: 0, secure_only: false,
+            allow_stream: false, stream: None, classic: None, id, asked: String::from(url), since: sex_pdx::get_ticks(), begun: 0, hops: 0, secure_only: false,
             method: String::from(if method.is_empty() { "GET" } else { method }), url: String::from(sex_html::url::fragment(url).0),
             headers: headers.iter().map(|(k, v)| (String::from(*k), String::from(*v))).collect(), body: Vec::from(body), max, script: script.map(String::from),
             kind: None, credentials: false, preflight: false, preflight_done: false,
         }
+    }
+}
+
+fn cors_origin_allowed(head: &sex_fetch::Head, origin: &str, credentials: bool) -> bool {
+    let allowed = head.get("access-control-allow-origin").map(str::trim);
+    if credentials {
+        allowed == Some(origin) && head.get("access-control-allow-credentials").map(str::trim) == Some("true")
+    } else {
+        allowed == Some("*") || allowed == Some(origin)
     }
 }
 
@@ -215,6 +338,36 @@ const CODE_CACHE_BYTES: usize = 48 << 20;
 /// isolated world (content scripts).
 struct PageScript { source: String, name: String, module: bool, node: Option<usize>, external: bool, world: u8 }
 
+/// The late images requested by one document. Each request and reply stays with
+/// the tab or iframe that owns it, including while another page is being painted.
+#[derive(Default)]
+struct Pictures {
+    asked: Vec<String>,
+    waiting: Vec<(String, Option<(usize, usize)>, Pending)>,
+    going: Vec<(String, Option<(usize, usize)>, Pending, net::Exchange)>,
+    /// A layout changed; scan for connected image elements on the next tick.
+    scan: bool,
+    /// Last painted scroll offset of a native watch page.
+    watch_scroll: Option<i32>,
+    /// Images already attempted during initial loading, including failed loads.
+    tried: Vec<String>,
+}
+
+impl Pictures {
+    fn cancel(&mut self, window: &mut Window) {
+        for (_, _, _, mut ex) in core::mem::take(&mut self.going) { ex.cancel(window); }
+        *self = Self::default();
+    }
+}
+
+/// Per-document layout pacing. A postponed reflow belongs to the page that owes it.
+#[derive(Default)]
+struct LayoutPacing {
+    at: u64,
+    ms: u64,
+    owed: bool,
+}
+
 struct Browser {
     fullscreen_video: Option<fullscreen::Video>,
     fullscreen_pending: Option<fullscreen::Request>,
@@ -242,27 +395,19 @@ struct Browser {
     /// A CSS animation is running: style and draw the page again soon.
     animating: bool,
     /// The page's Canvas 2D surfaces.
-    canvases: sex_web::canvas::Canvases,
+    canvases: sex_web::canvas::PageCanvases,
     /// The page's video and audio elements, each with its player once loaded.
     media: Vec<media::Media>,
     /// The page asked its media for something since the last tick.
     media_asked: bool,
+    watch_runtime: Option<watch_network::WatchRuntime>,
     /// Media sources downloading; each plays as soon as enough has come.
     media_loads: Vec<MediaLoad>,
     /// Script `fetch`/XHR requests waiting for a free network flow.
     fetch_waiting: Vec<Pending>,
     /// Script `fetch`/XHR requests currently in flight, polled incrementally per tick.
     fetch_going: Vec<(Pending, net::Exchange)>,
-    /// Pictures the page's scripts put in after it loaded (YouTube's thumbnails): each
-    /// `src` as written, once; waiting for a flow, and on their way. `pictures_scan`
-    /// asks for the document to be looked through after a layout.
-    pictures_asked: Vec<String>,
-    pictures_waiting: Vec<(String, (usize, usize), Pending)>,
-    pictures_going: Vec<(String, (usize, usize), Pending, net::Exchange)>,
-    pictures_scan: bool,
-    /// Pictures the page's own loading already tried (a failed or blocked one is not
-    /// asked for again, nor counted again by Shields).
-    pictures_tried: Vec<String>,
+    pictures: Pictures,
     url: String,
     history: Vec<String>,
     scroll: i32,
@@ -301,6 +446,8 @@ struct Browser {
     frame_dirty: bool,
     /// The page the next `open` comes from (its `Referer`).
     referrer_next: Option<String>,
+    /// A reader page made from the live document, consumed by the next navigation.
+    reader_pending: Option<(String, String)>,
     /// While a page loads (`Some`): the page it was opened from, for its requests'
     /// `Referer`, or `None` when it has none (a typed address, `no-referrer`).
     nav_from: Option<Option<String>>,
@@ -319,6 +466,8 @@ struct Browser {
     http_cache: http_cache::HttpCache,
     /// Page resources fetched side by side before the page's loading code asks for them.
     prefetched: Vec<(String, Result<Loaded, &'static [u8]>)>,
+    /// Critical exchanges still live at the end of the look-ahead window.
+    prefetch_going: Vec<(Pending, net::Exchange)>,
     /// Addresses offered while typing in the bar, and the one chosen with the arrows.
     suggestions: Vec<String>,
     chosen: Option<usize>,
@@ -335,21 +484,32 @@ struct Browser {
     /// a big page (YouTube: ~2,000 boxes, ~300 ms on the x17) is laid out again at
     /// most every couple of layouts' time, not after each icon or reply that lands,
     /// so its requests and the person's typing are not stuck behind layouts.
-    layout_at: u64,
-    layout_ms: u64,
-    /// A layout put off by that; done on a later tick.
-    layout_owed: bool,
+    layout_pacing: LayoutPacing,
+    /// The person asked to stop the load under way (see `stop_asked`); cleared when
+    /// the main loop takes its next event.
+    stop: bool,
+    stop_looked: u64,
+    /// Events read while a load was waiting on the network, for the main loop.
+    backlog: Vec<Event>,
     /// Inside `tick` (timers, landed requests), where layouts may wait.
     in_tick: bool,
     /// Every page's WebSockets (each knows its page).
     sockets: Vec<websocket::Conn>,
     /// This window's finished downloads, and the one running (for the bar).
     downloads: Vec<download::Done>,
+    /// Strongly validated hidden parts that can survive a failed transfer.
+    download_resumes: Vec<sex_web::download_resume::Record>,
+    /// Failed transfers shown in the downloads panel with a retry link.
+    download_failures: Vec<download::Failure>,
+    /// Input received while a streaming download owns this task.
+    download_events: Vec<Event>,
     /// Web font files loaded, by address, with their font number (None: unreadable).
     web_fonts: Vec<(String, Option<u8>)>,
     download_status: Option<String>,
     /// Ad and tracker blocking.
     shields: shields::Shields,
+    /// Person-chosen exact-origin JavaScript setting.
+    site_scripts: sex_web::site_scripts::Policy,
     /// Tabs down the left side instead of across the bar (Ctrl+Shift+,).
     vertical: bool,
     /// Tab groups; each tab slot names its own.
@@ -417,12 +577,14 @@ struct Frame {
     timer: Option<u64>,
     timeline: sex_html::Timeline,
     animating: bool,
-    canvases: sex_web::canvas::Canvases,
+    canvases: sex_web::canvas::PageCanvases,
     media: Vec<media::Media>,
     media_asked: bool,
     media_loads: Vec<MediaLoad>,
     fetch_waiting: Vec<Pending>,
     fetch_going: Vec<(Pending, net::Exchange)>,
+    pictures: Pictures,
+    layout_pacing: LayoutPacing,
     url: String,
     scroll: i32,
     focus: Option<usize>,
@@ -444,6 +606,11 @@ fn text_of(bytes: &[u8]) -> String {
         Err(e) if e.error_len().is_none() && e.valid_up_to() + 4 > bytes.len() => String::from(core::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or("")),
         Err(_) => bytes.iter().map(|&b| b as char).collect(),
     }
+}
+
+/// Keep a fetched script's allocation when its body is already UTF-8.
+fn script_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|err| text_of(err.as_bytes()))
 }
 
 /// The file a relative address names on a page opened from a file (`@dir/page.html`).
@@ -627,7 +794,7 @@ impl Browser {
         self.reported_size = (width, height);
         let capacity = self.window.room();
         let Some(surface) = viewport::Surface::checked(width, height, capacity) else {
-            sex_pdx::serial_record!("[web.viewport.rejected] w={} h={} capacity={}", width, height, capacity);
+            web_record!("[web.viewport.rejected] w={} h={} capacity={}", width, height, capacity);
             return;
         };
         if self.surface == surface { return; }
@@ -644,7 +811,7 @@ impl Browser {
         self.timers_changed();
         self.frame_dirty = true;
         self.settle();
-        sex_pdx::serial_record!("[web.viewport] target={} task={} w={} h={} view_w={} view_h={} capacity={} applied=1",
+        web_record!("[web.viewport] target={} task={} w={} h={} view_w={} view_h={} capacity={} applied=1",
             self.window.target, self.window.task, surface.w, surface.h, self.view.0, self.view.1, capacity);
     }
     /// Swaps frame `i`'s page with the current one.
@@ -655,6 +822,8 @@ impl Browser {
         swap(&mut self.timer, &mut f.timer); swap(&mut self.timeline, &mut f.timeline); swap(&mut self.animating, &mut f.animating);
         swap(&mut self.canvases, &mut f.canvases); swap(&mut self.media, &mut f.media); swap(&mut self.media_asked, &mut f.media_asked);
         swap(&mut self.media_loads, &mut f.media_loads); swap(&mut self.fetch_waiting, &mut f.fetch_waiting); swap(&mut self.fetch_going, &mut f.fetch_going);
+        swap(&mut self.pictures, &mut f.pictures);
+        swap(&mut self.layout_pacing, &mut f.layout_pacing);
         swap(&mut self.url, &mut f.url); swap(&mut self.scroll, &mut f.scroll);
         swap(&mut self.focus, &mut f.focus); swap(&mut self.hover_css, &mut f.hover_css); swap(&mut self.import_map, &mut f.import_map);
         swap(&mut self.script_scroll, &mut f.script_scroll); swap(&mut self.view, &mut f.view); swap(&mut self.parent, &mut f.parent);
@@ -679,8 +848,9 @@ impl Browser {
     fn close_frame(&mut self, mut f: Frame) {
         self.cancel_all(core::mem::take(&mut f.fetch_going));
         f.fetch_waiting.clear();
+        f.pictures.cancel(&mut self.window);
         for mut l in core::mem::take(&mut f.media_loads) { l.ex.cancel(&mut self.window); }
-        sex_pdx::serial_record!("[web.frame.closed] node={}", f.node);
+        web_record!("[web.frame.closed] node={}", f.node);
     }
 
     fn drop_frames(&mut self) {
@@ -735,20 +905,20 @@ impl Browser {
             let page = sex_html::render("", b[2], b[3], &self.fonts as &dyn Host);
             self.frames.push(Frame {
                 node, src: src.clone(), rect: b, page, doc: Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", (b[2], b[3]), clock)),
-                sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(),
-                media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), url: String::new(), scroll: 0, focus: None, hover_css: false,
+                sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::PageCanvases::new(),
+                media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), layout_pacing: Default::default(), url: String::new(), scroll: 0, focus: None, hover_css: false,
                 import_map: Vec::new(), script_scroll: 0, view: (b[2], b[3]), parent: Some(base.clone()),
                 images: Vec::new(), svgs: Vec::new(), moving: Vec::new(), frames_shown: 0,
             });
             let i = self.frames.len() - 1;
-            sex_pdx::serial_record!("[web.frame] node={} w={} h={} url={}", node, b[2], b[3], src);
+            web_record!("[web.frame] node={} w={} h={} url={}", node, b[2], b[3], src);
             self.enter(i);
             // The iframe's request comes from the page around it.
             self.referrer_next = if no_referrer { None } else { Some(base.clone()) };
             self.open(&src, false);
             let (items, scripted, referrer) = (self.page.items.len(), matches!(self.doc, Doc::Scripted(_)), self.doc.get().referrer.clone());
             self.leave(i);
-            sex_pdx::serial_record!("[web.frame.loaded] node={} items={} scripted={} referrer={}", node, items, scripted as u8, if referrer.is_empty() { "-" } else { &referrer });
+            web_record!("[web.frame.loaded] node={} items={} scripted={} referrer={}", node, items, scripted as u8, if referrer.is_empty() { "-" } else { &referrer });
             self.frame_dirty = true;
             if let Some(script) = self.doc.script() { let _ = script.dispatch(&alloc::format!("frameload\t{node}")); }
             // Its handler may have sent the page elsewhere, taking its frames.
@@ -769,12 +939,12 @@ impl Browser {
             for (to, data, target) in out {
                 let Some(i) = self.frames.iter().position(|f| f.node as i64 == to) else { continue };
                 let origin = origin_of(&self.frames[i].url).unwrap_or_else(|| String::from("null"));
-                if !fits(&target, &origin) { sex_pdx::serial_record!("[web.message] dropped to={} target={}", origin, target); continue; }
+                if !fits(&target, &origin) { web_record!("[web.message] dropped to={} target={}", origin, target); continue; }
                 self.enter(i);
                 if let Some(script) = self.doc.script() { let _ = script.dispatch(&alloc::format!("message\tparent\t{top_origin}\t{data}")); }
                 self.after_script(true);
                 self.leave(i);
-                sex_pdx::serial_record!("[web.message] down node={} bytes={}", to, data.len());
+                web_record!("[web.message] down node={} bytes={}", to, data.len());
                 any = true;
             }
             let mut i = 0;
@@ -785,7 +955,7 @@ impl Browser {
                 for (to, data, target) in out {
                     if to != -1 || !fits(&target, &top_origin) { continue; }
                     if let Some(script) = self.doc.script() { let _ = script.dispatch(&alloc::format!("message\t{node}\t{origin}\t{data}")); }
-                    sex_pdx::serial_record!("[web.message] up node={} bytes={}", node, data.len());
+                    web_record!("[web.message] up node={} bytes={}", node, data.len());
                     any = true;
                     // The page may have gone elsewhere, taking its frames.
                     if self.after_script(true) && self.url != top_url { return; }
@@ -912,7 +1082,7 @@ impl Browser {
         // The side panel makes way for a split view.
         if self.panel { self.close_panel(); }
         if self.split.take().is_some() {
-            sex_pdx::serial_record!("[web.split] on=0 shown={}", self.active);
+            web_record!("[web.split] on=0 shown={}", self.active);
             return self.refit();
         }
         if self.tabs.len() < 2 { return; }
@@ -924,14 +1094,14 @@ impl Browser {
         self.refit();
         self.show_tab(other);
         self.show_tab(back);
-        sex_pdx::serial_record!("[web.split] on=1 left={} right={} shown={} w={}", back.min(other), back.max(other), self.active, self.view.0);
+        web_record!("[web.split] on=1 left={} right={} shown={} w={}", back.min(other), back.max(other), self.active, self.view.0);
     }
 
     /// Ctrl+Shift+,: tabs down the side, or back across the bar. Kept for next time.
     fn set_vertical(&mut self, on: bool) {
         self.vertical = on;
         profile::set_vertical_tabs(&mut self.window, on);
-        sex_pdx::serial_record!("[web.tabs.vertical] on={} side={}", on as u8, self.side());
+        web_record!("[web.tabs.vertical] on={} side={}", on as u8, self.side());
         // In a split, the half that waits lays out again when it shows.
         self.refit();
     }
@@ -998,6 +1168,9 @@ impl Browser {
         ));
         if let Some(m) = self.context_menu.as_mut() {
             let label = if self.agent.on() { alloc::format!("Stop {} Using This Window", agent::NAME) } else { alloc::format!("Let {} Use This Window", agent::NAME) };
+            let web = sex_fetch::Url::parse(&self.url).is_ok() || site_settings::target(&self.url).is_some();
+            m.items.push(sex_web::ContextMenuItem { action: sex_web::ContextAction::SiteSettings, label: String::from("Site Settings\u{2026}"), enabled: web, separator_before: false });
+            m.items.push(sex_web::ContextMenuItem { action: sex_web::ContextAction::Downloads, label: String::from("Downloads"), enabled: true, separator_before: false });
             m.items.push(sex_web::ContextMenuItem { action: sex_web::ContextAction::ToggleAgent, label, enabled: self.jarbox != profile::Jarbox::Private, separator_before: true });
             let [_, _, mw, mh] = sex_web::context_menu_rect(m);
             m.x = m.x.clamp(4, (self.surface.w - mw - 4).max(4));
@@ -1022,13 +1195,19 @@ impl Browser {
                 let _ = sex_app::clipboard::copy(&mut self.window, &url);
             }
             sex_web::ContextAction::SelectAll => {
-                self.editing = Some(self.url.clone());
+                self.editing = Some(self.url.clone()); sex_web::select_omnibox(true);
                 self.suggestions.clear();
                 self.chosen = None;
                 self.draw();
             }
             sex_web::ContextAction::ToggleShields => self.toggle_current_shields(),
             sex_web::ContextAction::ToggleAgent => self.agent_toggle(),
+            sex_web::ContextAction::Downloads => self.open("about:downloads", true),
+            sex_web::ContextAction::SiteSettings => {
+                let url = self.url.clone();
+                if let Some(site) = site_settings::target(&url) { self.open(&site, true); }
+                else if sex_fetch::Url::parse(&url).is_ok() { self.open(&site_settings::address(&url), true); }
+            }
         }
     }
 
@@ -1036,6 +1215,11 @@ impl Browser {
         // A page in a frame is drawn as part of the page around it.
         if self.in_frame.is_some() { self.frame_dirty = true; return; }
         if self.surface.empty() { return; }
+        if self.pictures.watch_scroll.is_some_and(|previous| previous != self.scroll) {
+            self.pictures.watch_scroll = Some(self.scroll);
+            self.pictures.scan = true;
+            self.timer = Some(sex_pdx::get_ticks());
+        }
         if self.fullscreen_active && self.fullscreen_video.is_some() {
             if self.visiting { return; }
             // Borrow the picture and the pixel surface independently.
@@ -1047,7 +1231,7 @@ impl Browser {
                     scroll: 0, top: 0, premul: false, clip: None, stride: self.surface.w };
                 sex_web::paint_image(&mut target, &image, rect.x, rect.y, rect.w, rect.h);
             }
-            self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+            { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
             return;
         }
         // The waiting half of a split, visited for its timers: just its column.
@@ -1056,7 +1240,7 @@ impl Browser {
             let bar_h = self.bar_h();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if let Some(mut t) = sex_web::column_below(pixels, self.surface.w, self.surface.h, self.scroll, x, w, bar_h) { sex_web::paint(&self.page, &mut self.fonts, &mut t, None); }
-            self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+            { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
             return;
         }
         let start = sex_pdx::get_ticks();
@@ -1079,8 +1263,20 @@ impl Browser {
         let held = if self.editing.is_none() && self.agent_shown() { alloc::format!("{} is using this tab · {held}", agent::NAME) } else { held };
         let bar = alloc::format!("{held}{bar}");
         let prompt = self.capture.prompt().or_else(|| self.handoff_card());
-        let capturing = if self.capture.owner() == self.doc.get().owner() { self.capture.using } else { (false, false) };
-        let pixels = &mut self.window.pixels()[..self.surface.pixels];
+        // Drawn from `serve_bar` in the middle of a page script, the document is in
+        // the script's hands: use what the last ordinary draw saw.
+        static CAPTURING: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+        let capturing = if !SERVING.load(core::sync::atomic::Ordering::Relaxed).is_null() {
+            let seen = CAPTURING.load(core::sync::atomic::Ordering::Relaxed);
+            (seen & 1 != 0, seen & 2 != 0)
+        } else {
+            let now = if self.capture.owner() == self.doc.get().owner() { self.capture.using } else { (false, false) };
+            CAPTURING.store(now.0 as u8 | (now.1 as u8) << 1, core::sync::atomic::Ordering::Relaxed);
+            now
+        };
+        // A single pane repaints every pixel, including the sidebar and chrome.
+        // Split views need the other pane's pixels carried into the back buffer.
+        let pane = if self.split_pair().is_some() { self.pane() } else { (0, 0) };
         let chrome = sex_web::Chrome {
             text: &bar, editing: self.editing.is_some(), tabs: &labels, colours: &colours, active: self.active,
             suggestions: &self.suggestions, chosen: self.chosen,
@@ -1088,7 +1284,7 @@ impl Browser {
             zoom: sex_html::style::zoom(),
             shields: Some((self.shields.up(&self.url), self.blocked)),
             side: self.side(),
-            pane: if self.split_pair().is_some() { self.pane() } else { (0, 0) },
+            pane,
             group_of: &group_of, groups: &self.groups,
             can_back: !self.history.is_empty(),
             can_forward: !self.forward.is_empty(),
@@ -1100,12 +1296,17 @@ impl Browser {
             permission: prompt.as_ref(),
             capturing: capturing,
         };
+        let pixels = if pane.1 > 0 {
+            &mut self.window.pixels()[..self.surface.pixels]
+        } else {
+            self.window.frame(self.surface.w as usize, self.surface.h as usize)
+        };
         sex_web::frame_with(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, self.focus, &chrome);
         self.paint_frames();
         self.paint_agent_frame();
-        self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+        { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
         self.full_redraw = false;
-        sex_pdx::serial_record!("[web.shown] w={} h={} scroll={} focus={} items={} ticks={}", self.surface.w, self.surface.h, self.scroll, self.focus.map_or(-1, |f| f as i64), self.page.items.len(), sex_pdx::get_ticks() - start);
+        web_record!("[web.shown] w={} h={} scroll={} focus={} items={} ticks={}", self.surface.w, self.surface.h, self.scroll, self.focus.map_or(-1, |f| f as i64), self.page.items.len(), sex_pdx::get_ticks() - start);
     }
 
     /// Fetches `url` into `self.buf`, following redirects. Returns the final address
@@ -1138,9 +1339,9 @@ impl Browser {
     /// A GET for the page's own loading: from what was fetched ahead, else a fresh kept
     /// reply, else the network (keeping the reply when the site allows).
     fn page_get(&mut self, url: &str, max: usize) -> Result<Loaded, &'static [u8]> {
-        if let Some(i) = self.prefetched.iter().position(|(u, _)| u == url) {
-            let (_, r) = self.prefetched.swap_remove(i);
-            if !matches!(&r, Ok(l) if l.body.len() > max) { self.next_kind = None; return r; }
+        if let Some(r) = self.take_prefetched(url, max) {
+            self.next_kind = None;
+            return r;
         }
         let kind = self.next_kind;
         if self.caching() && !self.blocked_now(url, kind) {
@@ -1148,16 +1349,32 @@ impl Browser {
                 if body.len() <= max { self.next_kind = None; return Ok(Loaded { url: u, status, headers, body }); }
             }
         }
-        let r = self.http("GET", url, &[], &[], max, None)?;
+        let response = if let Some(i) = self.prefetch_going.iter().position(|(p, _)| p.asked == url && p.max == max) {
+            self.next_kind = None;
+            let (p, ex) = self.prefetch_going.swap_remove(i);
+            let path = p.asked.split(['?', '#']).next().unwrap_or("");
+            sex_pdx::serial_record!("[web.prefetch.resume] ticks={} url={}", sex_pdx::get_ticks() - p.since, path);
+            self.http_pending_from(p, Some(ex))
+        } else {
+            self.http("GET", url, &[], &[], max, None)
+        };
+        let r = response?;
         if self.caching() && r.body.len() < max { self.http_cache.put(&mut self.window, url, &r.url, r.status, &r.headers, &r.body); }
         Ok(r)
+    }
+
+    fn take_prefetched(&mut self, url: &str, max: usize) -> Option<Result<Loaded, &'static [u8]>> {
+        let i = self.prefetched.iter().position(|(u, _)| u == url)?;
+        let (_, response) = self.prefetched.swap_remove(i);
+        (!matches!(&response, Ok(l) if l.body.len() > max)).then_some(response)
     }
 
     /// Fetches a page's style sheets, pictures and scripts side by side (up to
     /// `PARALLEL` at once) into `prefetched`, where `page_get` finds them. The page's
     /// loading code still asks for them one by one, in its order, but no longer waits
-    /// for each round trip in turn. Kept replies are not fetched again; what is still
-    /// on its way at `deadline` is dropped and fetched in turn later.
+    /// for each round trip in turn. Images get a short head start alongside CSS and
+    /// scripts, and load through the page's normal image queue after that. Styles and
+    /// scripts still coming at `deadline` keep their progress until `page_get` needs them.
     fn prefetch(&mut self, items: Vec<(String, sex_shields::Kind, usize)>, deadline: u64) {
         self.prefetched.clear();
         let start = sex_pdx::get_ticks();
@@ -1170,8 +1387,15 @@ impl Browser {
         }
         let asked = waiting.len();
         let mut going: Vec<(Pending, net::Exchange)> = Vec::new();
-        while (!waiting.is_empty() || !going.is_empty()) && sex_pdx::get_ticks() < deadline {
+        let picture = |p: &Pending| p.kind == Some(sex_shields::Kind::Image);
+        let stylesheet = |p: &Pending| p.kind == Some(sex_shields::Kind::Stylesheet);
+        let image_grace = start.saturating_add(INITIAL_PICTURE_GRACE_MS);
+        while (!waiting.is_empty() || !going.is_empty()) && sex_pdx::get_ticks() < deadline && !self.stop_asked() {
+            if sex_pdx::get_ticks() >= image_grace
+                && !waiting.iter().any(stylesheet) && !going.iter().any(|(p, _)| stylesheet(p)) { break; }
+            let mut images_going = going.iter().filter(|(p, _)| picture(p)).count();
             while going.len() < PARALLEL && !waiting.is_empty() {
+                if picture(&waiting[0]) && images_going >= INITIAL_PICTURE_FLOWS { break; }
                 let mut p = waiting.remove(0);
                 if p.hops == 0 && self.caching() {
                     if let Some((u, status, headers, body)) = self.http_cache.get(&mut self.window, &p.asked) {
@@ -1179,7 +1403,10 @@ impl Browser {
                     }
                 }
                 match self.send(&mut p, false) {
-                    Ok(ex) => going.push((p, ex)),
+                    Ok(ex) => {
+                        images_going += picture(&p) as usize;
+                        going.push((p, ex));
+                    }
                     Err(BUSY) => { waiting.insert(0, p); break; }
                     Err(e) => self.prefetched.push((p.asked.clone(), Err(e))),
                 }
@@ -1206,8 +1433,11 @@ impl Browser {
             if !progressed { if going.iter().all(|(_, ex)| ex.idle() > 64) { pause() } else { sex_pdx::sys_yield() } }
         }
         let left = waiting.len() + going.len();
-        self.cancel_all(going);
-        sex_pdx::serial_record!("[web.prefetch] asked={} done={} left={} cache_hits={} ticks={}", asked, self.prefetched.len(), left, self.http_cache.hits, sex_pdx::get_ticks() - start);
+        for (p, mut ex) in going {
+            if picture(&p) { ex.cancel(&mut self.window); }
+            else { self.prefetch_going.push((p, ex)); }
+        }
+        sex_pdx::serial_record!("[web.prefetch] asked={} done={} left={} cache_hits={} ticks={} retained={}", asked, self.prefetched.len(), left, self.http_cache.hits, sex_pdx::get_ticks() - start, self.prefetch_going.len());
     }
 
     /// One HTTP/1.1 exchange, following redirects, with the window's cookies.
@@ -1225,10 +1455,101 @@ impl Browser {
         self.http_pending(Pending::new(0, method, url, headers, body, max, script))
     }
 
-    fn http_pending(&mut self, mut p: Pending) -> Result<Loaded, &'static [u8]> {
+    /// While a load waits on the network the window still listens: Escape, the Stop
+    /// button, a click on the tabs or toolbar, a Control or Alt shortcut, or closing the
+    /// window ends the wait. Everything read meanwhile (but Escape and Stop themselves)
+    /// is kept for the main loop, so a new address typed during a slow load is not lost.
+    fn on_reload_button(&self, wx: i32, wy: i32) -> bool {
+        let shields_w = sex_web::shields_pill_width(Some((self.shields.up(&self.url), self.blocked)));
+        matches!(sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy), Some(sex_web::ToolbarHit::Reload))
+    }
+
+    /// The window's turn in the middle of a page script (from `script_stop`, at most
+    /// every 16 ms): typing in the address bar and a click into it work and are drawn
+    /// while the script goes on. True ends the script: Escape, the Stop button, Enter
+    /// in the bar, a shortcut, a click on the toolbar or tabs, closing the window.
+    /// Whatever is not handled here waits in `backlog` for the main loop, in order.
+    fn serve_bar(&mut self) -> bool {
+        let mut stop = false;
+        let loaded = SERVING_LOADED.load(core::sync::atomic::Ordering::Relaxed);
+        while let Some(event) = self.window.poll() {
+            let plain = self.in_frame.is_none() && !self.finding && self.naming.is_none() && self.context_menu.is_none();
+            let keep = match &event {
+                Event::Close => { stop = true; true }
+                Event::Key(k) if k.code == 0x01 && self.editing.is_none() && !loaded => { stop = true; false }
+                Event::Key(k) if plain && self.editing.is_some() && !k.control && !k.alt && k.code != 0x1C => { self.key(*k); false }
+                Event::Key(k) => { stop |= k.control || k.alt || self.editing.is_some(); true }
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Down { button: 0 }) && self.in_frame.is_none() => {
+                    let (wx, wy) = (p.x as i32, p.y as i32);
+                    let shields_w = sex_web::shields_pill_width(Some((self.shields.up(&self.url), self.blocked)));
+                    match sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy) {
+                        Some(sex_web::ToolbarHit::Reload) => { stop = true; loaded }
+                        Some(sex_web::ToolbarHit::Omnibox) if plain => {
+                            if self.editing.is_none() { self.editing = Some(self.url.clone()); sex_web::select_omnibox(true); self.suggestions.clear(); self.chosen = None; self.draw(); }
+                            false
+                        }
+                        Some(_) => { stop = true; true }
+                        None => { stop |= self.tab_hit(shields_w, wx, wy).is_some(); true }
+                    }
+                }
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Move) => false,
+                _ => true,
+            };
+            if keep && self.backlog.len() < 64 { self.backlog.push(event); }
+            if stop { break; }
+        }
+        if stop { sex_pdx::serial_record!("[web.stop] script=1 kept={}", self.backlog.len()); }
+        stop
+    }
+
+    fn stop_asked(&mut self) -> bool {
+        if self.stop || SCRIPT_STOP.load(core::sync::atomic::Ordering::Relaxed) { self.stop = true; return true; }
+        let now = sex_pdx::get_ticks();
+        if now < self.stop_looked + 10 { return false; }
+        self.stop_looked = now;
+        while let Some(event) = self.window.poll() {
+            let (stop, keep) = match &event {
+                Event::Close => (true, true),
+                // Escape stops a page load; with none under way it is the page's own key.
+                Event::Key(k) if k.code == 0x01 => (self.status.is_some(), self.status.is_none()),
+                Event::Key(k) => (k.control || k.alt, true),
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Down { button: 0 }) && self.in_frame.is_none() => {
+                    let (wx, wy) = (p.x as i32, p.y as i32);
+                    let shields_w = sex_web::shields_pill_width(Some((self.shields.up(&self.url), self.blocked)));
+                    match sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy) {
+                        Some(sex_web::ToolbarHit::Reload) => (true, false),
+                        Some(_) => (true, true),
+                        None => (self.tab_hit(shields_w, wx, wy).is_some(), true),
+                    }
+                }
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Move) => (false, false),
+                _ => (false, true),
+            };
+            if keep && self.backlog.len() < 64 { self.backlog.push(event); }
+            if stop {
+                self.stop = true;
+                web_record!("[web.stop] kept={}", self.backlog.len());
+                return true;
+            }
+        }
+        false
+    }
+
+    fn http_pending(&mut self, p: Pending) -> Result<Loaded, &'static [u8]> {
+        self.http_pending_from(p, None)
+    }
+
+    fn http_pending_from(&mut self, mut p: Pending, mut active: Option<net::Exchange>) -> Result<Loaded, &'static [u8]> {
         loop {
-            let mut ex = self.send(&mut p, true)?;
-            while !ex.poll(&mut self.window).map_err(net::message)? { if ex.idle() > 64 { pause() } else if ex.idle() > 0 { sex_pdx::sys_yield() } }
+            if self.stop_asked() { return Err(STOPPED); }
+            let mut ex = match active.take() {
+                Some(ex) => ex,
+                None => self.send(&mut p, true)?,
+            };
+            while !ex.poll(&mut self.window).map_err(net::message)? {
+                if self.stop_asked() { return Err(STOPPED); }
+                if ex.idle() > 64 { pause() } else if ex.idle() > 0 { sex_pdx::sys_yield() }
+            }
             let r = ex.finish().map_err(net::message)?;
             if let Some(done) = self.landed(&mut p, r) { return done; }
         }
@@ -1284,7 +1605,7 @@ impl Browser {
             if !acrh.is_empty() { sent.push(("Access-Control-Request-Headers", &acrh)); }
             let req = sex_fetch::Request { method: "OPTIONS", url: &p.url, headers: &sent, body: &[], trusted_origin: true, referrer: referrer.as_deref() };
             p.begun = sex_pdx::get_ticks();
-            let started = if patient { net::Exchange::start_patiently(&mut self.window, &req, None, 64 * 1024) } else { net::Exchange::start(&mut self.window, &req, None, 64 * 1024) };
+            let started = if patient { net::Exchange::start_patiently(&mut self.window, &req, None, PREFLIGHT_MAX) } else { net::Exchange::start(&mut self.window, &req, None, PREFLIGHT_MAX) };
             return started.map_err(|e| if e == net::Error::Busy { BUSY } else { net::message(e) });
         }
         p.preflight = false;
@@ -1310,7 +1631,7 @@ impl Browser {
         if p.preflight {
             p.preflight = false;
             sex_pdx::serial_record!("[web.http] method=OPTIONS status={} bytes={} encoding={} chunked={} cookies={} ticks={} url={}", r.head.status, r.body.len(),
-                r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url);
+                r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url.split(['?', '#']).next().unwrap_or(""));
             if let Some(o) = cross {
                 let status_ok = (200..300).contains(&r.head.status);
                 let acao = r.head.get("access-control-allow-origin").map(str::trim);
@@ -1324,7 +1645,7 @@ impl Browser {
                 let wildcard_hdr = !p.credentials && allowed_hdrs.iter().any(|h| h == "*");
                 let headers_ok = needed.iter().all(|h| wildcard_hdr || allowed_hdrs.iter().any(|a| a == h));
                 if !status_ok || !origin_ok || !method_ok || !headers_ok {
-                    sex_pdx::serial_record!("[web.cors] preflight blocked status={} origin={} creds={} url={}", r.head.status, o, p.credentials as u8, p.url);
+                    sex_pdx::serial_record!("[web.cors] preflight blocked status={} origin={} creds={} url={}", r.head.status, o, p.credentials as u8, p.url.split(['?', '#']).next().unwrap_or(""));
                     return Some(Err(b"The site doesn't let this page make that request."));
                 }
             }
@@ -1335,8 +1656,8 @@ impl Browser {
             let mut jar = self.jar.borrow_mut();
             for c in r.head.all("set-cookie") { jar.store(&target, c, wall()); }
         }
-        sex_pdx::serial_record!("[web.http] method={} status={} bytes={} encoding={} chunked={} cookies={} ticks={} url={}", p.method, r.head.status, r.body.len(),
-            r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url);
+        web_record!("[web.http] method={} status={} bytes={} encoding={} chunked={} cookies={} ticks={} url={}", p.method, r.head.status, r.body.len(),
+            r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url.split(['?', '#']).next().unwrap_or(""));
         if r.head.is_redirect() {
             if let Some(next) = r.head.get("location").and_then(|l| sex_fetch::join(&p.url, l)) {
                 // 303, and 301/302 after a POST, continue as a GET without the body.
@@ -1348,11 +1669,8 @@ impl Browser {
             }
         }
         if let Some(o) = cross {
-            let allowed = r.head.get("access-control-allow-origin").map(str::trim);
-            let acac = r.head.get("access-control-allow-credentials").map(str::trim) == Some("true");
-            let ok = if p.credentials { allowed == Some(o.as_str()) && acac } else { allowed == Some("*") || allowed == Some(o.as_str()) };
-            if !ok {
-                sex_pdx::serial_record!("[web.cors] blocked origin={} creds={} url={}", o, p.credentials as u8, p.url);
+            if !cors_origin_allowed(&r.head, &o, p.credentials) {
+                web_record!("[web.cors] blocked origin={} creds={} url={}", o, p.credentials as u8, p.url.split(['?', '#']).next().unwrap_or(""));
                 return Some(Err(b"The site doesn't let this page read it."));
             }
             if p.credentials && cookie_ok(&self.shields, &self.top_url(kind), &target, kind) {
@@ -1364,13 +1682,23 @@ impl Browser {
         Some(Ok(Loaded { url: core::mem::take(&mut p.url), status: r.head.status, headers: lines, body: r.body }))
     }
 
+    // Only a top-level navigation owns the status displayed in the address bar.
+    fn loading_status(&mut self, text: &'static str) {
+        if self.in_frame.is_none() { self.status = Some(text); }
+    }
+
     fn open(&mut self, url: &str, remember: bool) {
+        if self.in_frame.is_none() && self.url == "about:downloads" {
+            if let Some(index) = url.strip_prefix("about:downloads?forget=").and_then(|s| s.parse::<usize>().ok()) {
+                return self.forget_download(index);
+            }
+        }
         // "Continue to the site" on the HTTPS-only page: this host may use plain HTTP
         // for the rest of the run.
         if let Some(target) = url.strip_prefix("about:http?url=") {
             let target = extensions::decode(target);
             if let Ok(u) = sex_fetch::Url::parse(&target) { if !self.http_ok.contains(&u.host) { self.http_ok.push(u.host.clone()); } }
-            sex_pdx::serial_record!("[web.https.allowed] url={}", target);
+            web_record!("[web.https.allowed] url={}", target);
             return self.open(&target, false);
         }
         // The side panel's address opens it (or changes what it shows) instead.
@@ -1395,48 +1723,70 @@ impl Browser {
         #[cfg(feature = "baseline-jit")]
         if let Doc::Scripted(script) = &mut self.doc {
             if let Ok([hits, misses, concat, compare]) = script.guest_fast_path_stats() {
-                sex_pdx::serial_record!("[web.object-cache.departure] hits={} misses={} concat={} compare={} url={}", hits, misses, concat, compare, self.url);
+                web_record!("[web.object-cache.departure] hits={} misses={} concat={} compare={} url={}", hits, misses, concat, compare, self.url);
             }
             #[cfg(feature = "jit-profile")]
             {
                 for (selector, calls, ns) in &script.page().query_profile {
-                    sex_pdx::serial_record!("[web.profile.query] calls={} elapsed_ns={} selector={:?}", calls, ns, selector);
+                    web_record!("[web.profile.query] calls={} elapsed_ns={} selector={:?}", calls, ns, selector);
                 }
                 let p = script.execution_profile();
                 let host_ns: u64 = p.host_ns.iter().copied().sum();
-                sex_pdx::serial_record!("[web.profile] vm_ns={} host_ns={} jit_ns={} jit_calls={} url={}", script.execution_ns(), host_ns, p.jit_ns, p.jit_calls, self.url);
+                web_record!("[web.profile] vm_ns={} host_ns={} jit_ns={} jit_calls={} url={}", script.execution_ns(), host_ns, p.jit_ns, p.jit_calls, self.url);
                 for i in 0..128 {
-                    if p.calls[i] != 0 { sex_pdx::serial_record!("[web.profile.host] op={} calls={} elapsed_ns={}", i, p.calls[i], p.host_ns[i]); }
+                    if p.calls[i] != 0 { web_record!("[web.profile.host] op={} calls={} elapsed_ns={}", i, p.calls[i], p.host_ns[i]); }
                 }
             }
             let s = script.jit_stats();
-            sex_pdx::serial_record!("[web.jit.departure] enabled={} compiled={} executed={} considered={} non_scalar={} cache_full={} unsupported={} hottest={} captured={} execution_ns={} url={}", self.jit_enabled as u8, s.compiled, s.executed, s.considered, s.non_scalar, s.cache_full, s.unsupported, s.hottest, s.compiled_captured, script.execution_ns(), self.url);
+            web_record!("[web.jit.departure] enabled={} compiled={} executed={} considered={} non_scalar={} cache_full={} unsupported={} hottest={} captured={} execution_ns={} url={}", self.jit_enabled as u8, s.compiled, s.executed, s.considered, s.non_scalar, s.cache_full, s.unsupported, s.hottest, s.compiled_captured, script.execution_ns(), self.url);
         }
         if self.in_frame.is_none() && !self.visiting {
             self.abandon_video_fullscreen();
             self.fullscreen_clicks.cancel();
         }
-        if self.in_frame.is_none() { self.status = Some("Loading…"); }
+        self.loading_status("Loading…");
         self.url = String::from(url);
         // Leaving the page stops its sound and pictures, and their downloads, and its
         // frames and sockets.
         let owner = self.doc.get().owner();
         self.ws_close_page(owner);
+        if self.in_frame.is_none() { self.cancel_watch_network(); }
+        self.clear_prefetch();
         self.drop_frames();
         self.cancel_fetches();
-        self.media.clear();
+        self.clear_media();
         for mut l in core::mem::take(&mut self.media_loads) { l.ex.cancel(&mut self.window); }
         self.draw();
         let begun = sex_pdx::get_ticks();
         let referrer = from.as_deref().zip(sex_fetch::Url::parse(url).ok()).and_then(|(f, t)| sex_fetch::referrer(f, &t)).unwrap_or_default();
         self.nav_from = Some(from);
         if self.in_frame.is_none() { self.blocked = 0; }
-        let (html, base) = if url == "about:downloads" {
+        let mut inline_media = None;
+        // A paired bridge can supply the public watch response without changing
+        // the address, link resolution or history of the page it represents.
+        let watch_endpoint = (post.is_none() && self.in_frame.is_none())
+            .then(|| watch_ui::watch_id(url))
+            .flatten()
+            .and_then(|id| watch_playback::watch_document(&mut self.window, id));
+        let bridge_origin = watch_endpoint.as_deref().and_then(|endpoint| {
+            sex_fetch::Url::parse(endpoint).ok().map(|parsed| parsed.origin())
+        });
+        let bridged_watch = watch_endpoint.as_deref().and_then(|endpoint| {
+            let reply = self.http("GET", endpoint, &[], &[], SOURCE_MAX, None).ok()?;
+            if !(200..300).contains(&reply.status) || reply.url != endpoint { return None; }
+            watch_data::parse(url, &text_of(&reply.body))
+        });
+        let thumbnails_bridge = bridged_watch.is_some().then(|| bridge_origin.as_deref()).flatten();
+        let (mut html, base) = if bridged_watch.is_some() {
+            (String::new(), String::from(url))
+        } else if url == "about:downloads" {
             (self.downloads_page(), String::from(url))
         } else if url == "about:selftest" || url == "about:selftest-net" {
             let (html, summary) = selftest::run(self, url == "about:selftest-net");
             self.last_selftest_failed = Some(summary.failed);
             (html, String::from(url))
+        } else if url.starts_with("about:site?") {
+            (self.site_settings_page(url), String::from("about:site"))
         } else if url == "about:shields" || url == "about:shields?update" {
             (self.shields_page(url), String::from("about:shields"))
         } else if url == panel::BOOKMARKS {
@@ -1454,22 +1804,27 @@ impl Browser {
         } else if let Some(target) = url.strip_prefix("about:reader?url=") {
             // Reader view: the page's article on a quiet page of its own.
             let target = extensions::decode(target);
-            let got = if target.starts_with("http://") || target.starts_with("https://") { self.fetch(&target).map(|(u, body)| (u, text_of(&self.buf[body]))) } else { Err(&b"Reader view needs a web address."[..]) };
-            match got {
-                Ok((final_url, html)) => {
-                    let dom = sex_html::parse::parse(&html);
-                    match sex_web::reader::article(&dom, &final_url) {
-                        Some(a) => {
-                            sex_pdx::serial_record!("[web.reader] words={} title={} url={}", a.words, a.title, final_url);
-                            (sex_web::reader::page(&a, &final_url), String::from("about:reader"))
-                        }
-                        None => {
-                            sex_pdx::serial_record!("[web.reader] words=0 url={}", final_url);
-                            (message_page("No reader view", "This page has no article to show on its own.", &final_url), String::from("about:reader"))
+            if let Some((source, page)) = self.reader_pending.take().filter(|(source, _)| source == &target) {
+                web_record!("[web.reader.current] url={}", source);
+                (page, String::from("about:reader"))
+            } else {
+                let got = if target.starts_with("http://") || target.starts_with("https://") { self.fetch(&target).map(|(u, body)| (u, text_of(&self.buf[body]))) } else { Err(&b"Reader view needs a web address."[..]) };
+                match got {
+                    Ok((final_url, html)) => {
+                        let dom = sex_html::parse::parse(&html);
+                        match sex_web::reader::article(&dom, &final_url) {
+                            Some(a) => {
+                                web_record!("[web.reader] words={} title={} url={}", a.words, a.title, final_url);
+                                (sex_web::reader::page(&a, &final_url), String::from("about:reader"))
+                            }
+                            None => {
+                                web_record!("[web.reader] words=0 url={}", final_url);
+                                (message_page("No reader view", "This page has no article to show on its own.", &final_url), String::from("about:reader"))
+                            }
                         }
                     }
+                    Err(why) => (message_page("Can't open this page", core::str::from_utf8(why).unwrap_or(""), &target), String::from("about:reader")),
                 }
-                Err(why) => (message_page("Can't open this page", core::str::from_utf8(why).unwrap_or(""), &target), String::from("about:reader")),
             }
         } else if url.starts_with(extensions::SCHEME) {
             // An extension's own page (its popup or options page), while it is on.
@@ -1485,18 +1840,18 @@ impl Browser {
                 // HTTPS-only: a page asked for over plain HTTP is tried over HTTPS first.
                 None if self.in_frame.is_none() && self.https_first(url).is_some() => {
                     let secure = self.https_first(url).unwrap_or_default();
-                    match self.fetch_or_download(&secure) {
-                        Ok(r) => { sex_pdx::serial_record!("[web.https.upgraded] url={}", secure); self.url = secure.clone(); Ok(r.unwrap_or_else(|| (String::from("about:downloads"), 0..0))) }
+                    match self.fetch_or_download(&secure, &mut inline_media) {
+                        Ok(r) => { web_record!("[web.https.upgraded] url={}", secure); self.url = secure.clone(); Ok(r.unwrap_or_else(|| (String::from("about:downloads"), 0..0))) }
                         Err(why) if why == shields::BLOCKED => Err(why),
                         Err(_) => {
-                            sex_pdx::serial_record!("[web.https.unavailable] url={}", url);
+                            web_record!("[web.https.unavailable] url={}", url);
                             self.buf = https_only_page(url).into_bytes();
                             Ok((String::from(url), 0..self.buf.len()))
                         }
                     }
                 }
                 // A plain load may turn out to be a download, saved to Files as it comes.
-                None => self.fetch_or_download(url).map(|r| r.unwrap_or_else(|| (String::from("about:downloads"), 0..0))),
+                None => self.fetch_or_download(url, &mut inline_media).map(|r| r.unwrap_or_else(|| (String::from("about:downloads"), 0..0))),
             };
             match got {
                 Ok((done, _)) if done == "about:downloads" => { self.url = done.clone(); (self.downloads_page(), done) }
@@ -1511,14 +1866,33 @@ impl Browser {
         self.buf = Vec::new();
         self.nav_from = None;
         if base.starts_with("http") { self.url = base.clone() + frag.map(|f| alloc::format!("#{}", f)).as_deref().unwrap_or(""); }
+        let mut native_watch = false;
+        let mut watch_resources = None;
+        if post.is_none() && self.in_frame.is_none() {
+            if let Some(mut watch) = bridged_watch.or_else(|| watch_data::parse(&base, &html)) {
+                let source = watch.playback_url.clone().or_else(|| {
+                    watch_playback::source(&mut self.window, &watch.id, watch.is_live)
+                });
+                html = watch_ui::document(&watch, source.as_deref(), thumbnails_bridge);
+                native_watch = true;
+                let transcript = if watch.transcript.is_empty() { watch.transcript_url.take() } else { None };
+                watch_resources = Some((watch.chat.take(), transcript, bridge_origin));
+                sex_pdx::serial_record!("[web.watch] id={} live={} related={} playable={} ticks={}",
+                    watch.id, watch.is_live as u8, watch.recommendations.len(), source.is_some() as u8,
+                    sex_pdx::get_ticks().saturating_sub(begun));
+            }
+        }
         let dom = sex_html::parse::parse(&html);
         drop(html);
         let fetched = sex_pdx::get_ticks();
         // Style sheets and pictures from the network, within limits.
         let mut sheets: Vec<String> = Vec::new();
         let mut faces: Vec<(String, sex_html::css::FontFace)> = Vec::new();
+        self.canvases = sex_web::canvas::PageCanvases::new();
         self.fonts.images.clear();
-        if self.in_frame.is_none() { self.cancel_pictures(); }
+        self.pictures.cancel(&mut self.window);
+        self.pictures.watch_scroll = native_watch.then_some(self.scroll);
+        self.layout_pacing = Default::default();
         self.fonts.svgs.clear();
         self.fonts.moving.clear();
         self.fonts.frames_shown = 0;
@@ -1528,8 +1902,9 @@ impl Browser {
                 if let Some(text) = extension_url(&base, h).and_then(|u| self.extension_file(&u)) { sheets.push(text_of(&text)); }
             }
         }
-        // Everything the page will ask for while loading, fetched side by side first.
-        if base.starts_with("http") {
+        // The native watch page paints immediately. Its pictures join through
+        // the existing late image queue once the document owns a viewport.
+        if base.starts_with("http") && !native_watch {
             let mut items: Vec<(String, sex_shields::Kind, usize)> = Vec::new();
             for h in sex_html::stylesheet_links(&dom).into_iter().take(MAX_SHEETS) {
                 if let Some(u) = sex_html::url::resolve(&base, h) { items.push((u, sex_shields::Kind::Stylesheet, SOURCE_MAX)); }
@@ -1546,7 +1921,7 @@ impl Browser {
                 if pictures >= MAX_IMAGES { break; }
                 if let Some(u) = sex_html::url::resolve(&base, src) { items.push((u, sex_shields::Kind::Image, SOURCE_MAX)); pictures += 1; }
             }
-            self.status = Some("Loading…");
+            self.loading_status("Loading…");
             self.draw();
             self.prefetch(items, sex_pdx::get_ticks().saturating_add(20_000));
         }
@@ -1556,7 +1931,7 @@ impl Browser {
             let links: Vec<String> = sex_html::stylesheet_links(&dom).into_iter().take(MAX_SHEETS).filter_map(|h| sex_html::url::resolve(&base, h)).collect();
             for (i, link) in links.iter().enumerate() {
                 if i > 0 && sex_pdx::get_ticks() >= css_deadline { break; }
-                self.status = Some("Loading style…");
+                self.loading_status("Loading style…");
                 if i == 0 { self.draw(); }
                 self.next_kind = Some(sex_shields::Kind::Stylesheet);
                 if let Ok((_, body)) = self.fetch(link) {
@@ -1566,8 +1941,8 @@ impl Browser {
                 }
             }
             faces.extend(sex_html::page_font_faces(&dom, self.view.0).into_iter().map(|f| (base.clone(), f)));
-            if sex_pdx::get_ticks() < css_deadline {
-                self.load_fonts(faces);
+            if sex_pdx::get_ticks() >= css_deadline {
+                faces.clear();
             }
             let img_deadline = sex_pdx::get_ticks().saturating_add(4_000);
             let sources: Vec<String> = sex_html::image_sources(&dom).into_iter().map(String::from).collect();
@@ -1576,14 +1951,28 @@ impl Browser {
                 if seen.len() >= MAX_IMAGES || seen.contains(&src.as_str()) { continue; }
                 if !seen.is_empty() && sex_pdx::get_ticks() >= img_deadline { break; }
                 seen.push(src);
-                if self.in_frame.is_none() { self.pictures_tried.push(src.clone()); }
-                let Some(abs) = sex_html::url::resolve(&base, src) else { continue };
-                self.status = Some("Loading pictures…");
-                self.next_kind = Some(sex_shields::Kind::Image);
-                if let Ok((_, body)) = self.fetch(&abs) {
-                    let bytes = core::mem::take(&mut self.buf);
-                    self.fonts.add_picture(src, &bytes[body], self.view.0.saturating_sub(16).max(1) as usize, 2000);
-                    self.buf = bytes;
+                if src.trim().is_empty() { continue; }
+                if let Some(body) = sex_web::data_image_bytes(src) {
+                    self.fonts.add_picture(src, &body, self.view.0.saturating_sub(16).max(1) as usize, 2000);
+                    continue;
+                }
+                let Some(abs) = sex_html::url::resolve(&base, src.trim()) else { continue };
+                let response = if base.starts_with("http") {
+                    // Only consume finished look-ahead replies. The image queue will
+                    // pick up the rest after the first layout, including on plain pages.
+                    let Some(response) = self.take_prefetched(&abs, SOURCE_MAX) else { continue };
+                    response
+                } else {
+                    self.loading_status("Loading pictures…");
+                    self.next_kind = Some(sex_shields::Kind::Image);
+                    self.page_get(&abs, SOURCE_MAX)
+                };
+                self.pictures.tried.push(src.clone());
+                if let Ok(l) = response {
+                    if (200..300).contains(&l.status) {
+                        self.allow_canvas_picture(src, &abs, &l.url);
+                        self.fonts.add_picture(src, &l.body, self.view.0.saturating_sub(16).max(1) as usize, 2000);
+                    }
                 }
             }
             self.buf = Vec::new();
@@ -1595,11 +1984,11 @@ impl Browser {
         // Like other browsers, extensions stay out of private tabs.
         let (ext_css, early, late) = if self.jarbox == profile::Jarbox::Private { Default::default() } else { self.extensions.content(&mut self.window, &base, self.in_frame.is_some()) };
         sheets.extend(ext_css);
-        let mut scripts = early;
-        scripts.extend(self.scripts(&dom, &base));
-        scripts.extend(late);
+        let scripts_enabled = self.site_scripts.enabled(&base);
+        let mut scripts = if scripts_enabled { early } else { Vec::new() };
+        if scripts_enabled { scripts.extend(self.scripts(&dom, &base)); scripts.extend(late); }
         // Inline handlers (`onclick="..."`), `javascript:` links and forms need the engine too.
-        let handlers = dom.descendants(sex_html::dom::Dom::ROOT).into_iter().any(|n| match &dom.nodes[n].kind {
+        let handlers = scripts_enabled && dom.descendants(sex_html::dom::Dom::ROOT).into_iter().any(|n| match &dom.nodes[n].kind {
             sex_html::dom::Kind::Element { tag, attrs, .. } => matches!(tag.as_str(), "input" | "textarea" | "select" | "form")
                 || attrs.iter().any(|(k, v)| k.starts_with("on") || (k == "href" && v.trim_start().starts_with("javascript:"))),
             _ => false,
@@ -1608,6 +1997,14 @@ impl Browser {
         self.timer = None;
         self.timeline = sex_html::Timeline::default();
         let mut doc = Document::new(dom, &base, self.view, clock);
+        // YouTube moves between its pages with history.pushState. Its address changes
+        // are followed (see `after_script`) so a video opened from the home or search
+        // page becomes a real visit to the watch address, which gets the native player.
+        if self.in_frame.is_none() && watch_ui::watch_id(&alloc::format!("{}/watch?v=00000000000", sex_fetch::Url::parse(&base).map(|u| u.origin()).unwrap_or_default())).is_some() {
+            doc.history = Some(sex_js::PageHistory::new(0, 1));
+        }
+        #[cfg(feature = "gl-profile")]
+        { doc.gl.profile_clock = Some(clock); }
         doc.measure = sex_web::canvas::measure_css;
         // A frame from another site than the tab's page gets no `document.cookie`.
         let frame_ok = self.in_frame.is_none() || sex_fetch::Url::parse(&base).is_ok_and(|t| cookie_ok(&self.shields, self.parent.as_deref().unwrap_or(""), &t, sex_shields::Kind::Subdocument));
@@ -1620,23 +2017,57 @@ impl Browser {
         if self.in_frame.is_none() { let old = self.doc.get().owner(); self.capture.page_left(old); self.recorders.page_left(old); self.webaudio.hub.borrow_mut().page_left(old); self.rtc.page_left(old); }
         doc.rtc = Some(self.rtc.hook());
         doc.wall = wall;
+        doc.clock_epoch_ns = sex_pdx::civil_time_ms().unwrap_or(0).saturating_mul(1_000_000).saturating_sub(clock());
         doc.referrer = referrer;
         doc.parent_origin = self.parent.as_deref().and_then(|p| sex_fetch::Url::parse(p).ok()).map(|u| u.origin());
         doc.pictures = self.fonts.images.clone();
+        self.canvases.connect(&mut doc);
         self.doc = Doc::Plain(doc);
-        self.canvases = sex_web::canvas::Canvases::new();
+        if self.in_frame.is_none() {
+            self.watch_runtime = watch_resources.and_then(|(chat, transcript, bridge)| {
+                watch_network::WatchRuntime::new(self.doc.get().owner(), chat, transcript, bridge)
+            });
+            if self.watch_runtime.is_some() {
+                self.timer = Some(sex_pdx::get_ticks());
+            }
+        }
+        // Use available fonts for the first paint while a web font or a script
+        // can still block. Update script-visible geometry when fonts arrive.
+        let early_paint = (!scripts.is_empty() || !faces.is_empty()) && self.in_frame.is_none() && !self.surface.empty()
+            && (base.starts_with("https://") || base.starts_with("http://"));
+        if early_paint {
+            self.scroll = 0;
+            self.focus = None;
+            self.relayout();
+            self.draw();
+            sex_pdx::serial_record!("[web.paint.before_scripts] items={} ticks={}",
+                self.page.items.len(), sex_pdx::get_ticks().saturating_sub(begun));
+        }
+        if !faces.is_empty() && self.load_fonts(faces) && early_paint && (!scripts.is_empty() || handlers) {
+            self.relayout();
+        }
         let script_begun = sex_pdx::get_ticks();
+        if !scripts_enabled { web_record!("[web.site.script.blocked] origin={}", sex_fetch::Url::parse(&base).map(|u| u.origin()).unwrap_or_default()); }
         if !scripts.is_empty() || handlers { self.run_scripts(scripts); }
         let laid = sex_pdx::get_ticks();
         self.media_scan();
+        if let Some((p, mut ex)) = inline_media {
+            if let Some(m) = self.media.iter_mut().find(|m| m.src == p.url && m.state == media::State::Waiting) {
+                m.state = media::State::Loading;
+                m.events.push("loadstart");
+                self.media_loads.push(MediaLoad { node: m.node, p, ex, body: sex_media::Growing::shared(),
+                    streaming: false, retry_at_end: false, opened: false, from: None, idle: false });
+            } else { ex.cancel(&mut self.window); }
+        }
         if !self.fonts.moving.is_empty() { self.timer = Some(sex_pdx::get_ticks()); }
-        sex_pdx::serial_record!("[web.pictures] count={} moving={}", self.fonts.images.len(), self.fonts.moving.len());
+        web_record!("[web.pictures] count={} moving={}", self.fonts.images.len(), self.fonts.moving.len());
         self.relayout();
+        if base.starts_with("http") && self.timer.is_none() { self.timer = Some(sex_pdx::get_ticks()); }
         sex_pdx::serial_record!("[web.loaded] bytes_ok=1 items={} links={} height={} sheets={} images={} fetch_ticks={} layout_ticks={} script_ticks={} scripted={}",
             self.page.items.len(), self.page.links.len(), self.page.height, self.sheets.len(), self.fonts.images.len(), script_begun - begun,
             sex_pdx::get_ticks() - laid, laid - script_begun, matches!(self.doc, Doc::Scripted(_)) as u8);
         // Anything fetched ahead that the page never asked for is let go.
-        self.prefetched = Vec::new();
+        self.clear_prefetch();
         let _ = fetched;
         self.scroll = 0;
         self.focus = None;
@@ -1688,11 +2119,10 @@ impl Browser {
                 Some(src) => {
                     let Some(abs) = sex_html::url::resolve(base, src) else { continue };
                     if !abs.starts_with("http") { continue; }
-                    self.status = Some("Loading scripts…");
-                    self.next_kind = Some(sex_shields::Kind::Script);
-                    let r = self.fetch_up_to(&abs, SCRIPT_MAX).ok().map(|(url, body)| (text_of(&self.buf[body]), url));
-                    self.buf = Vec::new();
-                    r
+                    // Fetch at execution position below. Fetching every external
+                    // script here made a slow later resource hold up earlier inline
+                    // bootstrap code, despite the parallel look-ahead requests.
+                    Some((String::new(), abs))
                 }
                 None => Some((dom.text_content(n), alloc::format!("{}#script{}", base.split('#').next().unwrap_or(base), now.len() + later.len() + 1))),
             };
@@ -1706,6 +2136,9 @@ impl Browser {
 
     #[inline(never)]
     fn run_scripts(&mut self, scripts: Vec<PageScript>) {
+        // A single admission point also covers later explicit injection into
+        // a plain page, not just the scripts gathered during navigation.
+        if !self.site_scripts.enabled(&self.url) { return; }
         let Doc::Plain(mut doc) = core::mem::replace(&mut self.doc, Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", self.view, clock))) else { return };
         doc.import_map = core::mem::take(&mut self.import_map);
         doc.code_cache = Some(self.code_cache.clone());
@@ -1721,7 +2154,7 @@ impl Browser {
         let mut script = match Script::new(doc, sex_js::Limits::default()) {
             Ok(s) => s,
             Err(e) => {
-                sex_pdx::serial_record!("[web.script] engine={:?}", e);
+                web_record!("[web.script] engine={:?}", e);
                 return;
             }
         };
@@ -1730,24 +2163,51 @@ impl Browser {
         }
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(self.jit_enabled);
-        sex_pdx::serial_record!("[web.script] engine_ticks={} memory={}", sex_pdx::get_ticks() - started, script.memory_bytes());
+        web_record!("[web.script] engine_ticks={} memory={}", sex_pdx::get_ticks() - started, script.memory_bytes());
         #[cfg(feature = "baseline-jit")]
         let scripts_started = sex_pdx::get_ticks();
-        for s in scripts.iter() {
+        WINDOW_IS[2].store(self.bar_h().max(0) as u32, core::sync::atomic::Ordering::Relaxed);
+        script.page_mut().stop = Some(script_stop);
+        for (index, s) in scripts.iter().enumerate() {
+            if self.stop_asked() { break; }
+            let step_started = sex_pdx::get_ticks();
+            // Keep the beginning in the bounded boot log even if evaluation never
+            // returns. A completed page's aggregate script_ticks cannot name a
+            // stalled external script or module graph.
+            sex_pdx::serial_record!("[web.script.begin] index={} total={} bytes={} module={} name={}",
+                index, scripts.len(), s.source.len(), s.module as u8,
+                s.name.split(['?', '#']).next().unwrap_or(""));
+            let fetched_source = if s.external && s.world == 0 && s.name.starts_with("http") {
+                self.loading_status("Loading scripts…");
+                self.next_kind = Some(sex_shields::Kind::Script);
+                let got = self.page_get(&s.name, SCRIPT_MAX).ok()
+                    .filter(|r| r.status < 400)
+                    .map(|r| (script_text(r.body), r.url));
+                self.buf = Vec::new();
+                if got.is_none() {
+                    sex_pdx::serial_record!("[web.script.fetch] index={} ok=0 ticks={}",
+                        index, sex_pdx::get_ticks().saturating_sub(step_started));
+                    continue;
+                }
+                got
+            } else { None };
+            let (source, name) = fetched_source.as_ref().map(|(source, name)| (source.as_str(), name.as_str()))
+                .unwrap_or((&s.source, &s.name));
             let r = if s.world != 0 {
                 // A content script: its extension's isolated world, made (with the key
                 // for its `chrome`) the first time.
                 let key = ext_key.clone();
-                let r = script.in_world(s.world, |p| p.ext_key = key, |sc, _| sc.eval(&s.source, &s.name)).and_then(|r| r);
+                let r = { let _serving = Serving::arm(self); script.in_world(s.world, |p| p.ext_key = key, |sc, _| sc.eval(source, name)).and_then(|r| r) };
                 // Only the new world's own start may take the key.
                 script.page_mut().ext_key.clear();
                 r
             } else if s.module {
-                self.load_modules(&mut script, s);
-                script.eval_module(&s.source, &s.name)
+                self.load_modules(&mut script, source, name);
+                let _serving = Serving::arm(self);
+                script.eval_module(source, name)
             } else {
                 if let Some(n) = s.node { let _ = script.dispatch(&alloc::format!("script\t{}", n)); }
-                let r = script.eval(&s.source, &s.name);
+                let r = { let _serving = Serving::arm(self); script.eval(source, name) };
                 if let Some(n) = s.node {
                     let _ = script.dispatch("script\t");
                     // A fetched resource loads even when executing it throws.
@@ -1756,20 +2216,33 @@ impl Browser {
                 }
                 r
             };
-            if let Err(sex_js::Error::Trapped(why)) = &r { sex_pdx::serial_record!("[web.script] trapped={}", why); break; }
+            let step_ticks = sex_pdx::get_ticks().saturating_sub(step_started);
+            if step_ticks >= 1_000 || index < 8 {
+                web_record!("[web.script.end] index={} ticks={} trapped={}",
+                    index, step_ticks, matches!(&r, Err(sex_js::Error::Trapped(_))) as u8);
+            }
+            // Show earlier script output even while a later resource is pending.
+            for (level, text) in script.page_mut().log.drain(..) {
+                for line in text.lines().take(8) { web_record!("[web.console] level={} {}", level, line); }
+            }
+            if let Err(sex_js::Error::Trapped(why)) = &r { web_record!("[web.script] trapped={}", why); break; }
         }
-        let _ = script.dispatch("ready");
+        sex_pdx::serial_record!("[web.script.ready.begin] count={}", scripts.len());
+        let ready_started = sex_pdx::get_ticks();
+        if !SCRIPT_STOP.load(core::sync::atomic::Ordering::Relaxed) { let _ = script.dispatch("ready"); }
+        script.page_mut().stop = None;
+        sex_pdx::serial_record!("[web.script.ready.end] ticks={}", sex_pdx::get_ticks().saturating_sub(ready_started));
         self.code_store.later(&self.code_cache.borrow());
         #[cfg(feature = "baseline-jit")]
         {
             if let Ok([hits, misses, concat, compare]) = script.guest_fast_path_stats() {
-                sex_pdx::serial_record!("[web.object-cache] hits={} misses={} concat={} compare={}", hits, misses, concat, compare);
+                web_record!("[web.object-cache] hits={} misses={} concat={} compare={}", hits, misses, concat, compare);
             }
             let stats = script.jit_stats();
             if self.jit_enabled {
-                sex_pdx::serial_record!("[web.jit.admission] considered={} non_scalar={} cache_full={} unsupported={} hottest={} rejected_len={} prefix={:?}", stats.considered, stats.non_scalar, stats.cache_full, stats.unsupported, stats.hottest, stats.rejected_len, stats.rejected_prefix);
+                web_record!("[web.jit.admission] considered={} non_scalar={} cache_full={} unsupported={} hottest={} rejected_len={} prefix={:?}", stats.considered, stats.non_scalar, stats.cache_full, stats.unsupported, stats.hottest, stats.rejected_len, stats.rejected_prefix);
             }
-            sex_pdx::serial_record!("[web.jit] enabled={} compiled={} executed={} bailouts={} refused={} ticks={} script_ticks={} native={} url={}", self.jit_enabled as u8, stats.compiled, stats.executed, stats.bailouts, stats.refused, sex_pdx::get_ticks() - started, sex_pdx::get_ticks() - scripts_started, Script::<Document>::NATIVE as u8, self.url);
+            web_record!("[web.jit] enabled={} compiled={} executed={} bailouts={} refused={} ticks={} script_ticks={} native={} url={}", self.jit_enabled as u8, stats.compiled, stats.executed, stats.bailouts, stats.refused, sex_pdx::get_ticks() - started, sex_pdx::get_ticks() - scripts_started, Script::<Document>::NATIVE as u8, self.url);
         }
         self.script_scroll = 0;
         self.doc = Doc::Scripted(alloc::boxed::Box::new(script));
@@ -1780,13 +2253,13 @@ impl Browser {
     /// until the engine is missing none (or `MAX_MODULES` are loaded). One that will not
     /// load is left out; importing it is then the script's error.
     #[inline(never)]
-    fn load_modules(&mut self, script: &mut Script<Document>, s: &PageScript) {
+    fn load_modules(&mut self, script: &mut Script<Document>, source: &str, name: &str) {
         for _ in 0..MAX_MODULES {
-            let Ok(need) = script.module_needs(&s.source, &s.name) else { return };
+            let Ok(need) = script.module_needs(source, name) else { return };
             if need.is_empty() { return; }
             for url in need {
                 if script.page().modules.len() >= MAX_MODULES { return; }
-                self.status = Some("Loading scripts…");
+                self.loading_status("Loading scripts…");
                 self.next_kind = Some(sex_shields::Kind::Script);
                 let body = if url.starts_with("http") {
                     self.fetch_up_to(&url, SCRIPT_MAX).ok().map(|(final_url, b)| {
@@ -1795,7 +2268,7 @@ impl Browser {
                     })
                 } else if url.starts_with(extensions::SCHEME) { self.extension_file(&url).map(|b| text_of(&b)) } else { None };
                 self.buf = Vec::new();
-                sex_pdx::serial_record!("[web.module] ok={} bytes={} url={}", body.is_some() as u8, body.as_ref().map_or(0, |b| b.len()), url);
+                web_record!("[web.module] ok={} bytes={} url={}", body.is_some() as u8, body.as_ref().map_or(0, |b| b.len()), url);
                 // A failed one is still recorded, so it is not asked for again.
                 script.page_mut().modules.insert(url.clone(), body.unwrap_or_else(|| sex_js::document::failed_module(&url)));
             }
@@ -1809,8 +2282,39 @@ impl Browser {
         self.media_requests();
         self.capture_requests();
         let doc = self.doc.get();
+        #[cfg(feature = "gl-profile")]
+        for (node, canvas) in &mut doc.gl.by_node {
+            let profile = &mut canvas.profile;
+            let elapsed: u64 = profile.stages.values().map(|(_, ns)| *ns).sum();
+            // Batch output outside the command loop. The guest clock has millisecond precision.
+            if elapsed >= 500_000_000 {
+                let (blocks, steps) = canvas.ctx.take_native_counts();
+                if blocks != 0 {
+                    sex_pdx::serial_record!("[web.gl.native.profile] node={} frame={} blocks={} steps={}",
+                        node, canvas.ctx.frame, blocks, steps);
+                }
+                for (stage, (calls, ns)) in &profile.stages {
+                    sex_pdx::serial_record!("[web.gl.profile] node={} frame={} batches={} stage={} calls={} ms={}",
+                        node, canvas.ctx.frame, profile.batches, stage, calls, ns / 1_000_000);
+                }
+                profile.stages.clear();
+                profile.batches = 0;
+            }
+        }
+        for (stage, detail) in doc.mse_trace.drain(..) {
+            sex_pdx::serial_record!("[web.mse.js] stage={} detail={}", stage, detail);
+        }
         for (level, text) in doc.log.drain(..) {
-            for line in text.lines().take(8) { sex_pdx::serial_record!("[web.console] level={} {}", level, line); }
+            for line in text.lines().take(8) { web_record!("[web.console] level={} {}", level, line); }
+        }
+        if let Some(history) = doc.history.as_mut() {
+            for request in history.take_requests() {
+                let (sex_js::HistoryRequest::Push(address, _) | sex_js::HistoryRequest::Replace(address, _)) = request else { continue };
+                if doc.navigate.is_none() && watch_ui::watch_id(&address).is_some() && watch_ui::watch_id(&self.url) != watch_ui::watch_id(&address) {
+                    sex_pdx::serial_record!("[web.watch.pushed] from_page=1");
+                    doc.navigate = Some(address);
+                }
+            }
         }
         if let Some(url) = doc.navigate.take() {
             self.post = doc.navigate_post.take().map(|b| (b, core::mem::take(&mut doc.navigate_type)));
@@ -1821,18 +2325,16 @@ impl Browser {
         // Fetches are served on the next tick, once this script has returned.
         if (!doc.fetches.is_empty() || !doc.modules_wanted.is_empty() || !doc.classic_scripts.is_empty()) && matches!(self.doc, Doc::Scripted(_)) { self.timer = Some(sex_pdx::get_ticks()); }
         let doc = self.doc.get();
-        let queue = core::mem::take(&mut doc.canvas_queue);
         let dirty = core::mem::take(&mut doc.dirty);
         let doc = match &mut self.doc { Doc::Plain(d) => d, Doc::Scripted(s) => s.page_mut() };
-        self.canvases.run_queue(&mut self.fonts, &doc.dom, queue);
-        let mut changed: Vec<usize> = core::mem::take(&mut self.canvases.drew);
+        let mut changed = self.canvases.present(&mut self.fonts, doc);
         changed.extend(sex_web::canvas::present_gl_nodes(&mut self.fonts, &mut doc.gl));
         if !changed.is_empty() { self.recorders.drawn(&changed); }
-        let mut dirty = dirty || self.layout_owed;
-        if dirty && self.in_tick && self.layout_ms > 16 {
-            let due = self.layout_at + 2 * self.layout_ms;
+        let mut dirty = dirty || self.layout_pacing.owed;
+        if dirty && self.in_tick && self.layout_pacing.ms > 16 {
+            let due = self.layout_pacing.at + 2 * self.layout_pacing.ms;
             if sex_pdx::get_ticks() < due {
-                self.layout_owed = true;
+                self.layout_pacing.owed = true;
                 self.timer = Some(self.timer.map_or(due, |t| t.min(due)));
                 dirty = false;
             }
@@ -1846,8 +2348,8 @@ impl Browser {
             let (px, pw) = self.pane();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &names) {
-                self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
-                sex_pdx::serial_record!("[web.shown] w={} h={} scroll={} focus={} items={} ticks={} canvases={}", self.surface.w, self.surface.h, self.scroll, self.focus.map_or(-1, |f| f as i64), self.page.items.len(), sex_pdx::get_ticks() - start, names.len());
+                { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                web_record!("[web.shown] w={} h={} scroll={} focus={} items={} ticks={} canvases={}", self.surface.w, self.surface.h, self.scroll, self.focus.map_or(-1, |f| f as i64), self.page.items.len(), sex_pdx::get_ticks() - start, names.len());
                 return true;
             }
         }
@@ -1859,11 +2361,11 @@ impl Browser {
     #[inline(never)]
     fn relayout(&mut self) {
         let began = sex_pdx::get_ticks();
-        self.layout_owed = false;
+        self.layout_pacing.owed = false;
         self.relayout_now();
-        self.layout_at = sex_pdx::get_ticks();
-        self.layout_ms = self.layout_at - began;
-        if self.layout_ms > 50 { sex_pdx::serial_record!("[web.layout] ms={} items={}", self.layout_ms, self.page.items.len()); }
+        self.layout_pacing.at = sex_pdx::get_ticks();
+        self.layout_pacing.ms = self.layout_pacing.at - began;
+        if self.layout_pacing.ms > 50 { sex_pdx::serial_record!("[web.layout] ms={} items={}", self.layout_pacing.ms, self.page.items.len()); }
     }
 
     fn relayout_now(&mut self) {
@@ -1878,19 +2380,28 @@ impl Browser {
         doc.set_boxes(&self.page.boxes);
         doc.set_layers(&self.page.layers);
         doc.set_pointer_styles(&styles);
-        if self.in_frame.is_none() { self.frames_check = true; self.pictures_scan = true; }
+        self.pictures.scan = true;
+        if self.in_frame.is_none() { self.frames_check = true; }
         self.scroll = self.scroll.min(self.max_scroll());
         if self.focus.map_or(false, |f| f >= self.page.links.len()) { self.focus = None; }
         if self.in_frame.is_none() { self.laid_zoom = sex_html::style::zoom(); if self.find.is_some() { self.refind(); } }
         // Ask for the next tick soon: the change may have started timers.
-        if matches!(self.doc, Doc::Scripted(_)) && self.timer.is_none() { self.timer = Some(sex_pdx::get_ticks()); }
+        if (matches!(self.doc, Doc::Scripted(_)) || self.pictures.watch_scroll.is_some()) && self.timer.is_none() {
+            self.timer = Some(sex_pdx::get_ticks());
+        }
         self.next_frame();
     }
 
-    /// While a CSS animation runs, the next tick is at most a frame away.
+    // Transport can wake the browser every two milliseconds. Sample CSS at its own
+    // deadline, leaving CPU for input and network when a full layout is costly.
+    fn animation_due(&self) -> u64 {
+        self.layout_pacing.at.saturating_add(ANIMATION_FRAME_MS.max(self.layout_pacing.ms.saturating_mul(2)))
+    }
+
+    /// Schedule the next CSS animation sample.
     fn next_frame(&mut self) {
         if self.animating {
-            let frame = sex_pdx::get_ticks() + ANIMATION_FRAME_MS;
+            let frame = self.animation_due();
             self.timer = Some(self.timer.map_or(frame, |t| t.min(frame)));
         }
     }
@@ -1919,19 +2430,34 @@ impl Browser {
         let media_next = self.media_tick();
         let soonest = |a: Option<u64>, b: Option<u64>| match (a, b) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
         let media_next = soonest(soonest(media_next, capture_next), audio_next);
+        let media_next = soonest(media_next, self.watch_network_tick());
         let (moved, pictures_next) = self.fonts.step_pictures(sex_pdx::get_ticks());
         if moved && !self.animating { self.draw(); }
-        if moved && self.fonts.frames_shown <= 8 { sex_pdx::serial_record!("[web.picture.frames] n={}", self.fonts.frames_shown); }
-        if self.animating {
+        if moved && self.fonts.frames_shown <= 8 { web_record!("[web.picture.frames] n={}", self.fonts.frames_shown); }
+        if self.animating && sex_pdx::get_ticks() >= self.animation_due() {
             self.timer = None;
             self.relayout();
             self.draw();
         }
-        if let Some(script) = self.doc.script() {
-            let next = script.dispatch("tick");
+        if self.doc.script().is_some() {
+            // The page's timers run with the window still served (`serve_bar`). Both the
+            // script and the bar reach the browser through this one pointer, and touch
+            // different parts of it: the bar never reads the document.
+            let this: *mut Browser = self;
+            let next = unsafe {
+                let script = (*this).doc.script().expect("checked above");
+                script.page_mut().stop = Some(script_stop);
+                SERVING_LOADED.store(true, core::sync::atomic::Ordering::Relaxed);
+                SERVING.store(this, core::sync::atomic::Ordering::Relaxed);
+                let next = script.dispatch("tick");
+                SERVING.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
+                SERVING_LOADED.store(false, core::sync::atomic::Ordering::Relaxed);
+                script.page_mut().stop = None;
+                next
+            };
             self.timer = match next { Ok(ms) if ms >= 0 => Some(sex_pdx::get_ticks() + ms as u64), _ => None };
             self.next_frame();
-            if let Err(sex_js::Error::Trapped(why)) = next { sex_pdx::serial_record!("[web.script] trapped={}", why); self.doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", self.view, clock)); }
+            if let Err(sex_js::Error::Trapped(why)) = next { web_record!("[web.script] trapped={}", why); self.doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", self.view, clock)); }
             self.after_script(true);
         } else {
             self.timer = None;
@@ -1944,7 +2470,7 @@ impl Browser {
         // Downloads still coming (media or script fetches) are polled every couple of milliseconds.
         let loading = self.media_loads.iter().any(|l| !l.idle || l.body.borrow().want.is_some())
             || !self.fetch_going.is_empty() || !self.fetch_waiting.is_empty()
-            || (self.in_frame.is_none() && (!self.pictures_going.is_empty() || !self.pictures_waiting.is_empty()));
+            || !self.pictures.going.is_empty() || !self.pictures.waiting.is_empty();
         if let Some(ms) = if waiting || asked { Some(0) } else if loading { Some(media_next.map_or(2, |n| n.min(2))) } else { media_next } {
             let due = sex_pdx::get_ticks() + ms;
             self.timer = Some(self.timer.map_or(due, |t| t.min(due)));
@@ -2020,7 +2546,7 @@ impl Browser {
             let (px, pw) = self.pane();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if !self.full_redraw && !self.fullscreen_active && self.in_frame.is_none() && !self.surface.empty() && sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &changed) {
-                self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
             } else {
                 self.draw();
             }
@@ -2140,7 +2666,7 @@ impl Browser {
                 let (px, pw) = self.pane();
                 let pixels = &mut self.window.pixels()[..self.surface.pixels];
                 if !self.full_redraw && !self.fullscreen_active && self.in_frame.is_none() && !self.surface.empty() && sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &changed) {
-                    self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                    { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
                 } else {
                     self.draw();
                 }
@@ -2230,12 +2756,23 @@ impl Browser {
             // A new source replaces one still coming.
             if let Some(k) = self.media_loads.iter().position(|l| l.node == node) { let mut old = self.media_loads.remove(k); old.ex.cancel(&mut self.window); }
             let src = self.media[i].src.clone();
+            if let Some(mut relay) = self.media[i].relay.take() { relay.cancel(&mut self.window); }
+            if src.starts_with("kaleidoscope-watch:") {
+                let relay = if self.in_frame.is_none() { watch_playback::Relay::new(&mut self.window, &self.url, &src) } else { None };
+                let m = &mut self.media[i];
+                if let Some(relay) = relay {
+                    m.relay = Some(relay);
+                    m.state = media::State::Loading;
+                    m.events.push("loadstart");
+                } else { m.state = media::State::Failed; m.events.push("error"); }
+                continue;
+            }
             let begun = sex_pdx::get_ticks();
             let ask = sex_js::FetchAsk { url: src.clone(), ..Default::default() };
             match self.local(&ask) {
                 // Built-in pages and files are here at once.
                 Ok(r) => {
-                    sex_pdx::serial_record!("[web.media.load] node={} status={} bytes={} ticks={} src={}", node, r.status, r.body.len(), sex_pdx::get_ticks() - begun, src);
+                    web_record!("[web.media.load] node={} status={} bytes={} ticks={} src={}", node, r.status, r.body.len(), sex_pdx::get_ticks() - begun, src);
                     relayout |= self.media_loaded(i, r.status, r.body);
                 }
                 Err(mut p) => {
@@ -2258,6 +2795,26 @@ impl Browser {
         }
         relayout |= self.media_downloads();
         let mut next: Option<u64> = None;
+        for i in 0..self.media.len() {
+            let Some(relay) = self.media[i].relay.as_mut() else { continue };
+            match relay.poll(&mut self.window) {
+                Ok(Some(decoder)) => {
+                    if self.media[i].want_play { self.hush_media(i); }
+                    relayout |= self.media[i].start(decoder,None);
+                }
+                Ok(None) => {}
+                Err(message) => {
+                    let m = &mut self.media[i];
+                    if let Some(mut r) = m.relay.take() { r.cancel(&mut self.window); }
+                    m.player = None;
+                    m.state = media::State::Failed;
+                    m.events.push("error");
+                    sex_pdx::serial_record!("[web.watch.error] {}",message);
+                    self.loading_status("Video unavailable from the paired media companion.");
+                }
+            }
+            if self.media[i].relay.is_some() { next = Some(10); }
+        }
         let mut changed: Vec<String> = Vec::new();
         for m in self.media.iter_mut() {
             let (drew, wait) = m.step(&mut self.fonts);
@@ -2274,7 +2831,7 @@ impl Browser {
             let (px, pw) = self.pane();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if !self.full_redraw && !self.fullscreen_active && self.in_frame.is_none() && !self.surface.empty() && sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &changed) {
-                self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
             } else {
                 self.draw();
             }
@@ -2288,7 +2845,7 @@ impl Browser {
         if !reports.is_empty() {
             if let Some(script) = self.doc.script() {
                 for r in &reports {
-                    if let Err(sex_js::Error::Trapped(why)) = script.dispatch(r) { sex_pdx::serial_record!("[web.script] trapped={}", why); break; }
+                    if let Err(sex_js::Error::Trapped(why)) = script.dispatch(r) { web_record!("[web.script] trapped={}", why); break; }
                 }
                 self.after_script(true);
             }
@@ -2320,7 +2877,7 @@ impl Browser {
             0x26 => m.seek_by(dom, 5000),
             _ => return false,
         }
-        sex_pdx::serial_record!("[web.media.key] code={} node={}", code, m.node);
+        web_record!("[web.media.key] code={} node={}", code, m.node);
         self.timer = Some(sex_pdx::get_ticks());
         true
     }
@@ -2338,13 +2895,13 @@ impl Browser {
                 self.next_kind = Some(sex_shields::Kind::Script);
                 let body = if url.starts_with("http") && !full { self.fetch_up_to(&url, SCRIPT_MAX).ok().map(|(_, b)| text_of(&self.buf[b])) } else { None };
                 self.buf = Vec::new();
-                sex_pdx::serial_record!("[web.module] import=1 ok={} bytes={} url={}", body.is_some() as u8, body.as_ref().map_or(0, |b| b.len()), url);
+                web_record!("[web.module] import=1 ok={} bytes={} url={}", body.is_some() as u8, body.as_ref().map_or(0, |b| b.len()), url);
                 let Doc::Scripted(s) = &mut self.doc else { return };
                 s.page_mut().modules.insert(url.clone(), body.unwrap_or_else(|| sex_js::document::failed_module(&url)));
             }
             let Doc::Scripted(s) = &mut self.doc else { return };
             if let Err(sex_js::Error::Trapped(why)) = s.modules_ready() {
-                sex_pdx::serial_record!("[web.script] trapped={}", why);
+                web_record!("[web.script] trapped={}", why);
                 self.doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", self.view, clock));
                 return;
             }
@@ -2355,8 +2912,13 @@ impl Browser {
     /// Source never enters fetch response storage or a page's global eval hook.
     #[inline(never)]
     fn serve_classic_scripts(&mut self) {
-        let asked = match self.doc.script() { Some(s) => core::mem::take(&mut s.page_mut().classic_scripts), None => return };
-        for ask in asked {
+        // A dynamic script can need the same DNS slot as a pending media POST.
+        // Queue it on the normal tick-driven transport so both can advance.
+        if self.fetch_going.iter().any(|(p, _)| p.classic.is_some()) || self.fetch_waiting.iter().any(|p| p.classic.is_some()) { return; }
+        loop {
+            let Some(script) = self.doc.script() else { return };
+            if script.page().classic_scripts.is_empty() { return; }
+            let ask = script.page_mut().classic_scripts.remove(0);
             if !self.doc.get().classic_script_current(&ask) { continue; }
             let base = self.url.clone();
             let Some(abs) = sex_html::url::resolve(&base, &ask.url) else { continue };
@@ -2365,34 +2927,110 @@ impl Browser {
                 let mut p = Pending::new(0, "GET", &abs, &[], &[], SCRIPT_MAX, origin.as_deref());
                 p.secure_only = sex_fetch::Url::parse(&base).is_ok_and(|u| u.secure);
                 p.kind = Some(sex_shields::Kind::Script);
-                self.http_pending(p).ok().filter(|r| {
-                    (200..300).contains(&r.status) && sex_fetch::script::allowed(&base, &r.url, &r.headers, ask.cors)
-                })
+                p.classic = Some(ask);
+                self.fetch_waiting.push(p);
+                return;
             } else {
                 let req = sex_js::FetchAsk { url: abs.clone(), ..Default::default() };
                 self.local(&req).ok().filter(|r| (200..300).contains(&r.status))
             };
-            // Navigation, frame switches, removal or src/type changes invalidate
-            // the owning document/node token, even on a same-URL reload.
-            if self.url != base || !self.doc.get().classic_script_current(&ask) { return; }
-            let ok = loaded.is_some();
-            sex_pdx::serial_record!("[web.script.source] node={} ok={} url={}", ask.node, ok as u8, abs);
-            let Some(script) = self.doc.script() else { return };
-            if let Some(r) = loaded {
-                let _ = script.dispatch(&alloc::format!("script\t{}", ask.node));
-                let muted = !ask.cors && sex_fetch::Url::parse(&r.url).is_ok_and(|to| {
-                    sex_fetch::Url::parse(&base).map_or(true, |from| from.origin() != to.origin())
-                });
-                let result = script.eval_resource(&text_of(&r.body), &r.url, muted);
-                let _ = script.dispatch("script\t");
-                if let Err(sex_js::Error::Trapped(why)) = result { sex_pdx::serial_record!("[web.script] trapped={}", why); return; }
-            }
-            let _ = script.dispatch(&alloc::format!("scriptend\t{}\t{}", ask.node, ok as u8));
-            self.after_script(true);
-            // after_script also returns true for a normal repaint. Only a new
-            // document cancels the remaining resources from this batch.
-            if self.url != base || !self.doc.get().classic_script_owner(&ask) { return; }
+            self.finish_classic(&ask, loaded);
+            if !self.doc.get().classic_script_owner(&ask) { return; }
         }
+    }
+
+    fn finish_classic(&mut self, ask: &sex_js::ClassicScript, loaded: Option<Loaded>) {
+        if !self.doc.get().classic_script_current(ask) { return; }
+        let base = self.url.clone();
+        let abs = sex_html::url::resolve(&base, &ask.url).unwrap_or_else(|| ask.url.clone());
+        let loaded = loaded.filter(|r| (200..300).contains(&r.status) &&
+            (!abs.starts_with("http") || sex_fetch::script::allowed(&base, &r.url, &r.headers, ask.cors)));
+        let ok = loaded.is_some();
+        web_record!("[web.script.source] node={} ok={} url={}", ask.node, ok as u8, abs);
+        let Some(script) = self.doc.script() else { return };
+        if let Some(r) = loaded {
+            let _ = script.dispatch(&alloc::format!("script\t{}", ask.node));
+            let muted = !ask.cors && sex_fetch::Url::parse(&r.url).is_ok_and(|to| {
+                sex_fetch::Url::parse(&base).map_or(true, |from| from.origin() != to.origin())
+            });
+            let result = script.eval_resource(&script_text(r.body), &r.url, muted);
+            let _ = script.dispatch("script\t");
+            if let Err(sex_js::Error::Trapped(why)) = result { web_record!("[web.script] trapped={}", why); return; }
+        }
+        let _ = script.dispatch(&alloc::format!("scriptend\t{}\t{}", ask.node, ok as u8));
+        self.after_script(true);
+    }
+
+    fn answer_pending(&mut self, p: &Pending, result: Loaded) -> bool {
+        if let Some(ask) = &p.classic {
+            self.finish_classic(ask, Some(result));
+            return true;
+        }
+        self.answer(&p.id, &p.method, &p.asked, p.since, result)
+    }
+
+    /// Publish a final, readable chunked response as its bytes arrive. Encoded
+    /// bodies keep their existing decompressor and redirects stay in landed().
+    fn start_fetch_stream(&mut self, index: usize) {
+        let (p, exchange) = &self.fetch_going[index];
+        if !p.allow_stream || p.preflight || exchange.chunked_body().is_none() { return; }
+        let Some(head) = exchange.head() else { return };
+        // A redirect may still lead to a streamable response on the next hop.
+        if head.is_redirect() { return; }
+        // Inspect these headers once, even when the response needs whole-body decoding.
+        self.fetch_going[index].0.allow_stream = false;
+        let p = &self.fetch_going[index].0;
+        if !(200..300).contains(&head.status)
+            || head.all("content-encoding").flat_map(|v| v.split(','))
+                .any(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("identity")) { return; }
+        let Ok(target) = sex_fetch::Url::parse(&p.url) else { return };
+        let cross = p.script.as_deref().filter(|o| *o != target.origin());
+        if cross.is_some_and(|o| !cors_origin_allowed(&head, o, p.credentials)) { return; }
+        let kind = p.kind.unwrap_or(sex_shields::Kind::Xhr);
+        if (cross.is_none() || p.credentials) && cookie_ok(&self.shields, &self.top_url(kind), &target, kind) {
+            for cookie in head.all("set-cookie") { self.jar.borrow_mut().store(&target, cookie, wall()); }
+        }
+        let Doc::Scripted(script) = &mut self.doc else { return };
+        script.page_mut().keep_head(p.id, &p.url, &head.lines(true));
+        let result = script.dispatch(&alloc::format!("fetchstart\t{}\t{}", p.id, head.status));
+        sex_pdx::serial_record!("[web.fetch.stream] id={} stage=head status={} type={} ticks={}", p.id, head.status,
+            head.get("content-type").unwrap_or(""), sex_pdx::get_ticks() - p.since);
+        self.fetch_going[index].0.stream = Some(FetchStream { chunks: Default::default(), bytes: 0 });
+        if let Err(sex_js::Error::Trapped(why)) = result { sex_pdx::serial_record!("[web.script] trapped={}", why); }
+    }
+
+    /// True when the transport has completed or failed and can be removed.
+    fn deliver_fetch_stream(&mut self, index: usize, step: Result<bool, net::Error>) -> bool {
+        let (p, exchange) = &mut self.fetch_going[index];
+        let stream = p.stream.as_mut().expect("started response");
+        let mut bytes = Vec::new();
+        let result = exchange.chunked_body().ok_or(sex_fetch::Error::Malformed).and_then(|raw| {
+            stream.chunks.visit(raw, |data| {
+                if data.len() > p.max.saturating_sub(stream.bytes) { return Err(sex_fetch::Error::TooLarge); }
+                bytes.try_reserve(data.len()).map_err(|_| sex_fetch::Error::TooLarge)?;
+                bytes.extend_from_slice(data);
+                stream.bytes += data.len();
+                Ok(())
+            })
+        });
+        let end = match (step, result) {
+            (Err(_), _) | (_, Err(_)) | (Ok(true), Ok(None)) => -1,
+            (_, Ok(Some(_))) => 1,
+            _ => 0,
+        };
+        if end < 0 { exchange.cancel(&mut self.window); bytes.clear(); }
+        if end != 0 || !bytes.is_empty() {
+            let n = bytes.len();
+            if let Doc::Scripted(script) = &mut self.doc {
+                if n != 0 { script.page_mut().keep_body(p.id, 200, bytes); }
+                let _ = script.dispatch(&alloc::format!("fetchchunk\t{}\t{}\t{}", p.id, end, n));
+            }
+            if end != 0 || stream.bytes == n {
+                sex_pdx::serial_record!("[web.fetch.stream] id={} stage=body bytes={} end={} ticks={}",
+                    p.id, stream.bytes, end, sex_pdx::get_ticks() - p.since);
+            }
+        }
+        end != 0
     }
 
     /// Loads what the page's scripts asked `fetch` and XHR for, and tells each script.
@@ -2403,11 +3041,30 @@ impl Browser {
     fn serve_fetches(&mut self) {
         let budget = sex_pdx::get_ticks() + FETCH_BUDGET_MS;
         loop {
-            let asked = match &mut self.doc {
-                Doc::Scripted(s) => core::mem::take(&mut s.page_mut().fetches),
+            let (asked, aborts) = match &mut self.doc {
+                Doc::Scripted(s) => {
+                    let page = s.page_mut();
+                    (core::mem::take(&mut page.fetches), core::mem::take(&mut page.fetch_aborts))
+                }
                 _ => { self.cancel_fetches(); return; }
             };
+            for id in &aborts {
+                if let Some(i) = self.fetch_waiting.iter().position(|p| p.classic.is_none() && p.id == *id) {
+                    let p = self.fetch_waiting.remove(i);
+                    sex_pdx::serial_record!("[web.fetch.abort] id={} phase=queued ticks={}", p.id, sex_pdx::get_ticks() - p.since);
+                }
+                if let Some(i) = self.fetch_going.iter().position(|(p, _)| p.classic.is_none() && p.id == *id) {
+                    let (p, mut exchange) = self.fetch_going.remove(i);
+                    sex_pdx::serial_record!("[web.fetch.abort] id={} phase={} received={} queue_ms={} active_ms={}",
+                        p.id, exchange.phase(), exchange.received(), p.begun.saturating_sub(p.since), sex_pdx::get_ticks() - p.begun);
+                    exchange.cancel(&mut self.window);
+                }
+            }
             for ask in asked {
+                if aborts.contains(&ask.id) {
+                    sex_pdx::serial_record!("[web.fetch.abort] id={} phase=before-start", ask.id);
+                    continue;
+                }
                 match self.local(&ask) {
                     Ok(r) => { if !self.answer(&ask.id, &ask.method, &ask.url, sex_pdx::get_ticks(), r) { self.cancel_fetches(); return; } }
                     Err(p) => self.fetch_waiting.push(p),
@@ -2419,9 +3076,9 @@ impl Browser {
                 match self.send(&mut p, false) {
                     Ok(ex) => self.fetch_going.push((p, ex)),
                     Err(BUSY) => { self.fetch_waiting.insert(0, p); break; }
-                    Err(_) => {
-                        let (id, m, u, t) = (p.id, p.method.clone(), p.asked.clone(), p.since);
-                        if !self.answer(&id, &m, &u, t, failed(&p.url)) { self.cancel_fetches(); return; }
+                    Err(why) => {
+                        p.log_fetch_error("start", why, p.preflight, 0);
+                        if !self.answer_pending(&p, failed(&p.url)) { self.cancel_fetches(); return; }
                     }
                 }
             }
@@ -2430,25 +3087,41 @@ impl Browser {
             let mut i = 0;
             while i < self.fetch_going.len() {
                 let step = self.fetch_going[i].1.poll(&mut self.window);
-                match step {
-                    Ok(false) => { i += 1; continue; }
-                    Ok(true) => {}
-                    Err(_) => {}
+                if step == Ok(false) { self.start_fetch_stream(i); }
+                if self.fetch_going[i].0.stream.is_some() {
+                    progressed |= self.fetch_going[i].1.idle() == 0 || step != Ok(false);
+                    if self.deliver_fetch_stream(i, step) { self.fetch_going.remove(i); } else { i += 1; }
+                    if sex_pdx::get_ticks() >= budget { return; }
+                    continue;
+                }
+                let exchange = &self.fetch_going[i].1;
+                if let Ok(false) = step {
+                    // Setup can advance and RECEIVE can return bytes before a
+                    // reply is complete. Give every flow a turn, then use the
+                    // remaining budget for another sweep if any flow advanced.
+                    progressed |= exchange.idle() == 0;
+                    i += 1;
+                    continue;
                 }
                 progressed = true;
                 let (mut p, ex) = self.fetch_going.remove(i);
+                let received = ex.received();
+                let preflight = p.preflight;
                 let landed = match step {
                     Ok(_) => match ex.finish() {
-                        Ok(r) => self.landed(&mut p, r),
-                        Err(_) => Some(Err(&b""[..])),
+                        Ok(r) => self.landed(&mut p, r).map(|result| result.map_err(|why| ("response", why))),
+                        Err(e) => Some(Err(("decode", net::message(e)))),
                     },
-                    Err(_) => Some(Err(&b""[..])),
+                    Err(e) => Some(Err((ex.phase(), net::message(e)))),
                 };
                 match landed {
                     None => self.fetch_waiting.insert(0, p),
                     Some(r) => {
-                        let r = r.unwrap_or_else(|_| failed(&p.url));
-                        if !self.answer(&p.id, &p.method, &p.asked, p.since, r) { self.cancel_fetches(); return; }
+                        let r = r.unwrap_or_else(|(phase, why)| {
+                            p.log_fetch_error(phase, why, preflight, received);
+                            failed(&p.url)
+                        });
+                        if !self.answer_pending(&p, r) { self.cancel_fetches(); return; }
                     }
                 }
                 if sex_pdx::get_ticks() >= budget { return; }
@@ -2491,7 +3164,7 @@ impl Browser {
                 l.p.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("range"));
                 l.p.headers.push((String::from("Range"), alloc::format!("bytes={}-", at)));
                 l.p.since = sex_pdx::get_ticks();
-                sex_pdx::serial_record!("[web.media.range] node={} from={} url={}", l.node, at, l.p.url);
+                web_record!("[web.media.range] node={} from={} url={}", l.node, at, l.p.url);
                 let mut p = core::mem::replace(&mut l.p, Pending::new(0, "", "", &[], &[], 0, None));
                 let sent = self.send(&mut p, false);
                 let l = &mut self.media_loads[k];
@@ -2519,7 +3192,7 @@ impl Browser {
                     // not do pieces after all, and the stream ends where it got.
                     let piece = head.get("content-range").and_then(sex_fetch::pieces::content_range);
                     if let Some(at) = l.from.filter(|at| head.status != 206 || piece.is_none_or(|p| p.0 != *at)) {
-                        sex_pdx::serial_record!("[web.media.range.refused] node={} from={} status={}", l.node, at, head.status);
+                        web_record!("[web.media.range.refused] node={} from={} status={}", l.node, at, head.status);
                         l.ex.cancel(&mut self.window);
                         let mut g = l.body.borrow_mut();
                         (g.ranges, g.done) = (false, true);
@@ -2536,7 +3209,7 @@ impl Browser {
                             }
                             l.streaming = true;
                             drop(g);
-                            sex_pdx::serial_record!("[web.media.stream] node={} total={} url={}", l.node, total.map_or(-1, |t| t as i64), l.p.url);
+                            web_record!("[web.media.stream] node={} total={} url={}", l.node, total.map_or(-1, |t| t as i64), l.p.url);
                             if let Some(target) = sex_fetch::Url::parse(&l.p.url).ok().filter(|t| cookie_ok(&self.shields, &self.url, t, sex_shields::Kind::Media)) {
                                 let mut jar = self.jar.borrow_mut();
                                 for c in head.all("set-cookie") { jar.store(&target, c, wall()); }
@@ -2553,7 +3226,7 @@ impl Browser {
                 if !l.opened { l.body.borrow_mut().want = None; }
                 if done {
                     l.body.borrow_mut().done = true;
-                    sex_pdx::serial_record!("[web.media.load] node={} status=200 bytes={} ticks={} streamed=1 ok={} shown={} src={}", l.node, have, sex_pdx::get_ticks() - l.p.since, (polled.is_ok() && ok) as u8, self.media[i].frames, l.p.url);
+                    web_record!("[web.media.load] node={} status=200 bytes={} ticks={} streamed=1 ok={} shown={} src={}", l.node, have, sex_pdx::get_ticks() - l.p.since, (polled.is_ok() && ok) as u8, self.media[i].frames, l.p.url);
                 }
                 let opened = l.opened;
                 let ready = done || have >= sex_media::AHEAD + 64 * 1024 || l.body.borrow().total.is_some_and(|t| have >= t);
@@ -2565,7 +3238,7 @@ impl Browser {
                     let l = &mut self.media_loads[k];
                     if self.media[i].state == media::State::Ready {
                         l.opened = true;
-                        sex_pdx::serial_record!("[web.media.early] node={} have={} done={}", l.node, have, done as u8);
+                        web_record!("[web.media.early] node={} have={} done={}", l.node, have, done as u8);
                     } else if !last {
                         // Not enough at the front (an MP4 indexed at its end): wait for all.
                         l.retry_at_end = true;
@@ -2582,7 +3255,7 @@ impl Browser {
                 Ok(false) => { k += 1; }
                 Err(e) => {
                     let l = self.media_loads.remove(k);
-                    sex_pdx::serial_record!("[web.media.load] node={} status=0 bytes=0 ticks={} why={} src={}", l.node, sex_pdx::get_ticks() - l.p.since, core::str::from_utf8(net::message(e)).unwrap_or("?"), l.p.url);
+                    web_record!("[web.media.load] node={} status=0 bytes=0 ticks={} why={} src={}", l.node, sex_pdx::get_ticks() - l.p.since, core::str::from_utf8(net::message(e)).unwrap_or("?"), l.p.url);
                     self.media[i].state = media::State::Failed; self.media[i].events.push("error");
                 }
                 Ok(true) => {
@@ -2595,7 +3268,7 @@ impl Browser {
                             Err(_) => { self.media[i].state = media::State::Failed; self.media[i].events.push("error"); }
                         },
                         Some(Ok(done)) => {
-                            sex_pdx::serial_record!("[web.media.load] node={} status={} bytes={} ticks={} streamed=0 src={}", l.node, done.status, done.body.len(), sex_pdx::get_ticks() - l.p.since, l.p.url);
+                            web_record!("[web.media.load] node={} status={} bytes={} ticks={} streamed=0 src={}", l.node, done.status, done.body.len(), sex_pdx::get_ticks() - l.p.since, l.p.url);
                             self.media[i].state = media::State::Waiting;
                             relayout |= self.media_loaded(i, done.status, done.body);
                         }
@@ -2618,106 +3291,122 @@ impl Browser {
         }
     }
 
+    fn clear_prefetch(&mut self) {
+        self.prefetched.clear();
+        let going = core::mem::take(&mut self.prefetch_going);
+        self.cancel_all(going);
+    }
+
     /// Lets go of every request still going, when the page that asked is gone.
     fn cancel_all(&mut self, going: Vec<(Pending, net::Exchange)>) { for (_, mut ex) in going { ex.cancel(&mut self.window); } }
-
-    /// Drops the pictures still coming for the page being left.
-    fn cancel_pictures(&mut self) {
-        self.pictures_asked.clear();
-        self.pictures_waiting.clear();
-        self.pictures_scan = false;
-        self.pictures_tried.clear();
-        for (_, _, _, mut ex) in core::mem::take(&mut self.pictures_going) { ex.cancel(&mut self.window); }
-    }
 
     /// Loads the pictures scripts put into the page after it loaded, side by side, and
     /// tells the page which landed (their elements hear `load` or `error`). The page is
     /// laid out again with them on a later tick (see `after_script`).
     #[inline(never)]
     fn serve_pictures(&mut self) {
-        if self.in_frame.is_some() { return; }
-        let Doc::Scripted(s) = &mut self.doc else { return };
-        let doc = s.page_mut();
+        if !self.url.starts_with("http") { return; }
+        let doc = self.doc.get();
         // Each wanted with the size it is shown at, to decode it no bigger than that
         // (a page of full-size thumbnails would take hundreds of megabytes).
-        let mut wanted: Vec<(String, (usize, usize))> = core::mem::take(&mut doc.picture_asks).into_iter().map(|s| (s, LATE_PICTURE_FIT)).collect();
-        if core::mem::take(&mut self.pictures_scan) {
+        // A script-created image can become a canvas source or a GPU texture. It has no layout box.
+        let mut wanted: Vec<(String, Option<(usize, usize)>)> = core::mem::take(&mut doc.picture_asks).into_iter().map(|s| (s, None)).collect();
+        if core::mem::take(&mut self.pictures.scan) {
             let dom = &doc.dom;
             for n in dom.descendants(sex_html::dom::Dom::ROOT) {
                 if dom.tag(n) != Some("img") { continue; }
                 let Some(src) = dom.attr(n, "src") else { continue };
-                if src.is_empty() || self.pictures_asked.iter().any(|a| a == src) { continue; }
-                let fit = match self.page.boxes.get(n).copied().flatten() {
+                if src.is_empty() || self.pictures.asked.iter().any(|a| a == src) { continue; }
+                let bounds = self.page.boxes.get(n).copied().flatten();
+                if self.pictures.watch_scroll.is_some() && dom.attr(n, "loading") == Some("lazy")
+                    && !watch_ui::thumbnail_near_view(bounds, self.scroll, self.view) { continue; }
+                let fit = match bounds {
                     // Twice the box: a picture cropped to fill it (object-fit: cover) keeps its detail.
                     Some([_, _, w, h]) if w > 1 && h > 1 => ((w as usize * 2).clamp(64, self.view.0.max(64) as usize), (h as usize * 2).clamp(64, 2000)),
                     _ => LATE_PICTURE_FIT,
                 };
-                wanted.push((String::from(src), fit));
+                wanted.push((String::from(src), Some(fit)));
             }
         }
         let mut told: Vec<String> = Vec::new();
+        let mut added = false;
         for (src, fit) in wanted {
-            if src.is_empty() || self.pictures_asked.iter().any(|a| *a == src) { continue; }
-            if self.pictures_asked.len() >= MAX_LATE_PICTURES { break; }
-            self.pictures_asked.push(src.clone());
+            if src.is_empty() || self.pictures.asked.iter().any(|a| *a == src) { continue; }
+            if self.pictures.asked.len() >= MAX_LATE_PICTURES { break; }
+            self.pictures.asked.push(src.clone());
             // Loaded with the page: only the page needs telling.
             if let Some((_, img)) = self.fonts.images.iter().find(|(s, _)| *s == src) {
                 told.push(alloc::format!("{src}\t1\t{}\t{}", img.width, img.height));
                 continue;
             }
-            if self.pictures_tried.iter().any(|t| *t == src) { told.push(alloc::format!("{src}\t0\t0\t0")); continue; }
-            match sex_html::url::resolve(&self.url, &src).filter(|u| u.starts_with("http")) {
+            if self.pictures.tried.iter().any(|t| *t == src) { told.push(alloc::format!("{src}\t0\t0\t0")); continue; }
+            if src.trim().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+                if let Some(body) = sex_web::data_image_bytes(&src) {
+                    added |= self.picture_landed(&src, fit, &body, &mut told);
+                } else {
+                    told.push(alloc::format!("{src}\t0\t0\t0"));
+                }
+                continue;
+            }
+            match sex_html::url::resolve(&self.url, src.trim()).filter(|u| u.starts_with("http")) {
                 Some(abs) => {
                     let mut p = Pending::new(0, "GET", &abs, &[], &[], SOURCE_MAX, None);
                     p.kind = Some(sex_shields::Kind::Image);
-                    self.pictures_waiting.push((src, fit, p));
+                    self.pictures.waiting.push((src, fit, p));
                 }
                 None => told.push(alloc::format!("{src}\t0\t0\t0")),
             }
         }
         let budget = sex_pdx::get_ticks() + FETCH_BUDGET_MS;
-        let mut added = false;
         // Kept replies first; the rest over the network, a few at a time.
-        while self.pictures_going.len() < PICTURES_PARALLEL && !self.pictures_waiting.is_empty() {
-            let (src, fit, mut p) = self.pictures_waiting.remove(0);
+        while self.pictures.going.len() < PICTURES_PARALLEL && !self.pictures.waiting.is_empty() {
+            let (src, fit, mut p) = self.pictures.waiting.remove(0);
             if p.hops == 0 && self.caching() && !self.blocked_now(&p.asked, p.kind) {
-                if let Some((_, _, _, body)) = self.http_cache.get(&mut self.window, &p.asked) {
+                if let Some((final_url, _, _, body)) = self.http_cache.get(&mut self.window, &p.asked) {
+                    self.allow_canvas_picture(&src, &p.asked, &final_url);
                     added |= self.picture_landed(&src, fit, &body, &mut told);
                     continue;
                 }
             }
             match self.send(&mut p, false) {
-                Ok(ex) => self.pictures_going.push((src, fit, p, ex)),
-                Err(BUSY) => { self.pictures_waiting.insert(0, (src, fit, p)); break; }
+                Ok(ex) => self.pictures.going.push((src, fit, p, ex)),
+                Err(BUSY) => { self.pictures.waiting.insert(0, (src, fit, p)); break; }
                 Err(_) => told.push(alloc::format!("{src}\t0\t0\t0")),
             }
         }
         let mut i = 0;
-        while i < self.pictures_going.len() && sex_pdx::get_ticks() < budget {
-            let step = self.pictures_going[i].3.poll(&mut self.window);
+        while i < self.pictures.going.len() && sex_pdx::get_ticks() < budget {
+            let step = self.pictures.going[i].3.poll(&mut self.window);
             if let Ok(false) = step { i += 1; continue; }
-            let (src, fit, mut p, ex) = self.pictures_going.remove(i);
+            let (src, fit, mut p, ex) = self.pictures.going.remove(i);
             let landed = match step {
                 Ok(_) => match ex.finish() { Ok(r) => self.landed(&mut p, r), Err(_) => Some(Err(&b""[..])) },
                 Err(_) => Some(Err(&b""[..])),
             };
             match landed {
                 // Redirected: its next hop waits its turn.
-                None => self.pictures_waiting.insert(0, (src, fit, p)),
+                None => self.pictures.waiting.insert(0, (src, fit, p)),
                 Some(Ok(l)) if (200..300).contains(&l.status) => {
                     if self.caching() && l.body.len() < p.max { self.http_cache.put(&mut self.window, &p.asked, &l.url, l.status, &l.headers, &l.body); }
+                    if p.hops == 0 { self.allow_canvas_picture(&src, &p.asked, &l.url); }
                     added |= self.picture_landed(&src, fit, &l.body, &mut told);
                 }
                 Some(_) => told.push(alloc::format!("{src}\t0\t0\t0")),
             }
         }
         if added {
+            sex_pdx::serial_record!("[web.pictures] count={} moving={}", self.fonts.images.len(), self.fonts.moving.len());
             self.doc.get().pictures = self.fonts.images.clone();
-            // Laid out with the new pictures once layouts allow (see `after_script`).
-            self.layout_owed = true;
+            if matches!(self.doc, Doc::Plain(_)) {
+                self.relayout();
+                self.draw();
+            } else {
+                // Let `after_script` coalesce image replies with DOM changes.
+                self.layout_pacing.owed = true;
+            }
         }
         if !told.is_empty() {
-            sex_pdx::serial_record!("[web.pictures.late] told={} going={} waiting={} asked={}", told.len(), self.pictures_going.len(), self.pictures_waiting.len(), self.pictures_asked.len());
+            sex_pdx::serial_record!("[web.pictures.late] told={} going={} waiting={} asked={} decoded={}", told.len(), self.pictures.going.len(), self.pictures.waiting.len(), self.pictures.asked.len(), added as u8);
             let msg = alloc::format!("pictures\n{}", told.join("\n"));
             if let Some(script) = self.doc.script() {
                 if let Err(sex_js::Error::Trapped(why)) = script.dispatch(&msg) { sex_pdx::serial_record!("[web.script] trapped={}", why); }
@@ -2725,9 +3414,19 @@ impl Browser {
         }
     }
 
+    fn allow_canvas_picture(&self, src: &str, requested: &str, final_url: &str) {
+        if requested == final_url && origin_of(&self.url).is_some_and(|o| Some(o) == origin_of(final_url)) {
+            self.canvases.allow_image(src);
+        }
+    }
+
     /// Decodes a picture that landed; true when it decoded.
-    fn picture_landed(&mut self, src: &str, fit: (usize, usize), body: &[u8], told: &mut Vec<String>) -> bool {
+    fn picture_landed(&mut self, src: &str, fit: Option<(usize, usize)>, body: &[u8], told: &mut Vec<String>) -> bool {
         let before = self.fonts.images.len();
+        let fit = fit.unwrap_or_else(|| {
+            let retained = self.fonts.images.iter().map(|(_, image)| image.pixels.len()).sum::<usize>();
+            sex_web::script_picture_fit(body, retained).unwrap_or(LATE_PICTURE_FIT)
+        });
         self.fonts.add_picture(src, body, fit.0, fit.1);
         match self.fonts.images.get(before) {
             Some((_, img)) => { told.push(alloc::format!("{src}\t1\t{}\t{}", img.width, img.height)); true }
@@ -2745,12 +3444,12 @@ impl Browser {
     /// Tells the page one request's answer. False when the page's script fell over.
     fn answer(&mut self, id: &u32, method: &str, url: &str, since: u64, r: Loaded) -> bool {
         let n = r.body.len();
-        sex_pdx::serial_record!("[web.fetch] id={} status={} bytes={} ticks={} method={} url={}", id, r.status, n, sex_pdx::get_ticks() - since, if method.is_empty() { "GET" } else { method }, url);
+        web_record!("[web.fetch] id={} status={} bytes={} ticks={} method={} url={}", id, r.status, n, sex_pdx::get_ticks() - since, if method.is_empty() { "GET" } else { method }, url.split(['?', '#']).next().unwrap_or(""));
         let Doc::Scripted(s) = &mut self.doc else { return false };
         s.page_mut().keep_head(*id, &r.url, &r.headers);
         s.page_mut().keep_body(*id, r.status, r.body);
         if let Err(sex_js::Error::Trapped(why)) = s.dispatch(&alloc::format!("fetched\t{}\t{}\t{}", id, r.status, n)) {
-            sex_pdx::serial_record!("[web.script] trapped={}", why);
+            web_record!("[web.script] trapped={}", why);
             self.doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", self.view, clock));
             return false;
         }
@@ -2787,6 +3486,7 @@ impl Browser {
         let mut p = Pending::new(ask.id, &ask.method, &abs, &ask.header_pairs(), &ask.body, FETCH_MAX, Some(&origin));
         p.asked = ask.url.clone();
         p.credentials = ask.credentials;
+        p.allow_stream = ask.stream;
         Err(p)
     }
 
@@ -2798,7 +3498,7 @@ impl Browser {
     }
 
     #[inline(never)]
-    fn page_key(&mut self, key: sex_pdx::app_key::Key) -> bool {
+    fn page_key(&mut self, key: sex_pdx::app_key::Key, event: &str) -> bool {
         let name: String = match (nav(key), key.code) {
             (Some(Nav::Up), _) => "ArrowUp".into(),
             (Some(Nav::Down), _) => "ArrowDown".into(),
@@ -2818,11 +3518,21 @@ impl Browser {
         let control = if key.control { "1" } else { "0" };
         self.sync_scroll();
         let Some(script) = self.doc.script() else { return false };
-        let kept = script.dispatch(&alloc::format!("key\tkeydown\t{}\t\t{}", name, control)).map_or(false, |r| r == 1);
-        let _ = script.dispatch(&alloc::format!("key\tkeyup\t{}\t\t{}", name, control));
-        self.fullscreen_gesture = key.code != 0x01;
-        self.media_requests();
-        self.fullscreen_gesture = false;
+        let physical = sex_pdx::app_key::us_char(sex_pdx::app_key::Key::new(key.code, false, false));
+        let code = match physical {
+            Some(c @ b'a'..=b'z') => alloc::format!("Key{}", c.to_ascii_uppercase() as char),
+            Some(c @ b'0'..=b'9') => alloc::format!("Digit{}", c as char),
+            Some(b' ') => String::from("Space"),
+            None => name.clone(),
+            _ => String::new(),
+        };
+        let kept = script.dispatch(&alloc::format!("key\t{event}\t{name}\t{code}\t{control}\t{}\t{}",
+            key.shift as u8, key.alt as u8)).map_or(false, |r| r == 1);
+        if event == "keydown" {
+            self.fullscreen_gesture = key.code != 0x01;
+            self.media_requests();
+            self.fullscreen_gesture = false;
+        }
         self.after_script(true);
         self.timers_changed();
         kept
@@ -2975,7 +3685,7 @@ impl Browser {
             if let (Some((l, r)), Kind::Down { .. }) = (self.split_pair(), p.kind) {
                 let other = if self.active == l { r } else { l };
                 self.show_tab(other);
-                sex_pdx::serial_record!("[web.split.focus] shown={}", self.active);
+                web_record!("[web.split.focus] shown={}", self.active);
             }
             return;
         }
@@ -3019,7 +3729,7 @@ impl Browser {
                             Some(sex_web::ToolbarHit::Forward) => self.go_forward(),
                             Some(sex_web::ToolbarHit::Reload) => self.reload_page(),
                             Some(sex_web::ToolbarHit::Omnibox) => {
-                                self.editing = Some(self.url.clone());
+                                self.editing = Some(self.url.clone()); sex_web::select_omnibox(true);
                                 self.suggestions.clear();
                                 self.chosen = None;
                                 self.draw();
@@ -3171,7 +3881,7 @@ impl Browser {
             if key.code == 0x01 || fresh_f {
                 if let Some(video) = self.fullscreen_video { self.request_video_fullscreen(video, false, 0); }
             }
-            else if !self.page_key(key) && !key.control && !key.alt {
+            else if !self.page_key(key, "keydown") && !key.control && !key.alt {
                 self.media_key(key.code);
             }
             return;
@@ -3185,10 +3895,16 @@ impl Browser {
         // Escape answers the camera/microphone question "not now".
         if key.code == 0x01 && self.in_frame.is_none() && self.capture.prompt().is_some() { return self.capture_answered(None); }
         // The browser's own shortcuts come before the page's.
+        // Ctrl+A in the address bar selects the whole address.
+        if key.control && !key.alt && key.code == 0x1E && self.editing.is_some() && self.naming.is_none() && !self.finding {
+            sex_web::select_omnibox(true);
+            self.draw();
+            return;
+        }
         if key.control && self.in_frame.is_none() && self.shortcut(key) { return; }
         if self.finding { return self.find_key(key); }
         if self.naming.is_some() { return self.name_key(key); }
-        if self.editing.is_none() && self.page_key(key) { return; }
+        if self.editing.is_none() && self.page_key(key, "keydown") { return; }
         if fresh_f && self.editing.is_none() {
             let doc = self.doc.get_ref();
             let video = self.media.iter().filter(|m| !m.audio
@@ -3215,18 +3931,19 @@ impl Browser {
                     if !url.is_empty() { self.open(&url, true); } else { self.draw(); }
                     return;
                 }
-                0x0E => { text.pop(); }
+                0x0E => { if sex_web::omnibox_selected() { text.clear(); } else { text.pop(); } }
                 _ => match nav(key) {
                     Some(Nav::Down) if !self.suggestions.is_empty() => { typed = false; self.chosen = Some(self.chosen.map_or(0, |c| (c + 1).min(self.suggestions.len() - 1))); }
                     Some(Nav::Up) => { typed = false; self.chosen = self.chosen.and_then(|c| c.checked_sub(1)); }
-                    _ => match sex_app::text(key) { Some(c) => text.push(c), None => return },
+                    _ => match sex_app::text(key) { Some(c) => { if sex_web::omnibox_selected() { text.clear(); } text.push(c) }, None => return },
                 },
             }
+            sex_web::select_omnibox(false);
             if typed {
                 let t = self.editing.clone().unwrap_or_default();
                 self.suggestions = self.profile.suggest(&t, 6);
                 self.chosen = None;
-                sex_pdx::serial_record!("[web.suggest] typed={} count={} first={}", t, self.suggestions.len(), self.suggestions.first().map_or("-", |s| s.as_str()));
+                web_record!("[web.suggest] typed={} count={} first={}", t, self.suggestions.len(), self.suggestions.first().map_or("-", |s| s.as_str()));
             }
             self.draw();
             return;
@@ -3238,7 +3955,7 @@ impl Browser {
             0x39 => return self.scroll_by(if key.shift { -view + 40 } else { view - 40 }),
             0x49 => return self.scroll_by(-view + 40),
             0x51 => return self.scroll_by(view - 40),
-            0x35 if !key.shift => { self.editing = Some(String::new()); self.draw(); return; }
+            0x35 if !key.shift => { self.editing = Some(String::new()); sex_web::select_omnibox(false); self.draw(); return; }
             0x24..=0x26 if !key.control && self.media_key(key.code) => return,
             _ => {}
         }
@@ -3276,11 +3993,11 @@ impl Browser {
                 Some(if fits { r.with(&[vs::ACTION_COPY]) } else { r })
             }).collect();
             let sent = vs::answer(ticket, &records);
-            sex_pdx::serial_record!("[web.voyeur.answer] ticket={} query={} results={} first={} sent={}", ticket, query, records.len(), records.first().map_or("-", |r| r.title()), sent as u8);
+            web_record!("[web.voyeur.answer] ticket={} query={} results={} first={} sent={}", ticket, query, records.len(), records.first().map_or("-", |r| r.title()), sent as u8);
         }
         while let Some((action, key)) = vs::activated() {
             let url = self.profile.address_for(key);
-            sex_pdx::serial_record!("[web.voyeur] action={} url={}", action, url.as_deref().unwrap_or("-"));
+            web_record!("[web.voyeur] action={} url={}", action, url.as_deref().unwrap_or("-"));
             if let (vs::ACTION_OPEN, Some(url)) = (action, url) { self.open(&url, true); }
         }
     }
@@ -3308,6 +4025,8 @@ fn dev_prelude(window: &mut Window) {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
+    WINDOW_IS[0].store(window.target, core::sync::atomic::Ordering::Relaxed);
+    WINDOW_IS[1].store(window.task, core::sync::atomic::Ordering::Relaxed);
     window.title(b"Kaleidoscope");
     sex_web::set_avif_decoder(media::decode_avif);
     dev_prelude(&mut window);
@@ -3321,18 +4040,23 @@ pub extern "C" fn _start() -> ! {
     let page = sex_html::render("", view.0, view.1, &fonts as &dyn Host);
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
     let mut b = Browser { fullscreen_video: None, fullscreen_pending: None, fullscreen_gesture: false, fullscreen_active: false,
-        fullscreen_clicks: Default::default(), fullscreen_f_down: false, #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures_asked: Vec::new(), pictures_waiting: Vec::new(), pictures_going: Vec::new(), pictures_scan: false, pictures_tried: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
-        tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
-        find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_at: 0, layout_ms: 0, layout_owed: false, in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
-        shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new(), agent: Default::default() };
+        fullscreen_clicks: Default::default(), fullscreen_f_down: false, #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), media_asked: false, watch_runtime: None, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, reader_pending: None, nav_from: None, frames_check: false,
+        tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), prefetch_going: Vec::new(), suggestions: Vec::new(), chosen: None,
+        find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_pacing: Default::default(), stop: false, stop_looked: 0, backlog: Vec::new(), in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_resumes: Vec::new(), download_failures: Vec::new(), download_events: Vec::new(), download_status: None, web_fonts: Vec::new(),
+        shields: shields::Shields::empty(), site_scripts: Default::default(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new(), agent: Default::default() };
     b.profile = profile::Profile::load(&mut b.window, wall());
     b.vertical = profile::vertical_tabs(&mut b.window);
     b.view = b.page_view();
     b.doc.get().viewport = b.view;
     // `--private` makes the window's first tab private (a private window).
-    if given.split_ascii_whitespace().any(|a| a == "--private") { b.jarbox = profile::Jarbox::Private; }
+    if given.split_ascii_whitespace().any(|a| a == "--private") {
+        b.jarbox = profile::Jarbox::Private;
+        PRIVATE_DIAGNOSTICS.note_private();
+    }
     (b.jar, b.storage) = b.profile.store(&mut b.window, b.jarbox, wall());
+    if b.jarbox != profile::Jarbox::Private { b.load_downloads(); }
     b.shields = shields::Shields::load(&mut b.window);
+    b.site_scripts = site_settings::load_scripts(&mut b.window);
     b.extensions = extensions::Extensions::load(&mut b.window);
     let flag = |f: &str| given.split_ascii_whitespace().any(|a| a == f);
     b.capture = capture::Capture::new(&mut b.window, flag("--fake-media"), flag("--fake-screen"), b.jarbox == profile::Jarbox::Private);
@@ -3343,7 +4067,7 @@ pub extern "C" fn _start() -> ! {
     // Big WebGL draws spread over the cores, a band of rows each.
     let cores = sex_app::thread::cores();
     sex_gl::set_parallel(sex_app::thread::parallel, cores);
-    sex_pdx::serial_record!("[web.cores] cores={}", cores);
+    web_record!("[web.cores] cores={}", cores);
     let selftest_net = given.split_ascii_whitespace().any(|a| a == "--selftest-net");
     let selftest_offline = given.split_ascii_whitespace().any(|a| a == "--selftest");
     let selftest_exit = given.split_ascii_whitespace().any(|a| a == "--selftest-exit");
@@ -3370,9 +4094,16 @@ pub extern "C" fn _start() -> ! {
     }
     let registered = sex_app::search::register("kaleidoscope", &[sex_app::search::KIND_HISTORY, sex_app::search::KIND_BOOKMARK]);
     sex_pdx::serial_record!("[web.ready] target={} task={}", b.window.target, b.window.task);
-    sex_pdx::serial_record!("[web.voyeur.register] sent={}", registered as u8);
+    web_record!("[web.voyeur.register] sent={}", registered as u8);
     let mut queued: Option<Event> = None;
+    let mut pace = Pace::default();
+    // While the person types in the address bar, the page's timers wait a moment
+    // after each key so the next key is taken at once, not behind page work
+    // (for at most a second in a row, so the page is never starved).
+    let (mut bar_until, mut bar_since) = (0u64, 0u64);
     loop {
+        b.stop = false;
+        SCRIPT_STOP.store(false, core::sync::atomic::Ordering::Relaxed);
         b.settle();
         // Blocking resource calls can fill the bounded held-event queue. Window
         // still tracks the latest authenticated size even when a resize event
@@ -3383,20 +4114,22 @@ pub extern "C" fn _start() -> ! {
         b.agent_tick();
         // With agent control on the window wakes often for its requests.
         let look = if b.agent.on() { agent::POLL_MS } else { SEARCH_LOOK_MS };
-        let event = if let Some(e) = queued.take() { e } else { match b.next_due() {
+        let event = if let Some(e) = queued.take().or_else(|| if b.download_events.is_empty() { None } else { Some(b.download_events.remove(0)) }) { e } else if !b.backlog.is_empty() { b.backlog.remove(0) } else { match b.next_due() {
             Some(due) => {
                 let now = sex_pdx::get_ticks();
+                let due = if bar_until > now && now - bar_since < BAR_HOLD_MAX_MS { due.max(bar_until) } else { due };
                 // Agent control caps the wait so its requests are read; without it the
                 // window sleeps until the page's next timer, as before.
                 let capped = b.agent.on() && due > now && due - now > look;
                 match if capped { b.window.next_within(look) } else if due > now { b.window.next_within(due - now) } else { b.window.poll() } {
                     Some(e) => e,
-                    None => { if !capped { b.tick_all(); } continue; }
+                    None => { if !capped { let began = sex_pdx::get_ticks(); b.tick_all(); pace.tick(began); } continue; }
                 }
             }
             // Idle: wake now and then for Voyeur's questions.
             None => match b.window.next_within(look) { Some(e) => e, None => continue },
         } };
+        let began = sex_pdx::get_ticks();
         match event {
             Event::Close => b.quit(),
             Event::Key(key) => b.key(key),
@@ -3414,10 +4147,25 @@ pub extern "C" fn _start() -> ! {
                         other => { queued = other; break; }
                     }
                 }
-                b.pointer(p);
+                // The click that stopped a page's scripts: on the Stop button it has done
+                // its work, and must not now reload the page.
+                let stopping = matches!(p.kind, sex_pdx::app_pointer::Kind::Down { button: 0 })
+                    && STOP_PRESS.swap(false, core::sync::atomic::Ordering::Relaxed);
+                if !(stopping && b.on_reload_button(p.x as i32, p.y as i32)) { b.pointer(p); }
             }
-            Event::KeyUp(key) if key.code == 0x21 => b.fullscreen_f_down = false,
-            Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => {}
+            Event::KeyUp(key) => {
+                if key.code == 0x21 { b.fullscreen_f_down = false; }
+                if b.editing.is_none() && !b.finding && b.naming.is_none() { b.page_key(key, "keyup"); }
+            }
+            Event::Drop { .. } | Event::DragEnded { .. } | Event::Menu(_) => {}
+        }
+        pace.event(began);
+        let now = sex_pdx::get_ticks();
+        if b.editing.is_some() {
+            if bar_until <= now { bar_since = now; }
+            bar_until = now + BAR_HOLD_MS;
+        } else {
+            bar_until = 0;
         }
     }
 }

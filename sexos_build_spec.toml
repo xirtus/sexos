@@ -37,7 +37,6 @@ crates = [
   "servers/sexusb/Cargo.toml",
   "purple-scanout/Cargo.toml",
   "servers/silkbar/Cargo.toml",
-  "servers/linen/Cargo.toml",
   "servers/quil/Cargo.toml",
   "servers/sexstore/Cargo.toml",
   "servers/sexfiles/Cargo.toml",
@@ -77,6 +76,7 @@ crates = [
   "apps/tassel/Cargo.toml",
   "apps/vegavis/Cargo.toml",
   "apps/abacus/Cargo.toml",
+  "apps/sexport/Cargo.toml",
   "apps/velvet/Cargo.toml",
   "apps/leather-samples/Cargo.toml",
   "apps/chastity-probe/Cargo.toml",
@@ -99,6 +99,7 @@ crates = [
   "apps/lua/Cargo.toml",
   "apps/whisper-voice/Cargo.toml",
   "apps/steamy/Cargo.toml",
+  "apps/wink/Cargo.toml",
   "apps/rg/Cargo.toml",
   "apps/fd/Cargo.toml",
   "apps/bat/Cargo.toml",
@@ -204,13 +205,6 @@ action = "cargo_manifest"
 manifest = "servers/silkbar/Cargo.toml"
 source_artifact = "target/x86_64-sex/release/silkbar"
 dest_artifact = "iso_root/servers/silkbar"
-
-[[stage]]
-id = "build_linen"
-action = "cargo_manifest"
-manifest = "servers/linen/Cargo.toml"
-source_artifact = "target/x86_64-sex/release/linen"
-dest_artifact = "iso_root/servers/linen"
 
 [[stage]]
 id = "build_quil"
@@ -596,6 +590,14 @@ source_artifact = "target/x86_64-sex-app/release/abacus"
 dest_artifact = "iso_root/programs/abacus"
 
 [[stage]]
+id = "build_sexport"
+action = "cargo_manifest"
+target = "x86_64-sex-app.json"
+manifest = "apps/sexport/Cargo.toml"
+source_artifact = "target/x86_64-sex-app/release/sexport"
+dest_artifact = "iso_root/programs/sexport"
+
+[[stage]]
 id = "build_chastity_probe"
 action = "cargo_manifest"
 target = "x86_64-sex-app.json"
@@ -642,6 +644,16 @@ manifest = "apps/chello/Cargo.toml"
 source_artifact = "target/x86_64-sex-std/release/chello"
 dest_artifact = "iso_root/programs/chello"
 
+# Ordinary C++ programs: an unmodified CMake project built with the SexOS sysroot
+# (scripts/build_sysroot.sh, sdk/cmake/sexos-toolchain.cmake): clang links a finished
+# program on libc++ (exceptions, RTTI, libunwind) over sex-libc.
+[[stage]]
+id = "build_cxxhello"
+action = "sysroot_program"
+project = "apps/cxxhello"
+program = "cxxhello"
+dest_artifact = "iso_root/programs/cxxhello"
+
 # Lua 5.4: the official interpreter (vendor/lua-5.4.7) on sex-libc, like chello.
 [[stage]]
 id = "build_lua"
@@ -673,6 +685,18 @@ build_std = "std,panic_abort"
 manifest = "apps/steamy/Cargo.toml"
 source_artifact = "target/x86_64-sex-std/release/steamy"
 dest_artifact = "iso_root/programs/steamy"
+
+# Wink, the lock screen's phone sign-in helper (sex_pdx::wink_lock): the code, the
+# tunnel to the phone and the handshake; Files checks the answer. Started hidden, with
+# the network, only while the lock card's phone sheet is open.
+[[stage]]
+id = "build_wink"
+action = "cargo_manifest"
+target = "x86_64-sex-std.json"
+build_std = "std,panic_abort"
+manifest = "apps/wink/Cargo.toml"
+source_artifact = "target/x86_64-sex-std/release/wink"
+dest_artifact = "iso_root/programs/wink"
 
 # ripgrep 15.2.0 (vendor/ripgrep-15.2.0) and fd 10.5.2 (vendor/fd-10.5.2), upstream
 # source on the published crates (grep, ignore, globset, regex, clap, ...).
@@ -1192,6 +1216,13 @@ artifacts = ["iso_root/programs/splicy-studio"]
 id = "sof_firmware"
 action = "sof_firmware"
 artifacts = ["iso_root/firmware/sof.pack"]
+
+# The system font pack: Geist and the Noto faces of every script, one read-only copy
+# mapped into Display, the Shell and every program (sex_pdx::fonts).
+[[stage]]
+id = "font_pack"
+action = "font_pack"
+artifacts = ["iso_root/firmware/fonts.pack"]
 
 [[stage]]
 id = "boot_image"

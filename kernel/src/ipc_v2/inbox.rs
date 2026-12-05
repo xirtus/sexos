@@ -130,6 +130,11 @@ impl Inbox {
         true
     }
 
+    /// Whether an accepted call from `caller` still waits for its answer.
+    pub fn owes(&self, caller: u32) -> bool {
+        self.lock().state().owed.iter().any(|entry| entry.0 == caller && entry.1 != 0)
+    }
+
     /// Spends one answer owed to `caller`, before it is sent. False: none is owed.
     /// The entry stays this caller's until `sent` or `refund`, so a refund always has
     /// its place even when every other entry is taken meanwhile.

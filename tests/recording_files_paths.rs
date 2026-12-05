@@ -34,3 +34,11 @@ fn a_picked_root_is_available_only_when_the_explicit_grant_was_installed(){
  assert!(confined(&binding,b"@/recordings2/private.mkv").is_none());
  assert!(confined(&binding,b"@/recordings/../private.mkv").is_none());
 }
+#[test]
+fn only_settings_changes_language_packs(){
+ let mut binding=recording_binding(109).unwrap();binding.root[..12].copy_from_slice(b"/data/tatami");binding.len=12;binding.system=true;
+ for path in [b"@/Machine/LanguagePacks/ko/spelling.dic".as_slice(),b"@/Machine/LanguagePacks",b"@/Machine"]{assert!(confined(&binding,path).is_some(),"{:?}",core::str::from_utf8(path));}
+ for path in [b"@/Machine/LanguagePacksX/a".as_slice(),b"@/Machine/Accounts/password",b"@/Machine/LanguagePacks/../Accounts"]{assert!(confined(&binding,path).is_none());}
+ binding.system=false;assert!(confined(&binding,b"@/Machine/LanguagePacks/ko/spelling.dic").is_none());
+ binding.system=true;binding.root[..12].copy_from_slice(b"/data/quilxx");assert!(confined(&binding,b"@/Machine/LanguagePacks/ko/spelling.dic").is_none());
+}

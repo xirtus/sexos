@@ -7,6 +7,7 @@ routes in one GLOBAL_VAS. Synthetic tests exercise this checker, not the guest.
 from input_payload_profile import require_payload_proof
 import argparse,ast,gzip,hashlib,json,os,re,shutil,socket,subprocess,threading,time
 from pathlib import Path
+import shell_source
 import http_content_gate as http
 import https_import_gate as storage
 import tls_responsiveness_gate as desktop
@@ -92,7 +93,7 @@ def source_contract(root,text_profile='ascii'):
         'scripts/network_contention_gate.py',
         'scripts/clipboard_workflow_gate.py','scripts/tests/test_clipboard_workflow_gate.py',
         'scripts/check_document_disk.py','scripts/https_import_gate.py','scripts/check_quil_ui_pixels.py','crates/sex-pdx/src/text_encoding.rs','apps/kaleidoscope/src/document_reader.rs','scripts/check_desktop_pixels.py')
- source={p:(root/p).read_text()for p in paths}
+ source={p:(root/p).read_text()for p in paths};source.update(shell_source.read(root))
  app=(root/'apps/kaleidoscope/src/main.rs').read_text();renderer=(root/'servers/sexdisplay/src/main.rs').read_text()
  if 'self.reader.render_path_selected(self.http.document(),self.http.document_path(),self.selection.range())'not in app or 'self.ui.queue_selected(&text.bytes[..text.len]'not in app or 'visible_selection=f.selection'not in app:raise ValueError('actual selected reader/outbox binding changed')
  if 'if sender != SHELL'not in source[paths[1]]or 'pub const SHELL:Subject=Subject{pd:3,task:3}'not in source[paths[0]]:raise ValueError('exact authenticated Shell PD/task client check changed')
@@ -105,7 +106,7 @@ def source_contract(root,text_profile='ascii'):
  c['name_keys']=name_keyboard(NAME,quil)
  capacity=re.search(r'if reason=="capacity"\{(b"[^"\n]*")\}',quil)
  empty=re.search(r'View::Empty=>(b"[^"\n]*")',quil)
- if not capacity or not empty or 'CLIPBOARD.retire(subject);'not in source['servers/silk-shell/src/main.rs']:raise ValueError('negative UI/terminal publication source binding changed')
+ if not capacity or not empty or 'CLIPBOARD.retire(subject);'not in shell_source.flat(root):raise ValueError('negative UI/terminal publication source binding changed')
  c['negative_labels']=dict(Capacity=ast.literal_eval(capacity[1]).decode('ascii'),Empty=ast.literal_eval(empty[1]).decode('ascii'))
  bg=re.search(r'let background = if selected \{ Some\((0x[0-9a-f]+)\)',renderer)
  if not bg:raise ValueError('actual scalar selection background changed')
@@ -633,7 +634,7 @@ def run_boot(root,iso,binding,seed,out,contract,model,resolution_text,recovery=F
   q=QMP(sock)
   if resolution_text=='1024x768':wait(r'SexOS compact 1024x768',timeout=15);press('down');press('ret')
   require_payload_proof(dict(text=text,wait=wait))
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0');wait(r'\[linen.disk.publish.done\]')
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[browser.net.job.released\] ticket=1 view=Verified private_job=0')
   start=len(text());q.cmd('input-send-event',{'events':[{'type':'abs','data':{'axis':'x','value':32700}},{'type':'abs','data':{'axis':'y','value':30000}}]});wait(r'\[shell.abs.normalize\] raw_x=32700 raw_y=30000 .*reason=(?:ok|duplicate_sample)',start)
   if recovery:reopen(expected['object']);picture('quil-cold-reopened','quil')
   else:

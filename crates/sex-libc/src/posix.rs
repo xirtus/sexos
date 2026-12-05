@@ -56,6 +56,11 @@ extern "C" {
     fn sys_usleep(usecs: u64);
     // SexOS additions to the interface (crates/sex-std).
     fn sys_rename(from: *const c_char, to: *const c_char) -> i32;
+    fn sys_openat(dirfd: i32, name: *const c_char, flags: i32, mode: i32) -> i32;
+    fn sys_mkdirat(dirfd: i32, name: *const c_char, mode: u32) -> i32;
+    fn sys_unlinkat(dirfd: i32, name: *const c_char, flags: i32) -> i32;
+    fn sys_fstatat(dirfd: i32, name: *const c_char, out: *mut HStat, flags: i32) -> i32;
+    fn sys_renameat(from_fd: i32, from: *const c_char, to_fd: i32, to: *const c_char) -> i32;
     fn sys_fsync(fd: i32) -> i32;
     fn sys_ftruncate(fd: i32, size: i64) -> i32;
     fn sys_pread(fd: i32, buf: *mut u8, len: usize, offset: i64) -> isize;
@@ -110,7 +115,42 @@ pub unsafe extern "C" fn creat(path: *const c_char, mode: c_int) -> c_int {
     ret(unsafe { sys_open(path, 0o1 | 0o100 | 0o1000, mode) } as i64) as c_int
 }
 #[no_mangle]
-pub unsafe extern "C" fn close(fd: c_int) -> c_int { ret(unsafe { sys_close(fd) } as i64) as c_int }
+pub unsafe extern "C" fn close(fd: c_int) -> c_int {
+    ret(unsafe { sys_close(fd) } as i64) as c_int
+}
+
+// ---- paths relative to an open folder (openat and friends) -----------------------------
+// A folder descriptor is a handle Files gave this run (`sex_pdx::fs::OPEN`): it names
+// the folder itself. The path of an `*at` call is walked down from that folder, so a
+// rename above it changes nothing and `..` cannot climb out of it (EACCES). AT_FDCWD
+// means the working folder, as usual; an absolute path ignores the descriptor.
+
+const O_DIRECTORY: c_int = 0o200000;
+
+#[no_mangle]
+pub unsafe extern "C" fn openat(dirfd: c_int, path: *const c_char, flags: c_int, mut ap: ...) -> c_int {
+    let mode = if flags & 0o100 != 0 { unsafe { ap.next_arg::<c_int>() } } else { 0 };
+    ret(unsafe { sys_openat(dirfd, path, flags, mode) } as i64) as c_int
+}
+#[no_mangle]
+pub unsafe extern "C" fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int {
+    ret(unsafe { sys_unlinkat(dirfd, path, flags) } as i64) as c_int
+}
+#[no_mangle]
+pub unsafe extern "C" fn mkdirat(dirfd: c_int, path: *const c_char, mode: u32) -> c_int {
+    ret(unsafe { sys_mkdirat(dirfd, path, mode) } as i64) as c_int
+}
+#[no_mangle]
+pub unsafe extern "C" fn fstatat(dirfd: c_int, path: *const c_char, out: *mut stat, flags: c_int) -> c_int {
+    let mut h: HStat = unsafe { core::mem::zeroed() };
+    let r = unsafe { sys_fstatat(dirfd, path, &mut h, flags) };
+    if r == 0 { to_musl(&h, out); }
+    ret(r as i64) as c_int
+}
+#[no_mangle]
+pub unsafe extern "C" fn renameat(from_fd: c_int, from: *const c_char, to_fd: c_int, to: *const c_char) -> c_int {
+    ret(unsafe { sys_renameat(from_fd, from, to_fd, to) } as i64) as c_int
+}
 #[no_mangle]
 pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize {
     ret(unsafe { sys_read(fd, buf.cast(), n) } as i64) as isize
@@ -253,23 +293,48 @@ pub unsafe extern "C" fn fstat(fd: c_int, out: *mut stat) -> c_int {
 
 // ---- folders ----------------------------------------------------------------------------
 
-/// `DIR`: the folder's entries, read at open, handed out one at a time.
-pub struct DIR { buf: Vec<u8>, at: usize }
+/// `DIR`: the folder's entries, read at open, handed out one at a time. `fd` is the
+/// descriptor `fdopendir` took over (closed by `closedir`), or -1.
+pub struct DIR { buf: Vec<u8>, at: usize, fd: c_int }
 
-#[no_mangle]
-pub unsafe extern "C" fn opendir(path: *const c_char) -> *mut DIR {
-    let fd = unsafe { sys_open(path, 0o200000, 0) };
-    if fd < 0 { set_errno(-fd); return null_mut(); }
+/// Every entry of the open folder `fd`.
+unsafe fn read_entries(fd: c_int) -> Result<Vec<u8>, c_int> {
     let mut size = 4096;
     loop {
         let mut buf = alloc::vec![0u8; size];
         let n = unsafe { sys_getdents64(fd, buf.as_mut_ptr(), size) };
         if n == -22 && size < 1 << 24 { size *= 4; continue; }
-        unsafe { sys_close(fd) };
-        if n < 0 { set_errno(-n as c_int); return null_mut(); }
+        if n < 0 { return Err(-n as c_int); }
         buf.truncate(n as usize);
-        return Box::into_raw(Box::new(DIR { buf, at: 0 }));
+        return Ok(buf);
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn opendir(path: *const c_char) -> *mut DIR {
+    let fd = unsafe { sys_open(path, O_DIRECTORY, 0) };
+    if fd < 0 { set_errno(-fd); return null_mut(); }
+    let entries = unsafe { read_entries(fd) };
+    unsafe { sys_close(fd) };
+    match entries {
+        Ok(buf) => Box::into_raw(Box::new(DIR { buf, at: 0, fd: -1 })),
+        Err(e) => { set_errno(e); null_mut() }
+    }
+}
+/// The folder open as `fd` (from `open`/`openat` with O_DIRECTORY); the stream owns
+/// `fd` from now on.
+#[no_mangle]
+pub unsafe extern "C" fn fdopendir(fd: c_int) -> *mut DIR {
+    match unsafe { read_entries(fd) } {
+        Ok(buf) => Box::into_raw(Box::new(DIR { buf, at: 0, fd })),
+        Err(e) => { set_errno(e); null_mut() }
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn dirfd(dir: *mut DIR) -> c_int {
+    let fd = unsafe { (*dir).fd };
+    if fd < 0 { set_errno(95); } // ENOTSUP: opendir keeps no descriptor
+    fd
 }
 /// The next entry, laid out as musl's `struct dirent` (the same as `dirent64`).
 #[no_mangle]
@@ -283,8 +348,9 @@ pub unsafe extern "C" fn readdir(dir: *mut DIR) -> *mut c_void {
 }
 #[no_mangle]
 pub unsafe extern "C" fn closedir(dir: *mut DIR) -> c_int {
-    if !dir.is_null() { drop(unsafe { Box::from_raw(dir) }); }
-    0
+    if dir.is_null() { return 0; }
+    let d = unsafe { Box::from_raw(dir) };
+    if d.fd >= 0 { unsafe { close(d.fd) } } else { 0 }
 }
 #[no_mangle]
 pub unsafe extern "C" fn rewinddir(dir: *mut DIR) { unsafe { (*dir).at = 0 } }
@@ -701,7 +767,9 @@ pub unsafe extern "C" fn pwrite(fd: c_int, buf: *const c_void, n: usize, offset:
     ret(unsafe { sys_pwrite(fd, buf.cast(), n, offset) } as i64) as isize
 }
 #[no_mangle]
-pub unsafe extern "C" fn dup(fd: c_int) -> c_int { ret(unsafe { sys_dup(fd) } as i64) as c_int }
+pub unsafe extern "C" fn dup(fd: c_int) -> c_int {
+    ret(unsafe { sys_dup(fd) } as i64) as c_int
+}
 #[no_mangle]
 pub unsafe extern "C" fn fdatasync(fd: c_int) -> c_int { unsafe { fsync(fd) } }
 #[no_mangle]
@@ -905,4 +973,49 @@ pub unsafe extern "C" fn _Exit(code: c_int) -> ! { unsafe { sys_exit(code) } }
 #[no_mangle]
 pub unsafe extern "C" fn abort() -> ! {
     unsafe { flush_all(); sys_abort() }
+}
+
+// ---- wide-character streams --------------------------------------------------------------
+// The C locale here is UTF-8 (locale.rs): a wide character on a stream is its UTF-8
+// bytes. libc++'s wcin/wcout/wcerr are built on these.
+
+const WEOF: u32 = u32::MAX;
+
+#[no_mangle]
+pub unsafe extern "C" fn fputwc(wc: crate::locale::wchar_t, f: *mut FILE) -> u32 {
+    let mut bytes = [0u8; 4];
+    let Some(ch) = char::from_u32(wc as u32) else { set_errno(84); return WEOF }; // EILSEQ
+    for &b in ch.encode_utf8(&mut bytes).as_bytes() {
+        if unsafe { fputc(b as c_int, f) } < 0 { return WEOF; }
+    }
+    wc as u32
+}
+#[no_mangle]
+pub unsafe extern "C" fn putwc(wc: crate::locale::wchar_t, f: *mut FILE) -> u32 { unsafe { fputwc(wc, f) } }
+#[no_mangle]
+pub unsafe extern "C" fn fgetwc(f: *mut FILE) -> u32 {
+    let first = unsafe { fgetc(f) };
+    if first < 0 { return WEOF; }
+    let first = first as u8;
+    let more = match first { 0x00..=0x7f => 0, 0xc2..=0xdf => 1, 0xe0..=0xef => 2, 0xf0..=0xf4 => 3, _ => { set_errno(84); return WEOF } };
+    let mut code = (first as u32) & (0x7f >> more);
+    for _ in 0..more {
+        let b = unsafe { fgetc(f) };
+        if b < 0 || b as u8 & 0xc0 != 0x80 { set_errno(84); return WEOF; }
+        code = code << 6 | (b as u32 & 0x3f);
+    }
+    if char::from_u32(code).is_none() { set_errno(84); return WEOF; }
+    code
+}
+#[no_mangle]
+pub unsafe extern "C" fn getwc(f: *mut FILE) -> u32 { unsafe { fgetwc(f) } }
+/// Pushes the character's UTF-8 bytes back, last byte first, so the next read sees it.
+#[no_mangle]
+pub unsafe extern "C" fn ungetwc(wc: u32, f: *mut FILE) -> u32 {
+    let Some(ch) = char::from_u32(wc) else { return WEOF };
+    let mut bytes = [0u8; 4];
+    for &b in ch.encode_utf8(&mut bytes).as_bytes().iter().rev() {
+        if unsafe { ungetc(b as c_int, f) } < 0 { return WEOF; }
+    }
+    wc
 }

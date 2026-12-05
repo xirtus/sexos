@@ -1,0 +1,9 @@
+SDL2_mixer 2.8.1 (zlib licence), a subset of the release tarball
+https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz
+sha256 cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
+
+Every file here is unmodified. Kept: the public header, the mixer core (src/*.c),
+every codec header (music.c includes them all), and the codecs that need no outside
+library: WAV/AIFF/VOC, Ogg Vorbis (stb_vorbis), FLAC (dr_flac), MP3 (minimp3).
+crates/sex-sdl/build.rs compiles them into libSDL2.a with MUSIC_WAV, MUSIC_OGG +
+OGG_USE_STB, MUSIC_FLAC_DRFLAC and MUSIC_MP3_MINIMP3.

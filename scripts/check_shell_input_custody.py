@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shell_source
 import re
 import subprocess
 import tempfile
@@ -46,7 +47,7 @@ def wiring(source):
     }'''
     if compact(function(source,'document_view_sender'))!=compact(expected):
         raise ValueError('document_view_sender must check exact stamped task, payload, family and live custody')
-    for name,lookup,effect in [('READY','find','DOCUMENT_VIEWS['),('OPEN_LINEN','any','focus_or_open_linen();')]:
+    for name,lookup,effect in [('READY','find','DOCUMENT_VIEWS['),('OPEN_LINEN','any','open_loom();')]:
         matches=re.findall(r'^\s*if msg\.type_id==sex_pdx::document_view::'+name+r'\{[^\n]+',source,re.M)
         if len(matches)!=1:raise ValueError('expected one actual '+name+' branch')
         body=compact(matches[0]);guard=lookup+'(|e|document_view_sender(e,&msg))'
@@ -91,7 +92,7 @@ def control(out,name,binary,test,reject=False):
 
 
 def check(root,out,cleanup=None,baseline=None):
-    source=(root/'servers/silk-shell/src/main.rs').read_text();wiring(source)
+    source=shell_source.flat(root);wiring(source)
     # Counterexample construction is outside the rejection handler: a missing
     # mutation site is a failed check, never evidence of a rejected regression.
     changes=(('e.allows_operation(msg.caller_task,msg.type_id,[msg.arg0,msg.arg1,msg.arg2])',

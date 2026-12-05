@@ -96,16 +96,12 @@
           "anchor": "INITIALIZED_CORES"
         },
         {
-          "path": "servers/silk-shell/src/main.rs",
+          "path": "servers/silk-shell/src/shell/launcher_glue.rs",
           "anchor": "fn quil_launcher_status"
         },
         {
           "path": "apps/spindle/src/main.rs",
           "anchor": "[spindle.incarnation.start]"
-        },
-        {
-          "path": "servers/linen/src/main.rs",
-          "anchor": "fn linen_request_allowed"
         },
         {
           "path": "apps/spindle/src/history_persistence.rs",

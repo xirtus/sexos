@@ -40,7 +40,7 @@ def main():
    if a.round>=11 and not command.startswith('probe-'):wait(r'\[spindle.history.receipt\] target=12 task=12 kind=saved .*error=0',start)
    return result
   wait(r'\[spindle.history.receipt\] target=12 task=12 kind=loaded .*error=0')
-  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1');wait(r'\[linen.disk.publish.done\]')
+  wait(r'\[shell.app.registered.reply\] target=15 .*committed=1')
   key('scroll_lock',r'\[shell.focus.set\] id=153');wait(r'\[spindle.view.accepted\] target=12 ')
   stat=cmd('disk-stat 0',r'\[spindle.probe.result\] target=12 kind=done job=Stat\(0\) value=(\d+) error=0')[1]
   if a.round>=10:

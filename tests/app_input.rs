@@ -43,6 +43,29 @@ fn drain(queue: &mut Queue) -> Vec<Item> {
     for n in 0..10 {assert!(!q.push(item(100+n,participant(18,18))));assert_eq!(q.front(),front);}
     assert_eq!(drain(&mut q),expected);assert!(!q.pending());q.pop();assert!(q.front().is_none());
 }
+#[test]
+fn a_held_program_key_leaves_space_for_release_and_direction_changes() {
+    let mut q = Queue::new();
+    let window = participant(15, 15);
+    let other = participant(15, 16);
+    let w = Key::new(0x11, false, false);
+    let d = Key::new(0x20, false, false);
+    // Advance the FIFO's tail through the end of the ring.
+    for _ in 0..CAPACITY-1 { assert!(q.push_program_key(window, w, false)); q.pop(); }
+    assert!(q.push_program_key(window, w, false));
+    for _ in 0..100 { assert!(q.push_program_key(window, w, true)); }
+    let up = Item { destination: window, input: Input::KeyUp(w) };
+    assert!(q.push(up));
+    assert!(q.push_program_key(window, d, false));
+    assert!(q.push_program_key(other, d, true));
+    assert!(q.push_program_key(other, d, false));
+    assert_eq!(drain(&mut q), [
+        Item {destination: window, input: Input::Key(w)}, up,
+        Item {destination: window, input: Input::Key(d)},
+        Item {destination: other, input: Input::Key(d)},
+        Item {destination: other, input: Input::Key(d)},
+    ]);
+}
 #[test] fn many_wraps_match_ordered_oracle_and_exact_retirement_preserves_survivors() {
     let mut q=Queue::new();let mut oracle=VecDeque::new();let subjects=[participant(9,9),participant(9,99),participant(15,15),participant(18,18)];
     for n in 0..4096 {
@@ -149,6 +172,7 @@ mod shell {
     mod notify_center_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn is_open()->bool{false} pub unsafe fn close(_:&str){}}
     unsafe fn overview_leave(){}
     mod silkbar_menus_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
+    mod ruffle_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn menu_key(_:u8)->bool{false}}
     mod bg_apps_glue{pub unsafe fn close_window(_:u64)->bool{false}}
     unsafe fn is_closeable_surface(_:u64)->bool{false}
     unsafe fn close_surface_from_frame_light(_:u64)->bool{false}
@@ -387,7 +411,9 @@ mod shell {
         assert!(desktop_shortcut(0x39,1));assert_eq!(Key::decode(SENT.last().unwrap().2[0],1,1).unwrap().code,0x39);}
     }
     #[test] fn actual_shortcut_preserves_shell_grave_function_and_explicit_global_reserved_keys(){
-        let _lock=LOCK.lock().unwrap();unsafe{for focus in [156,300]{reset();FOCUSED_SURFACE_ID=focus;for code in [0x0f,0x29,0x3b,0x3c,0x3d,0x3e,0x3f,0x40,0x41,0x42,0x43,0x44,0x46,0x52,0x57,0x58,0x59]{assert!(!desktop_shortcut(code,1),"reserved code={code:#x}");assert!(!APP_INPUT.pending());assert!(SENT.is_empty());}}
+        let _lock=LOCK.lock().unwrap();unsafe{for focus in [156,300]{reset();FOCUSED_SURFACE_ID=focus;for code in [0x0f,0x29,0x3b,0x3c,0x3d,0x3e,0x41,0x42,0x43,0x44,0x46,0x52,0x57,0x58,0x59]{assert!(!desktop_shortcut(code,1),"reserved code={code:#x}");assert!(!APP_INPUT.pending());assert!(SENT.is_empty());}
+        // F5 and F6 are the program's (reload, address bar); they no longer recolour every title bar.
+        for focus in [156,300]{reset();FOCUSED_SURFACE_ID=focus;for code in [0x3f,0x40]{assert!(desktop_shortcut(code,1),"program key code={code:#x}");}}}
         COMMAND_PALETTE_OPEN=true;assert!(!desktop_shortcut(0x1e,1));assert!(SENT.is_empty());FOCUSED_SURFACE_ID=999;COMMAND_PALETTE_OPEN=false;assert!(!desktop_shortcut(0x1e,1));assert!(SENT.is_empty());}
     }
     #[test] fn actual_alt_tab_consumes_one_switch_and_modifiers_release_correctly_after_focus_change(){

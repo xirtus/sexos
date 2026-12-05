@@ -1,0 +1,25 @@
+[package]
+name = "sexport"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Sexport on SexOS: the platform program around the Sexport launcher (github.com/xirtus/sexport): Files, the network, Loom and Shell."
+
+[[bin]]
+name = "sexport"
+path = "src/main.rs"
+
+[features]
+default = ["sexos"]
+sexos = ["dep:sex-pdx", "dep:sex-app", "weft/sexos"]
+
+[dependencies]
+# Sexport itself (core, window, driver), pinned by commit. Its own SexOS crates
+# (Weft, sex-archive, sex-fetch) come from this tree through the root's
+# [patch."https://github.com/Xaebia/sexos"].
+sexport-ui = { git = "https://github.com/xirtus/sexport", rev = "d1b17dc03ecd28935ff6faa2e989ded446ca1d65" }
+weft = { path = "../../crates/weft" }
+sex-fetch = { path = "../../crates/sex-fetch" }
+sex-image = { path = "../../crates/sex-image" }
+sex-pdx = { path = "../../crates/sex-pdx", optional = true }
+sex-app = { path = "../../crates/sex-app", optional = true }

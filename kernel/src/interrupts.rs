@@ -108,7 +108,6 @@ pub struct SyscallRegs {
     pub r10: u64, pub r8:  u64, pub r9:  u64, pub rcx: u64, pub r11: u64,
 }
 
-static SYSCALL_STUB_ENTER_RAW: [u8; 23] = *b"syscall.stub.enter.raw\n";
 
 #[no_mangle]
 pub extern "C" fn syscall_stub_after_swapgs() {
@@ -574,7 +573,6 @@ pub extern "C" fn timer_interrupt_handler(stack_frame: &mut InterruptStackFrame)
         crate::scheduler::poll_self_wait_deadlines(TICKS.load(Ordering::Relaxed));
         crate::program_workers::poll(TICKS.load(Ordering::Relaxed));
         crate::console::tick();
-        crate::hotplug::tick(TICKS.load(Ordering::Relaxed));
         if TICKS.load(Ordering::Relaxed) % 2048 == 0 { crate::scheduler::report_latency(); }
     }
     if core_id == crate::smp::guest_core() { crate::program_records::poll(TICKS.load(Ordering::Relaxed)); }

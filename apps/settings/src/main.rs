@@ -13,7 +13,9 @@ extern crate alloc;
 mod about;
 mod candy_gui;
 mod facts;
+mod l10n;
 mod grants;
+mod lang_packs;
 mod model;
 mod setup;
 mod updates;
@@ -814,8 +816,70 @@ fn restore_run(window: &mut Window, gui: &mut GuiState) {
     load_backup(gui);
 }
 
+/// The Keychain card: entries (never values) and the three latest uses.
+fn load_keychain(gui: &mut GuiState) {
+    let k = &mut gui.keychain;
+    match sex_app::keychain::list_all() {
+        Ok(all) => {
+            k.available = true;
+            k.count = all.len().min(candy_gui::KEY_ROWS);
+            k.more = all.len() - k.count;
+            for (row, e) in k.rows.iter_mut().zip(all.iter()) {
+                row.name.set(e.item.name.as_bytes());
+                row.kind.set(e.item.kind.as_bytes());
+                row.sites.set(e.item.hosts.join(", ").as_bytes());
+                row.apps.set(e.programs.join(", ").as_bytes());
+                row.last_used = e.last_used;
+            }
+        }
+        Err(e) => { k.available = false; k.count = 0; k.more = 0; sex_pdx::serial_record!("[settings.keychain] list=fail status={}", e); }
+    }
+    k.uses_n = 0;
+    if let Ok(log) = sex_app::keychain::uses() {
+        for (when, program, name) in log.iter().rev().take(3) {
+            let mut t = [0u8; 24];
+            let n = candy_gui::civil_text(*when, &mut t);
+            let mut line = alloc::vec::Vec::with_capacity(96);
+            line.extend_from_slice(&t[..n]);
+            line.extend_from_slice(b"   ");
+            line.extend_from_slice(program.as_bytes());
+            line.extend_from_slice(" used ".as_bytes());
+            line.extend_from_slice(name.as_bytes());
+            k.uses[k.uses_n].set(&line);
+            k.uses_n += 1;
+        }
+    }
+    sex_pdx::serial_record!("[settings.keychain] available={} entries={} uses={}", k.available as u8, k.count + k.more, k.uses_n);
+}
+
+/// Adds the form's entry; the typed key is wiped whatever happens.
+fn keychain_add(gui: &mut GuiState) {
+    let k = &mut gui.keychain;
+    fn text(b: &[u8]) -> &str { core::str::from_utf8(b).unwrap_or("") }
+    let (kind, _) = candy_gui::KEY_KINDS[k.kind % candy_gui::KEY_KINDS.len()];
+    let r = sex_app::keychain::add(text(k.name.bytes()), kind, text(k.sites.bytes()), text(k.apps.bytes()), "", text(k.value.bytes()));
+    k.value.wipe();
+    match r {
+        Ok(()) => { k.clear_form(); k.note = b"Added. Only the apps and sites listed can use it."; k.note_bad = false; }
+        Err(sex_app::keychain::k::FULL) => { k.note = b"The keychain is full: prune a key first."; k.note_bad = true; }
+        Err(sex_app::keychain::k::INVALID) => { k.note = b"Check the name, the sites and the key: one of them can't be used."; k.note_bad = true; }
+        Err(_) => { k.note = b"The key could not be added."; k.note_bad = true; }
+    }
+    load_keychain(gui);
+}
+
+fn keychain_prune(gui: &mut GuiState, row: usize) {
+    if row >= gui.keychain.count { return; }
+    let name = gui.keychain.rows[row].name;
+    let r = sex_app::keychain::prune(core::str::from_utf8(name.bytes()).unwrap_or(""));
+    gui.keychain.note = if r.is_ok() { b"Pruned. Apps can no longer use it." } else { b"The key could not be pruned." };
+    gui.keychain.note_bad = r.is_err();
+    load_keychain(gui);
+}
+
 fn load_account(gui: &mut GuiState) {
     load_backup(gui);
+    load_keychain(gui);
     let a = &mut gui.account;
     a.password_set = settings::password_set().unwrap_or(false);
     match settings::account(&mut a.name) {
@@ -910,6 +974,22 @@ fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     }
 }
 
+/// "Add Phone..." on the setup's account step: the typed name becomes the account (a
+/// phone's passkey is made for it), then the Wink sheet opens. The status line says what
+/// is missing instead.
+fn setup_add_phone(gui: &mut GuiState, s: &mut setup::Setup) -> &'static [u8] {
+    if s.name_len == 0 { s.focus(setup::Field::Name); return b"Type your name first, then add your phone."; }
+    let r = settings::set_account_name(s.name());
+    sex_pdx::serial_record!("[settings.setup] add_phone name_len={} status={}", s.name_len, match r { Ok(()) => 0, Err(e) => e });
+    if r.is_err() { return b"Your name could not be saved, so no phone can be added yet."; }
+    load_account(gui);
+    let name = core::str::from_utf8(&gui.account.name[..gui.account.name_len]).unwrap_or("Me");
+    let Some(session) = wink::Session::add_phone(wink::random::<16>(), name) else { return b"The code could not be made." };
+    gui.wink = Some(candy_gui::WinkSheet { code: session.code().clone(), shown: session.shown(), left: session.seconds_left() });
+    unsafe { *core::ptr::addr_of_mut!(WINK) = Some(session); }
+    b""
+}
+
 /// Saves what a setup step answered; false if Files did not take it.
 fn setup_out(out: setup::Out) -> bool {
     match out {
@@ -933,7 +1013,8 @@ fn setup_out(out: setup::Out) -> bool {
 /// window closes. Every choice is a click (or the keys: Up/Down, Tab, Enter, Esc).
 fn first_start(window: &mut Window) {
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
-    let mut s = setup::Setup::new();
+    // A grafted system carries the language picked before the graft: setup speaks it.
+    let mut s = setup::Setup::suggesting(sex_app::settings::get(sex_config::id::LANGUAGE).unwrap_or(0));
     load_account(gui);
     if gui.account.exists { s.set_name(gui.account.name()); }
     let mut status: &[u8] = b"";
@@ -954,6 +1035,10 @@ fn first_start(window: &mut Window) {
                     continue;
                 }
             }
+        } else if gui.wink.is_some() {
+            // The phone sheet: one Wink step per turn, and the sheet redrawn as it moves.
+            if wink_poll(window, gui) { dirty = true; }
+            match window.next_within(wink::POLL_MS) { Some(e) => e, None => continue }
         } else if let Some(due) = hover_due {
             let now = sex_pdx::get_ticks();
             if now >= due { dirty = true; continue; }
@@ -982,12 +1067,16 @@ fn first_start(window: &mut Window) {
                             Some(UiAction::SetupSkip) => s.later(),
                             Some(UiAction::SetupFocus(f)) => { s.focus(match f { 0 => setup::Field::Name, 1 => setup::Field::Password, _ => setup::Field::Confirm }); continue; }
                             Some(UiAction::SetupGoto(i)) => { s.goto(i); continue; }
+                            Some(UiAction::WinkAddPhone) => { status = setup_add_phone(gui, &mut s); continue; }
+                            Some(UiAction::WinkClose) => { wink_close(window, gui); continue; }
                             _ => continue,
                         }
                     }
                     _ => continue,
                 }
             }
+            // The Wink sheet is open: Esc closes it, other keys wait.
+            Event::Key(key) if gui.wink.is_some() => { if key.code == ESC { wink_close(window, gui); } continue; }
             Event::Key(key) => {
                 status = b"";
                 match (sex_app::nav(key), key.code) {
@@ -1144,7 +1233,8 @@ pub extern "C" fn _start() -> ! {
                         gui.pressed = hit;
                         let Some(act) = hit else {
                             let was_editing = core::mem::replace(&mut gui.account.editing, false)
-                                | core::mem::replace(&mut gui.account.restore_editing, false);
+                                | core::mem::replace(&mut gui.account.restore_editing, false)
+                                | gui.keychain.focus.take().is_some();
                             if was_editing | gui.updates.focused_field.take().is_some() | (gui.search_focused || gui.search_selected) {
                                 gui.search_focused = false;
                                 gui.search_selected = false;
@@ -1161,6 +1251,9 @@ pub extern "C" fn _start() -> ! {
                         if !matches!(act, UiAction::RestoreFocus | UiAction::RestoreRun) {
                             gui.account.restore_editing = false;
                         }
+                        if !matches!(act, UiAction::KeychainFocus(_) | UiAction::KeychainKind | UiAction::KeychainAdd) {
+                            gui.keychain.focus = None;
+                        }
                         if !matches!(act, UiAction::FocusSearch | UiAction::ClearSearch) {
                             gui.search_focused = false;
                             gui.search_selected = false;
@@ -1175,6 +1268,11 @@ pub extern "C" fn _start() -> ! {
                                 sync_page_for_view(&mut m, v);
                                 if v == SidebarView::Install && !gui.install.loaded {
                                     refresh_install_parts(&mut window, gui, &mut m);
+                                } else if v == SidebarView::Languages {
+                                    // The region's own spelling is marked "Suggested", never grafted by itself.
+                                    let zone = m.values.value(sex_config::id::ZONE);
+                                    gui.languages.suggested = sex_config::ZONES.get(zone.max(0) as usize).and_then(|z| sex_langpacks::suggested_for_zone(z));
+                                    lang_packs::refresh(&mut window, &mut gui.languages);
                                 } else if v == SidebarView::Wifi {
                                     if !gui.wifi.loaded {
                                         load_wifi_conf(&mut window, gui);
@@ -1340,6 +1438,37 @@ pub extern "C" fn _start() -> ! {
                             }
                             UiAction::RestoreFocus => gui.account.restore_editing = true,
                             UiAction::RestoreRun => restore_run(&mut window, gui),
+                            UiAction::KeychainFocus(field) => gui.keychain.focus = Some(field),
+                            UiAction::KeychainKind => gui.keychain.kind = (gui.keychain.kind + 1) % candy_gui::KEY_KINDS.len(),
+                            UiAction::KeychainAdd => keychain_add(gui),
+                            UiAction::KeychainPrune(row) => keychain_prune(gui, row),
+                            UiAction::OpenInputMethod(n) => {
+                                if let Some(lang) = sex_langpacks::language(n as usize) {
+                                    m.clear_search();
+                                    gui.view = SidebarView::Keyboard;
+                                    gui.scroll_y = 0;
+                                    sync_page_for_view(&mut m, SidebarView::Keyboard);
+                                    let note = candy_gui::languages::input_method_note(&lang);
+                                    sex_pdx::serial_record!("[settings.languages.input-method] locale={}", lang.locale);
+                                    m.say(&note);
+                                }
+                            }
+                            UiAction::ToggleLanguage(n) => {
+                                if gui.languages.busy.is_none() {
+                                    if let Some(lang) = sex_langpacks::language(n as usize) {
+                                        let grafting = !gui.languages.grafted.get(n as usize).copied().unwrap_or(false);
+                                        gui.languages.busy = Some(n);
+                                        let what = if grafting { "Grafting" } else { "Pruning" };
+                                        gui.languages.set_status(format!("{what} {}\u{2026}", lang.english).as_bytes(), false);
+                                        show(&mut window, &m, gui);
+                                        if let Some(said) = lang_packs::toggle(&mut window, &mut gui.languages, n as usize) {
+                                            m.say(said);
+                                        } else {
+                                            gui.languages.busy = None;
+                                        }
+                                    }
+                                }
+                            }
                             UiAction::CancelPassword => {
                                 m.password_key(27);
                             }
@@ -1466,6 +1595,22 @@ pub extern "C" fn _start() -> ! {
                                 gui.wifi.type_char(c);
                             }
                         }
+                    }
+                    show(&mut window, &m, gui);
+                    continue;
+                }
+                // Typing in the Keychain card's form.
+                if let Some(field) = gui.keychain.focus {
+                    match key.code {
+                        ESC => gui.keychain.focus = None,
+                        TAB => gui.keychain.focus = Some(field.next()),
+                        BACKSPACE => gui.keychain.backspace(),
+                        // API keys are usually pasted: the first line of the clipboard.
+                        KEY_V if key.control => if let Ok(clip) = sex_app::clipboard::paste(&mut window) {
+                            for b in clip.bytes().take_while(|b| *b != b'\n' && *b != b'\r') { gui.keychain.type_char(b); }
+                        },
+                        ENTER => { if gui.keychain.ready() { keychain_add(gui); } else { gui.keychain.focus = Some(field.next()); } }
+                        _ => if let Some(c) = sex_app::typed(key) { gui.keychain.type_char(c); },
                     }
                     show(&mut window, &m, gui);
                     continue;

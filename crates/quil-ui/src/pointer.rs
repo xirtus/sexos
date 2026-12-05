@@ -105,7 +105,7 @@ impl App {
         if !l.overlay.is_empty() {
             let d = -steps.signum() as isize;
             match &mut self.overlay {
-                Overlay::Palette { sel, .. } | Overlay::QuickOpen { sel, .. } | Overlay::Search { sel, .. } => *sel = (*sel as isize + d).max(0) as usize,
+                Overlay::Palette { sel, .. } | Overlay::QuickOpen { sel, .. } | Overlay::Search { sel, .. } | Overlay::List { sel, .. } => *sel = (*sel as isize + d).max(0) as usize,
                 Overlay::None => {}
             }
             return;
@@ -326,6 +326,9 @@ impl App {
             }
             Overlay::Search { query, hits, .. } => {
                 if let Some(hit) = hits.get(idx).cloned() { self.open_hit(&hit, query.len(), h); }
+            }
+            Overlay::List { query, items, .. } => {
+                if let Some((_, it)) = crate::list_rank(&query, &items).get(idx) { let go = it.go.clone(); self.list_go(go, h); }
             }
             Overlay::None => {}
         }

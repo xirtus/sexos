@@ -276,7 +276,7 @@ fn run_here(main: &mut Fs<'static, FsDisk>, r: w::Request, path: &[u8], data: &m
     let strip = |p: &[u8]| -> alloc::vec::Vec<u8> { let i = &p[h::HOME.len().min(p.len())..]; if i.is_empty() { b"/".to_vec() } else { i.to_vec() } };
     // A rename's two halves both lose the prefix.
     let inner = match path.iter().position(|b| *b == 0) {
-        Some(i) if r.kind == w::RENAME => { let mut v = strip(&path[..i]); v.push(0); v.extend_from_slice(&strip(&path[i + 1..])); v }
+        Some(i) if matches!(r.kind, w::RENAME | w::SAVE_VERSION) => { let mut v = strip(&path[..i]); v.push(0); v.extend_from_slice(&strip(&path[i + 1..])); v }
         _ => strip(path),
     };
     let inner = &inner[..];
@@ -289,7 +289,7 @@ fn run_here(main: &mut Fs<'static, FsDisk>, r: w::Request, path: &[u8], data: &m
         };
     };
     if matches!(r.kind, w::REMOVE | w::RENAME) && inner == b"/" { return Err(w::DENIED); }
-    let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ | w::STATFS);
+    let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ | w::STATFS | w::VERSIONS | w::VERSION_READ);
     let result = lend(main, || crate::fs_service::run_on(fs, r, inner, data));
     match result {
         // Writes wait for home's next commit, which the system's batching drives.
@@ -299,6 +299,18 @@ fn run_here(main: &mut Fs<'static, FsDisk>, r: w::Request, path: &[u8], data: &m
             Err(crate::fs_service::status(e))
         }
     }
+}
+/// A handle request inside the volume (`fs_service::handles`): `rel` walked from the
+/// object `base`, by the volume's own ids; a RENAME's second half from `to_base`.
+pub fn run_from(main: &mut Fs<'static, FsDisk>, r: w::Request, base: u64, rel: &[u8], to_base: u64, data: &mut [u8]) -> Result<u32, u8> {
+    deep(|| {
+        let Some(fs) = home().as_mut() else { return Err(h::LOCKED) };
+        let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ) || r.kind == w::OPEN && r.offset & (w::open::CREATE | w::open::TRUNC) == 0;
+        lend(main, || crate::fs_service::run_from(fs, r, base, rel, to_base, data)).map_err(|e| {
+            if !read_only && !matches!(e, Error::Io | Error::Corrupt | Error::Poisoned) { let _ = lend(main, || fs.rollback()); }
+            crate::fs_service::status(e)
+        })
+    })
 }
 /// A rename with one half in `/home` and the other outside: another disk.
 pub fn crosses(a: &[u8], b: &[u8]) -> bool { owns(a) != owns(b) }

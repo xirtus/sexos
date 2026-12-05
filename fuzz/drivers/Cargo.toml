@@ -32,6 +32,7 @@ sex-imsm = { path = "../../crates/sex-imsm" }
 sex-laptop = { path = "../../crates/sex-laptop" }
 sex-i2c-dw = { path = "../../crates/sex-i2c-dw" }
 sex-hid-touch = { path = "../../crates/sex-hid-touch" }
+sex-gamepad = { path = "../../crates/sex-gamepad" }
 p256 = { version = "=0.13.2", default-features = false, features = ["arithmetic"] }
 acpi = { path = "../../vendor/acpi-6.1.1", default-features = false, features = ["alloc", "aml"] }
 sex_pdx = { package = "sex-pdx-model", path = "pdx-model" }

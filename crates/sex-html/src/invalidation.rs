@@ -93,6 +93,8 @@ pub fn classify_style_change(old: &Style, new: &Style) -> InvalidationKind {
         || old.grid_columns != new.grid_columns
         || old.grid_auto != new.grid_auto
         || old.grid_column != new.grid_column
+        || old.grid_areas != new.grid_areas
+        || old.grid_area != new.grid_area
         || old.box_sizing_border != new.box_sizing_border
         || old.letter_spacing != new.letter_spacing
         || old.vertical_super != new.vertical_super
