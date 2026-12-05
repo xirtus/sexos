@@ -13,7 +13,9 @@
 //! - entries naming a missing inode are dropped; two entries of one name get `~N`;
 //! - inodes no folder names go to `/lost+found` as `#ID`;
 //! - block records past a file's end, for a missing inode, out of the device, or sharing
-//!   a block another file uses, are dropped (the file reads zeros there);
+//!   a block another file uses, are dropped (the file reads zeros there); on format 2 a
+//!   block a reference count record covers may be shared, and repair writes the counts
+//!   again from how many files really use each block;
 //! - data blocks whose checksum fails are reported (and dropped from files taken back
 //!   from the older commit).
 use super::*;
@@ -43,6 +45,10 @@ pub struct Report {
     /// could miss them. Repair puts each one back where lookups find it; where a lookup
     /// finds a newer copy of the same key, that copy wins.
     pub misplaced: u64,
+    /// Format 2: shared blocks whose count record says another number of users, and
+    /// map groups the saved free-space map has wrong.
+    pub bad_counts: u64,
+    pub bad_map: u64,
     pub files: u64,
     pub dirs: u64,
 }
@@ -50,11 +56,11 @@ impl Report {
     /// Nothing to repair.
     pub fn clean(&self) -> bool {
         self.bad_nodes + self.bad_superblocks + self.bad_inodes + self.dangling_entries + self.duplicate_names + self.wrong_kinds
-            + self.orphans + self.stray_blocks + self.shared_blocks + self.bad_data + self.misplaced == 0
+            + self.orphans + self.stray_blocks + self.shared_blocks + self.bad_data + self.misplaced + self.bad_counts + self.bad_map == 0
     }
 }
 
-struct Super { generation: u64, root: u64, next: u64 }
+struct Super { generation: u64, root: u64, next: u64, version: u32, flags: u64 }
 
 fn superblocks<D: Device>(dev: &mut D, report: &mut Report) -> Result<Vec<Super>> {
     let mut b = [0u8; BLOCK];
@@ -64,8 +70,10 @@ fn superblocks<D: Device>(dev: &mut D, report: &mut Report) -> Result<Vec<Super>
         dev.read(s, &mut b).map_err(|_| Error::Io)?;
         if get_u64(&b, 0) != MAGIC_SB { continue; }
         magic = true;
-        if checksum(&b[..56]) != get_u64(&b, 56) || get_u64(&b, 8) != VERSION as u64 { report.bad_superblocks += 1; continue; }
-        out.push(Super { generation: get_u64(&b, 16), root: get_u64(&b, 24), next: get_u64(&b, 32) });
+        let version = get_u64(&b, 8);
+        if checksum(&b[..56]) != get_u64(&b, 56) || (version != VERSION as u64 && version != VERSION_1 as u64) { report.bad_superblocks += 1; continue; }
+        let flags = if version == VERSION as u64 { get_u64(&b, SB_FLAGS) } else { 0 };
+        out.push(Super { generation: get_u64(&b, 16), root: get_u64(&b, 24), next: get_u64(&b, 32), version: version as u32, flags });
     }
     if out.is_empty() { return Err(if magic { Error::Corrupt } else { Error::Unformatted }); }
     out.sort_by(|a, b| b.generation.cmp(&a.generation));
@@ -121,6 +129,9 @@ struct Plan {
     /// (folder, name) -> (child, kind), in name order per folder.
     entries: Vec<(u64, Vec<u8>, u64, Kind)>,
     blocks: Vec<(u64, u64, u64, u64)>,
+    /// Format 2: how many kept block maps use each shared block (two or more).
+    shared: BTreeMap<u64, u64>,
+    v2: bool,
     next_id: u64,
     /// Every block the old trees used, kept clear of the new tree's nodes.
     old_nodes: BTreeSet<u64>,
@@ -174,27 +185,69 @@ fn plan<D: Device>(dev: &mut D, deep: bool, report: &mut Report) -> Result<Plan>
         match decode_inode(v) { Ok(i) if k.off == 0 => { inodes.insert(k.id, i); } _ => report.bad_inodes += 1 }
     }
     if !matches!(inodes.get(&ROOT), Some((Kind::Dir, _, _))) { report.bad_inodes += 1; inodes.insert(ROOT, (Kind::Dir, 0, 0)); }
-    // Block maps: inside the file, inside the device, used once. The newest commit's
-    // files claim their blocks first; files taken from the older commit get what is left,
-    // and only blocks that still hold what they held then.
-    let mut used: BTreeSet<u64> = BTreeSet::new();
+    // Format 2's shared blocks: the ranges the count records name, and their counts.
+    let v2 = newest.version == VERSION;
+    let mut counted: BTreeMap<u64, u64> = BTreeMap::new();
+    for (k, v) in records.iter().filter(|(k, _)| k.id == SPACE && k.kind == K_REF) {
+        if !v2 || v.len() != 16 || get_u64(v, 8) < 2 { report.bad_counts += 1; continue; }
+        for b in k.off..k.off.saturating_add(get_u64(v, 0)).min(total) { counted.insert(b, get_u64(v, 8)); }
+    }
+    // Every block map as (file, file block, disk block, checksum, from the older commit):
+    // per-block records, and extents one block at a time.
+    let mut maps: Vec<(u64, u64, u64, u64, bool)> = Vec::new();
+    for (k, v) in records.iter() {
+        if k.id == SPACE { continue; }
+        let older = older_keys.contains(k);
+        if k.kind == K_BLOCK {
+            if v.len() != 16 { maps.push((k.id, k.off, u64::MAX, 0, older)); continue; }
+            maps.push((k.id, k.off, get_u64(v, 0), get_u64(v, 8), older));
+        } else if k.kind == K_EXT {
+            let Ok((start, len)) = ext_shape(v) else { maps.push((k.id, k.off, u64::MAX, 0, older)); continue };
+            for j in 0..len { maps.push((k.id, k.off + j, start.saturating_add(j), get_u64(v, 8 + 8 * j as usize), older)); }
+        }
+    }
+    // Block maps: inside the file, inside the device, used once (or as often as a count
+    // record says). The newest commit's files claim their blocks first; files taken from
+    // the older commit get what is left, and only blocks that still hold what they held then.
+    let mut used: BTreeMap<u64, u64> = BTreeMap::new();
     let mut blocks = Vec::new();
     let mut data = [0u8; BLOCK];
     for older in [false, true] {
-        for (k, v) in records.iter().filter(|(k, _)| k.kind == K_BLOCK && older_keys.contains(k) == older) {
-            let Some(&(kind, size, _)) = inodes.get(&k.id) else { report.stray_blocks += 1; continue };
-            if v.len() != 16 || kind != Kind::File || k.off.saturating_mul(BLOCK as u64) >= size { report.stray_blocks += 1; continue; }
-            let (block, sum) = (get_u64(v, 0), get_u64(v, 8));
+        for &(id, index, block, sum, _) in maps.iter().filter(|m| m.4 == older) {
+            let Some(&(kind, size, _)) = inodes.get(&id) else { report.stray_blocks += 1; continue };
+            if block == u64::MAX || kind != Kind::File || index.saturating_mul(BLOCK as u64) >= size { report.stray_blocks += 1; continue; }
             if block < SB_SLOTS || block >= total { report.stray_blocks += 1; continue; }
             // Kept clear of the new tree's nodes whatever happens to the record.
             old_nodes.insert(block);
-            if used.contains(&block) || main.nodes.contains(&block) { report.shared_blocks += 1; continue; }
+            let users = used.get(&block).copied().unwrap_or(0);
+            if main.nodes.contains(&block) || (users > 0 && (older || !counted.contains_key(&block))) { report.shared_blocks += 1; continue; }
             if (deep || older) && (dev.read_data(block, &mut data).is_err() || checksum(&data) != sum) {
                 report.bad_data += 1;
                 if older { continue; }
             }
-            used.insert(block);
-            blocks.push((k.id, k.off, block, sum));
+            used.insert(block, users + 1);
+            blocks.push((id, index, block, sum));
+        }
+    }
+    let mut shared = BTreeMap::new();
+    for (&b, &n) in &used { if n >= 2 { shared.insert(b, n); } }
+    for (&b, &n) in &counted { if used.get(&b).copied().unwrap_or(0) != n { report.bad_counts += 1; } }
+    // The saved free-space map, when the newest commit says it can be trusted: exactly
+    // the superblocks, the tree's nodes and the data its maps name.
+    if v2 && newest.flags & FLAG_MAP != 0 && main.bad == 0 {
+        let mut want: BTreeSet<u64> = main.nodes.iter().copied().collect();
+        want.extend(used.keys().copied());
+        want.extend(0..SB_SLOTS);
+        let mut have: BTreeSet<u64> = BTreeSet::new();
+        for (k, v) in records.iter().filter(|(k, _)| k.id == SPACE && k.kind == K_MAP) {
+            if !v.is_empty() && v.len() != GROUP_WORDS * 8 { report.bad_map += 1; continue; }
+            for b in 0..GROUP_BLOCKS {
+                let on = v.is_empty() || get_u64(v, (b / 64) as usize * 8) >> (b % 64) & 1 == 1;
+                if on { have.insert(k.off * GROUP_BLOCKS + b); }
+            }
+        }
+        if have != want {
+            report.bad_map += (have.symmetric_difference(&want).count() as u64).div_ceil(GROUP_BLOCKS).max(1);
         }
     }
     // Entries: to an inode that exists, of its kind, one per name.
@@ -276,7 +329,7 @@ fn plan<D: Device>(dev: &mut D, deep: bool, report: &mut Report) -> Result<Plan>
     report.dirs = inodes.values().filter(|i| i.0 == Kind::Dir).count() as u64;
     next_id = next_id.max(inodes.keys().max().copied().unwrap_or(ROOT) + 1);
     old_nodes.extend(main.nodes.iter().copied());
-    Ok(Plan { inodes, entries, blocks, next_id, old_nodes, generation: newest.generation, total })
+    Ok(Plan { inodes, entries, blocks, shared, v2, next_id, old_nodes, generation: newest.generation, total })
 }
 
 /// Reads the whole filesystem and says what is wrong; changes nothing. `deep` also reads
@@ -299,6 +352,7 @@ pub fn repair<'a, D: Device>(mut dev: D, mem: Memory<'a>, deep: bool) -> Result<
     let total = plan.total.min(dev.blocks()).min(Fs::<D>::capacity(&mem));
     let mut fs = Fs::empty(dev, mem, total);
     fs.reset_maps();
+    fs.v2 = plan.v2;
     // Nothing the old trees or the kept files use is written over.
     for &b in plan.old_nodes.iter().chain(plan.blocks.iter().map(|(_, _, b, _)| b)) {
         if b >= SB_SLOTS && b < total && !bit(fs.mem.used, b) { set_bit(fs.mem.used, b, true); fs.free -= 1; }
@@ -313,18 +367,57 @@ pub fn repair<'a, D: Device>(mut dev: D, mem: Memory<'a>, deep: bool) -> Result<
     for (&id, &(kind, size, mtime)) in &plan.inodes {
         fs.insert(Key { id, kind: K_INODE, off: 0 }, &encode_inode(kind, size, mtime))?;
     }
-    for &(id, index, block, sum) in &plan.blocks {
-        let mut v = [0u8; 16];
-        put_u64(&mut v, 0, block);
-        put_u64(&mut v, 8, sum);
-        fs.insert(Key { id, kind: K_BLOCK, off: index }, &v)?;
+    if plan.v2 {
+        // Extents: runs of a file's blocks that also lie side by side on disk.
+        let mut at = 0;
+        while at < plan.blocks.len() {
+            let (id, index, block, _) = plan.blocks[at];
+            let mut end = at + 1;
+            while end < plan.blocks.len() && end - at < EXT_MAX {
+                let (i2, x2, b2, _) = plan.blocks[end];
+                if i2 != id || x2 != index + (end - at) as u64 || b2 != block + (end - at) as u64 { break; }
+                end += 1;
+            }
+            let mut v = [0u8; VALUE_MAX];
+            put_u64(&mut v, 0, block);
+            for j in at..end { put_u64(&mut v, 8 + 8 * (j - at), plan.blocks[j].3); }
+            fs.insert(Key { id, kind: K_EXT, off: index }, &v[..8 + 8 * (end - at)])?;
+            at = end;
+        }
+        // Counts, as runs of blocks with the same number of users.
+        let shared: Vec<(u64, u64)> = plan.shared.iter().map(|(b, n)| (*b, *n)).collect();
+        let mut at = 0;
+        while at < shared.len() {
+            let mut end = at + 1;
+            while end < shared.len() && shared[end].0 == shared[end - 1].0 + 1 && shared[end].1 == shared[at].1 { end += 1; }
+            let mut v = [0u8; 16];
+            put_u64(&mut v, 0, (end - at) as u64);
+            put_u64(&mut v, 8, shared[at].1);
+            fs.insert(Key { id: SPACE, kind: K_REF, off: shared[at].0 }, &v)?;
+            at = end;
+        }
+        fs.shared = !shared.is_empty();
+        // Free space comes from the new tree at the next mount; the map is written from it.
+        fs.map_full = true;
+    } else {
+        for &(id, index, block, sum) in &plan.blocks {
+            let mut v = [0u8; 16];
+            put_u64(&mut v, 0, block);
+            put_u64(&mut v, 8, sum);
+            fs.insert(Key { id, kind: K_BLOCK, off: index }, &v)?;
+        }
     }
     for (dir, name, child, kind) in &plan.entries { fs.add_entry(*dir, name, *child, *kind)?; }
     fs.changed = true;
+    // Free space in memory still holds the old trees' blocks: this commit's map is not to
+    // be trusted, so the mount below walks the new tree, and the commit after it saves
+    // the map that walk found.
+    fs.suspect = true;
     fs.commit()?;
     // Mount again, so free space comes from the new tree alone.
     let (dev, mem) = fs.into_parts();
     let mut fs = Fs::mount(dev, mem)?;
+    if fs.has_changes() { fs.commit()?; }
     fs.verify()?;
     Ok((fs, report))
 }
@@ -547,7 +640,9 @@ mod tests {
     #[test]
     fn a_record_lookups_cannot_reach_is_put_back() {
         let mut store = Store::new();
-        let mut fs = Fs::format(Ram(vec![[0; BLOCK]; BLOCKS]), store.mem()).unwrap();
+        // Format 1: the damage came from sexfs of that time, and a format 1 mount walks
+        // every record, which is how it is counted.
+        let mut fs = Fs::format_version(Ram(vec![[0; BLOCK]; BLOCKS]), store.mem(), 1).unwrap();
         fs.mkdir(b"/many", 1).unwrap();
         for i in 0..300 {
             let id = fs.create(format!("/many/file-{:03}.txt", i).as_bytes(), 1).unwrap();

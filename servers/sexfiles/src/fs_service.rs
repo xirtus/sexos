@@ -90,8 +90,29 @@ fn commit_writes(fs: &mut Fs<'static, Disk>) {
 }
 static mut HEAL: (u64, u64, bool) = (0, 0, false); // (steps, records moved, gave up)
 /// Misplaced records wait to be healed: the server polls rather than blocks.
-pub fn heal_pending() -> bool {
+fn misplaced_pending() -> bool {
     match unsafe { &*core::ptr::addr_of!(STATE) } { State::Ready(fs) => fs.misplaced() > 0 && !unsafe { HEAL.2 }, _ => false }
+}
+/// Healing, or reading through the tree after a mount that read only the saved
+/// free-space map (format 2): the server polls rather than blocks.
+pub fn heal_pending() -> bool {
+    misplaced_pending() || matches!(unsafe { &*core::ptr::addr_of!(STATE) }, State::Ready(fs) if !fs.scrubbed())
+}
+static mut SCRUB_STEPS: u64 = 0;
+/// Between requests, after any heal: the next few leaves of the tree read and checked
+/// (what mounting a format 1 disk did all at once). Damage found here is logged and
+/// committed as "walk me": the next start walks the tree, meets it and repairs.
+fn scrub_idle(fs: &mut Fs<'static, Disk>) {
+    let steps = unsafe { &mut *core::ptr::addr_of_mut!(SCRUB_STEPS) };
+    *steps += 1;
+    match fs.scrub_step(16) {
+        Ok(false) => {}
+        Ok(true) => sex_pdx::serial_record!("[files.fs.scrubbed] steps={}", *steps),
+        Err(e) => {
+            let saved = fs.commit();
+            sex_pdx::serial_record!("[files.fs.scrub.damaged] steps={} error={:?} repair=next_start saved={}", *steps, e, saved.is_ok() as u8);
+        }
+    }
 }
 /// Between requests: a few leaves of records an older sexfs misplaced (names whose
 /// inode or blocks "were not found") put back where lookups find them, each step its own
@@ -99,6 +120,7 @@ pub fn heal_pending() -> bool {
 pub fn heal_idle() {
     if writes_pending() || !heal_pending() { return; }
     let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return };
+    if !misplaced_pending() { scrub_idle(fs); return; }
     let heal = unsafe { &mut *core::ptr::addr_of_mut!(HEAL) };
     let found = fs.misplaced();
     match fs.heal_step(4).and_then(|(moved, done)| fs.commit().map(|_| (moved, done))) {
@@ -120,7 +142,7 @@ pub fn heal_idle() {
 /// Between requests: the Organizer's next event, once nothing waits to be committed.
 /// The folder layout's move-once (`layout`) waits for its turn between requests.
 pub fn layout_pending() -> bool {
-    crate::layout::pending() && !heal_pending() && matches!(unsafe { &*core::ptr::addr_of!(STATE) }, State::Ready(_))
+    crate::layout::pending() && !misplaced_pending() && matches!(unsafe { &*core::ptr::addr_of!(STATE) }, State::Ready(_))
 }
 /// Between requests, once the store has healed: the folder layout's move-once.
 pub fn layout_idle() {
@@ -715,7 +737,8 @@ fn bring_up_on(sectors: u64) -> State {
     match Fs::mount(Disk { blocks }, memory()) {
         Ok(mut fs) => {
             let s = fs.statfs();
-            sex_pdx::serial_record!("[files.fs.mounted] total={} free={} generation={} misplaced={}", s.total, s.free, s.generation, fs.misplaced());
+            sex_pdx::serial_record!("[files.fs.mounted] total={} free={} generation={} misplaced={} format={}", s.total, s.free, s.generation, fs.misplaced(), fs.version());
+            settle_format(&mut fs);
             // Records an older sexfs left where lookups miss them are put back between
             // requests (`heal_idle`), never here: on a big disk that takes a while.
             if bin_needs_seed(&mut fs) {
@@ -757,6 +780,32 @@ fn bring_up_on(sectors: u64) -> State {
 }
 
 static mut NEEDS_MEDIA_SEED: bool = false;
+
+/// Asks Files to turn this disk's format 1 filesystem into format 2 at its next start
+/// (extents, saved free space, shared blocks). A system older than format 2 cannot mount
+/// the disk after that, so the file is made only once both boot slots carry format 2.
+const UPGRADE_MARK: &[u8] = b"/system/sexfs.upgrade";
+
+/// Right after mounting: a format 1 disk is upgraded when asked (UPGRADE_MARK); a format 2
+/// disk whose last commit could not vouch for its free-space map (so the mount walked the
+/// tree) saves the map it found now, so the next start reads it instead.
+fn settle_format(fs: &mut Fs<'static, Disk>) {
+    if fs.version() == 1 {
+        if fs.open(UPGRADE_MARK).is_err() { return; }
+        let done = fs.upgrade().and_then(|_| fs.remove_path(UPGRADE_MARK)).and_then(|_| fs.commit());
+        match done {
+            Ok(()) => sex_pdx::serial_record!("[files.fs.upgraded] format={} free={}", fs.version(), fs.statfs().free),
+            Err(e) => { let _ = fs.rollback(); sex_pdx::serial_record!("[files.fs.upgrade.failed] error={:?}", e); }
+        }
+        return;
+    }
+    if fs.has_changes() {
+        match fs.commit() {
+            Ok(()) => sex_pdx::serial_record!("[files.fs.map.saved] generation={}", fs.statfs().generation),
+            Err(e) => sex_pdx::serial_record!("[files.fs.map.failed] error={:?}", e),
+        }
+    }
+}
 
 fn bin_needs_seed(fs: &mut Fs<'static, Disk>) -> bool {
     match fs.open(b"/bin") {

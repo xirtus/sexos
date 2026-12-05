@@ -58,6 +58,26 @@ mutant no_flush_before_superblock 'for i in 0..self.mem.slots.len() {
         }'
 mutant overwrite_in_place 'if gen_of(&self.mem.cache[i]) == self.tx { self.mem.slots[i].dirty = true; return Ok((block, i)); }' 'self.mem.slots[i].dirty = true; return Ok((block, i));'
 mutant one_superblock 'self.dev.write(generation % SB_SLOTS, self.mem.scratch)' 'self.dev.write(0, self.mem.scratch)'
+# Format 2: a commit that does not save its free-space map, and a release that frees a
+# block another file still shares, must be caught too.
+mutant no_saved_map 'if self.v2 { self.save_map()?; }' ''
+mutant_space() {
+  mkdir -p "$TEST_DIR/$1/tests" "$TEST_DIR/$1/crates/sexfs/src"
+  cp "$ROOT_DIR/tests/sexfs.rs" "$TEST_DIR/$1/tests/"
+  cp "$ROOT_DIR"/crates/sexfs/src/*.rs "$TEST_DIR/$1/crates/sexfs/src/"
+  python3 - "$ROOT_DIR/crates/sexfs/src/space.rs" "$TEST_DIR/$1/crates/sexfs/src/space.rs" "$2" "$3" <<'PY'
+import sys
+s=open(sys.argv[1]).read();assert s.count(sys.argv[3])==1,sys.argv[3]
+open(sys.argv[2],'w').write(s.replace(sys.argv[3],sys.argv[4],1))
+PY
+  rustc --edition=2021 --test -O -A dead_code -A warnings "$TEST_DIR/$1/tests/sexfs.rs" -o "$TEST_DIR/$1/t" 2>/dev/null
+  if "$TEST_DIR/$1/t" --test-threads=1 a_power_cut a_kept_version >/dev/null 2>&1; then echo "[sexfs.negative] FAIL survived=$1"; exit 1; fi
+  echo "[sexfs.negative] rejected=$1"
+}
+mutant_space shared_freed_on_release 'if !self.shared {
+            for b in start..start + len { self.release(b); }' 'if true {
+            for b in start..start + len { self.release(b); }'
+mutant_space stale_map_group 'if self.get(k)? && self.value[..self.value_len] == v[..len] { return Ok(()); }' 'if self.get(k)? { return Ok(()); }'
 # The overwrite regression (x17 /bin refresh, 2026-11-29): with neither separator
 # rule, replacing every file of a full folder must lose records and fail.
 mkdir -p "$TEST_DIR/no_floor/tests" "$TEST_DIR/no_floor/crates/sexfs/src"
@@ -74,10 +94,11 @@ PY
 rustc --edition=2021 --test -O -A dead_code -A warnings "$TEST_DIR/no_floor/tests/sexfs.rs" -o "$TEST_DIR/no_floor/t" 2>/dev/null
 if "$TEST_DIR/no_floor/t" replacing_every_file >/dev/null 2>&1; then echo "[sexfs.negative] FAIL survived=no_separator_floor"; exit 1; fi
 echo "[sexfs.negative] rejected=no_separator_floor"
-# The scale model test must catch the same bug on its own, from random operations.
+# The scale model test must catch the same bug on its own, from random operations
+# (seed 4 runs on format 1, whose one-record-per-block tree is big enough for it).
 cp "$ROOT_DIR/tests/sexfs_scale.rs" "$TEST_DIR/no_floor/tests/"
 rustc --edition=2021 --test -O -A dead_code -A warnings --cfg 'feature="repair"' "$TEST_DIR/no_floor/tests/sexfs_scale.rs" -o "$TEST_DIR/no_floor/scale" 2>/dev/null
-if SEXFS_SCALE_SEEDS=2 "$TEST_DIR/no_floor/scale" --exact hundreds_of_files_to_several_mib_match_a_model_with_verify_after_every_operation >/dev/null 2>&1; then echo "[sexfs.negative] FAIL survived=no_separator_floor_scale"; exit 1; fi
+if SEXFS_SCALE_SEED=4 "$TEST_DIR/no_floor/scale" --exact hundreds_of_files_to_several_mib_match_a_model_with_verify_after_every_operation >/dev/null 2>&1; then echo "[sexfs.negative] FAIL survived=no_separator_floor_scale"; exit 1; fi
 echo "[sexfs.negative] rejected=no_separator_floor_scale"
 # A volume that build leaves is healed in place by today's (what Files does at mount).
 SEXFS_WRITE_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/no_floor/t" --exact sexfs::overwrite_tests::overwrite_damage_image_is_written_when_asked >/dev/null
