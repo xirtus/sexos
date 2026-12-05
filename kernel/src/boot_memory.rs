@@ -945,14 +945,22 @@ pub fn init_font_pack(display: u32, shell: u32) {
     let (virt, len) = (module.data().as_ptr() as u64, module.data().len() as u64);
     let length = len.next_multiple_of(4096);
     if virt % 4096 != 0 || length == 0 { return; }
-    let programs = sex_pdx::app_catalog::INCARNATIONS.iter().filter(|i| i.app == sex_pdx::app_catalog::App::Program).map(|i| i.target);
+    // Display, the Shell and every app row: Quil, Kaleidoscope, Spindle and programs.
+    let apps = sex_pdx::app_catalog::INCARNATIONS.iter().map(|i| i.target);
     let mut n = 0;
-    for target in [display, shell].into_iter().chain(sex_pdx::app_catalog::SPINDLE_TARGETS).chain(programs) {
+    for target in [display, shell].into_iter().chain(apps) {
         let Some(pd) = DOMAIN_REGISTRY.get(target) else { continue };
-        if target == 0 || pd.find_capability(f::SLOT as u32).is_some() { continue; }
+        if target == 0 { continue; }
+        if let Some(held) = pd.find_capability(f::SLOT as u32) {
+            if !matches!(held.data, CapabilityData::Region(g) if g.region_id == f::REGION_ID) {
+                crate::serial_println!("[boot.fonts.slot_taken] pd={}", target);
+            }
+            continue;
+        }
         let va = alias(pd, virt - hhdm, length, false, false);
         grant(pd, f::SLOT, RegionGrant { region_id: f::REGION_ID, virtual_base: va, length,
             rights: QUERY_VIEW | READ, dma_base: None, peer_pd: None });
+        if pd.find_capability(f::SLOT as u32).is_none() { crate::serial_println!("[boot.fonts.ungranted] pd={}", target); continue; }
         n += 1;
     }
     crate::serial_println!("[boot.fonts] bytes={} domains={} copies=1", len, n);

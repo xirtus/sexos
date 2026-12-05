@@ -102,7 +102,8 @@ pub fn warm() {
     // The script faces of the shared font pack (Georgian, Greek, Hebrew bold, Hangul,
     // Han in each reader's shapes), parsed now for the same reason.
     sex_font::stack::set_source(pack_source);
-    sex_font::stack::warm_all();
+    let (pack, faces) = sex_font::stack::warm_all();
+    sex_pdx::serial_record!("[display.fonts] pack={} faces={}", pack as u8, faces);
 }
 fn pack_source(s: &mut sex_font::stack::Stack) {
     #[cfg(target_os = "none")]

@@ -280,7 +280,8 @@ fn system_face(face: Face) -> Option<&'static Font<'static>> {
 }
 
 /// Parses every face now (Display does this at start, while its stack is shallow).
-pub fn warm_all() { let _ = with_system(|s| for f in ALL { s.face(f); }); }
+/// Returns whether a font pack is in use and how many faces parsed.
+pub fn warm_all() -> (bool, u32) { with_system(|s| { for f in ALL { s.face(f); } (s.has_pack(), s.parsed()) }).unwrap_or((false, 0)) }
 
 #[cfg(all(feature = "bundled-fonts", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn embedded(face: Face) -> Option<&'static [u8]> {
