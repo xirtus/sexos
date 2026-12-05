@@ -33,3 +33,14 @@ soon as Qupid opened.
 ## Proof
 
 x17: v345 test image (Stream Tube full screen, then `run qupid`).
+
+## Flat title bars after F5/F6 (x17 v344 lime, v350 purple)
+
+Every window's title bar turned one flat colour after a page reload. Cause: F5 and F6
+were raw Shell keys (`scancode_to_action`) that cycle the Scene appearance preset
+(F5: Default -> VioletGlass `0x503080` -> Graphite -> HighContrast) and custom tint
+(F6: BottleGlass teal). Any non-default preset turns `chrome_follows_theme` off in
+Display, so every frame drew the preset colour instead of its own candy palette.
+`desktop_shortcut` also kept 0x3b..=0x44 for the Shell even when Kaleidoscope was
+focused, so F5 "reload" recoloured the desktop. F5/F6 now go to the focused program;
+the look stays a Settings choice (Scene settings panel keys unchanged).

@@ -229,7 +229,7 @@ pub(crate) unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
                 if let Some(destination)=focused_clipboard_participant(){
                     if modifier || value!=1{return true;}
                     // Desktop function keys retain their existing Shell actions.
-                    if matches!(code,0x0f|0x29|0x3b..=0x44|0x46|0x52|0x57|0x58|0x59){return false;}
+                    if matches!(code,0x0f|0x29|0x3b..=0x3e|0x41..=0x44|0x46|0x52|0x57|0x58|0x59){return false;}
                     // Ctrl shortcuts follow the letter on the key under the active layout.
                     let shortcut=if APP_MODIFIERS.key(code).control{keyboard_layout::shortcut_code(code)}else{code};
                     let Some(normalized)=app_input_key_code(destination,shortcut) else{return true};
@@ -249,7 +249,7 @@ pub(crate) unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
                     let wants=program_keys(destination.subject);
                     let keypad=KEY_KEYPAD&&wants&sex_pdx::app_key::KEYPAD!=0;
                     // F11 (way out) and Scroll Lock (summon Spindle) always stay Shell's.
-                    let desktop_key=matches!(code,0x0f|0x29|0x3b..=0x44|0x46|0x52|0x57|0x58|0x59)
+                    let desktop_key=matches!(code,0x0f|0x29|0x3b..=0x3e|0x41..=0x44|0x46|0x52|0x57|0x58|0x59)
                         &&(code==0x57||code==0x46||wants&sex_pdx::app_key::DESKTOP_KEYS==0)
                         &&!(wants&sex_pdx::app_key::FUNCTION_KEYS!=0&&matches!(code,0x3b..=0x44|0x58));
                     // A key going up, a modifier's too, reaches the program as the press's

@@ -72,8 +72,10 @@ pub(crate) fn scancode_to_action(scancode: u8) -> Option<SurfaceAction> {
         0x0D => Some(SurfaceAction::GrowHeight),
         0x49 => Some(SurfaceAction::RestoreMinimized),
         0x3E => Some(SurfaceAction::ToggleTopBar),           // F4
-        0x3F => Some(SurfaceAction::CycleRenderTokenPreset), // F5
-        0x40 => Some(SurfaceAction::CycleCustomTint),        // F6
+        // F5 and F6 belong to the focused program (reload, address bar). They used to
+        // cycle the window-chrome preset and tint, which turned every title bar one flat
+        // colour (purple, lime) whenever someone reloaded a page; the look is a Settings
+        // choice, never a stray key (x17 v344/v350).
         0x41 => Some(SurfaceAction::ToggleSceneSettingsPanel), // F7
         0x3B => Some(SurfaceAction::LegacyFocusToggle),
         0x42 => Some(SurfaceAction::ToggleLinen),    // F8
