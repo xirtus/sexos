@@ -127,7 +127,10 @@ fn decorate(fb: *mut u32, y: usize, x0: usize, x1: usize, w: usize, h: usize, sc
     let overlay = frame.overlay;
     let mut wins = [Win::EMPTY; MAX_SURFACES];
     let mut n = 0;
-    for v in &frame.wins[..frame.n] {
+    // Below an opaque window filling the work area nothing shows: its rows skip
+    // every window under it (their shadows and corners land on covered pixels).
+    let n_rows = if frame.cut < frame.n && yi >= frame.cut_y { frame.cut } else { frame.n };
+    for v in &frame.wins[..n_rows] {
         let reach = v.shadow.reach() as i32;
         if yi < v.y - reach || yi >= v.y + v.h as i32 + reach { continue; }
         wins[n] = *v; n += 1;
@@ -138,8 +141,10 @@ fn decorate(fb: *mut u32, y: usize, x0: usize, x1: usize, w: usize, h: usize, sc
 }
 
 /// This frame's decorated windows in winner order (raised focus first).
-struct FrameWins { valid: bool, w: usize, h: usize, n: usize, wins: [Win; MAX_SURFACES], overlay: Option<Win> }
-impl FrameWins { const EMPTY: Self = Self { valid: false, w: 0, h: 0, n: 0, wins: [Win::EMPTY; MAX_SURFACES], overlay: None }; }
+/// `cut`: the windows from the first opaque, unfaded one filling the work area
+/// (`cut_y` down) onwards are hidden by it; `n` when there is none.
+struct FrameWins { valid: bool, w: usize, h: usize, n: usize, cut: usize, cut_y: i32, wins: [Win; MAX_SURFACES], overlay: Option<Win> }
+impl FrameWins { const EMPTY: Self = Self { valid: false, w: 0, h: 0, n: 0, cut: 0, cut_y: 0, wins: [Win::EMPTY; MAX_SURFACES], overlay: None }; }
 static mut FRAME_WINS: FrameWins = FrameWins::EMPTY;
 /// Display's render of one immutable scene: rows share one gathering of the
 /// windows until end_frame. Without it each row gathers its own.
@@ -150,6 +155,12 @@ pub fn begin_frame(w: usize, h: usize, scene: &crate::scene::SceneSnapshot) {
     gather(frame, w, h, scene.metrics.scale().max(1), scene.metrics.bar() as i32, scene);
 }
 pub fn end_frame() { unsafe { (*core::ptr::addr_of_mut!(FRAME_WINS)).valid = false; } }
+/// Frame cost by stage for [display.frame.cost] `parts=` (cycles): 0 prepare,
+/// 1 SilkBar strip rows, 2 passes over the body (glass, panels, menus, cursor),
+/// 3 output buffer wait and catch-up, 4 the whole publication (3 included).
+static mut PARTS: [u64; 5] = [0; 5];
+pub fn part(slot: usize, start: u64) { unsafe { let p = &mut *core::ptr::addr_of_mut!(PARTS); p[slot] = p[slot].wrapping_add(cycles_now().wrapping_sub(start)); } }
+pub fn take_parts() -> [u64; 5] { unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(PARTS)) } }
 /// Decoration cycles by part for the frame-cost report: 0 gather, 1 mark, 2 pixels.
 static mut SPLIT: [u64; 3] = [0; 3];
 fn split(slot: usize, start: u64) { unsafe { (*core::ptr::addr_of_mut!(SPLIT))[slot] = (*core::ptr::addr_of!(SPLIT))[slot].wrapping_add(cycles_now().wrapping_sub(start)); } }
@@ -160,6 +171,7 @@ fn gather(frame: &mut FrameWins, w: usize, h: usize, scale: u32, bar: i32, scene
     let wins = &mut frame.wins;
     let mut n = 0;
     let mut overlay: Option<Win> = None;
+    let mut cut: Option<(usize, i32)> = None;
     for pass in 0..2 {
         for s in scene.surfaces.iter() {
             if !s.active || s.w == 0 || s.h == 0 || (s.surface_id == focus) != (pass == 0) { continue; }
@@ -183,10 +195,12 @@ fn gather(frame: &mut FrameWins, w: usize, h: usize, scale: u32, bar: i32, scene
             if n < MAX_SURFACES {
                 wins[n] = Win { id: s.surface_id, x: sx, y: sy, w: sw, h: sh,
                     r: if full { 0 } else { shape::radius(scale, sw, sh) }, shadow, focused, fade };
+                if full && fade == 255 && cut.is_none() { cut = Some((n + 1, sy)); }
                 n += 1;
             }
         }
     }
+    (frame.cut, frame.cut_y) = cut.unwrap_or((n, 0));
     frame.n = n; frame.overlay = overlay; frame.w = w; frame.h = h; frame.valid = true;
 }
 

@@ -147,7 +147,7 @@ for trait in ['Copy','Clone','Send','Sync']:
 controls=[
  ('early-presentation','if !prepared{drop(preparation);backup.restore();return None;}','report_app_presented();\n    if !prepared{drop(preparation);backup.restore();return None;}','actual_combined_batches_publish_once_with_one_immutable_scene'),
  ('stale-unchanged-rows','let Some(first)=(0..w).find(|&x|row[x]!=old[x])else{continue};','let Some(first)=(0..w).find(|&x|row[x]!=old[x])else{continue};let first=first.max(1);','actual_combined_batches_publish_once_with_one_immutable_scene'),
- ('skip-cpu-copy','for(index,pixel)in row[first..end].iter().enumerate(){unsafe{core::ptr::write_volatile(out.add(first+index),*pixel);}}','/* omitted CPU copy */','actual_combined_batches_publish_once_with_one_immutable_scene'),
+ ('skip-cpu-copy','unsafe{core::ptr::copy_nonoverlapping(row.as_ptr().add(first),out.add(first),end-first);}','/* omitted CPU copy */','actual_combined_batches_publish_once_with_one_immutable_scene'),
  ('omit-raster-rollback','if !prepared{drop(preparation);backup.restore();return None;}','if !prepared{drop(preparation);return None;}','every_body_failure_restores_bookkeeping_and_retains_front'),
  ('recapture','let scene=lease.view();','drop(lease);let lease=SceneLease::capture(w,h,bar).unwrap();let scene=lease.view();','actual_combined_batches_publish_once_with_one_immutable_scene'),
  ('drop-strip-pass','if !body||plan.strip&&!raster_strip(target,scene){return false;}','if !body{return false;}','actual_combined_batches_publish_once_with_one_immutable_scene'),

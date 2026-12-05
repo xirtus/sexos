@@ -10,9 +10,10 @@ pub(super) unsafe fn paint(out: &mut [u32], width: usize, page: *const u32, pw: 
     }
     let height = out.len() / width;
     if (pw, ph) == (width, height) {
-        for (i, pixel) in out.iter_mut().enumerate() {
-            *pixel = unsafe { page.add(i).read_volatile() } & 0x00ff_ffff;
-        }
+        // The shown page is stable while Display reads it (the program paints
+        // the other): one block copy, then a vectorised mask.
+        unsafe { core::ptr::copy_nonoverlapping(page, out.as_mut_ptr(), out.len()); }
+        for pixel in out.iter_mut() { *pixel &= 0x00ff_ffff; }
         return;
     }
     // The previous client size may be on screen for one publication before
