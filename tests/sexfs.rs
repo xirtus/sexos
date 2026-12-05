@@ -6,7 +6,7 @@ use sexfs::*;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Default)]
-struct Disk { blocks: HashMap<u64, Box<[u8; BLOCK]>>, volatile: Vec<(u64, Box<[u8; BLOCK]>)> , size: u64, writes: u64, flushes: u64, crash_flush: Option<u64>, crash_at: Option<u64>, seed: u64, fail_reads: bool, runs: usize, run_cmds: u64, data_bytes: u64, ahead_on: bool, held: Option<(u64, Vec<u8>)>, ahead_served: u64 }
+struct Disk { blocks: HashMap<u64, Box<[u8; BLOCK]>>, volatile: Vec<(u64, Box<[u8; BLOCK]>)> , size: u64, writes: u64, flushes: u64, crash_flush: Option<u64>, crash_at: Option<u64>, seed: u64, fail_reads: bool, runs: usize, run_cmds: u64, data_bytes: u64, ahead_on: bool, held: Option<(u64, Vec<u8>)>, ahead_served: u64, meta_reads: u64, read_log: Option<Vec<u64>> }
 impl Device for Disk {
     fn blocks(&self) -> u64 { self.size }
     fn run_blocks(&self) -> usize { self.runs.max(1) }
@@ -63,6 +63,8 @@ impl Device for Disk {
     }
     fn read(&mut self, block: u64, out: &mut [u8; BLOCK]) -> std::result::Result<(), ()> {
         self.held = None;
+        self.meta_reads += 1;
+        if let Some(log) = self.read_log.as_mut() { log.push(block); }
         self.raw(block, out)
     }
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> std::result::Result<(), ()> {
@@ -422,7 +424,8 @@ fn legacy_contents() -> (Vec<u8>, Vec<u8>) { (bytes_of(51, 700 * 1024), bytes_of
 #[test]
 fn legacy_layout_image_is_written_when_asked() {
     let Ok(path) = std::env::var("SEXFS_WRITE_LEGACY_IMAGE") else { return };
-    let mut fs = fresh(LEGACY_SIZE);
+    // Format 1 as well: what every disk sexfs wrote before format 2.
+    let mut fs = Fs::format_version(Disk::new(LEGACY_SIZE), memory(LEGACY_SIZE, 32), 1).unwrap();
     fs.device().runs = 1024;
     fs.device().ahead_on = true;
     fs.mkdir(b"/docs", 1).unwrap();
@@ -469,7 +472,26 @@ fn a_volume_laid_out_the_old_way_mounts_reads_and_grows() {
     fs.verify().unwrap();
     sequential_read_cost(&mut fs, a.id, &whole);
     sequential_read_cost(&mut fs, b.id, &db);
-    eprintln!("[sexfs.legacy] mounted=1 verified=1 grew_bytes={}", more.len());
+    // Format 1 until asked; then format 2, old per-block records and new extents side by side.
+    assert_eq!(fs.version(), 1);
+    assert_eq!(fs.upgrade(), Ok(true));
+    fs.commit().unwrap();
+    let tail = bytes_of(55, 300 * 1024);
+    fs.write(a.id, whole.len() as u64, &tail, 3).unwrap();
+    fs.write(b.id, 4096, &tail[..9000], 3).unwrap();
+    fs.commit().unwrap();
+    let whole: Vec<u8> = whole.iter().chain(tail.iter()).copied().collect();
+    let mut db2 = db.clone();
+    db2[4096..4096 + 9000].copy_from_slice(&tail[..9000]);
+    let (dev, mem) = fs.into_parts();
+    let mut fs = Fs::mount(dev, mem).unwrap();
+    assert_eq!(fs.version(), 2);
+    fs.verify().unwrap();
+    sequential_read_cost(&mut fs, a.id, &whole);
+    sequential_read_cost(&mut fs, b.id, &db2);
+    let mut counts = vec![0u8; LEGACY_SIZE as usize];
+    assert!(fs.audit(&mut counts).unwrap().clean());
+    eprintln!("[sexfs.legacy] mounted=1 verified=1 grew_bytes={} upgraded=1", more.len());
 }
 
 #[test]
@@ -667,6 +689,8 @@ fn a_power_cut_at_any_write_leaves_a_whole_commit() {
         if !dev.volatile.is_empty() { dev.crash(); }
         crashes += 1;
         let mut after = Fs::mount(dev, mem).expect("every power cut must mount");
+        // Free space as the mount found it (format 2: the saved map) is exactly what the tree names.
+        audit_clean(&mut after, &format!("seed {seed} after the cut"));
         // Durable state is the last commit, or the one being written if its superblock landed.
         let matches_old = catch(&mut after, &tentative);
         let matches_new = attempted.as_ref().is_some_and(|m| catch(&mut after, m));
@@ -718,4 +742,254 @@ fn damage_is_detected_not_returned() {
 #[test]
 fn an_unformatted_disk_says_so() {
     assert!(matches!(Fs::mount(Disk::new(4096), memory(4096, 32)), Err(Error::Unformatted)));
+}
+
+
+// ---- format 2: extents, the saved free-space map, shared blocks ----
+
+fn audit_clean(fs: &mut Fs<'static, Disk>, at: &str) {
+    let mut counts = vec![0u8; fs.statfs().total as usize];
+    let a = fs.audit(&mut counts).unwrap();
+    assert!(a.clean(), "{at}: {a:?}");
+}
+fn remount2(fs: Fs<'static, Disk>) -> Fs<'static, Disk> {
+    let (dev, mem) = fs.into_parts();
+    Fs::mount(dev, mem).unwrap()
+}
+
+#[test]
+fn a_format_1_volume_upgrades_in_place_and_keeps_every_file() {
+    let size = 8192;
+    let mut fs = Fs::format_version(Disk::new(size), memory(size, 32), 1).unwrap();
+    let (mut model, mut r) = (Model::new(), Rng(77));
+    for tick in 0..300 { step(&mut fs, &mut model, &mut r, tick).unwrap(); if tick % 10 == 0 { fs.commit().unwrap(); } }
+    fs.commit().unwrap();
+    let mut fs = remount2(fs);
+    assert_eq!(fs.version(), 1);
+    check_model(&mut fs, &model);
+    // Nothing changes on disk until a commit.
+    assert_eq!(fs.upgrade(), Ok(true));
+    assert!(fs.has_changes());
+    fs.rollback().unwrap();
+    assert_eq!(fs.version(), 1, "a rollback forgets an upgrade not yet committed");
+    assert_eq!(fs.upgrade(), Ok(true));
+    fs.commit().unwrap();
+    assert_eq!(fs.upgrade(), Ok(false));
+    audit_clean(&mut fs, "upgraded");
+    let mut fs = remount2(fs);
+    assert_eq!(fs.version(), 2);
+    check_model(&mut fs, &model);
+    audit_clean(&mut fs, "upgraded, remounted");
+    // Old per-block records are cut, written over and removed like extents.
+    for tick in 300..900 {
+        step(&mut fs, &mut model, &mut r, tick).unwrap();
+        if tick % 10 == 0 { fs.commit().unwrap(); }
+        if tick % 100 == 0 { audit_clean(&mut fs, &format!("tick {tick}")); fs = remount2(fs); check_model(&mut fs, &model); }
+    }
+    fs.commit().unwrap();
+    audit_clean(&mut fs, "end");
+    let mut fs = remount2(fs);
+    check_model(&mut fs, &model);
+}
+
+#[test]
+fn extents_keep_a_big_file_map_small() {
+    let size = 32768u64;
+    let data = bytes_of(9, 64 * 1024 * 1024);
+    let mut nodes = [0u64; 2];
+    for (k, version) in [1u32, 2].into_iter().enumerate() {
+        let mut fs = Fs::format_version(Disk::new(size), memory(size, 64), version).unwrap();
+        fs.device().runs = 64;
+        let id = fs.create(b"/model.gguf", 1).unwrap();
+        // Files writes in pieces and commits every 8 MiB.
+        for (i, c) in data.chunks(64 * 1024).enumerate() { fs.write(id, (i * 64 * 1024) as u64, c, 1).unwrap(); if i % 128 == 127 { fs.commit().unwrap(); } }
+        fs.commit().unwrap();
+        nodes[k] = fs.verify().unwrap().0;
+        let mut got = vec![0u8; data.len()];
+        assert_eq!(fs.read(id, 0, &mut got).unwrap(), data.len());
+        assert!(got == data);
+    }
+    eprintln!("[sexfs.extents] 64MiB tree_nodes format1={} format2={}", nodes[0], nodes[1]);
+    assert!(nodes[1] * 4 <= nodes[0], "extents should need a quarter of the tree: {nodes:?}");
+}
+
+#[test]
+fn mount_reads_the_saved_map_not_every_record() {
+    let size = 65536u64;
+    let mut reads = [0u64; 2];
+    for (k, version) in [1u32, 2].into_iter().enumerate() {
+        let mut fs = Fs::format_version(Disk::new(size), memory(size, 256), version).unwrap();
+        fs.device().runs = 64;
+        fs.mkdir(b"/d", 1).unwrap();
+        // 600 small files and a few big ones: a tree of many leaves.
+        for i in 0..600 { let id = fs.create(format!("/d/f{i}").as_bytes(), 1).unwrap(); fs.write(id, 0, &bytes_of(i, 3000 + i as usize * 7), 1).unwrap(); }
+        for i in 0..4 { let id = fs.create(format!("/big{i}").as_bytes(), 1).unwrap(); fs.write(id, 0, &bytes_of(1000 + i, 24 << 20), 1).unwrap(); fs.commit().unwrap(); }
+        fs.commit().unwrap();
+        let free = fs.statfs().free;
+        let (mut dev, mem) = fs.into_parts();
+        dev.meta_reads = 0;
+        let mut fs = Fs::mount(dev, mem).unwrap();
+        reads[k] = fs.device().meta_reads;
+        assert_eq!(fs.statfs().free, free, "format {version}: free space after mount");
+        if version == 2 { audit_clean(&mut fs, "mounted"); }
+    }
+    eprintln!("[sexfs.mount] tree_reads format1={} format2={}", reads[0], reads[1]);
+    assert!(reads[1] * 10 <= reads[0], "mount should read the map, not the tree: {reads:?}");
+}
+
+#[test]
+fn a_kept_version_shares_every_block_that_did_not_change() {
+    let size = 16384u64;
+    let mut fs = fresh(size);
+    fs.device().runs = 64;
+    let start = fs.statfs().free;
+    let old = bytes_of(3, 2 << 20); // 512 blocks
+    let id = fs.create(b"/doc", 1).unwrap();
+    fs.write(id, 0, &old, 1).unwrap();
+    fs.commit().unwrap();
+    // A save that keeps the version: the new one written whole under a saving name,
+    // the old one moved aside, the new one in its place, then the unchanged blocks shared.
+    let mut new = old.clone();
+    new[5000..5010].copy_from_slice(b"0123456789"); // block 1
+    new[1 << 20] ^= 0xFF; // block 256
+    let tmp = fs.create(b"/.doc.saving", 2).unwrap();
+    fs.write(tmp, 0, &new, 2).unwrap();
+    fs.rename(b"/doc", b"/doc.v1").unwrap();
+    fs.rename(b"/.doc.saving", b"/doc").unwrap();
+    let mut buf = vec![0u8; 2 * BLOCK];
+    assert_eq!(fs.share_unchanged(tmp, id, &mut buf), Ok(510));
+    assert_eq!(fs.share_unchanged(tmp, id, &mut buf), Ok(0), "already shared");
+    fs.commit().unwrap();
+    audit_clean(&mut fs, "shared");
+    let used = start - fs.statfs().free;
+    assert!(used < 512 + 2 + 40, "two versions take {used} blocks, not ~1,024");
+    let mut fs = remount2(fs);
+    let read = |fs: &mut Fs<'static, Disk>, p: &[u8]| { let st = fs.open(p).unwrap(); let mut v = vec![0u8; st.size as usize]; fs.read(st.id, 0, &mut v).unwrap(); v };
+    assert!(read(&mut fs, b"/doc") == new && read(&mut fs, b"/doc.v1") == old);
+    // Writing one copy never changes the other.
+    let v1 = fs.open(b"/doc.v1").unwrap().id;
+    fs.write(v1, 100, b"only the old version", 3).unwrap();
+    fs.truncate(tmp, 3 * BLOCK as u64 + 5, 3).unwrap();
+    fs.commit().unwrap();
+    audit_clean(&mut fs, "written");
+    let mut old2 = old.clone();
+    old2[100..120].copy_from_slice(b"only the old version");
+    let mut fs = remount2(fs);
+    assert!(read(&mut fs, b"/doc.v1") == old2);
+    assert!(read(&mut fs, b"/doc") == new[..3 * BLOCK + 5]);
+    // Removing one keeps the other whole; removing both gives every data block back.
+    fs.remove_path(b"/doc").unwrap();
+    fs.commit().unwrap();
+    audit_clean(&mut fs, "one removed");
+    assert!(read(&mut fs, b"/doc.v1") == old2);
+    fs.remove_path(b"/doc.v1").unwrap();
+    fs.commit().unwrap();
+    audit_clean(&mut fs, "both removed");
+    let mut fs = remount2(fs);
+    let nodes = fs.verify().unwrap().0;
+    assert!(start - fs.statfs().free <= nodes, "blocks lost: {} used by {nodes} nodes", start - fs.statfs().free);
+}
+
+#[test]
+fn a_format_1_volume_shares_nothing() {
+    let size = 4096u64;
+    let mut fs = Fs::format_version(Disk::new(size), memory(size, 32), 1).unwrap();
+    let a = fs.create(b"/a", 1).unwrap();
+    let b = fs.create(b"/b", 1).unwrap();
+    let data = bytes_of(4, 40000);
+    fs.write(a, 0, &data, 1).unwrap();
+    fs.write(b, 0, &data, 1).unwrap();
+    let mut buf = vec![0u8; 2 * BLOCK];
+    assert_eq!(fs.share_unchanged(b, a, &mut buf), Ok(0));
+    fs.commit().unwrap();
+    let fs = remount2(fs);
+    assert_eq!(fs.version(), 1);
+}
+
+#[test]
+fn a_power_cut_while_saving_a_shared_version_leaves_a_whole_commit() {
+    // Every write of a versioned save cut in turn: the disk mounts from its saved map,
+    // that map is exactly the tree, and the files are the last commit's or the next's.
+    let size = 4096u64;
+    let old = bytes_of(5, 300 * 1024);
+    let mut new = old.clone();
+    new[70_000] ^= 1;
+    let base = {
+        let mut fs = fresh(size);
+        fs.device().runs = 16;
+        let id = fs.create(b"/doc", 1).unwrap();
+        fs.write(id, 0, &old, 1).unwrap();
+        fs.commit().unwrap();
+        fs.into_parts().0
+    };
+    let save = |fs: &mut Fs<'static, Disk>| -> sexfs::Result<()> {
+        let id = fs.open(b"/doc")?.id;
+        let tmp = fs.create(b"/.doc.saving", 2)?;
+        fs.write(tmp, 0, &new, 2)?;
+        fs.rename(b"/doc", b"/doc.v1")?;
+        fs.rename(b"/.doc.saving", b"/doc")?;
+        let mut buf = vec![0u8; 2 * BLOCK];
+        fs.share_unchanged(tmp, id, &mut buf)?;
+        fs.commit()
+    };
+    let total = { let mut d = base.clone(); d.writes = 0; let mut fs = Fs::mount(d, memory(size, 32)).unwrap(); save(&mut fs).unwrap(); fs.device().writes };
+    for cut in 1..=total {
+        let mut d = base.clone();
+        d.writes = 0;
+        d.crash_at = Some(cut);
+        d.seed = cut;
+        let mut fs = Fs::mount(d, memory(size, 32)).unwrap();
+        let _ = save(&mut fs);
+        let (mut d, _) = fs.into_parts();
+        d.crash_at = None;
+        d.volatile.clear();
+        let mut fs = Fs::mount(d, memory(size, 32)).unwrap();
+        fs.verify().unwrap();
+        audit_clean(&mut fs, &format!("cut {cut}"));
+        let st = fs.open(b"/doc").unwrap();
+        let mut got = vec![0u8; st.size as usize];
+        fs.read(st.id, 0, &mut got).unwrap();
+        if got == new {
+            let st = fs.open(b"/doc.v1").unwrap();
+            let mut v = vec![0u8; st.size as usize];
+            fs.read(st.id, 0, &mut v).unwrap();
+            assert!(v == old, "cut {cut}: kept version damaged");
+        } else {
+            assert!(got == old, "cut {cut}: neither version");
+            assert!(fs.open(b"/doc.v1").is_err());
+        }
+    }
+    eprintln!("[sexfs.version.powercut] cuts={total} all whole");
+}
+
+#[test]
+fn damage_the_map_mount_skipped_is_found_between_requests_and_walked_next_time() {
+    let size = 16384u64;
+    let mut fs = fresh(size);
+    fs.mkdir(b"/d", 1).unwrap();
+    for i in 0..400 { let id = fs.create(format!("/d/f{i}").as_bytes(), 1).unwrap(); fs.write(id, 0, &bytes_of(i, 5000), 1).unwrap(); }
+    fs.commit().unwrap();
+    // A clean tree: read through in steps, nothing found.
+    let mut fs = remount2(fs);
+    assert!(!fs.scrubbed());
+    let mut steps = 0;
+    while !fs.scrub_step(4).unwrap() { steps += 1; assert!(steps < 10_000); }
+    assert!(steps > 3 && fs.scrubbed() && !fs.has_changes());
+    // Damage a tree node the mount does not read.
+    let (mut dev, mem) = fs.into_parts();
+    dev.read_log = Some(Vec::new());
+    let fs = Fs::mount(dev, mem).unwrap();
+    let (mut dev, mem) = fs.into_parts();
+    let read: std::collections::HashSet<u64> = dev.read_log.take().unwrap().into_iter().collect();
+    let node = (2..size).filter(|b| !read.contains(b)).find(|b| dev.blocks.get(b).is_some_and(|d| d[..4] == 0x314E_5853u32.to_le_bytes())).expect("a node the mount skipped");
+    dev.blocks.get_mut(&node).unwrap()[300] ^= 0x5A;
+    let mut fs = Fs::mount(dev, mem).expect("the map mount does not read it");
+    let mut found = None;
+    for _ in 0..10_000 { match fs.scrub_step(4) { Ok(true) => break, Ok(false) => {} Err(e) => { found = Some(e); break } } }
+    assert_eq!(found, Some(Error::Corrupt), "scrub must find the damaged node");
+    assert!(fs.has_changes());
+    fs.commit().unwrap();
+    let (dev, mem) = fs.into_parts();
+    // The next mount walks the tree, meets the damage and says so: Files repairs then.
+    assert_eq!(Fs::mount(dev, mem).err(), Some(Error::Corrupt));
 }
