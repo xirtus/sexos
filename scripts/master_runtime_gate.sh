@@ -262,8 +262,11 @@ else
         grep -a '^\[layout\]' "$BUILD_LOG" | tail -40 || true
         # Why Splicy Studio (the slowest stage) rebuilt: cargo's first fingerprint reasons.
         fp=target/splicy-studio/x86_64-sex-std/release/splicy-studio.fingerprint.log
-        if [[ -s $fp ]]; then
-            grep -aE 'dirty|stale' "$fp" | head -12 | cut -c1-400 | sed 's/^/[gate.build.why] /' || true
+        if [[ -f $fp ]]; then
+            echo "[gate.build.why] $(wc -l <"$fp") log lines, $(grep -ac 'Compiling ' "$fp") crates compiled"
+            grep -aE 'fingerprint (dirty|error)|dirty:|stale:|err:' "$fp" | head -16 | cut -c1-400 | sed 's/^/[gate.build.why] /' || true
+        else
+            echo "[gate.build.why] no fingerprint log at $fp"
         fi
     else
         BUILD_GATE="FAIL"
