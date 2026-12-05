@@ -352,9 +352,137 @@ impl Remote {
     }
 }
 
+/// A live HLS stream: the playlist's MPEG-TS segments joined into one growing byte
+/// stream, which the decoder reads like any other live source.
+struct Hls {
+    playlist: String,
+    next_seq: Option<u64>,
+    queue: VecDeque<(u64, String)>,
+    ended: bool,
+    offset: u64,
+    refresh_at: u64,
+    target_ms: u64,
+    request: Option<(HlsFetch, net::Exchange)>,
+    failures: u8,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum HlsFetch {
+    Playlist,
+    Segment(u64),
+}
+
+/// How far the stream may run ahead of the decoder. The cache keeps 4 MiB.
+const HLS_AHEAD: u64 = 2 * 1024 * 1024;
+const HLS_SEGMENT_MAX: usize = 3 * 1024 * 1024;
+
+impl Hls {
+    fn get(window: &mut Window, url: &str, max: usize) -> Result<net::Exchange, String> {
+        net::Exchange::start(window, &sex_fetch::Request::get(url), None, max).map_err(|e| {
+            core::str::from_utf8(net::message(e))
+                .unwrap_or("Live connection failed.")
+                .to_string()
+        })
+    }
+
+    fn pump(&mut self, window: &mut Window, cache: &Rc<RefCell<Cache>>) -> Result<(), String> {
+        let now = sex_pdx::get_ticks();
+        if self.request.is_none() {
+            let hint = cache.borrow().hint;
+            if let Some(&(seq, ref url)) = self.queue.front()
+                && self.offset < hint + HLS_AHEAD
+            {
+                let exchange = Self::get(window, url, HLS_SEGMENT_MAX)?;
+                self.request = Some((HlsFetch::Segment(seq), exchange));
+            } else if !self.ended && now >= self.refresh_at {
+                let exchange = Self::get(window, &self.playlist, 512 * 1024)?;
+                self.request = Some((HlsFetch::Playlist, exchange));
+            } else if self.ended && self.queue.is_empty() {
+                cache.borrow_mut().total.get_or_insert(self.offset);
+                return Ok(());
+            } else {
+                return Ok(());
+            }
+        }
+        let (kind, exchange) = self.request.as_mut().unwrap();
+        match exchange.poll(window) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(e) => {
+                self.request = None;
+                return self.fail(core::str::from_utf8(net::message(e)).unwrap_or("Live download failed."));
+            }
+        }
+        let kind = *kind;
+        let (_, exchange) = self.request.take().unwrap();
+        let reply = match exchange.finish() {
+            Ok(reply) if reply.head.status == 200 => reply,
+            Ok(reply) => return self.fail(&format!("Live server returned HTTP {}.", reply.head.status)),
+            Err(e) => return self.fail(core::str::from_utf8(net::message(e)).unwrap_or("Live download failed.")),
+        };
+        self.failures = 0;
+        match kind {
+            HlsFetch::Playlist => {
+                let text = String::from_utf8_lossy(&reply.body);
+                let list = crate::native::hls_media(&text, &self.playlist);
+                self.target_ms = list.target_ms;
+                self.refresh_at = now + list.target_ms / 2;
+                self.ended = list.ended;
+                let first = self.next_seq.unwrap_or_else(|| {
+                    // Join a live stream three segments from its edge.
+                    let count = list.segments.len() as u64;
+                    if list.ended { list.sequence } else { list.sequence + count.saturating_sub(3) }
+                });
+                for (i, url) in list.segments.into_iter().enumerate() {
+                    let seq = list.sequence + i as u64;
+                    let queued = self.queue.back().map_or(self.next_seq.unwrap_or(first), |(last, _)| last + 1);
+                    if seq >= queued {
+                        self.queue.push_back((seq, url));
+                    }
+                }
+                if self.next_seq.is_none() {
+                    self.next_seq = Some(first);
+                    sex_pdx::serial_record!(
+                        "[streamtube.live.playlist] first={} queued={} target_ms={} ended={}",
+                        first,
+                        self.queue.len(),
+                        self.target_ms,
+                        self.ended
+                    );
+                }
+            }
+            HlsFetch::Segment(seq) => {
+                self.queue.pop_front();
+                self.next_seq = Some(seq + 1);
+                let len = reply.body.len() as u64;
+                cache.borrow_mut().insert(self.offset, reply.body);
+                self.offset += len;
+            }
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, message: &str) -> Result<(), String> {
+        self.failures += 1;
+        if self.failures > RETRY_LIMIT {
+            sex_pdx::serial_record!("[streamtube.live.failed] error={}", message);
+            return Err(message.into());
+        }
+        self.refresh_at = sex_pdx::get_ticks() + 500;
+        Ok(())
+    }
+
+    fn cancel(&mut self, window: &mut Window) {
+        if let Some((_, mut exchange)) = self.request.take() {
+            exchange.cancel(window);
+        }
+    }
+}
+
 enum Input {
     Remote(Remote),
     File(Vec<u8>),
+    Hls(Hls),
 }
 
 struct Track {
@@ -396,6 +524,7 @@ impl Track {
     fn pump(&mut self, window: &mut Window) -> Result<(), String> {
         match &mut self.input {
             Input::Remote(net) => net.pump(window, &self.cache),
+            Input::Hls(hls) => hls.pump(window, &self.cache),
             Input::File(path) => {
                 let mut cache = self.cache.borrow_mut();
                 let Some(at) = cache.needed() else {
@@ -512,6 +641,32 @@ impl Playback {
         Ok(Self::new(primary, audio))
     }
 
+    /// A live (or just-ended live) HLS stream of MPEG-TS segments.
+    pub fn open_hls(playlist: &str) -> Self {
+        let hls = Hls {
+            playlist: playlist.into(),
+            next_seq: None,
+            queue: VecDeque::new(),
+            ended: false,
+            offset: 0,
+            refresh_at: 0,
+            target_ms: 5000,
+            request: None,
+            failures: 0,
+        };
+        let track = Track::new(Input::Hls(hls), true, None);
+        track.cache.borrow_mut().wanted = None;
+        Self::new(track, None)
+    }
+
+    /// A saved video with its separately saved sound track.
+    pub fn open_files(window: &mut Window, video: &[u8], audio: &[u8]) -> Result<Self, String> {
+        let mut playback = Self::open_file(window, video)?;
+        let size = files::size(window, audio).map_err(|_| "Could not open saved sound.".to_string())?;
+        playback.audio = Some(Track::new(Input::File(audio.to_vec()), false, Some(size)));
+        Ok(playback)
+    }
+
     pub fn open_file(window: &mut Window, path: &[u8]) -> Result<Self, String> {
         let size = files::size(window, path).map_err(|error| {
             core::str::from_utf8(files::message(error))
@@ -529,8 +684,10 @@ impl Playback {
 
     pub fn cancel(&mut self, window: &mut Window) {
         for track in core::iter::once(&mut self.primary).chain(self.audio.iter_mut()) {
-            if let Input::Remote(remote) = &mut track.input {
-                remote.cancel(window);
+            match &mut track.input {
+                Input::Remote(remote) => remote.cancel(window),
+                Input::Hls(hls) => hls.cancel(window),
+                Input::File(_) => {}
             }
         }
         self.player = None;

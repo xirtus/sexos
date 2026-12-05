@@ -190,5 +190,39 @@ fn public_watch_capture() {
     }
 }
 
+#[test]
+fn sponsorblock_dearrow_chat_and_hls() {
+    assert_eq!(native::hash_prefix(ID), "6745");
+    let sb = json!([{"videoID":ID,"segments":[
+        {"segment":[10.5,20.0],"category":"sponsor","actionType":"skip"},
+        {"segment":[30.0,31.0],"category":"music_offtopic","actionType":"skip"}]},
+        {"videoID":"other","segments":[{"segment":[1.0,2.0],"category":"sponsor"}]}]);
+    assert_eq!(native::segments(&sb.to_string(), ID), [(10_500, 20_000)]);
+    let brand = json!({ID:{"titles":[{"title":"Orig","original":true,"votes":5},{"title":"Better >title","votes":0}]}});
+    assert_eq!(native::branding_title(&brand.to_string(), ID).as_deref(), Some("Better title"));
+    let chat = json!({"continuationContents":{"liveChatContinuation":{
+        "continuations":[{"invalidationContinuationData":{"continuation":"NEXT"}}],
+        "actions":[{"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{
+            "authorName":{"simpleText":"ann"},"message":{"runs":[{"text":"hi "},{"emoji":{"shortcuts":[":wave:"]}}]}}}}}]}}});
+    let (rows, next) = native::chat_page(&chat.to_string());
+    assert_eq!(rows, [("ann".to_owned(), "hi :wave:".to_owned())]);
+    assert_eq!(next.as_deref(), Some("NEXT"));
+    let next_answer = json!({"contents":{"twoColumnWatchNextResults":{"conversationBar":{"liveChatRenderer":{
+        "continuations":[{"reloadContinuationData":{"continuation":"RELOAD"}}],
+        "header":{"liveChatHeaderRenderer":{"viewSelector":{"sortFilterSubMenuRenderer":{"subMenuItems":[
+            {"title":"Top chat","selected":true,"continuation":{"reloadContinuationData":{"continuation":"TOP"}}},
+            {"title":"Live chat","selected":false,"continuation":{"reloadContinuationData":{"continuation":"ALL"}}}]}}}}}}}}});
+    assert_eq!(native::chat_tokens(&next_answer.to_string()), (Some("TOP".into()), Some("ALL".into())));
+    let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"avc1.4d401f,mp4a.40.2\",RESOLUTION=640x360\nhttps://m.example/360/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2900000,CODECS=\"avc1.4d401f,mp4a.40.2\",RESOLUTION=1280x720\n720/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5900000,CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080\n/x/1080.m3u8\n";
+    assert_eq!(native::hls_variant(master, "https://m.example/api/master.m3u8?a=1", 720).as_deref(), Some("https://m.example/api/720/index.m3u8"));
+    assert_eq!(native::hls_variant(master, "https://m.example/api/master.m3u8", 240).as_deref(), Some("https://m.example/360/index.m3u8"));
+    let media = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:5.0,\nseg100.ts\n#EXTINF:5.0,\nhttps://s.example/seg101.ts\n";
+    let list = native::hls_media(media, "https://s.example/live/index.m3u8");
+    assert_eq!(list.sequence, 100);
+    assert_eq!(list.target_ms, 5000);
+    assert_eq!(list.segments, ["https://s.example/live/seg100.ts", "https://s.example/seg101.ts"]);
+    assert!(!list.ended);
+}
+
 #[path = "../../../src/redirect.rs"]
 mod redirect;

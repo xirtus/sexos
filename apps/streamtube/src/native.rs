@@ -687,3 +687,243 @@ fn group(n: u64) -> String {
     }
     out
 }
+
+/// The first four hex digits of the video ID's SHA-256: SponsorBlock and DeArrow
+/// answer for every video sharing them, so the services never learn which one plays.
+pub fn hash_prefix(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(id.as_bytes());
+    format!("{:02x}{:02x}", digest[0], digest[1])
+}
+
+pub const SKIP_CATEGORIES: &str = "%5B%22sponsor%22%2C%22selfpromo%22%2C%22interaction%22%5D";
+
+pub fn segments_url(id: &str) -> String {
+    format!(
+        "https://sponsor.ajay.app/api/skipSegments/{}?categories={SKIP_CATEGORIES}&actionType=skip",
+        hash_prefix(id)
+    )
+}
+
+/// Skip intervals in milliseconds for exactly this video, sorted.
+pub fn segments(json: &str, id: &str) -> Vec<(u64, u64)> {
+    let Ok(data) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(u64, u64)> = data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["videoID"].as_str() == Some(id))
+        .flat_map(|m| m["segments"].as_array().into_iter().flatten().take(128))
+        .filter(|row| row["actionType"].as_str().is_none_or(|a| a == "skip"))
+        .filter(|row| {
+            matches!(row["category"].as_str(), Some("sponsor" | "selfpromo" | "interaction"))
+        })
+        .filter_map(|row| {
+            let start = row.pointer("/segment/0")?.as_f64()?;
+            let end = row.pointer("/segment/1")?.as_f64()?;
+            (start.is_finite() && end.is_finite() && 0.0 <= start && start < end && end <= 86_400.0)
+                .then(|| ((start * 1000.0) as u64, (end * 1000.0) as u64))
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+pub fn branding_url(id: &str) -> String {
+    format!("https://sponsor.ajay.app/api/branding/{}", hash_prefix(id))
+}
+
+/// DeArrow's community title for this video, when one is trusted.
+pub fn branding_title(json: &str, id: &str) -> Option<String> {
+    let data: Value = serde_json::from_str(json).ok()?;
+    data[id]["titles"]
+        .as_array()?
+        .iter()
+        .filter(|row| {
+            row["original"].as_bool() != Some(true)
+                && (row["locked"].as_bool() == Some(true)
+                    || row["votes"].as_i64().is_some_and(|v| v >= 0))
+        })
+        .filter_map(|row| row["title"].as_str())
+        .map(|title| one_line(&title.replace('>', ""), 200))
+        .find(|title| !title.trim().is_empty())
+}
+
+pub const LIVE_CHAT_URL: &str =
+    "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?prettyPrint=false";
+
+/// Top chat and all-messages tokens from a live video's watch-next answer.
+pub fn chat_tokens(json: &str) -> (Option<String>, Option<String>) {
+    let Ok(data) = serde_json::from_str::<Value>(json) else {
+        return (None, None);
+    };
+    let Some(chat) = first(&data, "liveChatRenderer") else {
+        return (None, None);
+    };
+    let mut top = None;
+    let mut all = None;
+    let mut items = Vec::new();
+    find(chat, "subMenuItems", &mut items);
+    for item in items.into_iter().filter_map(Value::as_array).flatten() {
+        let token = item
+            .pointer("/continuation/reloadContinuationData/continuation")
+            .and_then(Value::as_str)
+            .map(String::from);
+        if item["selected"].as_bool() == Some(true) || top.is_none() && all.is_none() {
+            top = top.or(token);
+        } else {
+            all = all.or(token);
+        }
+    }
+    let reload = chat
+        .pointer("/continuations/0/reloadContinuationData/continuation")
+        .and_then(Value::as_str)
+        .map(String::from);
+    (top.or(reload), all)
+}
+
+pub fn chat_body(token: &str) -> String {
+    serde_json::json!({"context":{"client":{"clientName":"WEB","clientVersion":WEB_CLIENT_VERSION,"hl":"en","gl":"US"}},"continuation":token}).to_string()
+}
+
+fn runs_text(node: &Value) -> String {
+    if let Some(text) = node["simpleText"].as_str() {
+        return text.into();
+    }
+    let mut out = String::new();
+    for run in node["runs"].as_array().into_iter().flatten() {
+        if let Some(text) = run["text"].as_str() {
+            out.push_str(text);
+        } else if let Some(emoji) = run.pointer("/emoji/shortcuts/0").and_then(Value::as_str) {
+            out.push_str(emoji);
+        } else if let Some(emoji) = run.pointer("/emoji/emojiId").and_then(Value::as_str) {
+            out.push_str(emoji);
+        }
+    }
+    out
+}
+
+/// New chat messages as (author, message) and the token for the next poll.
+pub fn chat_page(json: &str) -> (Vec<(String, String)>, Option<String>) {
+    let Ok(data) = serde_json::from_str::<Value>(json) else {
+        return (Vec::new(), None);
+    };
+    let live = &data["continuationContents"]["liveChatContinuation"];
+    let next = live["continuations"].as_array().into_iter().flatten().find_map(|c| {
+        ["invalidationContinuationData", "timedContinuationData", "reloadContinuationData"]
+            .iter()
+            .find_map(|k| c[*k]["continuation"].as_str())
+            .map(String::from)
+    });
+    let mut renderers = Vec::new();
+    for action in live["actions"].as_array().into_iter().flatten() {
+        find(action, "liveChatTextMessageRenderer", &mut renderers);
+        find(action, "liveChatPaidMessageRenderer", &mut renderers);
+    }
+    let rows = renderers
+        .into_iter()
+        .filter_map(|r| {
+            let author = runs_text(&r["authorName"]);
+            let message = runs_text(&r["message"]);
+            let paid = r["purchaseAmountText"]["simpleText"].as_str();
+            let message = match paid {
+                Some(amount) if message.is_empty() => amount.into(),
+                Some(amount) => format!("{amount} · {message}"),
+                None => message,
+            };
+            (!message.is_empty()).then(|| (one_line(&author, 60), one_line(&message, 200)))
+        })
+        .collect();
+    (rows, next)
+}
+
+/// The HLS address a live (or post-live) video plays from.
+pub fn hls_url(json: &str, id: &str) -> Result<(String, String), &'static str> {
+    let p: Value = serde_json::from_str(json).map_err(|_| "Invalid YouTube player response.")?;
+    if p["playabilityStatus"]["status"] != "OK" || p["videoDetails"]["videoId"] != id {
+        return Err("YouTube did not return a playable live video.");
+    }
+    let url = p["streamingData"]["hlsManifestUrl"]
+        .as_str()
+        .filter(|u| u.starts_with("https://") && !u.bytes().any(|b| b <= 32 || b == 127))
+        .ok_or("YouTube returned no live stream for this video.")?;
+    Ok((url.into(), p["videoDetails"]["title"].as_str().unwrap_or(id).into()))
+}
+
+/// Resolve `reference` against the playlist at `base`.
+pub fn join_url(base: &str, reference: &str) -> String {
+    if reference.starts_with("https://") || reference.starts_with("http://") {
+        return reference.into();
+    }
+    let scheme_end = base.find("://").map_or(0, |i| i + 3);
+    if reference.starts_with('/') {
+        let host_end = base[scheme_end..].find('/').map_or(base.len(), |i| i + scheme_end);
+        return format!("{}{reference}", &base[..host_end]);
+    }
+    let path = base.split(['?', '#']).next().unwrap_or(base);
+    let dir = path.rfind('/').filter(|&i| i >= scheme_end).map_or(path, |i| &path[..=i]);
+    format!("{dir}{reference}")
+}
+
+/// The best H.264 variant of an HLS master playlist within `limit` lines of height.
+pub fn hls_variant(master: &str, base: &str, limit: u16) -> Option<String> {
+    let mut best: Option<(u64, u64, String)> = None;
+    let mut fallback: Option<(u64, String)> = None;
+    let mut lines = master.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") else {
+            continue;
+        };
+        let Some(uri) = lines.by_ref().find(|l| !l.is_empty() && !l.starts_with('#')) else {
+            break;
+        };
+        let attr = |name: &str| {
+            attrs.split(',').find_map(|kv| kv.trim().strip_prefix(name)?.strip_prefix('='))
+        };
+        let height = attr("RESOLUTION")
+            .and_then(|r| r.split_once('x'))
+            .and_then(|(_, h)| h.parse::<u64>().ok())
+            .unwrap_or(0);
+        let bandwidth = attr("BANDWIDTH").and_then(|b| b.parse().ok()).unwrap_or(0);
+        let avc = !attrs.contains("CODECS") || attrs.contains("avc1");
+        let url = join_url(base, uri);
+        if !avc {
+            continue;
+        }
+        if height <= u64::from(limit) {
+            if best.as_ref().is_none_or(|(h, b, _)| (height, bandwidth) > (*h, *b)) {
+                best = Some((height, bandwidth, url));
+            }
+        } else if fallback.as_ref().is_none_or(|(h, _)| height < *h) {
+            fallback = Some((height, url));
+        }
+    }
+    best.map(|(_, _, u)| u).or(fallback.map(|(_, u)| u))
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct MediaPlaylist {
+    pub sequence: u64,
+    pub target_ms: u64,
+    pub ended: bool,
+    pub segments: Vec<String>,
+}
+
+pub fn hls_media(text: &str, base: &str) -> MediaPlaylist {
+    let mut list = MediaPlaylist { target_ms: 5000, ..MediaPlaylist::default() };
+    for line in text.lines().map(str::trim) {
+        if let Some(n) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            list.sequence = n.trim().parse().unwrap_or(0);
+        } else if let Some(n) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+            list.target_ms = n.trim().parse::<u64>().unwrap_or(5).clamp(1, 30) * 1000;
+        } else if line.starts_with("#EXT-X-ENDLIST") {
+            list.ended = true;
+        } else if !line.is_empty() && !line.starts_with('#') {
+            list.segments.push(join_url(base, line));
+        }
+    }
+    list
+}
