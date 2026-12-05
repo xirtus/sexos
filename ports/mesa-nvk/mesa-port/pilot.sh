@@ -75,8 +75,11 @@ def path(p):
 PYCRT
 # Use the integration branch's locked versions when resolving the runtime.
 cp "$repo/Cargo.lock" "$out/Cargo.lock"
+# PILOT_ONLINE=1 (CI): let Cargo and Meson fetch their pinned, hash-checked inputs.
+cargo_net=--offline; wrap_mode=nodownload
+if [[ -n ${PILOT_ONLINE:-} ]]; then cargo_net=; wrap_mode=default; fi
 std_source=$(python3 "$repo/scripts/sex_std_source.py" "$out/std-src")
-(cd "$repo" && __CARGO_TESTS_ONLY_SRC_ROOT="$std_source" cargo build --offline -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec \
+(cd "$repo" && __CARGO_TESTS_ONLY_SRC_ROOT="$std_source" cargo build $cargo_net -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec \
     --release --target "$repo/x86_64-sex-std.json" \
     --workspace --manifest-path "$out/Cargo.toml" --target-dir "$out/rust-build") \
     2>&1 | tee "$out/bitview.log"
@@ -192,7 +195,7 @@ PYFLAGS
 )
 export BINDGEN_EXTRA_CLANG_ARGS
 meson setup "$out/mesa-build" "$src" --cross-file "$out/sexos.ini" --native-file "$out/native.ini" \
-    --wrap-mode=nodownload -Dplatforms=[] -Dgallium-drivers=[] \
+    --wrap-mode="$wrap_mode" -Dplatforms=[] -Dgallium-drivers=[] \
     -Dvulkan-drivers=nouveau -Dglx=disabled -Degl=disabled -Dgbm=disabled \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled \
     -Dshader-cache=disabled -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled \
