@@ -12,27 +12,27 @@ note "toolchain: $(rustc -Vv | head -1) / $(cargo -V)"
 
 # ── STATIC ────────────────────────────────────────────────────────────────
 note "static: no std/libc/POSIX in arch/aarch64"
-grep -rEn 'std::|libc|posix|pthread' kernel/src/arch/aarch64/ && fail "std/libc/posix reference found" || true
+grep -rEn 'std::|libc|posix|pthread' kernel-arm64/src/ && fail "std/libc/posix reference found" || true
 
 note "static: no POR/TCR2 register WRITES (detection reads allowed)"
-grep -rEin 'msr[[:space:]]+(tcr2_el1|por_el0|por_el1)' kernel/src/arch/aarch64/ \
+grep -rEin 'msr[[:space:]]+(tcr2_el1|por_el0|por_el1)' kernel-arm64/src/ \
   | grep -vE ':[0-9]+:[[:space:]]*//' \
   && fail "POR/TCR2 write present (Phase 6 is detection-only)" || true
 
 note "static: no CPACR_EL1 write with any bit set"
-grep -rn 'CPACR_EL1' kernel/src/arch/aarch64/ | grep -vE ':[0-9]+:[[:space:]]*//' \
+grep -rn 'CPACR_EL1' kernel-arm64/src/ | grep -vE ':[0-9]+:[[:space:]]*//' \
   | grep -v 'xzr' | grep -v 'CPACR_EL1=0' \
   && fail "unexpected CPACR_EL1 manipulation" || true
 
 note "static: ERR_CAP_INVALID literal matches sex-pdx ABI source"
 PDXV=$(grep 'pub const ERR_CAP_INVALID' crates/sex-pdx/src/lib.rs | grep -oE '0x[0-9A-Fa-f_]+' | head -1 | tr -d '_')
-REGV=$(grep 'pub const ERR_CAP_INVALID' kernel/src/arch/aarch64/registers.rs | grep -oE '0x[0-9A-Fa-f_]+' | head -1 | tr -d '_')
+REGV=$(grep 'pub const ERR_CAP_INVALID' kernel-arm64/src/registers.rs | grep -oE '0x[0-9A-Fa-f_]+' | head -1 | tr -d '_')
 [ "$PDXV" = "$REGV" ] || fail "ERR_CAP_INVALID drift: sex-pdx=$PDXV registers=$REGV"
 
 note "static: ID_AA64MMFR3 decode regression (0x1000000011001111 -> s1poe=0)"
 python3 - <<'PY' || fail "ID_AA64MMFR3 decode regression failed"
 import re
-src = open('kernel/src/arch/aarch64/registers.rs').read()
+src = open('kernel-arm64/src/registers.rs').read()
 def shift(name):
     m = re.search(rf'pub const ID_AA64MMFR3_{name}_SHIFT: u64 = (\d+);', src)
     assert m, f"missing {name}_SHIFT"
@@ -51,7 +51,7 @@ print(f"[gate56] decode regression ok: {d}")
 PY
 
 note "static: arm64-require-poe feature declared"
-grep -q 'arm64-require-poe' kernel/Cargo.toml || fail "feature missing from kernel/Cargo.toml"
+grep -q 'arm64-require-poe' kernel-arm64/Cargo.toml || fail "feature missing from kernel-arm64/Cargo.toml"
 
 note "static: protection.rs remains unused"
 grep -rn 'protection::' kernel/src | grep -v 'src/protection.rs' && fail "protection.rs gained users" || true
@@ -76,7 +76,7 @@ B5=$(ls -t /Users/xmacbookm5/Projects/Sex_ArmV9/backups/sex_pre_phase5_*.tar.xz 
 if [ -z "$B5" ]; then fail "pre-phase5 backup not found"; else
   TMPD=$(mktemp -d)
   for f in kernel/src/lib.rs kernel/src/main.rs kernel/src/arch.rs \
-           kernel/src/arch/aarch64/serial.rs kernel/aarch64-linker.ld \
+           kernel-arm64/src/serial.rs kernel/aarch64-linker.ld \
            aarch64-sex.json; do
     mkdir -p "$TMPD/$(dirname $f)"
     tar -xOf "$B5" "Sex/$f" > "$TMPD/$f" 2>/dev/null || { fail "phase5 backup lacks $f"; continue; }
@@ -202,7 +202,7 @@ else
 fi
 
 note "static: tag-3 code-continuation literal present (USER_CODE_VA+0x30)"
-grep -q '=0x400030' kernel/src/arch/aarch64/exceptions.rs || fail "missing 0x400030 continuation literal"
+grep -q '=0x400030' kernel-arm64/src/exceptions.rs || fail "missing 0x400030 continuation literal"
 
 # ── RUNTIME ───────────────────────────────────────────────────────────────
 RUNTIME="SKIP_NO_QEMU"
