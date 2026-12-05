@@ -24,3 +24,15 @@ page now has its side contents column, article and Appearance panel in place (pa
 height 60,808 -> 32,616 px at 1400 wide, layout 115 -> 48 ms on the host). Test:
 `grid_template_areas_place_items_by_name_and_span_rows`. Still wrong there: the
 infobox table overflows its width.
+
+## Infobox lists (same day)
+
+- An inline-block with automatic width shrinks to fit: it is no wider than the line
+  it sits in unless its longest word needs more (`Layout::atomic`). It used to take
+  its full one-line width and run out of table cells.
+- Plain text from `::before`/`::after` (`content: ", "`) is laid out
+  (`Style::generated_text`), in the element's own font and colour, for inline
+  elements and at the first/last line of block containers. Escapes (icon fonts),
+  counters, `attr()`, and positioned, floated, hidden or own-font pseudo-elements
+  are still skipped.
+Test: `inline_block_list_in_a_table_cell_wraps_inside_the_cell`.

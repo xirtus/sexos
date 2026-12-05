@@ -701,3 +701,18 @@ fn grid_template_areas_place_items_by_name_and_span_rows() {
     assert_eq!(rect("text"), 55);
     assert_eq!(rect("footer"), 555, "the footer is below the taller of side and content");
 }
+
+#[test]
+fn inline_block_list_in_a_table_cell_wraps_inside_the_cell() {
+    // Wikipedia's infobox: a comma-separated list is an inline-block <ul> of inline <li>.
+    let html = "<style>body { margin: 0; font-size: 16px } table { width: 300px; border-collapse: collapse } td, th { padding: 0 }
+        ul { display: inline-block; margin: 0; padding: 0; list-style: none } li { display: inline-block; padding: 0 4px 0 0 }
+        li:after { content: ', ' } li:last-child:after { content: none }</style>
+      <table><tr><th>Paradigms</th><td>Multi-paradigm: <ul><li>concurrent</li><li>functional</li><li>generic</li><li>imperative</li><li>structured</li></ul></td></tr></table>";
+    let page = render(html, 1000, 600, &Fixed);
+    for (x, baseline, text) in texts(&page) {
+        let width = text.chars().count() as i32 * 8;
+        assert!(x + width <= 300, "{text:?} at x={x} baseline={baseline} runs past the 300px table: {:?}", texts(&page));
+    }
+    assert!(texts(&page).iter().any(|(_, _, t)| t.ends_with(',')) && texts(&page).iter().any(|(_, _, t)| t == "structured"), "the list's commas are generated: {:?}", texts(&page));
+}
