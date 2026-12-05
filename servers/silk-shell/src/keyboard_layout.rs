@@ -122,6 +122,6 @@ pub fn active_label() -> &'static str { keyboard().layout().label }
 /// Back to the state at boot: nothing held, the first chosen layout.
 #[allow(dead_code)]
 pub fn reset() {
-    unsafe { *core::ptr::addr_of_mut!(KEYBOARD) = sex_keymap::Keyboard::new(); CHOSEN = false; }
+    unsafe { *core::ptr::addr_of_mut!(KEYBOARD) = sex_keymap::Keyboard::new(); CHOSEN = -1; }
     *pinyin() = sex_ime::Pinyin::new();
 }

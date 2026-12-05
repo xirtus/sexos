@@ -684,6 +684,8 @@ pub enum Icon {
     Desktop,
     /// A person (head and shoulders): Users & Accounts.
     Person,
+    /// A globe (meridian, equator, latitude lines): Language & Region.
+    Globe,
 }
 
 fn fast_sqrtf(x: f32) -> f32 {
@@ -900,6 +902,17 @@ pub fn draw_icon(
             fill_ring(&mut r, 7.0, 7.0, 5.2, 1.3);
             stroke_line(&mut r, 7.0, 7.0, 7.0, 3.8, 0.75);
             stroke_line(&mut r, 7.0, 7.0, 9.4, 8.4, 0.75);
+        }
+        Icon::Globe => {
+            fill_ring(&mut r, 7.0, 7.0, 5.4, 1.1);
+            stroke_line(&mut r, 1.8, 7.0, 12.2, 7.0, 0.7);
+            stroke_line(&mut r, 2.8, 4.4, 11.2, 4.4, 0.6);
+            stroke_line(&mut r, 2.8, 9.6, 11.2, 9.6, 0.6);
+            // The meridian as a lens: two arcs drawn as short strokes.
+            for (a, b) in [((7.0, 1.6), (5.0, 4.4)), ((5.0, 4.4), (4.6, 7.0)), ((4.6, 7.0), (5.0, 9.6)), ((5.0, 9.6), (7.0, 12.4)),
+                           ((7.0, 1.6), (9.0, 4.4)), ((9.0, 4.4), (9.4, 7.0)), ((9.4, 7.0), (9.0, 9.6)), ((9.0, 9.6), (7.0, 12.4))] {
+                stroke_line(&mut r, a.0, a.1, b.0, b.1, 0.7);
+            }
         }
         Icon::Accessibility => {
             fill_disc(&mut r, 7.0, 2.6, 1.4);
