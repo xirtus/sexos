@@ -24,6 +24,10 @@ const SHELL_PD: u32 = 3;
 const PATIENCE_TICKS: u64 = 3_000;
 /// Between quiet asks for the hands while they are wanted but refused.
 const HANDS_RETRY_TICKS: u64 = 5_000;
+/// A key or pointer request the Shell answered `settling` goes again after this long,
+/// up to `AGAIN_MAX` times (about 2 s).
+const AGAIN_TICKS: u64 = 50;
+const AGAIN_MAX: u8 = 40;
 
 pub struct Silk {
     asm: Assembler, waiting: bool, following: bool, since: u64, next_tag: u16, lines: u32,
@@ -38,6 +42,9 @@ pub struct Silk {
     /// While the hands are wanted but not held (refused: the screen was locked), the
     /// next quiet ask; and the last `drive` answer shown, so a repeat is not printed.
     retry_at: u64, shown_drive: [u8; 24], shown_drive_len: usize,
+    /// The request waiting for its answer, and when it goes again after the Shell said
+    /// the desktop is still settling (focus just moved); how many times it went again.
+    current: Request, again_at: Option<u64>, agains: u8,
 }
 pub static mut SILK: Silk = Silk {
     asm: Assembler::new(), waiting: false, following: false, since: 0, next_tag: 1, lines: 0,
@@ -45,6 +52,7 @@ pub static mut SILK: Silk = Silk {
     hands_off: false, held: false, asked: None, person: false, driving: false,
     last: [0; 24], last_len: 0,
     retry_at: 0, shown_drive: [0; 24], shown_drive_len: 0,
+    current: Request::List, again_at: None, agains: 0,
 };
 
 impl Silk {
@@ -112,6 +120,16 @@ impl Silk {
     /// person turned the tether's input off. Asked once per change; while wanted but
     /// not held (the screen was locked), asked again every few seconds, quietly.
     pub fn hands(&mut self, live: bool, sb: &mut Scrollback) {
+        // A request the Shell asked to wait for goes again.
+        if let Some(at) = self.again_at {
+            if sex_pdx::get_ticks() < at { return; }
+            self.again_at = None;
+            self.waiting = false;
+            let req = self.current;
+            self.request(req, sb);
+            if !self.waiting { self.queued = 0; sb.push(b"silk: could not reach the shell"); }
+            return;
+        }
         let want = live && !self.hands_off;
         if self.waiting { return; }
         if self.asked == Some(want) {
@@ -128,6 +146,7 @@ impl Silk {
     }
 
     fn request(&mut self, req: Request, sb: &mut Scrollback) {
+        self.current = req;
         let tag = self.next_tag;
         self.next_tag = self.next_tag.wrapping_add(1).max(1);
         if self.send(req, tag) {
@@ -180,10 +199,21 @@ impl Silk {
         }
         // The Shell ended the grant (the screen was locked): ask again later.
         if line.windows(8).any(|w| w == b"no hands") { self.held = false; }
+        // Focus just moved: the same request goes again shortly, without a word.
+        let settling = matches!(got, Got::LineAndEnd { failed: true }) && line.windows(8).any(|w| w == b"settling") && self.agains < AGAIN_MAX;
+        if settling { quiet = true; }
         if !quiet { sb.push(line); }
         self.lines += 1;
         sex_pdx::serial_record!("[spindle.silk.line] tag={} n={} text={}", tag, self.lines, core::str::from_utf8(line).unwrap_or("?"));
         if let Got::LineAndEnd { failed } = got {
+            if settling {
+                // Still `waiting`: nothing else is sent until it went again.
+                self.agains += 1;
+                self.again_at = Some(sex_pdx::get_ticks() + AGAIN_TICKS);
+                self.since = sex_pdx::get_ticks();
+                return true;
+            }
+            self.agains = 0;
             self.waiting = false;
             self.following = false;
             sex_pdx::serial_record!("[spindle.silk.done] tag={} lines={} ok={}", tag, self.lines, (!failed) as u8);
