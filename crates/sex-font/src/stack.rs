@@ -282,7 +282,7 @@ fn system_face(face: Face) -> Option<&'static Font<'static>> {
 /// Parses every face now (Display does this at start, while its stack is shallow).
 pub fn warm_all() { let _ = with_system(|s| for f in ALL { s.face(f); }); }
 
-#[cfg(all(feature = "bundled-fonts", not(target_os = "none")))]
+#[cfg(all(feature = "bundled-fonts", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn embedded(face: Face) -> Option<&'static [u8]> {
     Some(match face {
         Face::Mono => include_bytes!("../../../assets/fonts/noto/NotoSansMono-Regular.ttf"),
@@ -303,7 +303,7 @@ fn embedded(face: Face) -> Option<&'static [u8]> {
     })
 }
 
-#[cfg(not(all(feature = "bundled-fonts", not(target_os = "none"))))]
+#[cfg(not(all(feature = "bundled-fonts", any(target_os = "linux", target_os = "macos", target_os = "windows"))))]
 fn embedded(_: Face) -> Option<&'static [u8]> { None }
 
 #[cfg(all(test, feature = "bundled-fonts"))]
