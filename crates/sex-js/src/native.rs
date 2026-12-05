@@ -2,7 +2,7 @@
 //! The native tier: quickjs.wasm translated to machine code at build time (wasm2c +
 //! clang, see build.rs). Same guest, same exports and imports as on wasmi, so the
 //! glue in sexjs.c and prelude.js is unchanged; linear memory keeps bounds checks.
-use super::{args_of, Error, Page, BYTE_OPS};
+use super::{args_of, engine_op, Error, Page, BYTE_OPS};
 use alloc::{alloc::{alloc_zeroed, dealloc, realloc, Layout}, format, string::String, vec::Vec};
 use core::ffi::c_void;
 
@@ -67,7 +67,7 @@ unsafe extern "C" fn w2c_dom_call(ctx: *mut Ctx, op: u32, ptr: u32, len: u32) ->
     let Some(args) = args_of(data, ptr as i32, len as i32) else { return u32::MAX };
     #[cfg(feature = "jit-profile")]
     let before = page.profile_ns();
-    let r = if op >= BYTE_OPS { page.call_bytes(op, &args) } else {
+    let r = if let Some(r) = engine_op(op, &args) { r } else if op >= BYTE_OPS { page.call_bytes(op, &args) } else {
         let Some(text) = args.iter().map(|a| core::str::from_utf8(a).ok()).collect::<Option<Vec<&str>>>() else { return u32::MAX };
         page.call(op, &text).map(String::into_bytes)
     };

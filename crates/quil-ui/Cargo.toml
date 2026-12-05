@@ -1,0 +1,12 @@
+[package]
+name = "quil-ui"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Quil's window apart from SexOS: a Kate-style editor GUI (toolbar, tabs, sidebar, find bar, menus, status bar) over quil-core, drawn into a pixel buffer and driven through a Host trait so host tests and snapshots prove it"
+
+[dependencies]
+quil-core = { path = "../quil-core" }
+sex-theme = { path = "../sex-theme", features = ["chrome"] }
+sex-font = { path = "../sex-font" }
+sex-icons = { path = "../sex-icons" }

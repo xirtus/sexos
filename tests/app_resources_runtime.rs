@@ -96,6 +96,7 @@ mod smp{pub fn shootdown_covers_all()->bool{crate::core_local::INITIALIZED_CORES
 mod program_frames{pub static FRAMES:crate::Mutex<Vec<u64>>=crate::Mutex::new(Vec::new());pub fn take()->Option<u64>{FRAMES.lock().pop()}pub fn take_unzeroed()->Option<u64>{take()}pub fn give(frame:u64){FRAMES.lock().push(frame)}pub fn available()->u64{FRAMES.lock().len() as u64}}
 mod crash_log{pub fn fault(_:u32,_:u64,_:u64,_:u64,_:u64,_:&str){}}
 mod service_memory{pub fn present(_:u32)->u64{0}}
+mod pixel_pages{pub fn release(_:u32){}}
 pub static ALLOCATOR:HeapLock=HeapLock;pub struct HeapLock;impl HeapLock{pub fn lock(&self)->Heap{Heap}}pub struct Heap;impl Heap{pub fn used(&self)->usize{0}}
 mod boot_memory{
  pub type ImageCopy=Vec<u8>;

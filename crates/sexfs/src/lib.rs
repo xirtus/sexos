@@ -64,11 +64,33 @@ pub trait Device {
         let _ = ahead;
         self.read_data_run(first, out)
     }
+    /// Does the device still keep blocks `first..first + blocks` from an earlier
+    /// `read_data_ahead`? Then a sequential read takes them with no walk for more.
+    fn holds(&self, first: u64, blocks: usize) -> bool { let _ = (first, blocks); false }
+    /// The drive's byte offset of `block`, when the drive may read file data straight to
+    /// a program (the blocks are stored as they are, not sealed). None by default.
+    fn direct_offset(&self, block: u64) -> Option<u64> { let _ = block; None }
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> core::result::Result<(), ()>;
     fn flush(&mut self) -> core::result::Result<(), ()>;
     /// Most blocks one `read_run` or `write_run` should carry. A device whose commands
     /// cost the same for one block or many says how many, and file data travels in runs.
     fn run_blocks(&self) -> usize { 1 }
+    /// File payload blocks `first + at[k]` (`at` rising), one per `BLOCK` of `out`: a
+    /// file's blocks in order on disk with a few unused blocks between some of them
+    /// (where an append rewrote a partial block). A device whose commands cost the same
+    /// for a few blocks more reads the whole span in one command and drops the gaps;
+    /// by default each side-by-side piece is one `read_data_run`.
+    fn read_data_gather(&mut self, first: u64, at: &[u16], out: &mut [u8]) -> core::result::Result<(), ()> {
+        if out.len() != at.len() * BLOCK { return Err(()); }
+        let mut k = 0;
+        while k < at.len() {
+            let mut end = k + 1;
+            while end < at.len() && at[end] == at[end - 1] + 1 { end += 1; }
+            self.read_data_run(first + at[k] as u64, &mut out[k * BLOCK..end * BLOCK])?;
+            k = end;
+        }
+        Ok(())
+    }
     /// Whole blocks `first..`, as many as `out` holds.
     fn read_run(&mut self, first: u64, out: &mut [u8]) -> core::result::Result<(), ()> {
         for (i, chunk) in out.chunks_exact_mut(BLOCK).enumerate() {
@@ -95,8 +117,12 @@ const LONG_RUN: usize = 1024;
 /// rewritten in a later commit (the partial last block an append fills) cannot go
 /// back in place, so it lands one or two blocks on; readahead skips such gaps.
 const NEAR: u64 = 8;
+/// Whole free bitmap words (64 blocks each) a streaming file's next blocks start in.
+const STRETCH_WORDS: usize = 4;
 /// Most unused blocks one readahead reads across between a file's blocks.
 const GAP_MAX: u64 = 2;
+/// Unused blocks one gathered read crosses between two of a file's blocks.
+const GATHER_GAP_MAX: u64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { File, Dir }
@@ -125,7 +151,8 @@ fn put_u16(b: &mut [u8], at: usize, v: usize) { b[at..at + 2].copy_from_slice(&(
 fn get_u64(b: &[u8], at: usize) -> u64 { u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) }
 fn put_u64(b: &mut [u8], at: usize, v: u64) { b[at..at + 8].copy_from_slice(&v.to_le_bytes()); }
 
-/// Word at a time, so checksums stay cheap for whole blocks.
+/// Word at a time, so checksums stay cheap for whole blocks. `sex_pdx::fs::block_sum`
+/// is the same function for programs that check direct reads; change both together.
 pub fn checksum(data: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64;
     let mut chunks = data.chunks_exact(8);
@@ -229,6 +256,54 @@ pub(crate) fn child_range(n: &[u8], i: usize, range: (Option<Key>, Option<Key>))
 pub(crate) fn in_range(k: Key, range: (Option<Key>, Option<Key>)) -> bool {
     range.0.map_or(true, |f| k >= f) && range.1.map_or(true, |c| k < c)
 }
+/// Scratch for one committed block-map walk. A parent names the nearby leaves a
+/// long read will need, including when the metadata allocator placed them in
+/// descending disk order. Only demanded nodes enter the tree cache and undergo
+/// its usual owner/checksum validation.
+struct LeafWindow<'a> {
+    bytes: &'a mut [u8],
+    first: u64,
+    count: usize,
+}
+
+impl<'a> LeafWindow<'a> {
+    fn new(bytes: &'a mut [u8]) -> Self { Self { bytes, first: 0, count: 0 } }
+
+    fn get(&self, block: u64) -> Option<&[u8; BLOCK]> {
+        let index = block.checked_sub(self.first)?;
+        if index >= self.count as u64 { return None; }
+        let start = index as usize * BLOCK;
+        self.bytes[start..start + BLOCK].try_into().ok()
+    }
+
+    fn prefetch<D: Device>(&mut self, dev: &mut D, total: u64, parent: &[u8], at: usize, until: Key) {
+        let child = child_at(parent, at);
+        if child < SB_SLOTS || child >= total { return; }
+        let limit = (self.bytes.len() / BLOCK).min(dev.run_blocks()).min(32) as u64;
+        let (mut first, mut last) = (child, child);
+        for next in at + 1..count(parent) {
+            if key_at(parent, next) >= until { break; }
+            let block = child_at(parent, next);
+            if block < SB_SLOTS || block >= total { break; }
+            let (lo, hi) = (first.min(block), last.max(block));
+            // Admit at most one extra physical block per wanted leaf.
+            let span = hi - lo + 1;
+            if span > limit || span > 2 * (next - at + 1) as u64 { break; }
+            (first, last) = (lo, hi);
+        }
+        if first == last { return; }
+        let span = (last - first + 1) as usize;
+        self.count = 0;
+        // Failure on a speculative neighbor does not fail the demanded leaf.
+        if dev.read_run(first, &mut self.bytes[..span * BLOCK]).is_ok() {
+            self.first = first;
+            self.count = span;
+        } else {
+            self.bytes = &mut [];
+        }
+    }
+}
+
 fn split_into(left: &mut [u8; BLOCK], right: &mut [u8; BLOCK]) -> Key {
     let c = count(left);
     let total = live_bytes(left);
@@ -291,7 +366,19 @@ pub struct Fs<'a, D: Device> {
     misplaced: u64,
     /// Where the next [`Fs::heal_step`] resumes its scan.
     heal_from: Option<Key>,
+    /// Cache slot each recently found tree block sat in, by a hash of its number: a
+    /// hint, checked against the slot before use, so a lookup is not a walk over
+    /// every slot (1,024 in Files) on each of a read's many tree descents.
+    memo: [core::cell::Cell<u32>; MEMO],
+    /// The partial file block (file, index, transaction) this transaction last wrote to
+    /// a new place, and that place: not in the last commit, so it may be rewritten there.
+    fresh_tail: Option<(u64, u64, u64)>,
+    fresh_block: u64,
+    /// The transaction in which `free_stretch` last found no stretch.
+    no_stretch: u64,
 }
+const MEMO: usize = 512;
+fn memo_at(block: u64) -> usize { ((block ^ (block >> 9) ^ (block >> 18)) as usize) & (MEMO - 1) }
 
 fn bit(map: &[u64], i: u64) -> bool { map[(i / 64) as usize] >> (i % 64) & 1 == 1 }
 fn set_bit(map: &mut [u64], i: u64, on: bool) {
@@ -332,7 +419,8 @@ impl<'a, D: Device> Fs<'a, D> {
 
     fn empty(dev: D, mem: Memory<'a>, total: u64) -> Self {
         Fs { dev, mem, total, root: 0, next_id: 0, generation: 0, tx: 0, free: 0, pending_count: 0, pending_span: (usize::MAX, 0), cursor: SB_SLOTS, meta_cursor: total.saturating_sub(1), clock: 0,
-            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None }
+            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None,
+            memo: [const { core::cell::Cell::new(u32::MAX) }; MEMO], fresh_tail: None, fresh_block: u64::MAX, no_stretch: u64::MAX }
     }
 
     fn reset_maps(&mut self) {
@@ -415,7 +503,14 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     // ---- block cache ----
-    fn find_slot(&self, block: u64) -> Option<usize> { self.mem.slots.iter().position(|s| s.block == block) }
+    fn find_slot(&self, block: u64) -> Option<usize> {
+        let hint = &self.memo[memo_at(block)];
+        let h = hint.get() as usize;
+        if self.mem.slots.get(h).is_some_and(|s| s.block == block) { return Some(h); }
+        let found = self.mem.slots.iter().position(|s| s.block == block)?;
+        hint.set(found as u32);
+        Some(found)
+    }
     fn victim(&mut self) -> Result<usize> {
         let mut best: Option<usize> = None;
         for (i, s) in self.mem.slots.iter().enumerate() {
@@ -437,11 +532,16 @@ impl<'a, D: Device> Fs<'a, D> {
         Ok(())
     }
     fn touch(&mut self, i: usize) { self.clock += 1; self.mem.slots[i].stamp = self.clock; }
-    fn fetch(&mut self, block: u64) -> Result<usize> {
+    fn fetch(&mut self, block: u64) -> Result<usize> { self.fetch_from(block, None) }
+    fn fetch_from(&mut self, block: u64, prefetched: Option<&[u8; BLOCK]>) -> Result<usize> {
         if let Some(i) = self.find_slot(block) { self.touch(i); return Ok(i); }
         if block < SB_SLOTS || block >= self.total { return Err(Error::Corrupt); }
         let i = self.victim()?;
-        self.dev.read(block, &mut self.mem.cache[i]).map_err(|_| Error::Io)?;
+        if let Some(bytes) = prefetched {
+            self.mem.cache[i].copy_from_slice(bytes);
+        } else {
+            self.dev.read(block, &mut self.mem.cache[i]).map_err(|_| Error::Io)?;
+        }
         let n = &self.mem.cache[i];
         if u32::from_le_bytes(n[..4].try_into().unwrap()) != MAGIC_NODE || get_u64(n, OFF_OWNER) != block
             || get_u64(n, OFF_SUM) != node_sum(n) { return Err(Error::Corrupt); }
@@ -512,7 +612,35 @@ impl<'a, D: Device> Fs<'a, D> {
                 }
             }
         }
+        // Nothing free just past the file's last block: start the next blocks where a
+        // long free stretch begins, so the ones after can line up behind them. First
+        // fit from the cursor would drop a streaming file into the one-block holes an
+        // old scattered file left, a few blocks apart all the way along.
+        if let Some(at) = self.free_stretch() {
+            set_bit(self.mem.used, at, true);
+            self.free -= 1;
+            self.cursor = at + 1;
+            return Ok(at);
+        }
         self.alloc()
+    }
+    /// The first block of STRETCH_WORDS whole free bitmap words (256 blocks, 1 MiB) from
+    /// the cursor on, wrapping once. A search that finds none is not repeated until the
+    /// next commit frees blocks.
+    fn free_stretch(&mut self) -> Option<u64> {
+        if self.free <= RESERVED || self.no_stretch == self.tx { return None; }
+        let words = ((self.total / 64) as usize).min(self.mem.used.len());
+        let first = (SB_SLOTS as usize).div_ceil(64);
+        let start = ((self.cursor / 64) as usize).clamp(first, words.max(first));
+        for (lo, hi) in [(start, words), (first, start)] {
+            let mut run = 0usize;
+            for w in lo..hi {
+                if self.mem.used[w] == 0 { run += 1; } else { run = 0; continue; }
+                if run == STRETCH_WORDS { return Some(((w + 1 - run) * 64) as u64); }
+            }
+        }
+        self.no_stretch = self.tx;
+        None
     }
     /// The disk block just past file block `index - 1`: where block `index` should go.
     fn data_hint(&mut self, id: u64, index: u64) -> Result<u64> {
@@ -721,6 +849,53 @@ impl<'a, D: Device> Fs<'a, D> {
         Ok(None)
     }
     fn get(&mut self, k: Key) -> Result<bool> { Ok(self.seek(k)? == Some(k)) }
+    /// The leaf slot and position of the first record at or after `k`, as `seek` finds it.
+    fn seek_leaf(&mut self, block: u64, k: Key, until: Key, depth: usize, window: &mut LeafWindow<'_>) -> Result<Option<(usize, usize)>> {
+        if depth > MAX_DEPTH { return Err(Error::Corrupt); }
+        let i = self.fetch_from(block, window.get(block))?;
+        let n = &self.mem.cache[i];
+        if level(n) == 0 {
+            let at = lower_bound(n, k);
+            return Ok(if at < count(n) { Some((i, at)) } else { None });
+        }
+        let (start, c) = (child_index(n, k), count(n));
+        for at in start..c {
+            let i = self.fetch(block)?;
+            let child = child_at(&self.mem.cache[i], at);
+            if !window.bytes.is_empty() && level(&self.mem.cache[i]) == 1
+                && window.get(child).is_none() && self.find_slot(child).is_none() {
+                window.prefetch(&mut self.dev, self.total, &self.mem.cache[i], at, until);
+            }
+            if let Some(found) = self.seek_leaf(child, k, until, depth + 1, window)? { return Ok(Some(found)); }
+        }
+        Ok(None)
+    }
+    /// The block records of file `id` from block `index` on, in order, while they are all
+    /// present and `each(k, disk block, checksum)` says go on; at most `max`. One tree
+    /// descent per leaf instead of one per 4 KiB block. Returns how many it gave.
+    fn walk_blocks(&mut self, id: u64, index: u64, max: usize, scratch: &mut [u8], mut each: impl FnMut(usize, u64, u64) -> bool) -> Result<usize> {
+        // A dirty node can be written on eviction while walking. Only retain a
+        // disk snapshot while this transaction's tree is fully committed.
+        let mut window = LeafWindow::new(if self.changed { &mut [] } else { scratch });
+        let until = Key { id, kind: K_BLOCK, off: index.saturating_add(max as u64) };
+        let mut n = 0usize;
+        while n < max {
+            let want = Key { id, kind: K_BLOCK, off: index + n as u64 };
+            let root = self.root;
+            let Some((i, mut at)) = self.seek_leaf(root, want, until, 0, &mut window)? else { return Ok(n) };
+            let node = &self.mem.cache[i];
+            let c = count(node);
+            while at < c && n < max {
+                if key_at(node, at) != (Key { id, kind: K_BLOCK, off: index + n as u64 }) { return Ok(n); }
+                let v = val_at(node, at);
+                if v.len() < 16 { return Err(Error::Corrupt); }
+                if !each(n, get_u64(v, 0), get_u64(v, 8)) { return Ok(n); }
+                n += 1;
+                at += 1;
+            }
+        }
+        Ok(n)
+    }
 
     // ---- files ----
     fn check(&self) -> Result<()> { if self.poisoned { Err(Error::Poisoned) } else { Ok(()) } }
@@ -886,9 +1061,24 @@ impl<'a, D: Device> Fs<'a, D> {
         }
         self.mem.scratch[inside..inside + take].copy_from_slice(&data[..take]);
         let sum = checksum(&self.mem.scratch[..]);
+        // A partial block this transaction already wrote somewhere new is no part of the
+        // last commit: write it again where it is. Copying it on every small append left
+        // a file written in network-sized pieces with one block kept per 2-4 on disk.
+        if self.fresh_tail == Some((id, index, self.tx)) && self.get(Key { id, kind: K_BLOCK, off: index })? {
+            let block = get_u64(&self.value, 0);
+            if self.fresh_block == block {
+                self.dev.write(block, self.mem.scratch).map_err(|_| Error::Io)?;
+                let mut v = [0u8; 16];
+                put_u64(&mut v, 0, block);
+                put_u64(&mut v, 8, sum);
+                self.insert(Key { id, kind: K_BLOCK, off: index }, &v)?;
+                return Ok(take);
+            }
+        }
         let block = self.alloc_data(hint)?;
         self.dev.write(block, self.mem.scratch).map_err(|_| Error::Io)?;
         self.map_block(id, index, block, sum)?;
+        if inside + take < BLOCK { (self.fresh_tail, self.fresh_block) = (Some((id, index, self.tx)), block); }
         Ok(take)
     }
     fn map_block(&mut self, id: u64, index: u64, block: u64, sum: u64) -> Result<()> {
@@ -906,6 +1096,29 @@ impl<'a, D: Device> Fs<'a, D> {
         self.dev.read_data(block, self.mem.scratch).map_err(|_| Error::Io)?;
         if checksum(&self.mem.scratch[..]) != sum { return Err(Error::Corrupt); }
         Ok(true)
+    }
+    /// Where the file's blocks from `index` lie on disk, with their checksums: one
+    /// `(block, sum)` per entry of `out`, stopping at a hole or a block that is not
+    /// file data. For a reader that moves the bytes itself (Files' direct reads, which
+    /// the drive writes into the program's memory) and checks each block's sum after.
+    /// File data reaches the disk before the tree names it, and a replaced block is not
+    /// reused before the next commit, so the map stays good until the file changes.
+    pub fn block_map(&mut self, id: u64, index: u64, out: &mut [(u64, u64)]) -> Result<usize> {
+        self.block_map_with_scratch(id, index, out, &mut [])
+    }
+    /// As `block_map`, with private scratch for reading adjacent tree leaves in
+    /// one device call. At most 128 KiB is used and an empty slice is valid.
+    pub fn block_map_with_scratch(&mut self, id: u64, index: u64, out: &mut [(u64, u64)], scratch: &mut [u8]) -> Result<usize> {
+        self.guarded(|f| {
+            let (kind, _, _) = f.inode(id)?;
+            if kind != Kind::File { return Err(Error::IsDir); }
+            let total = f.total;
+            f.walk_blocks(id, index, out.len(), scratch, |k, block, sum| {
+                if block < SB_SLOTS || block >= total { return false; }
+                out[k] = (block, sum);
+                true
+            })
+        })
     }
     pub fn read(&mut self, id: u64, offset: u64, out: &mut [u8]) -> Result<usize> {
         self.guarded(|f| {
@@ -941,32 +1154,62 @@ impl<'a, D: Device> Fs<'a, D> {
         let want = (out.len() / BLOCK).min(self.dev.run_blocks()).min(RUN_MAX);
         if want < 2 { return Ok(0); }
         let mut sums = [0u64; RUN_MAX];
-        let (mut first, mut n) = (0u64, 0usize);
-        while n < want {
-            if !self.get(Key { id, kind: K_BLOCK, off: index + n as u64 })? { break; }
-            let block = get_u64(&self.value, 0);
-            if n == 0 { first = block; } else if block != first + n as u64 { break; }
-            if block < SB_SLOTS || block >= self.total { return Err(Error::Corrupt); }
-            sums[n] = get_u64(&self.value, 8);
-            n += 1;
-        }
+        // Each block's place after `first`. Up to GAP_MAX unused blocks may sit between
+        // two of them (an append rewrote a partial block one place on), as long as the
+        // whole span fits one device command: one command, not one per piece.
+        let mut at = [0u16; RUN_MAX];
+        let span_max = self.dev.run_blocks().min(u16::MAX as usize) as u64;
+        let (mut first, mut bad, mut gaps) = (0u64, false, false);
+        let total = self.total;
+        let n = self.walk_blocks(id, index, want, &mut [], |k, block, sum| {
+            if block < SB_SLOTS || block >= total { bad = true; return false; }
+            if k == 0 { first = block; } else {
+                let prev = first + at[k - 1] as u64;
+                // Unused blocks read across stay under one per block kept.
+                if block <= prev || block > prev + 1 + GATHER_GAP_MAX || block - first >= span_max
+                    || block - first >= 2 * (k as u64 + 1) + 2 { return false; }
+                gaps |= block != prev + 1;
+            }
+            at[k] = (block - first) as u16;
+            sums[k] = sum;
+            true
+        })?;
+        if bad { return Err(Error::Corrupt); }
         if n < 2 { return Ok(0); }
+        // A sequential reader whose gaps are the readahead's kind (at most GAP_MAX
+        // blocks, where a commit fell inside an append) keeps the readahead path below,
+        // which reads across them ahead of the request. Any other gapped read takes the
+        // whole span now, in one command.
+        let ahead_kind = self.sequential == (id, index)
+            && at[..n].windows(2).all(|w| (w[1] - w[0]) as u64 <= 1 + GAP_MAX);
+        let n = if gaps && ahead_kind {
+            at[..n].iter().zip(0u16..).take_while(|(a, k)| **a == *k).count()
+        } else { n };
+        if n < 2 { return Ok(0); }
+        if gaps && !ahead_kind {
+            self.sequential = (id, index + n as u64);
+            let run = &mut out[..n * BLOCK];
+            self.dev.read_data_gather(first, &at[..n], run).map_err(|_| Error::Io)?;
+            for j in 0..n {
+                if checksum(&run[j * BLOCK..(j + 1) * BLOCK]) != sums[j] { return Err(Error::Corrupt); }
+            }
+            return Ok(n);
+        }
         // A sequential reader gets the file's next blocks in the same command, as many as
         // follow in order on disk and fit one run. Up to GAP_MAX unused blocks between two
         // of them (where a later append rewrote a partial block) are read across: one
         // command with a few spare blocks beats one command per piece.
         let mut ahead = 0usize;
-        if self.sequential == (id, index) {
+        if self.sequential == (id, index) && !self.dev.holds(first, n) {
             let room = self.dev.run_blocks().min(LONG_RUN).saturating_sub(n);
-            let (mut k, mut end) = (n as u64, first + n as u64);
-            loop {
-                if !self.get(Key { id, kind: K_BLOCK, off: index + k })? { break; }
-                let block = get_u64(&self.value, 0);
-                if block < end || block > end + GAP_MAX || block >= self.total { break; }
+            let mut end = first + n as u64;
+            self.walk_blocks(id, index + n as u64, room, &mut [], |_, block, _| {
+                if block < end || block > end + GAP_MAX || block >= total { return false; }
                 let span = (block + 1 - first) as usize - n;
-                if span > room { break; }
-                (ahead, end, k) = (span, block + 1, k + 1);
-            }
+                if span > room { return false; }
+                (ahead, end) = (span, block + 1);
+                true
+            })?;
         }
         self.sequential = (id, index + n as u64);
         let run = &mut out[..n * BLOCK];

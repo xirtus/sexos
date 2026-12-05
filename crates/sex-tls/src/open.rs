@@ -517,6 +517,8 @@ impl Session {
         n
     }
     pub fn wire_waiting(&self) -> usize { self.wire_out.len() }
+    /// Plaintext bytes `send` takes now.
+    pub fn send_room(&self) -> usize { QUEUE.saturating_sub(self.plain_out.len()) }
     pub fn send(&mut self, bytes: &[u8]) -> usize {
         let n = bytes.len().min(QUEUE.saturating_sub(self.plain_out.len()));
         self.plain_out.extend_from_slice(&bytes[..n]);

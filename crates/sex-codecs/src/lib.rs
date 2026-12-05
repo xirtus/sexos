@@ -18,14 +18,20 @@ extern crate std;
 extern crate alloc;
 
 pub mod animation;
+pub mod av1_obu_parser;
 pub mod avif;
 pub mod error;
 pub mod format;
 pub mod gif;
+pub mod h264_vp9_nal;
 pub mod heic;
 pub mod image;
 pub mod isobmff;
 pub mod limits;
+pub mod mp4_fmp4_demux;
+pub mod opus_frame_decode;
+pub mod video_4k60_eme;
+pub mod webcodecs_api;
 pub mod webp;
 
 pub use animation::{AnimationDecoder, FrameTiming};

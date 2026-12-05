@@ -59,6 +59,7 @@ mod hot_corners_glue;
 mod program_notify;
 mod startup;
 mod boot_windows;
+mod picker_glue;
 mod shortcuts;
 mod shortcuts_glue;
 mod widgets_glue;
@@ -341,6 +342,8 @@ unsafe fn shell_registration_reply_poll() {
         if entry.registration_reply && !entry.dead && pdx_reply(entry.target,entry.surface) == 0 {
             entry.registration_reply=false;
             sex_pdx::serial_record!("[shell.app.registered.reply] target={} task={} surface={} committed=1",entry.target,entry.task,entry.surface);
+            // A window the person sees: this run comes back with the session.
+            session_tell(sex_pdx::session_restore::SHOWN,entry.target,entry.task,0);
         }
     }
 }
@@ -10490,12 +10493,12 @@ unsafe fn program_keys(subject:sex_pdx::clipboard::Subject)->u64{
 }
 /// A program asks for desktop keys or numpad marks; only a running program can.
 unsafe fn shell_keys_message(msg:&sex_pdx::PdxMessage)->bool{
-    use sex_pdx::app_key::{OP_KEYS,DESKTOP_KEYS,KEYPAD};
+    use sex_pdx::app_key::{OP_KEYS,DESKTOP_KEYS,FUNCTION_KEYS,KEYPAD};
     if msg.type_id!=OP_KEYS{return false}
     let subject=sex_pdx::clipboard::Subject{pd:msg.caller_pd,task:msg.caller_task};
     let program=APP_CUSTODY.iter().flatten().any(|e|e.target==subject.pd&&e.task==subject.task&&!e.dead&&!e.retired
         &&app_catalog::by_surface(e.target,e.surface).is_some_and(|r|r.app==app_catalog::App::Program));
-    let flags=msg.arg0&(DESKTOP_KEYS|KEYPAD);
+    let flags=msg.arg0&(DESKTOP_KEYS|FUNCTION_KEYS|KEYPAD);
     if !program||msg.arg0!=flags||msg.arg1!=0||msg.arg2!=0{
         sex_pdx::serial_record!("[shell.keys.denied] caller={} task={}",subject.pd,subject.task);return true
     }
@@ -10879,9 +10882,10 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
                 if let Some(destination)=focused_program_participant(){
                     let wants=program_keys(destination.subject);
                     let keypad=KEY_KEYPAD&&wants&sex_pdx::app_key::KEYPAD!=0;
-                    // F11 always stays Shell's way out of a program that takes the rest.
+                    // F11 (way out) and Scroll Lock (summon Spindle) always stay Shell's.
                     let desktop_key=matches!(code,0x0f|0x29|0x3b..=0x44|0x46|0x52|0x57|0x58|0x59)
-                        &&(code==0x57||wants&sex_pdx::app_key::DESKTOP_KEYS==0);
+                        &&(code==0x57||code==0x46||wants&sex_pdx::app_key::DESKTOP_KEYS==0)
+                        &&!(wants&sex_pdx::app_key::FUNCTION_KEYS!=0&&matches!(code,0x3b..=0x44|0x58));
                     // A key going up, a modifier's too, reaches the program as the press's
                     // word with down=0 (walk keys, hold-to-act tools); older programs drop it.
                     if value==0 && !desktop_key{
@@ -11373,6 +11377,7 @@ unsafe fn volume_key(step:i8) {
 /// A brightness key: the GPU's own backlight (Intel eDP: ACPI only asks a graphics
 /// driver), and ACPI for panels the firmware drives itself.
 unsafe fn brightness_key(up:bool) {
+    sex_pdx::serial_record!("[shell.key.brightness] up={}",up as u8);
     let _=pdx_call(SLOT_DISPLAY,sex_pdx::power::OP_DISPLAY_BACKLIGHT,up as u64,0,0);
     let _=laptop_command(if up{Command::BrightnessUp}else{Command::BrightnessDown});
 }
@@ -17200,7 +17205,7 @@ static mut NOTIFY_TOTAL: usize = 0;
 static mut NOTIFY_NOTICE_UNTIL: u64 = 0;
 fn notify_sender_name(pd: u16) -> &'static str {
     match sex_pdx::app_catalog::by_target(pd as u32).map(|r| r.app) {
-        Some(sex_pdx::app_catalog::App::Spindle) => "Spindle",
+        Some(sex_pdx::app_catalog::App::Spindle) => "Whorl",
         Some(sex_pdx::app_catalog::App::Quil) => "Quil",
         Some(sex_pdx::app_catalog::App::Browser) => "Browser",
         Some(sex_pdx::app_catalog::App::Program) => "Program",
@@ -18108,7 +18113,6 @@ fn program_rows()->impl Iterator<Item=(&'static app_catalog::Incarnation,usize,u
     app_catalog::INCARNATIONS.iter().filter(|row|row.app==app_catalog::App::Program&&row.ordinal!=0)
         .filter(|row|restricted_pool::normal()&&!restricted_routes::busy()&&!restricted_pool::reserved(row.target)||!restricted_routes::busy()&&restricted_pool::fresh_when_lost(row.target))
         .filter(|row|!sex_pdx::desktop_recording::ENABLED||row.target!=sex_pdx::desktop_recording::TARGET)
-        .filter(|row|row.ordinal<=sex_pdx::pixel_region::SMALL_MACHINE_ROWS||roomy_machine())
         .filter_map(|row|{let slot=row.activation_slot?;let info=sex_pdx::app_lifecycle::activation(slot,false).ok()?;Some((row,slot,info.state))})
 }
 fn program_launcher_status()->(bool,&'static str,&'static str){
@@ -18140,19 +18144,6 @@ unsafe fn open_program_in_active_scene()->bool{
         return launcher_focus_existing(row.target,row.frame(),None).unwrap_or(true);
     }
     false
-}
-/// Rows past `SMALL_MACHINE_ROWS` have pixels only where BOOT found room for them
-/// (`pixel_region::ROOMY_BYTES` free). Program memory free now is less than BOOT saw,
-/// and a 512 MiB margin covers memory BOOT hands back later, so this never offers a row
-/// BOOT gave no pixels. Asked once: the answer cannot change.
-fn roomy_machine()->bool{
-    static ROOMY:core::sync::atomic::AtomicU8=core::sync::atomic::AtomicU8::new(0);
-    use core::sync::atomic::Ordering::Relaxed;
-    if ROOMY.load(Relaxed)==0{
-        let roomy=sex_pdx::system_stats::overview().is_some_and(|o|o.free_pages.saturating_mul(4096)>=sex_pdx::pixel_region::ROOMY_BYTES+(512<<20));
-        ROOMY.store(1+roomy as u8,Relaxed);
-    }
-    ROOMY.load(Relaxed)==2
 }
 /// Why no row is free, row by row, for the log a refusal leaves.
 fn program_rows_record(){
@@ -18246,7 +18237,8 @@ fn launch_place(target:u32)->Option<u8>{
 /// Tells Spindle, which keeps the session, about a program run (`sex_pdx::session_restore`).
 fn session_tell(kind:u64,target:u32,task:u32,value:u64){
     if app_catalog::by_target(target).is_none_or(|r|r.app!=app_catalog::App::Program){return}
-    let _=pdx_call(spindle_route_slot(),sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
+    // The boot console keeps the session, whichever console window is in front.
+    let _=pdx_call(app_catalog::boot_incarnation(app_catalog::App::Spindle).route_slot,sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
 }
 /// A program window moved to `scene`: Spindle's session follows it.
 unsafe fn session_placed(frame_surface:u64,scene:u8){
@@ -25038,7 +25030,7 @@ unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool {
         SURFACE_ID_COLLAR => "Collar",
         SURFACE_ID_BELL_PLACEHOLDER => "Bell",
         SURFACE_ID_LINEN => "Linen",
-        SURFACE_ID_SPINDLE => "Spindle",
+        SURFACE_ID_SPINDLE => "Whorl",
         _ => "App",
     });
     sex_pdx::serial_record!(
@@ -27042,7 +27034,7 @@ pub extern "C" fn _start() -> ! {
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); }
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); autofill_routes::poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); tray_tick(); laptop_poll(); }
         bt_panel::poll();
-        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); meta_hub_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); boot_windows::poll(); }
+        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); meta_hub_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); boot_windows::poll(); picker_glue::poll(); }
         unsafe { sound_panel_poll(); share_poll(); }
         // Retain failed notification attempts while continuing normal receives.
         // Success means enqueue only; sexinput validates caller and version.
@@ -27774,6 +27766,7 @@ pub extern "C" fn _start() -> ! {
             if spindle_history_status_receive(&msg) {continue;}
             if workspace_refresh_receive(&msg) { continue; }
             if shell_close_declined_receive(&msg) { continue; }
+            if picker_glue::receive(&msg) { continue; }
             if program_end_receive(&msg) { continue; }
             if display_scale_receive(&msg) { continue; }
             if desktop_text_receive(&msg) { continue; }

@@ -15,7 +15,9 @@ python3 - "$ROOT_DIR" "$TEST_DIR" <<'PY_PATHS'
 from pathlib import Path
 import sys
 root,out=map(Path,sys.argv[1:]);text=(root/'servers/sexfiles/src/fs_service.rs').read_text();wire=(root/'crates/sex-pdx/src/fs.rs').read_text()
-parts=['mod w { '+'\n'.join(next(line for line in wire.splitlines()if line.startswith('pub const '+name+':'))for name in ['PATH_BYTES','ARGS_MAX'])+' }']
+a=wire.index('pub mod saving {');i=wire.index('{',a)+1;depth=1
+while depth:depth+=(wire[i]=='{')-(wire[i]=='}');i+=1
+parts=['mod w { '+'\n'.join(next(line for line in wire.splitlines()if line.startswith('pub const '+name+':'))for name in ['PATH_BYTES','ARGS_MAX'])+'\n'+wire[a:i]+' }']
 for prefix in ['const ROOT_MAX:', 'const PICKED_MAX:', 'struct Binding {']:
  parts.append(next(line for line in text.splitlines()if line.startswith(prefix)))
 for name in ['recording_binding','confine']:

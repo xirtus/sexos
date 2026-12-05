@@ -409,6 +409,21 @@ fn bench_read_chunk(
     sb: &mut Scrollback,
     label: &str,
 ) -> u64 {
+    bench_read_chunk_step(path, file_size, chunk, total_cap, 64 * 1024, khz, seq, sb, label)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bench_read_chunk_step(
+    path: &[u8],
+    file_size: u64,
+    chunk: usize,
+    total_cap: u64,
+    step_max: usize,
+    khz: u64,
+    seq: &mut u32,
+    sb: &mut Scrollback,
+    label: &str,
+) -> u64 {
     let target = file_size.min(total_cap);
     if target == 0 {
         return 0;
@@ -427,7 +442,7 @@ fn bench_read_chunk(
         let op_t0 = rdtsc();
         let mut sub_done = 0u64;
         while sub_done < want {
-            let step = ((want - sub_done) as usize).min(w::IO_MAX).min(64 * 1024);
+            let step = ((want - sub_done) as usize).min(w::IO_MAX).min(step_max);
             let Some(region) = fs_region() else {
                 return 0;
             };
@@ -488,6 +503,44 @@ fn bench_read_chunk(
         p99_us
     );
     kib_s
+}
+
+/// This program's device reads so far, as Files counts them (`w::READ_IO_STATS`).
+fn read_io(seq: &mut u32, sb: &mut Scrollback) -> Option<w::ReadIoStats> {
+    *seq = (*seq + 1) & 0x00FF_FFFF;
+    let (status, _) = fs_sync_call(*seq, w::READ_IO_STATS, 0, 0, 0, sb)?;
+    if status != w::OK { return None; }
+    w::ReadIoStats::decode(&fs_region()?[w::PATH_BYTES..w::PATH_BYTES + w::ReadIoStats::BYTES])
+}
+
+/// `sweep disk PATH`: the whole file in Files' largest requests (w::IO_MAX), timed, and
+/// how many bytes the drive moved for it. On a file much bigger than Files' caches
+/// (a model, an image) this is a cold read: "from drive" near 100% says so.
+fn run_disk(path: &[u8], khz: u64, sb: &mut Scrollback) {
+    if unsafe { crate::fs_commands::FS.busy() } {
+        sb.push(b"sweep disk: disk is busy with another command.");
+        return;
+    }
+    let mut seq = 0x00D8_0000u32;
+    if path.len() > w::PATH_BYTES { sb.push(b"sweep disk: path too long."); return; }
+    let Some(region) = fs_region() else { sb.push(b"sweep disk: Files region unavailable."); return };
+    region[..path.len()].copy_from_slice(path);
+    seq += 1;
+    let Some((status, _)) = fs_sync_call(seq, w::STAT, path.len(), 0, 0, sb) else { sb.push(b"sweep disk: stat timed out."); return };
+    if status != w::OK { say!(sb, "sweep disk: {}", core::str::from_utf8(w::message(status)).unwrap_or("error")); return; }
+    let Some(region) = fs_region() else { return };
+    let size = u64::from_le_bytes(region[w::PATH_BYTES + 8..w::PATH_BYTES + 16].try_into().unwrap_or([0; 8]));
+    if size == 0 { sb.push(b"sweep disk: give a non-empty file."); return; }
+    say!(sb, "sweep disk: {} ({} MiB, whole file, read-only):", core::str::from_utf8(path).unwrap_or("?"), size >> 20);
+    let before = read_io(&mut seq, sb);
+    let kib_s = bench_read_chunk_step(path, size, 4 << 20, u64::MAX, w::IO_MAX, khz, &mut seq, sb, "whole");
+    let drive = before.zip(read_io(&mut seq, sb)).and_then(|(b, a)| a.since(b));
+    if let Some(d) = drive {
+        say!(sb, "  from drive: {} MiB in {} device calls ({}% of the file)", d.device_bytes >> 20, d.device_calls,
+            d.device_bytes.saturating_mul(100) / size.max(1));
+    }
+    sex_pdx::serial_record!("[spindle.sweep.disk] bytes={} kib_s={} device_calls={} device_bytes={}", size, kib_s,
+        drive.map_or(0, |d| d.device_calls), drive.map_or(0, |d| d.device_bytes));
 }
 
 fn run_nvme(path_arg: Option<&[u8]>, khz: u64, sb: &mut Scrollback) -> NvmeSummary {
@@ -566,6 +619,7 @@ pub fn command(args: &[u8], sb: &mut Scrollback) {
         sb.push(b"  sched: null syscall + get_ticks + sys_yield cycles/ns (N: 1..10000, default 64)");
         sb.push(b"  ipc:   IPC v2 notify(106) + endpoint(105) + pdx_call_recv(102) latency");
         sb.push(b"  nvme:  read-only sequential 4KiB / 16KiB / 64KiB throughput");
+        sb.push(b"  disk:  read a whole file start to end; how much came from the drive");
         return;
     };
     let khz = calibrate_khz();
@@ -579,6 +633,7 @@ pub fn command(args: &[u8], sb: &mut Scrollback) {
         SweepKind::Nvme(path) => {
             run_nvme(path, khz, sb);
         }
+        SweepKind::Disk(path) => run_disk(path, khz, sb),
         SweepKind::All(path) => {
             let s = run_sched(crate::sweep_math::DEFAULT_ITERS, khz, sb);
             let i = run_ipc(crate::sweep_math::DEFAULT_ITERS, khz, sb);

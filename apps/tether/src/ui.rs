@@ -330,7 +330,7 @@ impl TetherUi {
             action: HitAction::CycleCapability,
         });
 
-        // Agent pill: which agent the host bridge runs (Antigravity or Claude).
+        // Agent pill: which agent the host bridge runs (Antigravity, Claude or Codex).
         let agent_x = cap_x + cap_w + 10;
         let agent_w = 126i32;
         if agent_x + agent_w < w as i32 - 130 {

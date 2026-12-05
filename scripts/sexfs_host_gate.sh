@@ -6,6 +6,12 @@ TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sexos-sexfs.XXXXXX")"
 trap 'rm -rf "$TEST_DIR"' EXIT
 rustc --edition=2021 --test -O -C overflow-checks=on -A dead_code "$ROOT_DIR/tests/sexfs.rs" -o "$TEST_DIR/tests"
 "$TEST_DIR/tests"
+# At scale: hundreds of files to several MiB, verify after every operation, the offline
+# checker at every remount, and replace-through-saving-name against power cuts. One run
+# each: pipefail fails the gate when the test does.
+rustc --edition=2021 --test -O -C overflow-checks=on -A dead_code -A private_interfaces --cfg 'feature="repair"' "$ROOT_DIR/tests/sexfs_scale.rs" -o "$TEST_DIR/scale"
+"$TEST_DIR/scale" --exact hundreds_of_files_to_several_mib_match_a_model_with_verify_after_every_operation --nocapture 2>&1 | grep -E '^\[sexfs\.scale\]'
+"$TEST_DIR/scale" --exact a_power_cut_while_replacing_a_file_leaves_the_old_or_the_new_whole --nocapture 2>&1 | grep -E '^\[sexfs\.replace\]'
 # A volume laid out by the allocator sexfs had before tree blocks moved to the top of
 # the disk (2026-11-19): the same on-disk format, tree blocks between data. Written by
 # this test file built against that allocator, then mounted, read and grown by today's.
@@ -65,6 +71,11 @@ PY
 rustc --edition=2021 --test -O -A dead_code -A warnings "$TEST_DIR/no_floor/tests/sexfs.rs" -o "$TEST_DIR/no_floor/t" 2>/dev/null
 if "$TEST_DIR/no_floor/t" replacing_every_file >/dev/null 2>&1; then echo "[sexfs.negative] FAIL survived=no_separator_floor"; exit 1; fi
 echo "[sexfs.negative] rejected=no_separator_floor"
+# The scale model test must catch the same bug on its own, from random operations.
+cp "$ROOT_DIR/tests/sexfs_scale.rs" "$TEST_DIR/no_floor/tests/"
+rustc --edition=2021 --test -O -A dead_code -A warnings --cfg 'feature="repair"' "$TEST_DIR/no_floor/tests/sexfs_scale.rs" -o "$TEST_DIR/no_floor/scale" 2>/dev/null
+if SEXFS_SCALE_SEEDS=2 "$TEST_DIR/no_floor/scale" --exact hundreds_of_files_to_several_mib_match_a_model_with_verify_after_every_operation >/dev/null 2>&1; then echo "[sexfs.negative] FAIL survived=no_separator_floor_scale"; exit 1; fi
+echo "[sexfs.negative] rejected=no_separator_floor_scale"
 # A volume that build leaves is healed in place by today's (what Files does at mount).
 SEXFS_WRITE_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/no_floor/t" --exact sexfs::overwrite_tests::overwrite_damage_image_is_written_when_asked >/dev/null
 SEXFS_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/tests" --exact sexfs::overwrite_tests::an_overwrite_damaged_volume_heals --nocapture 2>&1 | grep -E '^\[sexfs\.overwrite\.heal\]'

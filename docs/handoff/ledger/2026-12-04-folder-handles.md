@@ -27,7 +27,7 @@ Fuchsia and WASI do.
 
 ## ABI change: Files protocol, handle requests (`crates/sex-pdx/src/fs.rs`)
 
-- New kinds `OPEN` (52) and `CLOSE` (53), and the flag `AT` (0x80) on STAT, LIST, MKDIR,
+- New kinds `OPEN` (54) and `CLOSE` (55; 52 is master's READ_DIRECT), and the flag `AT` (0x80) on STAT, LIST, MKDIR,
   CREATE, REMOVE, RENAME, READ, WRITE and TRUNCATE. With them the path area starts with a
   handle (u32 LE), then a relative path; RENAME carries both handles, then the two paths.
 - OPEN's `offset` holds flags (`CREATE`, `EXCL`, `TRUNC`, `DIR`, `FILE`) and the rights

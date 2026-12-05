@@ -7,7 +7,10 @@ description = "SexOS theme tokens: the one source of colours and sizes for Weft 
 
 [features]
 font = ["dep:sex-font"]
+# Desktop app chrome (noir_chrome): text, icons, tabs, menus. Needs an allocator.
+chrome = ["font", "dep:sex-icons"]
 
 [dependencies]
 libm = "0.2"
 sex-font = { path = "../sex-font", optional = true }
+sex-icons = { path = "../sex-icons", optional = true }

@@ -726,6 +726,8 @@ pub enum ContextAction {
     CopyUrl,
     SelectAll,
     ToggleShields,
+    /// Agent control on or off: "Let Vegavis Use This Window".
+    ToggleAgent,
 }
 
 /// One row in the floating frosted lavender context menu.

@@ -453,9 +453,13 @@ pub fn compute(dom: &Dom, cascade: &Cascade, node: NodeId, parent: &Style, root_
         let mut done: BTreeMap<String, Option<String>> = BTreeMap::new();
         let names: Vec<String> = own.keys().cloned().collect();
         for name in &names { resolve_var(name, &own, &style.vars, &mut done, &mut Vec::new()); }
-        let mut vars = (*style.vars).clone();
-        for (name, v) in done { match v { Some(v) => { vars.insert(name, v); } None => { vars.remove(&name); } } }
-        style.vars = alloc::rc::Rc::new(vars);
+        // Most elements that declare properties declare what they already inherit
+        // (YouTube sets the same few hundred on many elements): share the parent's map
+        // then, as copying it for each one was much of a styling.
+        if done.iter().any(|(name, v)| style.vars.get(name) != v.as_ref()) {
+            let vars = alloc::rc::Rc::make_mut(&mut style.vars);
+            for (name, v) in done { match v { Some(v) => { vars.insert(name, v); } None => { vars.remove(&name); } } }
+        }
     }
     let substituted: Vec<Declaration>;
     let ordered: Vec<&Declaration> = if ordered.iter().any(|d| d.value.contains("var(")) {
