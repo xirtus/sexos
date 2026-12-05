@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -60,6 +61,9 @@ bool throws_as(F f, auto&& matches) {
 }
 
 }  // namespace
+
+// posix_more.c: the C library calls ported engines make, on the shared sysroot.
+extern "C" void sysroot_more_checks(void (*check)(const char*, int));
 
 int main(int argc, char** argv) {
   std::cout << "arguments:";
@@ -259,6 +263,15 @@ int main(int argc, char** argv) {
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - a).count();
     check("steady_clock + sleep_for", ms >= 15 && ms < 5000);
   }
+
+  {
+    // libc++ 20 (clang 20 sysroot): atomic_ref and std::format, which WebKit needs.
+    int value = 40;
+    std::atomic_ref<int> ref(value);
+    ref.fetch_add(2);
+    check("atomic_ref and format", value == 42 && std::format("{}-{:x}", value, 255) == "42-ff");
+  }
+  sysroot_more_checks([](const char* name, int ok) { check(name, ok != 0); });
 
   std::fprintf(stderr, "[cxxhello.%s] passed=%d/%d\n", passed == total ? "ok" : "fail", passed, total);
   return passed == total ? 0 : 1;

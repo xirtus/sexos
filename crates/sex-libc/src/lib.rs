@@ -32,6 +32,11 @@ pub mod string;
 pub mod math;
 pub mod time;
 pub mod pthread;
+pub mod pthread_ext;
+pub mod string_ext;
+pub mod stdlib_ext;
+pub mod math_ext;
+pub mod misc_ext;
 pub mod cxx;
 pub mod locale;
 pub mod wide;
@@ -43,6 +48,8 @@ pub mod posix;
 pub mod posix_net;
 #[cfg(target_os = "hermit")]
 pub mod posix_process;
+#[cfg(target_os = "hermit")]
+pub mod posix_ext;
 
 pub use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 

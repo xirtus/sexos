@@ -4,7 +4,7 @@
 # it builds a finished SexOS program (scripts/build_sysroot_program.sh does this for
 # the image). Ported games and libraries build the same way.
 cmake_minimum_required(VERSION 3.20)
-project(cxxhello CXX)
+project(cxxhello C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -18,5 +18,5 @@ if(NOT HAVE_OPENAT OR NOT HAVE_STD_THREAD)
   message(FATAL_ERROR "link checks against the SexOS sysroot failed")
 endif()
 
-add_executable(cxxhello hello.cpp shapes.cpp)
+add_executable(cxxhello hello.cpp shapes.cpp posix_more.c)
 target_compile_options(cxxhello PRIVATE -Wall -Werror)

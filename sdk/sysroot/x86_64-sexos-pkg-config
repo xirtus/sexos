@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+# pkg-config for SexOS programs: finds only the .pc files inside the sysroot
+# (lib/pkgconfig, share/pkgconfig), never the build machine's, and prefixes every
+# path with the sysroot. Packages installed by scripts/sysroot_packages/*.sh land there.
+here=$(cd "$(dirname "$0")/.." && pwd)
+PKG_CONFIG_SYSROOT_DIR=$here
+PKG_CONFIG_LIBDIR=$here/lib/pkgconfig:$here/share/pkgconfig
+PKG_CONFIG_PATH=
+export PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
+for p in pkgconf pkg-config; do
+  if command -v "$p" >/dev/null 2>&1; then exec "$p" --static "$@"; fi
+done
+echo "x86_64-sexos-pkg-config: install pkgconf (or pkg-config)" >&2
+exit 1

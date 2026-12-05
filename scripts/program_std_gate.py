@@ -29,7 +29,11 @@
 * `run cxxhello one two`: C++20 `main(argc, argv)`, an unmodified CMake project
   linked by the SexOS sysroot (scripts/build_sysroot.sh), on libc++ with exceptions (across files, through
   destructors, between threads, from the library), RTTI, iostreams, fstream,
-  std::filesystem, std::thread, futures and condition variables.
+  std::filesystem, std::thread, futures and condition variables; libc++ 20's atomic_ref
+  and std::format; and (posix_more.c) the C calls ported engines make: strncat/strlcpy/
+  basename, semaphores, barriers, timed locks, pthread_getattr_np stacks, C11 threads,
+  recorded signals, fenv rounding and flags, mincore/getrusage/getrlimit, the user
+  record and uname, CPU sets, getopt_long, getline, scandir, writev, asprintf, wctype.
 * `run vellum`: the PDF viewer (hayro) writes welcome.pdf into its folder, reads it back
   through std::fs, renders page 1 with ink on it, turns to page 2 on Right, and closes.
 * `run +net chello net 10.0.2.2 ECHO`: the same C program's sockets (getaddrinfo,
@@ -74,7 +78,7 @@ SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, t
 PROGRAMS=[
  ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',30),
  ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',36),
- ('cxxhello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[cxxhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',32),
+ ('cxxhello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[cxxhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',44),
 ]
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--binding',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()

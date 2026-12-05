@@ -124,9 +124,56 @@ pub unsafe extern "C" fn aligned_alloc(align: usize, size: usize) -> *mut c_void
     }
 }
 
+/// Obsolete form of `aligned_alloc` (JavaScriptCore, older C libraries).
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn memalign(align: usize, size: usize) -> *mut c_void {
+    unsafe { aligned_alloc(align, size) }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn valloc(size: usize) -> *mut c_void {
+    unsafe { aligned_alloc(4096, size) }
+}
+
+/// The bytes a block can really hold (at least what was asked for).
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn malloc_usable_size(ptr: *mut c_void) -> usize {
+    if ptr.is_null() {
+        return 0;
+    }
+    let (_, _, usable) = unsafe { block(ptr.cast()) };
+    usable
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn reallocarray(ptr: *mut c_void, count: usize, size: usize) -> *mut c_void {
+    match count.checked_mul(size) {
+        Some(bytes) => unsafe { realloc(ptr, bytes) },
+        None => {
+            set_errno(ENOMEM);
+            null_mut()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usable_sizes() {
+        unsafe {
+            for (align, size) in [(16usize, 1usize), (64, 100), (4096, 5000)] {
+                let p = memalign(align, size);
+                assert_eq!(p as usize % align, 0);
+                let n = malloc_usable_size(p);
+                assert!(n >= size, "{n} < {size}");
+                core::ptr::write_bytes(p.cast::<u8>(), 1, n);
+                free(p);
+            }
+            assert!(reallocarray(null_mut(), usize::MAX, 2).is_null());
+        }
+    }
 
     #[test]
     fn alignment_reuse_and_realloc() {
