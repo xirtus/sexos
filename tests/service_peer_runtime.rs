@@ -39,6 +39,7 @@ mod ipc{
  pub struct Registry;pub static DOMAIN_REGISTRY:Registry=Registry;impl Registry{pub fn get(&self,id:u32)->Option<&'static crate::capability::ProtectionDomain>{let p=crate::REGISTRY.get(id as usize)?.load(crate::Ordering::Acquire);unsafe{p.as_ref()}}}
 }
 mod boot_memory{pub fn existing_leaf_address(_:u64)->Option<u64>{None}pub fn arena_leaf(_:u64,_:u8)->Option<u64>{None}pub fn backing(_:u64)->u64{0}pub fn copy_frame(_:u64,_:u64){}pub fn write_frames(_:u64,_:&[u8]){}}
+mod app_resources { pub fn end_loans_of(_: u32) -> Option<()> { Some(()) } }
 mod program_frames{pub fn take()->Option<u64>{None}pub fn give(_:u64){}}
 #[path="../crates/sex-pdx/src/program_image.rs"]mod program_image;
 #[path="../crates/sex-pdx/src/program_code.rs"]pub mod program_code;

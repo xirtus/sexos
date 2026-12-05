@@ -820,6 +820,15 @@ pub fn lent(pd:u32,frame:u64)->Option<bool>{
     Some(apps.iter().any(|a|a.arena!=0&&(0..LOANS).any(|i|a.loans[i].lender==pd
         &&crate::boot_memory::existing_leaf_address(loan_va(a,i)).is_some_and(|leaf|unsafe{core::ptr::read_volatile(leaf as *const u64)}&PHYSICAL_MASK==frame))))
 }
+/// A lender is going down: every page it lent leaves its runs' sight now, on every
+/// core, before its next run can reuse those frames for anyone else (the watch scan
+/// would end them only later). `None` while the table is busy: try again.
+pub fn end_loans_of(lender:u32)->Option<()>{
+    if LENT.load(Ordering::SeqCst)==0{return Some(())}
+    let mut apps=APPS.try_lock()?;
+    for app in apps.iter_mut().filter(|a|a.ready){end_loans(app,|l,_|l.lender==lender);}
+    Some(())
+}
 /// Takes the chosen loans out of the run's sight, on every core, before returning.
 fn end_loans(app:&mut App,which:impl Fn(&Lent,usize)->bool){
     let mut ended=[0u64;LOANS];let mut count=0;
