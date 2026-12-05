@@ -11,4 +11,6 @@ check:
 	$(OUT)/test_mem
 	$(CC) $(CFLAGS) winsys/test_sync.c winsys/sexos_nvk_sync.c -o $(OUT)/test_sync
 	$(OUT)/test_sync
+	$(CC) $(CFLAGS) winsys/test_ctx.c winsys/sexos_nvk_ctx.c winsys/sexos_nvk_sync.c winsys/sexos_nvk_mem.c -o $(OUT)/test_ctx
+	$(OUT)/test_ctx
 .PHONY: check
