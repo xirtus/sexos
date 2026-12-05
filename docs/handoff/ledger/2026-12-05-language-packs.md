@@ -17,6 +17,8 @@ Before: Assuit (WordCraft's craft-proof) checked English against the built-in Mo
   `@/Machine/LanguagePacks/...`; only the system's Settings (`/data/tatami`) may change it
   (and make `/Machine`). Host test in `tests/recording_files_paths.rs`.
 - Settings: new **Languages** pane (globe icon, after Keyboard): checkbox per language, Graft
+  button; Japanese and Chinese rows open their input method (Keyboard page, with a note on
+  which IME exists: Pinyin yes, Zhuyin and Kana-Kanji not yet);
   button, Built in / Grafted / Grafting… states, licence and size per row
   (`apps/settings/src/languages.rs`, I/O in `lang_packs.rs`).
 - Assuit: craft-proof embeds SCOWL English (US/UK/CA/AU) from `assets/craft-i18n`

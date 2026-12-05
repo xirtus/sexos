@@ -1267,6 +1267,9 @@ pub enum UiAction {
     WinkClose,
     /// Settings › Languages: graft or prune the `n`th language (`sex_langpacks::language`).
     ToggleLanguage(u8),
+    /// Settings › Languages: the `n`th language is typed with an input method; open its
+    /// input setting (Keyboard).
+    OpenInputMethod(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4593,6 +4596,9 @@ mod snapshots {
         assert!(has(&gui, UiAction::ToggleLanguage(es as u8)));
         assert!(!has(&gui, UiAction::ToggleLanguage(0)));
         assert!(!has(&gui, UiAction::ToggleLanguage(ja as u8)));
+        let ime_seen = (0..60).any(|step| { gui.scroll_y = step * 120; render_gui(&mut buf, w, h, &mut g, &mut gui, &m); has(&gui, UiAction::OpenInputMethod(ja as u8)) });
+        assert!(ime_seen, "Japanese opens its input method");
+        gui.scroll_y = 0;
         // Every row is reachable by scrolling, and the hit table never overflows.
         let mut seen = std::collections::BTreeSet::new();
         for step in 0..60 {
