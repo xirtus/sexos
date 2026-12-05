@@ -54,7 +54,9 @@ def main():
         wait(r'\[app.private.retired\] target=41 ', 0, 120); time.sleep(2)
         # An empty workspace: nothing under the pointer but the desktop.
         keys(('meta_l', True), ('2', True), ('2', False), ('meta_l', False)); time.sleep(2)
-        cx, cy = rw // 3, rh // 3
+        # Clear of the boot windows (Spindle on the left, the welcome window in the
+        # middle stay on every workspace): right of them, near the top.
+        cx, cy = rw * 2 // 3 + 8, rh // 6
 
         # Right click: the desktop's menu, drawn by Display.
         s = len(t()); click(cx, cy, 'right')
