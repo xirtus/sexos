@@ -555,6 +555,10 @@ pub fn init() {
         let files=crate::ipc::DOMAIN_REGISTRY.get(sexfiles_id).expect("BOOT_RECORD_FILES");
         assert!(files.find_capability(6).is_none(),"BOOT_RECORD_FILES_SHELL_COLLISION");
         files.grant_capability(6,crate::capability::CapabilityData::Domain(silkshell_id));
+        // Leeloo keychain grants (sex_config::keychain::NET_OP): values go to the network
+        // service from Files, never through the app whose request they fill.
+        assert!(files.find_capability(sex_pdx::config::schema::keychain::NET_SLOT as u32).is_none(),"BOOT_FILES_KEYCHAIN_COLLISION");
+        files.grant_capability(sex_pdx::config::schema::keychain::NET_SLOT,crate::capability::CapabilityData::Domain(sexnet_id));
     }
     // One-shot activation chain: each successor is bound to its exact predecessor.
     for incarnation in sex_pdx::app_catalog::INCARNATIONS.iter().filter(|i|i.ordinal!=0) {

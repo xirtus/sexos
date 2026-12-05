@@ -5703,6 +5703,8 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
         if req.type_id==sex_pdx::program_store::OP_BIND&&req.caller_pd==3&&req.caller_task==3&&!restricted::denied(req.arg0 as u32){web.bind(req.arg0 as u32,req.arg1 as u32);continue}
+        // Leeloo keychain grants come from Files alone, on its own route; none is answered.
+        if req.type_id==sex_pdx::config::schema::keychain::NET_OP{if req.caller_pd as u32==sex_pdx::config::schema::keychain::FILES_PD{web.keychain_grant(req.arg0,req.arg1,req.arg2);}continue}
         if app_custody.is_retired(req.caller_pd) {continue}
         if req.type_id==sex_pdx::wifi_status::OP{
             // The desktop's view of Wi-Fi (Spindle's `wifi`): one word, answered at once.

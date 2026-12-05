@@ -1249,6 +1249,13 @@ pub enum UiAction {
     BackupHidePhrase,
     BackupConfirm,
     RestoreFocus,
+    /// Keychain card: a form field takes the keys.
+    KeychainFocus(KeyField),
+    /// Keychain card: the next kind (API key, token, password).
+    KeychainKind,
+    KeychainAdd,
+    /// Keychain card: prune the entry shown in this row.
+    KeychainPrune(usize),
     RestoreRun,
     /// Wink: open the "Add your phone" sheet, or close it.
     WinkAddPhone,
@@ -1297,6 +1304,93 @@ pub struct AccountState {
     /// The last thing a backup or restore said.
     pub backup_note: &'static [u8],
     pub backup_note_bad: bool,
+}
+
+/// A field of the Keychain card's form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyField { Name, Sites, Apps, Value }
+impl KeyField {
+    pub fn next(self) -> KeyField {
+        match self { KeyField::Name => KeyField::Sites, KeyField::Sites => KeyField::Apps, KeyField::Apps => KeyField::Value, KeyField::Value => KeyField::Name }
+    }
+}
+
+/// Fixed room for typed or loaded text (Tatami's GUI keeps no heap).
+#[derive(Clone, Copy)]
+pub struct Text<const N: usize> { pub b: [u8; N], pub n: usize }
+impl<const N: usize> Text<N> {
+    pub const fn new() -> Self { Self { b: [0; N], n: 0 } }
+    pub fn bytes(&self) -> &[u8] { &self.b[..self.n] }
+    pub fn set(&mut self, v: &[u8]) { self.wipe(); let n = v.len().min(N); self.b[..n].copy_from_slice(&v[..n]); self.n = n; }
+    pub fn push(&mut self, c: u8) -> bool { if self.n < N { self.b[self.n] = c; self.n += 1; true } else { false } }
+    pub fn pop(&mut self) { if self.n > 0 { self.n -= 1; unsafe { core::ptr::write_volatile(&mut self.b[self.n], 0) }; } }
+    pub fn wipe(&mut self) { for b in self.b.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; } self.n = 0; }
+}
+
+/// Kinds the form offers: (word Files keeps, label).
+pub const KEY_KINDS: [(&str, &[u8]); 3] = [("api_key", b"API key"), ("token", b"Token"), ("password", b"Password")];
+pub const KEY_ROWS: usize = 16;
+
+/// One keychain entry as the card shows it (never its value).
+#[derive(Clone, Copy)]
+pub struct KeyRow { pub name: Text<64>, pub kind: Text<16>, pub sites: Text<96>, pub apps: Text<64>, pub last_used: u64 }
+impl KeyRow { pub const fn new() -> Self { Self { name: Text::new(), kind: Text::new(), sites: Text::new(), apps: Text::new(), last_used: 0 } } }
+
+/// Settings > Users & Accounts > Keychain (`sex_config::keychain`).
+pub struct KeychainState {
+    /// Files answered: the keychain is there.
+    pub available: bool,
+    pub rows: [KeyRow; KEY_ROWS],
+    pub count: usize,
+    /// Entries past the rows shown.
+    pub more: usize,
+    /// The three latest uses: "time  app  key".
+    pub uses: [Text<96>; 3],
+    pub uses_n: usize,
+    pub focus: Option<KeyField>,
+    pub name: Text<64>,
+    pub sites: Text<256>,
+    pub apps: Text<128>,
+    pub value: Text<512>,
+    pub kind: usize,
+    pub note: &'static [u8],
+    pub note_bad: bool,
+}
+impl KeychainState {
+    pub const fn new() -> Self {
+        Self {
+            available: false, rows: [KeyRow::new(); KEY_ROWS], count: 0, more: 0, uses: [Text::new(); 3], uses_n: 0,
+            focus: None, name: Text::new(), sites: Text::new(), apps: Text::new(), value: Text::new(), kind: 0, note: b"", note_bad: false,
+        }
+    }
+    /// Takes a typed character into the focused field, if that field takes it.
+    pub fn type_char(&mut self, c: u8) {
+        match self.focus {
+            Some(KeyField::Name) if c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-') => { self.name.push(c); }
+            Some(KeyField::Sites) if c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'*' | b',' | b' ') => { self.sites.push(c.to_ascii_lowercase()); }
+            Some(KeyField::Apps) if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b',' | b' ') => { self.apps.push(c.to_ascii_lowercase()); }
+            Some(KeyField::Value) if (0x20..0x7F).contains(&c) => { self.value.push(c); }
+            _ => {}
+        }
+    }
+    pub fn backspace(&mut self) {
+        match self.focus {
+            Some(KeyField::Name) => self.name.pop(),
+            Some(KeyField::Sites) => self.sites.pop(),
+            Some(KeyField::Apps) => self.apps.pop(),
+            Some(KeyField::Value) => self.value.pop(),
+            None => {}
+        }
+    }
+    /// The form holds what an entry needs.
+    pub fn ready(&self) -> bool {
+        leeloo_keychain::valid_name(self.name.bytes())
+            && self.sites.bytes().split(|c| *c == b',').map(|s| s.trim_ascii()).filter(|s| !s.is_empty()).all(leeloo_keychain::valid_pattern)
+            && self.sites.bytes().iter().any(|c| c.is_ascii_alphanumeric())
+            && leeloo_keychain::valid_value(self.value.bytes())
+    }
+    /// Empties the form; the typed key is wiped.
+    pub fn clear_form(&mut self) { self.name.wipe(); self.sites.wipe(); self.apps.wipe(); self.value.wipe(); self.focus = None; self.kind = 0; }
 }
 
 /// Room for 24 words of up to 8 letters and the spaces between them.
@@ -1422,6 +1516,7 @@ pub struct GuiState {
     pub grant_rows: [grants::Row; grants::ROWS_MAX],
     pub grant_count: usize,
     pub account: AccountState,
+    pub keychain: KeychainState,
     /// "Add your phone" (Wink) while its sheet is open.
     pub wink: Option<WinkSheet>,
 }
@@ -1474,6 +1569,7 @@ impl GuiState {
             grant_rows: [grants::Row::EMPTY; grants::ROWS_MAX],
             grant_count: 0,
             account: AccountState::new(),
+            keychain: KeychainState::new(),
             wink: None,
         }
     }
@@ -3036,6 +3132,7 @@ fn render_accounts(
     y += 76;
 
     y += render_backup(buf, w, h, g, gui, pal, x, y, cw);
+    y += render_keychain(buf, w, h, g, gui, pal, x, y, cw);
 
     // Sign-in options and the Passport: what exists today, and what is on its way.
     let rows: [(&[u8], &[u8], bool); 4] = [
@@ -3072,7 +3169,7 @@ fn render_accounts(
 }
 
 /// "2026-11-29 14:05 UTC" for seconds since 1970.
-fn civil_text(secs: u64, out: &mut [u8; 24]) -> usize {
+pub(crate) fn civil_text(secs: u64, out: &mut [u8; 24]) -> usize {
     let days = (secs / 86_400) as i64;
     let (hh, mm) = ((secs % 86_400) / 3600, (secs % 3600) / 60);
     // Howard Hinnant's days-to-civil.
@@ -3224,6 +3321,124 @@ fn render_backup(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut 
     draw_sans_sm(buf, w, h, g, x + 14, fy + 40, cw - 28, if total == 0 { b"Replaces Wi-Fi, tether, settings and the account here with the backup's." } else { &cnt[..cn] }, if total > known { pal.accent } else { pal.text_dim });
     if !gui.account.backup_note.is_empty() {
         draw_sans_sm(buf, w, h, g, x + 14, fy + 62, cw - 28, gui.account.backup_note, if gui.account.backup_note_bad { pal.accent } else { pal.mint });
+    }
+    card_h + 12
+}
+
+/// One field of the Keychain form; the key itself shows as dots.
+#[allow(clippy::too_many_arguments)]
+fn draw_key_input(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, pal: &CandyPalette, x: i32, y: i32, iw: i32, field: KeyField, placeholder: &[u8]) {
+    let act = UiAction::KeychainFocus(field);
+    let focused = gui.keychain.focus == Some(field);
+    let rim = if focused { pal.accent } else if gui.hovered == Some(act) { pal.rim_accent } else { pal.hairline };
+    fill_rounded_rect(buf, w, h, x, y, iw, 26, 6, rim);
+    fill_rounded_rect(buf, w, h, x + 1, y + 1, iw - 2, 24, 5, pal.control);
+    let k = &gui.keychain;
+    let value = match field { KeyField::Name => k.name.bytes(), KeyField::Sites => k.sites.bytes(), KeyField::Apps => k.apps.bytes(), KeyField::Value => k.value.bytes() };
+    let inner = iw - 20;
+    if value.is_empty() && !focused {
+        draw_sans(buf, w, h, g, x + 10, y + 5, inner, placeholder, pal.text_dim);
+    } else if field == KeyField::Value {
+        let dots = value.len().min((inner / 10).max(1) as usize);
+        for i in 0..dots { fill_rounded_rect(buf, w, h, x + 10 + i as i32 * 10, y + 11, 5, 5, 2, pal.text); }
+        if focused { fill_solid(buf, w, h, x + 12 + dots as i32 * 10, y + 6, 1, 15, pal.accent); }
+    } else {
+        // The end of what was typed stays in view.
+        let mut start = 0;
+        while start < value.len() && g.measure(0, 13, &value[start..]) > inner - 4 { start += 1; }
+        draw_sans(buf, w, h, g, x + 10, y + 5, inner, &value[start..], pal.text);
+        if focused { fill_solid(buf, w, h, x + 11 + g.measure(0, 13, &value[start..]).min(inner), y + 6, 1, 15, pal.accent); }
+    }
+    gui.push_hit(x, y, iw, 26, act);
+}
+
+/// Keychain • Leeloo Multipass: the keys apps use without seeing them, adding and
+/// pruning them, and their latest uses.
+#[allow(clippy::too_many_arguments)]
+fn render_keychain(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, pal: &CandyPalette, x: i32, y: i32, cw: i32) -> i32 {
+    let rows_h = if gui.keychain.count == 0 { 30 } else { gui.keychain.count as i32 * 46 + if gui.keychain.more > 0 { 20 } else { 0 } };
+    let uses_h = if gui.keychain.uses_n > 0 { 24 + gui.keychain.uses_n as i32 * 18 } else { 0 };
+    let note_h = if gui.keychain.note.is_empty() { 0 } else { 22 };
+    let card_h = 36 + 24 + rows_h + 10 + 26 + 4 * 34 + 40 + note_h + uses_h + 6;
+    draw_noir_card(buf, w, h, x, y, cw, card_h, 10, pal);
+    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 13, b"Keychain \xE2\x80\xA2 Leeloo Multipass", pal.text);
+    let mut ry = y + 36;
+    let intro: &[u8] = if gui.keychain.available { b"Keys and passwords your apps use without ever seeing them." } else { b"The keychain is not available right now." };
+    draw_sans_sm(buf, w, h, g, x + 14, ry, cw - 28, intro, if gui.keychain.available { pal.text_dim } else { pal.accent });
+    ry += 24;
+
+    if gui.keychain.count == 0 {
+        draw_sans(buf, w, h, g, x + 14, ry + 4, cw - 28, b"No keys yet.", pal.text_dim);
+        ry += 30;
+    }
+    for i in 0..gui.keychain.count {
+        let r = gui.keychain.rows[i];
+        fill_rounded_rect(buf, w, h, x + 14, ry, cw - 28, 40, 7, pal.well);
+        draw_sans(buf, w, h, g, x + 24, ry + 4, cw - 160, r.name.bytes(), pal.text);
+        let mut line = Text::<200>::new();
+        let label = KEY_KINDS.iter().find(|k| k.0.as_bytes() == r.kind.bytes()).map_or(r.kind.bytes(), |k| k.1);
+        for b in label { line.push(*b); }
+        for b in b" \xE2\x80\xA2 " { line.push(*b); }
+        for b in r.sites.bytes() { line.push(*b); }
+        for b in b" \xE2\x80\xA2 for " { line.push(*b); }
+        for b in if r.apps.n == 0 { &b"no apps yet"[..] } else { r.apps.bytes() } { line.push(*b); }
+        draw_sans_sm(buf, w, h, g, x + 24, ry + 22, cw - 160, line.bytes(), pal.text_dim);
+        let act = UiAction::KeychainPrune(i);
+        draw_candy_button(buf, w, h, x + cw - 110, ry + 7, 86, 26, 7, ButtonStyle::Normal, gui.btn_state(act), pal);
+        draw_sans_bold(buf, w, h, g, x + cw - 94, ry + 13, 70, 11, b"Prune", button_text_color(ButtonStyle::Normal, pal));
+        gui.push_hit(x + cw - 110, ry + 7, 86, 26, act);
+        ry += 46;
+    }
+    if gui.keychain.more > 0 {
+        draw_sans_sm(buf, w, h, g, x + 14, ry, cw - 28, b"More keys are kept than fit here.", pal.text_dim);
+        ry += 20;
+    }
+    fill_solid(buf, w, h, x + 14, ry, cw - 28, 1, pal.hairline);
+    ry += 10;
+
+    // Add a key: every field the entry needs, the key itself masked.
+    draw_sans(buf, w, h, g, x + 14, ry + 2, cw - 28, b"Add a key", pal.text);
+    ry += 26;
+    let label_w = 64;
+    let fx = x + 14 + label_w;
+    let fw = cw - 28 - label_w;
+    let kind_w = 110;
+    draw_sans_sm(buf, w, h, g, x + 14, ry + 6, label_w, b"Name", pal.text_dim);
+    draw_key_input(buf, w, h, g, gui, pal, fx, ry, fw - kind_w - 8, KeyField::Name, b"nexusmods.com");
+    let kact = UiAction::KeychainKind;
+    draw_candy_button(buf, w, h, fx + fw - kind_w, ry, kind_w, 26, 7, ButtonStyle::Normal, gui.btn_state(kact), pal);
+    draw_sans_bold(buf, w, h, g, fx + fw - kind_w + 12, ry + 6, kind_w - 24, 11, KEY_KINDS[gui.keychain.kind % KEY_KINDS.len()].1, button_text_color(ButtonStyle::Normal, pal));
+    gui.push_hit(fx + fw - kind_w, ry, kind_w, 26, kact);
+    ry += 34;
+    draw_sans_sm(buf, w, h, g, x + 14, ry + 6, label_w, b"Sites", pal.text_dim);
+    draw_key_input(buf, w, h, g, gui, pal, fx, ry, fw, KeyField::Sites, b"api.nexusmods.com, *.example.com");
+    ry += 34;
+    draw_sans_sm(buf, w, h, g, x + 14, ry + 6, label_w, b"Apps", pal.text_dim);
+    draw_key_input(buf, w, h, g, gui, pal, fx, ry, fw, KeyField::Apps, b"sexport, vegavis");
+    ry += 34;
+    draw_sans_sm(buf, w, h, g, x + 14, ry + 6, label_w, b"Key", pal.text_dim);
+    draw_key_input(buf, w, h, g, gui, pal, fx, ry, fw, KeyField::Value, b"Paste or type the key");
+    ry += 34;
+    let ready = gui.keychain.available && gui.keychain.ready();
+    let add = UiAction::KeychainAdd;
+    let style = if ready { ButtonStyle::Primary } else { ButtonStyle::Disabled };
+    draw_sans_sm(buf, w, h, g, x + 14, ry + 10, cw - 200, b"Only the sites listed ever receive it.", pal.text_dim);
+    draw_candy_button(buf, w, h, x + cw - 166, ry + 4, 152, 26, 7, style, if ready { gui.btn_state(add) } else { ButtonState::Rest }, pal);
+    draw_sans_bold(buf, w, h, g, x + cw - 154, ry + 10, 132, 11, b"Add to Keychain", button_text_color(style, pal));
+    if ready { gui.push_hit(x + cw - 166, ry + 4, 152, 26, add); }
+    ry += 40;
+    if !gui.keychain.note.is_empty() {
+        draw_sans_sm(buf, w, h, g, x + 14, ry, cw - 28, gui.keychain.note, if gui.keychain.note_bad { pal.accent } else { pal.mint });
+        ry += 22;
+    }
+    if gui.keychain.uses_n > 0 {
+        draw_sans(buf, w, h, g, x + 14, ry + 2, cw - 28, b"Recent uses", pal.text);
+        ry += 24;
+        for i in 0..gui.keychain.uses_n {
+            let u = gui.keychain.uses[i];
+            draw_sans_sm(buf, w, h, g, x + 14, ry, cw - 28, u.bytes(), pal.text_dim);
+            ry += 18;
+        }
     }
     card_h + 12
 }
@@ -4348,6 +4563,42 @@ mod snapshots {
     }
 
     #[test]
+    fn keychain_card_has_every_field_and_prune_and_never_draws_the_key() {
+        let m = Model::new(Config::new());
+        let mut g = Glyphs::new();
+        let mut gui = GuiState::new();
+        gui.account.loaded = true;
+        gui.view = SidebarView::Accounts;
+        gui.keychain.available = true;
+        gui.keychain.count = 1;
+        gui.keychain.rows[0].name.set(b"nexusmods.com");
+        gui.keychain.rows[0].kind.set(b"api_key");
+        gui.keychain.rows[0].sites.set(b"api.nexusmods.com");
+        let (w, h) = (1280, 2400);
+        let mut buf = vec![0u32; w * h];
+        render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+        let has = |gui: &GuiState, a: UiAction| gui.hits[..gui.hit_count].iter().flatten().any(|r| r.action == a);
+        for f in [KeyField::Name, KeyField::Sites, KeyField::Apps, KeyField::Value] { assert!(has(&gui, UiAction::KeychainFocus(f)), "{f:?}"); }
+        assert!(has(&gui, UiAction::KeychainPrune(0)));
+        assert!(has(&gui, UiAction::KeychainKind));
+        // Add is offered only once the form holds a whole entry.
+        assert!(!has(&gui, UiAction::KeychainAdd));
+        let k = &mut gui.keychain;
+        k.focus = Some(KeyField::Name); for c in b"bad name!" { k.type_char(*c); }
+        assert_eq!(k.name.bytes(), b"badname");
+        k.focus = Some(KeyField::Sites); for c in b"*.com" { k.type_char(*c); }
+        k.focus = Some(KeyField::Value); for c in b"v\x07al" { k.type_char(*c); }
+        assert_eq!(k.value.bytes(), b"val");
+        assert!(!k.ready(), "*.com is too broad");
+        k.sites.set(b"api.example.com, *.example.org");
+        assert!(k.ready());
+        render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+        assert!(has(&gui, UiAction::KeychainAdd));
+        gui.keychain.clear_form();
+        assert_eq!(gui.keychain.value.b, [0u8; 512]);
+    }
+
+    #[test]
     fn backup_dates_and_typed_phrases() {
         let mut t = [0u8; 24];
         let n = civil_text(1_795_000_000, &mut t);
@@ -4389,6 +4640,24 @@ mod snapshots {
         let mut big = vec![0u32; w * tall];
         render_gui(&mut big, w, tall, &mut g, &mut gui, &m);
         dump("accounts-backup", &big, w, tall);
+        gui.keychain.available = true;
+        gui.keychain.count = 2;
+        for (row, (n, k, sites, apps)) in gui.keychain.rows.iter_mut().zip([("nexusmods.com", "api_key", "api.nexusmods.com", "sexport"), ("GITHUB_TOKEN", "token", "github.com, *.github.com", "sexport, vegavis")]) {
+            row.name.set(n.as_bytes()); row.kind.set(k.as_bytes()); row.sites.set(sites.as_bytes()); row.apps.set(apps.as_bytes());
+        }
+        gui.keychain.uses[0].set(b"2026-12-04 14:02 UTC   sexport used nexusmods.com");
+        gui.keychain.uses_n = 1;
+        gui.keychain.focus = Some(KeyField::Value);
+        for c in b"thunder.example" { gui.keychain.focus = Some(KeyField::Name); gui.keychain.type_char(*c); }
+        for c in b"api.example.com" { gui.keychain.focus = Some(KeyField::Sites); gui.keychain.type_char(*c); }
+        for c in b"sexport" { gui.keychain.focus = Some(KeyField::Apps); gui.keychain.type_char(*c); }
+        for c in b"s3cr3t-key" { gui.keychain.focus = Some(KeyField::Value); gui.keychain.type_char(*c); }
+        gui.keychain.note = b"Added. Only the apps and sites listed can use it.";
+        let taller = 2000;
+        let mut big = vec![0u32; w * taller];
+        render_gui(&mut big, w, taller, &mut g, &mut gui, &m);
+        dump("accounts-keychain", &big, w, taller);
+        gui.keychain = KeychainState::new();
         gui.account = AccountState::new();
         gui.view = SidebarView::Apps;
         render_gui(&mut buf, w, h, &mut g, &mut gui, &m);

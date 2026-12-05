@@ -77,6 +77,7 @@ crates = [
   "apps/tassel/Cargo.toml",
   "apps/vegavis/Cargo.toml",
   "apps/abacus/Cargo.toml",
+  "apps/sexport/Cargo.toml",
   "apps/velvet/Cargo.toml",
   "apps/leather-samples/Cargo.toml",
   "apps/chastity-probe/Cargo.toml",
@@ -594,6 +595,14 @@ target = "x86_64-sex-app.json"
 manifest = "apps/abacus/Cargo.toml"
 source_artifact = "target/x86_64-sex-app/release/abacus"
 dest_artifact = "iso_root/programs/abacus"
+
+[[stage]]
+id = "build_sexport"
+action = "cargo_manifest"
+target = "x86_64-sex-app.json"
+manifest = "apps/sexport/Cargo.toml"
+source_artifact = "target/x86_64-sex-app/release/sexport"
+dest_artifact = "iso_root/programs/sexport"
 
 [[stage]]
 id = "build_chastity_probe"

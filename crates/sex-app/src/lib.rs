@@ -13,6 +13,7 @@ pub mod sound;
 pub mod mailbox;
 pub mod autofill;
 pub mod settings;
+pub mod keychain;
 pub mod text_field;
 pub mod doc;
 pub mod pad;
@@ -1986,7 +1987,7 @@ pub mod net {
 
     const NET: u32 = 13;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Error { NotAllowed, Offline, NoName, Connect, Certificate, Secure, TooSlow, Address, Failed, TooLarge, Busy, InUse }
+    pub enum Error { NotAllowed, Offline, NoName, Connect, Certificate, Secure, TooSlow, Address, Failed, TooLarge, Busy, InUse, Keychain }
     pub fn message(e: Error) -> &'static [u8] {
         match e {
             Error::NotAllowed => b"This program was not given the network. Start it with run +net.",
@@ -1995,6 +1996,7 @@ pub mod net {
             Error::TooSlow => b"The site took too long.", Error::TooLarge => b"The reply is too large.", Error::Address => b"That address can't be read.", Error::Failed => b"The request failed.",
             Error::Busy => b"Too many connections are open.",
             Error::InUse => b"That port is in use, or not one a program may take.",
+            Error::Keychain => b"The keychain has no key for this site that this program may use.",
         }
     }
     fn region() -> Result<&'static mut [u8], Error> {
@@ -2634,6 +2636,9 @@ pub mod net {
         body_end: Option<usize>,
         /// Body bytes `stream` has handed out (and taken from `raw`).
         drained: usize,
+        /// The Leeloo keychain entry the request names (`{{secret NAME}}`), and whether
+        /// Files has authorized this flow for it.
+        secret: Option<(alloc::string::String, bool)>,
     }
     /// Connections whose last reply ended cleanly and that the site keeps open: host,
     /// port, TLS, the flow, and since when it has been idle.
@@ -2684,6 +2689,20 @@ pub mod net {
             let cap = max.saturating_add(sex_fetch::HEAD_MAX).saturating_add(max / 8 + 4096);
             Self::raw(window, &url.host, url.port, url.secure, bytes, req.method.eq_ignore_ascii_case("HEAD"), cap, max)
         }
+        /// As `start`, for a request whose head names Leeloo keychain entry `name` with
+        /// `{{secret NAME}}` (a header such as `apikey: {{secret nexusmods.com}}`). The
+        /// program never holds the value: Files authorizes this flow for the entry, and
+        /// the network service fills it in, only for an `https` host the entry names.
+        /// Fails with `Error::Keychain` when the entry is not this program's to use.
+        pub fn start_secret(window: &mut Window, req: &sex_fetch::Request, cookie: Option<&str>, max: usize, name: &str) -> Result<Exchange, Error> {
+            let url = sex_fetch::Url::parse(req.url).map_err(|_| Error::Address)?;
+            if !url.secure { return Err(Error::Keychain); }
+            let mut ex = Self::start(window, req, cookie, max)?;
+            let head = find(&ex.out, b"\r\n\r\n").map(|n| n + 4).ok_or(Error::Address)?;
+            if head > w::SECRET_SEND_MAX { ex.cancel(window); return Err(Error::Address); }
+            ex.secret = Some((alloc::string::String::from(name), false));
+            Ok(ex)
+        }
         /// Kept for callers written before setup became stepwise; the same as `start`.
         pub fn start_patiently(window: &mut Window, req: &sex_fetch::Request, cookie: Option<&str>, max: usize) -> Result<Exchange, Error> { Self::start(window, req, cookie, max) }
         fn raw(window: &mut Window, host: &str, port: u16, tls: bool, out: alloc::vec::Vec<u8>, get_head: bool, cap: usize, max: usize) -> Result<Exchange, Error> {
@@ -2697,7 +2716,7 @@ pub mod net {
             Ok(Exchange { flow, get_head, raw: alloc::vec::Vec::new(), cap, max,
                 head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
                 setup: if kept.is_some() { Setup::Send { at: 0 } } else { Setup::Up }, host: alloc::string::String::from(host), port, tls, out, addresses: [None; 2], trying: 0, connect_at: 0,
-                reused: kept.is_some(), body_end: None, drained: 0 })
+                reused: kept.is_some(), body_end: None, drained: 0, secret: None })
         }
         /// A kept connection that failed before any reply byte: the site had closed it.
         /// Start over on a new one (as browsers do), once.
@@ -2706,6 +2725,8 @@ pub mod net {
             close(window, self.flow);
             self.flow = take_flow()?;
             self.reused = false;
+            // A keychain grant was for the old flow.
+            if let Some((_, authorized)) = self.secret.as_mut() { *authorized = false; }
             self.setup = Setup::Up;
             self.peer_done = false;
             self.began = sex_pdx::get_ticks();
@@ -2784,6 +2805,23 @@ pub mod net {
                     w::TLS_FAILED_CERTIFICATE => return Err(Error::Certificate),
                     _ => return Err(Error::Secure),
                 },
+                Setup::Send { at: 0 } if self.secret.is_some() => {
+                    // The head goes whole, with the key filled in by the network service.
+                    let head = find(&self.out, b"\r\n\r\n").map_or(self.out.len(), |n| n + 4);
+                    if let Some((name, authorized)) = self.secret.as_mut() {
+                        if !*authorized {
+                            crate::keychain::authorize(flow.0, name).map_err(|_| Error::Keychain)?;
+                            *authorized = true;
+                        }
+                    }
+                    region()?[..head].copy_from_slice(&self.out[..head]);
+                    match call_on(window, flow, w::SEND_SECRET, head as u64)? {
+                        (w::OK, _) => self.setup = Setup::Send { at: head },
+                        (w::WAIT, _) => moved = false,
+                        (w::DENIED, _) => return Err(Error::Keychain),
+                        r => { ok(r)?; return Err(Error::Failed); }
+                    }
+                }
                 Setup::Send { at } => {
                     if at < self.out.len() {
                         let region = region()?;
@@ -2939,7 +2977,7 @@ pub mod net {
             let ex = Exchange { flow, get_head: false, raw: alloc::vec::Vec::new(), cap: usize::MAX, max: usize::MAX,
                 head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
                 setup: Setup::Up, host: alloc::string::String::from(host), port, tls, out: first, addresses: [None; 2], trying: 0, connect_at: 0,
-                reused: false, body_end: None, drained: 0 };
+                reused: false, body_end: None, drained: 0, secret: None };
             Ok(Duplex { ex, sent_first: false })
         }
         /// True once connected and the first bytes are sent.

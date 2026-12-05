@@ -2035,6 +2035,45 @@ pub fn replace_own(path: &[u8], data: &[u8]) -> bool {
     done.is_ok()
 }
 
+/// The size of Files' own file `path` (keychain sealing works in pieces).
+pub fn own_size(path: &[u8]) -> Option<u64> {
+    let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return None };
+    fs.open(path).ok().filter(|st| st.kind == Kind::File).map(|st| st.size)
+}
+/// Reads up to `out.len()` bytes of Files' own file `path` from `at`.
+pub fn read_own_at(path: &[u8], at: u64, out: &mut [u8]) -> Option<usize> {
+    let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return None };
+    let st = fs.open(path).ok()?;
+    let mut n = 0;
+    while n < out.len() {
+        match fs.read(st.id, at + n as u64, &mut out[n..]) { Ok(0) => break, Ok(got) => n += got, Err(_) => return None }
+    }
+    Some(n)
+}
+/// Writes `data` into Files' own file `path` at `at` and commits; at 0 the file is made
+/// (with its folder) or emptied first.
+pub fn write_own_at(path: &[u8], at: u64, data: &[u8]) -> bool {
+    if at == 0 { return replace_own(path, data); }
+    let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return false };
+    if writes_pending() { commit_writes(fs); }
+    let done = (|| -> Result<(), Error> {
+        let st = fs.open(path)?;
+        if st.size != at { return Err(Error::Stale); }
+        let mut k = 0;
+        while k < data.len() { k += fs.write(st.id, at + k as u64, &data[k..], 0)?; }
+        fs.commit()
+    })();
+    if done.is_err() { let _ = fs.rollback(); forget_stats(None); }
+    done.is_ok()
+}
+/// Removes Files' own file `path`, if there.
+pub fn remove_own(path: &[u8]) {
+    let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return };
+    if writes_pending() { commit_writes(fs); }
+    if fs.remove_path(path).and_then(|_| fs.commit()).is_err() { let _ = fs.rollback(); }
+    forget_stats(None);
+}
+
 /// Descriptive identity from Files' exact current run binding, never request text.
 /// Called only for authenticated Shell requests on its held Files route.
 pub fn autofill_identity(subject:sex_pdx::autofill::Subject,part:usize)->u64{
@@ -2069,6 +2108,7 @@ pub fn quarantine_program(target:u32)->bool {
         }
         READ_IO[w::PROGRAM_INDEX_BASE+index]=w::ReadIoStats::ZERO;
     }
+    crate::keychain_store::retire(target);
     crate::vfs::retire_app_subject(target);
     true
 }

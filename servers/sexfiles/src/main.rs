@@ -53,6 +53,7 @@ mod config_store;
 mod password_store;
 mod account_store;
 mod trousseau_store;
+mod keychain_store;
 mod bt_bonds;
 mod wink_adverts;
 mod gate_ping;
