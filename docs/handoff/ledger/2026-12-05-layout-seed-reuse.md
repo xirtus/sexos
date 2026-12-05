@@ -20,3 +20,10 @@ Change:
 Not changed: tools/sexbuild (same outputs; its search still starts at 0).
 Before/after numbers: compare `[gate.build.time]` on the first master run after merge
 with run 47511440263.
+
+## Result (2026-12-05 17:30 UTC)
+No program needed a relink on master after the merge (no `[layout]` lines), so the
+saving was nil: builds took 1402 s and 1731 s (Splicy Studio 611 s, 858 s) against
+1675 s and 2987 s before, all within run-to-run spread. Splicy Studio rebuilt in full
+even between commits that changed none of its crates (45339cab -> 95be641c), so the
+next change logs cargo's fingerprint reasons (`[gate.build.why]`) to find out why.

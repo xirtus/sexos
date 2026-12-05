@@ -16,9 +16,12 @@ cd "$(dirname "$0")/.."
 src="$(python3 scripts/sex_std_source.py)"
 bin="${CARGO_TARGET_DIR:-apps/splicy-studio/target}/x86_64-sex-std/release/splicy-studio"
 build() {
-  (cd apps/splicy-studio && SEX_LAYOUT_SEED="$1" __CARGO_TESTS_ONLY_SRC_ROOT="$src" RUSTFLAGS="-C relocation-model=pic -C link-arg=-pie" cargo build --locked --release \
+  # Why cargo rebuilds (it should not when nothing it uses changed): fingerprint reasons
+  # go to target/.../splicy-studio.fingerprint.log; the runtime gate prints the first few.
+  mkdir -p "$(dirname "$bin")"
+  (cd apps/splicy-studio && CARGO_LOG=cargo::core::compiler::fingerprint=info SEX_LAYOUT_SEED="$1" __CARGO_TESTS_ONLY_SRC_ROOT="$src" RUSTFLAGS="-C relocation-model=pic -C link-arg=-pie" cargo build --locked --release \
     -Z build-std=std,panic_abort -Z build-std-features=compiler-builtins-mem \
-    --target ../../x86_64-sex-std.json)
+    --target ../../x86_64-sex-std.json) 2> >(tee "$bin.fingerprint.log" | grep -v 'cargo::core::compiler::fingerprint' >&2)
 }
 # The loader refuses code holding WRPKRU/XRSTOR bytes (scripts/key_bytes.py): link again
 # with the sections in another order until none are left. Each link is a fat-LTO build of
