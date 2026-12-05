@@ -15,7 +15,11 @@
 # (thermal meter, bb_sethw, CCX/IFS-CLM, PHY status bitmaps, DIG, CFO, EDCCA,
 # TX power unit and reference, efuse trims, TX/RX path setup; RF reads and
 # masked writes through SWSI; tests/dm.rs) with the RF calibrations at init
-# (RCK, DACK, RX DCK with their generated tables; tests/rfk.rs), the register
+# (RCK, DACK, RX DCK with their generated tables; tests/rfk.rs), and the host
+# interface above the rings (RX descriptors and packets from their segments,
+# release reports, C2H events and command acks, the firmware capability report
+# over the H2C/C2H registers, the station interface's port registers and host
+# commands byte for byte; tests/hostif.rs), the register
 # names of all of it compared with the pinned Linux headers and the
 # calibration tables with their pinned source when those can be fetched.
 # No radio here: the chip itself is only proven on the ASUS TUF A14.
@@ -43,8 +47,8 @@ esac
 rc=0; python3 -I scripts/check_rtw_dm_regs.py || rc=$?
 case "$rc" in
   0) ;;
-  3) echo "[gate.wifi.rtw] note: Linux headers not fetched; dm/rfk register check skipped" ;;
-  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs or rfk_regs.rs differs from the Linux headers" >&2; exit 1 ;;
+  3) echo "[gate.wifi.rtw] note: Linux headers not fetched; dm/rfk/hostif register check skipped" ;;
+  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs, rfk_regs.rs or hostif_regs.rs differs from the Linux headers" >&2; exit 1 ;;
 esac
 cargo test -p sex-wifi-rtw --locked -- --nocapture
 echo "[gate.wifi.rtw.result] PASS scope=driver_core_host_not_radio"

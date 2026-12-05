@@ -4,7 +4,9 @@
 //! MAC-on request, the XTAL SI side channel, the self-clearing CAM resets and
 //! init-done bits of the MAC init, the RF registers behind the serial
 //! interface: masked writes and reads, the RF calibrations' "done" bits and
-//! result registers). Grows with each driver stage.
+//! result registers), and the running firmware's side of the host interface:
+//! acks (C2H packets on RXQ) for the host commands that ask for them, the
+//! capability report over the H2C/C2H registers. Grows with each driver stage.
 #![allow(dead_code)]
 use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::init_regs as ir;
@@ -96,6 +98,22 @@ pub struct SimChip {
     /// Public flow-control pages the chip's accounting comes up short by
     /// (0 = group 0 used + group 1 used + available adds up to the public max).
     pub hfc_lost_pages: u32,
+    /// The running firmware answers host commands with the acks they ask
+    /// for (C2H packets on RXQ).
+    pub fw_acks: bool,
+    /// Return code of the done ack for a command (class, function); 0 when
+    /// not listed.
+    pub h2c_reject: BTreeMap<(u8, u8), u8>,
+    /// Acks delivered, and acks lost because RXQ was full.
+    pub c2h_sent: u32,
+    pub c2h_dropped: u32,
+    /// The firmware's capability report (the four C2H data registers);
+    /// None: the firmware never answers a register message.
+    pub phycap: Option<[u32; 4]>,
+    /// The firmware never clears the H2C register trigger.
+    pub h2creg_stuck: bool,
+    /// Register messages taken: the four H2C data registers.
+    pub h2creg: Vec<[u32; 4]>,
 }
 
 /// The two efuses. The main one ("DDV", 2048 cells behind EFUSE_CTRL's 11
@@ -164,7 +182,8 @@ impl SimChip {
             cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new(),
             swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, rf: [[0; 256]; 2], rf_log: Vec::new(),
             swsi_read_reads: Some(0), swsi_read: None, rck_code: None, rx_dck_ok: false, rx_dck_tia: BTreeMap::new(),
-            dack_msbk: None, hfc_lost_pages: 0 }
+            dack_msbk: None, hfc_lost_pages: 0, fw_acks: false, h2c_reject: BTreeMap::new(), c2h_sent: 0,
+            c2h_dropped: 0, phycap: None, h2creg_stuck: false, h2creg: Vec::new() }
     }
 
     /// A chip whose RF calibrations answer: DRCK done with code 0x15, the
@@ -311,11 +330,59 @@ impl SimChip {
             hw = (hw + 1) % len;
         }
         drop(m);
+        self.regs.insert(t.idx, (hw as u32) << 16 | host as u32);
         for i in before..self.fwcmds.len() {
             let (w0, p) = self.fwcmds[i].clone();
             self.rom_take(w0, &p);
+            self.fw_take(w0, &p);
         }
-        self.regs.insert(t.idx, (hw as u32) << 16 | host as u32);
+    }
+
+    /// The firmware reported "init ready".
+    pub fn fw_ready(&self) -> bool { (self.reg(r::WCPU_FW_CTRL) & r::FWDL_STS_MASK) >> r::FWDL_STS_SHIFT == 7 }
+
+    /// What the running firmware does with one host command: the acks its
+    /// header asks for, receive ack first.
+    fn fw_take(&mut self, w0: u32, payload: &[u8]) {
+        use sex_wifi_rtw::c2h::{self, Acked};
+        if !self.fw_acks || !self.fw_ready() || w0 >> 24 != 13 || payload.len() < 8 { return; }
+        let (hdr, _) = sex_wifi_rtw::h2c::Header::decode(payload[..8].try_into().unwrap());
+        let cmd = Acked { cat: hdr.cat, class: hdr.class, func: hdr.func, seq: hdr.seq };
+        if hdr.rec_ack { self.deliver_c2h(&c2h::rec_ack_packet(cmd)); }
+        if hdr.done_ack {
+            let ret = self.h2c_reject.get(&(hdr.class, hdr.func)).copied().unwrap_or(0);
+            self.deliver_c2h(&c2h::done_ack_packet(cmd, ret));
+        }
+    }
+
+    /// A short RX descriptor (16 bytes): packet length in word 0 bits 13:0,
+    /// packet type in bits 27:24.
+    pub fn rx_desc(pkt_type: u8, len: usize) -> [u8; 16] {
+        let mut d = [0u8; 16];
+        d[..4].copy_from_slice(&(len as u32 | (pkt_type as u32) << 24).to_le_bytes());
+        d
+    }
+
+    /// One whole packet of this type into RX queue `q`, behind a short
+    /// descriptor. False when the ring is full.
+    pub fn deliver_packet(&mut self, q: usize, pkt_type: u8, payload: &[u8]) -> bool {
+        let mut b = Self::rx_desc(pkt_type, payload.len()).to_vec();
+        b.extend_from_slice(payload);
+        self.deliver(q, true, true, &b)
+    }
+
+    /// A firmware event (packet type 10) into RXQ.
+    pub fn deliver_c2h(&mut self, c2h: &[u8]) -> bool {
+        let ok = self.deliver_packet(pcie::RXQ, 10, c2h);
+        if ok { self.c2h_sent += 1; } else { self.c2h_dropped += 1; }
+        ok
+    }
+
+    /// The firmware log event (MAC / INFO / C2H_LOG) with this text.
+    pub fn deliver_log(&mut self, text: &[u8]) -> bool {
+        let mut b = sex_wifi_rtw::c2h::Header { category: 1, class: 0, func: 2, len: (8 + text.len()) as u16 }.encode().to_vec();
+        b.extend_from_slice(text);
+        self.deliver_c2h(&b)
     }
 
     /// The chip writes one packet into RX queue `q` (info word + bytes), if the
@@ -336,7 +403,8 @@ impl SimChip {
         let bus = ((opt as u64 >> 6) & 0xff) << 32 | u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u64;
         assert!(bytes.len() + 4 <= size, "packet larger than the posted buffer");
         let off = (bus - BUS_BASE) as usize;
-        let info = bytes.len() as u32 | if first { 1 << 15 } else { 0 } | if last { 1 << 14 } else { 0 } | (hw as u32) << 16;
+        // The write size counts the info word itself (rtw89_pci_rxbd_info).
+        let info = (bytes.len() as u32 + 4) | if first { 1 << 15 } else { 0 } | if last { 1 << 14 } else { 0 } | (hw as u32) << 16;
         m[off..off + 4].copy_from_slice(&info.to_le_bytes());
         m[off + 4..off + 4 + bytes.len()].copy_from_slice(bytes);
         drop(m);
@@ -407,6 +475,22 @@ impl SimChip {
                 self.regs.insert(o, hw | (value & 0xffff));
             }
             pcie::HAXI_DMA_STOP1 => { self.regs.insert(off, value); self.run_ch12(); }
+            // H2C register trigger (R_AX_H2CREG_CTRL_V1 bit 0): the firmware
+            // takes the four data registers, clears the trigger, and
+            // answers "get feature" (function 3) with the capability report
+            // in the C2H data registers and the C2H ready byte.
+            0x7160 if value & 1 != 0 && self.reg(off) & 1 == 0 => {
+                self.regs.insert(off, value);
+                if self.fw_ready() && !self.h2creg_stuck {
+                    let data = [self.reg(0x7140), self.reg(0x7144), self.reg(0x7148), self.reg(0x714c)];
+                    self.h2creg.push(data);
+                    self.regs.insert(off, value & !1);
+                    if let (3, Some(cap)) = (data[0] & 0x7f, self.phycap) {
+                        for (i, w) in cap.iter().enumerate() { self.regs.insert(0x7150 + 4 * i as u32, *w); }
+                        self.regs.insert(0x7164, self.reg(0x7164) | 1);
+                    }
+                }
+            }
             r::PLATFORM_ENABLE => {
                 let before = self.reg(off);
                 self.regs.insert(off, value);
