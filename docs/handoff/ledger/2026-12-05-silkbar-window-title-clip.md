@@ -18,3 +18,13 @@ Fix:
 - `crates/sex-font/tests/silkbar_menu_labels.rs` measures each title in Geist
   SemiBold at scales 1-3 against its pill, so a font change cannot cut one again.
   All static dropdown rows were measured too; none is cut.
+
+## Follow-up: panel title ran under the menus (`notify` text, x17 v344/v347)
+
+The panel title text (focused window title, or a new notification) was drawn
+from 52 px all the way to the workspace dots, while its pill glass stopped at
+128 px. A long title, or a notification such as `notify`'s, ran on under
+File/Edit/View. Now the text stops at its pill's inner edge and ends with an
+ellipsis when cut (`panel_title_fit`, cut at a character boundary, cached for
+the last title). A notification shows only its first line there. One helper,
+`app_pill_right_for`, gives the pill edge to its glass, its text and the menus.
