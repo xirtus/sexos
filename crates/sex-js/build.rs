@@ -8,13 +8,14 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(sexjs_native)");
     println!("cargo:rerun-if-env-changed=SEXJS_NATIVE");
-    for f in ["quickjs.wasm", "native/rt.c", "native/include"] { println!("cargo:rerun-if-changed={f}"); }
+    for f in ["quickjs.wasm", "native/rt.c", "native/instance.h", "native/include"] { println!("cargo:rerun-if-changed={f}"); }
     let target = env::var("TARGET").unwrap_or_default();
     let sex = target.contains("sex");
     let want = env::var("SEXJS_NATIVE").ok();
-    // Trap unwinding uses x86 clang builtins; other hosts retain the wasmi tier.
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64") {
-        if want.as_deref() == Some("1") { println!("cargo:warning=native QuickJS requires x86_64; using wasmi on this host"); }
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let mac_arm = arch == "aarch64" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
+    if arch != "x86_64" && !mac_arm {
+        if want.as_deref() == Some("1") { println!("cargo:warning=native QuickJS requires x86_64 or Apple Silicon; using wasmi on this host"); }
         return;
     }
     if want.as_deref() == Some("0") || (!sex && want.as_deref() != Some("1")) { return; }
@@ -49,6 +50,10 @@ fn main() {
     for (src, name) in [(c.clone(), "qjs.o"), (PathBuf::from("native/rt.c"), "rt.o")] {
         let obj = out.join(name);
         let mut cc = Command::new("clang");
+        if mac_arm { cc.arg(format!("--target={target}")).arg("-DSEXJS_HOST_SETJMP=1"); }
+        if mac_arm && src == c {
+            cc.args(["-include", "native/instance.h", "-DSEXJS_CACHE_DEPTH=1"]);
+        }
         if custom_pages { cc.arg("-DSEXJS_WASM_CUSTOM_PAGES=1"); }
         if sex {
             // C99: no thread-locals (a page's engine runs on one thread).

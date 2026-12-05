@@ -12,9 +12,16 @@ use crate::{wait_for, Error, Mmio};
 pub struct Surface { pub ggtt: u32, pub stride_bytes: u32, pub width: u32, pub height: u32 }
 impl Surface {
     pub fn valid(&self) -> bool {
-        self.ggtt % SURF_ALIGN == 0 && self.stride_bytes % STRIDE_UNIT == 0 && self.stride_bytes >= self.width * 4
-            && self.width > 0 && self.height > 0 && self.width <= 5120 && self.height <= 4096
+        (1..=5120).contains(&self.width) && (1..=4096).contains(&self.height)
+            && self.ggtt % SURF_ALIGN == 0 && self.stride_bytes % STRIDE_UNIT == 0
+            && self.stride_bytes >= self.width * 4
             && self.stride_bytes / STRIDE_UNIT <= 0x7ff
+            && self.end() <= (1u64 << 32)
+    }
+
+    /// Exclusive end of the pitched allocation in the 32-bit scanout window.
+    pub(crate) fn end(&self) -> u64 {
+        u64::from(self.ggtt) + u64::from(self.stride_bytes) * u64::from(self.height)
     }
 }
 
