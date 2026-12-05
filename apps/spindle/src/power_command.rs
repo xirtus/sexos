@@ -174,14 +174,16 @@ pub fn fan_command(sb: &mut Scrollback) {
 /// restores the saved PCI headers. `aml` logs the firmware's power methods. Logs
 /// `[sexacpi.gpu]`.
 pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
-    let usage = b"Usage: gpu nvidia auto|on|off|status|aml";
+    let usage = b"Usage: gpu nvidia auto|on|off|status|aml [page]";
     let mut words = args.split(|b| *b == b' ').filter(|w| !w.is_empty());
     let (Some(b"nvidia"), what) = (words.next(), words.next()) else { sb.push(usage); return; };
+    // `aml N`: page N of the firmware dump (in the index bits).
+    let page = words.next().and_then(|w| core::str::from_utf8(w).ok()).and_then(|w| w.parse::<u8>().ok()).unwrap_or(0).min(63);
     let (mode, said) = match what {
         Some(b"auto") => (p::DGPU_AUTO, "Hybrid graphics: the NVIDIA GPU powers on when something uses it and off 10 s after."),
         Some(b"on") => (p::DGPU_ON, "Asked the firmware to keep the NVIDIA GPU on."),
         Some(b"off") => (p::DGPU_OFF, "Asked the firmware to keep the NVIDIA GPU off (Intel graphics only)."),
-        Some(b"aml") => (p::DGPU_AML, "Logged the firmware's GPU power methods: `hw sexacpi.aml`."),
+        Some(b"aml") => (p::DGPU_AML | page << 2, "Logged one page of the firmware's GPU power methods: `hw sexacpi.gpu.aml` (the last line says how many pages)."),
         Some(b"status") | None => {
             crate::hw_command::newest(b"[sexacpi.gpu.policy]", sb);
             crate::hw_command::newest(b"[sexacpi.gpu.on]", sb);
