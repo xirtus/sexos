@@ -1,0 +1,72 @@
+name: x17 image train
+
+# Every 2 hours: one x17 test branch (test/x17-N) from the proven x17 tree plus every PR
+# labelled `x17-train`, then the x17 test image built from it (x17-image.yml). A series
+# that does not apply is dropped and named in the summary; it never blocks the train.
+# Nothing is built when no series head and no base moved since the previous train.
+# See docs/ci/X17_TRAIN.md.
+
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Base tree (default tag x17-proven, else newest test/x17-N)'
+        required: false
+      prs:
+        description: 'Extra PR numbers, space separated'
+        required: false
+      force:
+        description: 'Build even when nothing changed'
+        type: boolean
+        default: false
+
+concurrency:
+  group: x17-train
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+  pull-requests: read
+  issues: read
+
+jobs:
+  train:
+    if: github.repository == 'Xaebia/sexos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Build the train
+      id: train
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE: ${{ inputs.base }}
+        PRS: ${{ inputs.prs }}
+        FORCE: ${{ inputs.force }}
+      run: |
+        git config user.name "x17 train"
+        git config user.email "x17-train@users.noreply.github.com"
+        args=(build --push --json "$RUNNER_TEMP/x17-train.json")
+        [ -n "$BASE" ] && args+=(--base "$BASE")
+        for n in $PRS; do args+=(--pr "$n"); done
+        [ "$FORCE" = "true" ] && args+=(--force)
+        python3 scripts/x17/train.py "${args[@]}"
+    - name: Build the image
+      if: steps.train.outputs.built == '1'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BRANCH: ${{ steps.train.outputs.branch }}
+      # A push made with the workflow token starts no workflow, so ask for the build.
+      run: gh workflow run x17-image.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+    - uses: actions/upload-artifact@v4
+      if: ${{ !cancelled() }}
+      with:
+        name: x17-train
+        path: ${{ runner.temp }}/x17-train.json
+        if-no-files-found: ignore
+        retention-days: 14

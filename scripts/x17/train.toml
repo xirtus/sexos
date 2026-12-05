@@ -1,0 +1,17 @@
+# x17 image trains (scripts/x17/train.py, docs/ci/X17_TRAIN.md).
+#
+# Most series need no entry here: label the PR `x17-train` and the next train takes it.
+# Use this file only for a series that is not a PR (a branch), or to name a check file
+# other than scripts/x17/checks/pr-<N>.toml. Entries here go first, in file order.
+#
+# [[series]]
+# name = "tether-hands"
+# pr = 1097
+# check = "tether-hands"
+#
+# [[series]]
+# name = "dgpu-handover"
+# ref = "claude/project-thread-qa4l7c-x17"
+
+# Commands run on the train after every series, each committed when it changes files.
+fixups = ["bash scripts/update_abi_hashes.sh"]
