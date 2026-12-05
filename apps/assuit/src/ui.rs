@@ -1037,7 +1037,7 @@ impl Ui {
     }
 
     /// Whether Ctrl+S can write the document where it is, without asking where.
-    fn has_home(&self) -> bool { !self.untitled && self.book.save_path() == self.book.path || !self.book.path.starts_with('@') }
+    fn has_home(&self) -> bool { !self.untitled && (self.book.save_path() == self.book.path || !self.book.path.starts_with('@')) }
 
     /// Shows the Loom dialog a key asked for, and does what it answers.
     fn files(&mut self, window: &mut sex_app::Window) {
