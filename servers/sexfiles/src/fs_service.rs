@@ -1144,7 +1144,13 @@ fn confine(binding: &Binding, path: &[u8], out: &mut [u8; w::PATH_BYTES]) -> Opt
         // (Observe/Dev/FullControl), and F12 kill switch, and needs full `@/` access to
         // deploy `/bin/*` binaries and configs unattended when launched from Spotlight.
         let tether_sys = binding.system && root == b"/data/tether";
-        let granted = own || tether_sys || binding.args[..binding.args_len].split(|b| *b == b' ').chain(binding.picked[..binding.picked_len].split(|b| *b == b' ')).filter(|t| t.len() > 1 && t[0] == b'@').any(|token| {
+        // The system's Settings (`/data/tatami`) grafts and prunes Language packs: it may
+        // change anything under `/Machine/LanguagePacks` (`LANGUAGE_PACKS`). Every other
+        // program only reads there (`language_pack_read`).
+        // `/Machine` itself too, so it can make that folder on a disk that has none yet.
+        let packs = binding.system && root == b"/data/tatami" && (&path[1..] == b"/Machine" || path[1..].starts_with(b"/Machine/LanguagePacks")
+            && path.get(1 + b"/Machine/LanguagePacks".len()).is_none_or(|b| *b == b'/'));
+        let granted = own || tether_sys || packs || binding.args[..binding.args_len].split(|b| *b == b' ').chain(binding.picked[..binding.picked_len].split(|b| *b == b' ')).filter(|t| t.len() > 1 && t[0] == b'@').any(|token| {
             token == path || path.starts_with(token) && (token.ends_with(b"/") || path[token.len()] == b'/')
                 // A run given one file may replace it whole (`w::saving`): the bytes go
                 // beside it under its saving name first.
@@ -1165,6 +1171,23 @@ fn confine(binding: &Binding, path: &[u8], out: &mut [u8; w::PATH_BYTES]) -> Opt
         n += 1 + part.len();
     }
     Some(n)
+}
+/// Where grafted Language packs live (`sex_langpacks::DIR`); `confine` spells it out.
+const LANGUAGE_PACKS: &[u8] = b"/Machine/LanguagePacks";
+const _: () = assert!(same(LANGUAGE_PACKS, sex_langpacks::DIR.as_bytes()));
+const fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() { if a[i] != b[i] { return false; } i += 1; }
+    true
+}
+/// A read of the grafted Language packs, which every program may make: `@/Machine/LanguagePacks`
+/// or anything under it, by STAT, LIST or READ, never through `.` or `..`.
+fn language_pack_read(path: &[u8], kind: u8) -> bool {
+    if !matches!(kind, w::STAT | w::LIST | w::READ | w::READ_DIRECT) { return false; }
+    let Some(abs) = path.strip_prefix(b"@") else { return false };
+    let Some(rest) = abs.strip_prefix(LANGUAGE_PACKS) else { return false };
+    (rest.is_empty() || rest[0] == b'/') && abs.len() < w::PATH_BYTES && !abs.split(|b| *b == b'/').any(|p| p == b".." || p == b".")
 }
 /// A pipe run's working folder (`console_relay::SET_CWD`): a folder `binding` holds, as
 /// its absolute path. Refused when it is not a folder that exists, or when it holds a
@@ -1677,6 +1700,10 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
             if a + 1 + b > own.len() { return w::reply(r.seq, w::NAME, 0); }
             own[a] = 0; own[a + 1..a + 1 + b].copy_from_slice(&second[..b]);
             a + 1 + b
+        } else if language_pack_read(&raw[..path_len], r.kind) {
+            // Every program may read the grafted Language packs (spelling dictionaries).
+            own[..path_len - 1].copy_from_slice(&raw[1..path_len]);
+            path_len - 1
         } else if &raw[..path_len] == w::TETHER_HOST_SPELLED && matches!(r.kind, w::STAT | w::READ) {
             // Every program may read where the tether's computer is (and nothing else there).
             own[..w::TETHER_HOST.len()].copy_from_slice(w::TETHER_HOST);

@@ -24,3 +24,4 @@ sex-office = { path = "../../crates/sex-office" }
 sex-theme = { path = "../../crates/sex-theme" }
 sex-font = { path = "../../crates/sex-font" }
 sex-icons = { path = "../../crates/sex-icons" }
+sex-langpacks = { path = "../../crates/sex-langpacks" }

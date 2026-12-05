@@ -136,6 +136,12 @@ impl Glyphs {
         }
     }
 
+    /// Whether Geist Sans has a glyph for every character of `text` (else it would draw `?`).
+    pub fn covers(&mut self, text: &str) -> bool {
+        let Some(font) = self.font_ref(0) else { return text.is_ascii() };
+        text.chars().all(|c| c == ' ' || font.glyph(c as u32).is_some())
+    }
+
     /// Measures pixel width of UTF-8/ASCII bytes in Geist Sans/Mono at `px_h`.
     pub fn measure(&mut self, kind: u8, px_h: i32, text: &[u8]) -> i32 {
         let s = core::str::from_utf8(text).unwrap_or("");
@@ -522,6 +528,8 @@ pub enum Icon {
     Desktop,
     /// A person (head and shoulders): Users & Accounts.
     Person,
+    /// A globe (outline, equator, meridian): Languages.
+    Globe,
 }
 
 fn fast_sqrtf(x: f32) -> f32 {
@@ -733,6 +741,12 @@ pub fn draw_icon(
         Icon::Power => {
             fill_arc(&mut r, 7.0, 7.6, 4.6, -1.0, 4.14, h);
             stroke_line(&mut r, 7.0, 1.6, 7.0, 7.0, h);
+        }
+        Icon::Globe => {
+            fill_ring(&mut r, 7.0, 7.0, 5.4, 1.0);
+            stroke_line(&mut r, 1.8, 7.0, 12.2, 7.0, 0.55);
+            fill_arc(&mut r, 9.6, 7.0, 5.0, 2.1, 4.18, 0.55);
+            fill_arc(&mut r, 4.4, 7.0, 5.0, -1.04, 1.04, 0.55);
         }
         Icon::Clock => {
             fill_ring(&mut r, 7.0, 7.0, 5.2, 1.3);

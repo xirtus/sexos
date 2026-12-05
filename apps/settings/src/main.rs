@@ -14,6 +14,7 @@ mod about;
 mod candy_gui;
 mod facts;
 mod grants;
+mod lang_packs;
 mod model;
 mod setup;
 mod updates;
@@ -1241,6 +1242,8 @@ pub extern "C" fn _start() -> ! {
                                 sync_page_for_view(&mut m, v);
                                 if v == SidebarView::Install && !gui.install.loaded {
                                     refresh_install_parts(&mut window, gui, &mut m);
+                                } else if v == SidebarView::Languages {
+                                    lang_packs::refresh(&mut window, &mut gui.languages);
                                 } else if v == SidebarView::Wifi {
                                     if !gui.wifi.loaded {
                                         load_wifi_conf(&mut window, gui);
@@ -1410,6 +1413,19 @@ pub extern "C" fn _start() -> ! {
                             UiAction::KeychainKind => gui.keychain.kind = (gui.keychain.kind + 1) % candy_gui::KEY_KINDS.len(),
                             UiAction::KeychainAdd => keychain_add(gui),
                             UiAction::KeychainPrune(row) => keychain_prune(gui, row),
+                            UiAction::ToggleLanguage(n) => {
+                                if gui.languages.busy.is_none() {
+                                    if let Some(lang) = sex_langpacks::language(n as usize) {
+                                        let grafting = !gui.languages.grafted.get(n as usize).copied().unwrap_or(false);
+                                        gui.languages.busy = Some(n);
+                                        let what = if grafting { "Grafting" } else { "Pruning" };
+                                        gui.languages.set_status(format!("{what} {}\u{2026}", lang.english).as_bytes(), false);
+                                        show(&mut window, &m, gui);
+                                        lang_packs::toggle(&mut window, &mut gui.languages, n as usize);
+                                        m.say(if grafting { "Language pack grafted." } else { "Language pack pruned." });
+                                    }
+                                }
+                            }
                             UiAction::CancelPassword => {
                                 m.password_key(27);
                             }

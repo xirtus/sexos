@@ -70,6 +70,11 @@ fn main() {
             book.proofing_marks() as u8, if saved.is_some() { "saved" } else { "default" })),
         Err(e) => sex_std::record(&format!("[assuit.proofing.preference.error] {e}")),
     }
+    // Language packs grafted in Settings › Languages: one machine-wide folder every app
+    // that checks spelling reads (sex-langpacks). English is built in (SCOWL).
+    wordcraft_engine::proof::packs::set_packs_dir(Some(std::path::PathBuf::from(sex_langpacks::SPELLED_DIR)));
+    let packs = wordcraft_engine::proof::packs::installed();
+    sex_std::record(&format!("[assuit.language-packs] grafted={} errors={}", packs.len(), wordcraft_engine::proof::packs::load_errors().len()));
     let (target, task) = sex_std::identity();
     sex_std::record(&format!("[assuit.open] target={target} task={task} name={name} pages={}", book.pages()));
     let window = sex_std::window();

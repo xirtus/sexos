@@ -1,0 +1,16 @@
+[package]
+name = "sex-langpacks"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "SexOS Language packs: the pinned list of downloadable spelling dictionaries, where grafted packs live, and what a pack may hold"
+
+[features]
+default = []
+# Checking (SHA-256) and unpacking (.tar.zst) a downloaded pack: Settings takes it.
+unpack = ["dep:sex-archive", "dep:sha2"]
+
+[dependencies]
+sex-archive = { path = "../sex-archive", optional = true }
+# The compact rounds: the unrolled ones can compile WRPKRU's bytes (scripts/key_bytes.py).
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft-compact"], optional = true }
