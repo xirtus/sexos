@@ -1,5 +1,7 @@
 # SexOS system catalogue: German.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Sprache
@@ -142,32 +144,32 @@ setup-banner-button = Einrichtung fortsetzen
 ui-wi-fi = Wi-Fi
 ui-bluetooth = Bluetooth
 ui-appearance = Erscheinungsbild
-ui-desktop-widgets = Schreibtisch & Widgets
+ui-desktop-widgets = Schreibtisch und Widgets
 ui-displays = Displays
 ui-sound = Ton
-ui-trackpad-mouse = Trackpad & Maus
+ui-trackpad-mouse = Trackpad und Maus
 ui-keyboard = Tastatur
-ui-language-region = Sprache & Region
+ui-language-region = Sprache und Region
 ui-accessibility = Bedienungshilfen
-ui-lock-screen-power = Sperrbildschirm & Energie
-ui-users-accounts = Benutzer & Accounts
-ui-date-time = Datum & Uhrzeit
-ui-privacy-security = Datenschutz & Sicherheit
-ui-apps-notifications = Apps & Mitteilungen
+ui-lock-screen-power = Sperrbildschirm und Energie
+ui-users-accounts = Benutzer und Konten
+ui-date-time = Datum und Uhrzeit
+ui-privacy-security = Datenschutz und Sicherheit
+ui-apps-notifications = Apps und Mitteilungen
 ui-storage = Speicher
 ui-software-update = Softwareupdate
 ui-about = Über
 ui-trackpad = Trackpad
-ui-scroll-spaces = Scrollen & Spaces
+ui-scroll-spaces = Scrollen und Spaces
 ui-mouse = Maus
 ui-output = Ausgabe
 ui-display = Display
 ui-night-light = Nachtlicht
-ui-wallpaper-widgets = Hintergrund & Widgets
+ui-wallpaper-widgets = Hintergrund und Widgets
 ui-hot-corners = Aktive Ecken
 ui-text-input = Texteingabe
 ui-shortcuts = Kurzbefehle
-ui-the-grafted-system-starts-with = Das gepfropfte System startet mit
+ui-the-grafted-system-starts-with = Das aufgepfropfte System startet mit
 ui-lock-screen = Sperrbildschirm
 ui-energy = Energie
 ui-vision = Sehen

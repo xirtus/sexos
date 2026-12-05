@@ -1,5 +1,7 @@
 # SexOS system catalogue: Hebrew (right to left).
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = שפה
@@ -85,7 +87,7 @@ app-mirror = מצלמה
 app-mirror-search = מירור, צילום, מצלמת רשת
 app-vegavis = עוזר בינה מלאכותית
 app-vegavis-search = וגוויס, עוזר, צ׳אט, AI
-app-sexport = משגר משחקים
+app-sexport = מפעיל משחקים
 app-sexport-search = סקספורט, משחקים
 app-mesh = צג מערכת
 app-mesh-search = מש, משימות, תהליכים
@@ -132,7 +134,7 @@ setup-done-zone = אזור זמן
 setup-done-password = סיסמה
 setup-done-password-set = הוגדרה
 setup-done-password-none = אין
-setup-done-opening = פותח את { -tatami }…
+setup-done-opening = פותחים את { -tatami }…
 setup-finish-button = סיום
 setup-continue-no-password = המשך בלי סיסמה
 setup-banner-title = סיום הגדרת { -brand }
@@ -178,7 +180,7 @@ ui-hide-notifications-from = הסתרת התראות מ־
 ui-language = שפה
 ui-menus-messages-and-apps = תפריטים, הודעות ואפליקציות
 ui-formats = תבניות
-ui-how-dates-times-and-numbers-are-written = איך נכתבים תאריכים, שעות ומספרים
+ui-how-dates-times-and-numbers-are-written = איך כותבים תאריכים, שעות ומספרים
 ui-keyboard-layout = פריסת מקלדת
 ui-super-ctrl-space-switches-layouts = ‏Super+Ctrl+רווח מחליף פריסה
 ui-time-zone = אזור זמן

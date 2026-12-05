@@ -1,6 +1,8 @@
 # SexOS system catalogue: Chinese (Taiwan, Traditional), Taiwan's own terms
 # (檔案, 軟體, 網路, 設定), not Simplified converted character by character.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = 語言
@@ -110,8 +112,8 @@ setup-password-confirm-now = 現在請在「確認密碼」再輸入一次。
 setup-password-none = 兩欄都留空即可不設密碼使用 { -brand }。
 setup-password-match = 兩次輸入的密碼相符。
 setup-phone-title = 用手機登入
-setup-phone-ready = 用手機上的 { -leeloo } 掃描條碼。
-setup-phone-soon = { -leeloo } 登入即將推出：用手機掃描條碼即可。
+setup-phone-ready = 用手機上的 { -leeloo } 掃描 QR 碼。
+setup-phone-soon = { -leeloo } 登入即將推出：用手機掃描 QR 碼即可。
 setup-phone-later = 之後可在「使用者與帳號」中加入。
 setup-phone-scan = 用手機相機掃描 QR 碼，加入手機的密碼金鑰。
 setup-phone-optional = 選用：之後可在「使用者與帳號」中加入。
@@ -175,7 +177,7 @@ ui-hide-notifications-from = 隱藏以下 App 的通知
 ui-language = 語言
 ui-menus-messages-and-apps = 選單、訊息與 App
 ui-formats = 格式
-ui-how-dates-times-and-numbers-are-written = 日期、時間與數字的寫法
+ui-how-dates-times-and-numbers-are-written = 日期、時間和數字的寫法
 ui-keyboard-layout = 鍵盤配置
 ui-super-ctrl-space-switches-layouts = Super+Ctrl+空白鍵 切換配置
 ui-time-zone = 時區

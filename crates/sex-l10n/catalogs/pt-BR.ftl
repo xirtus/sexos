@@ -1,5 +1,7 @@
 # SexOS system catalogue: Portuguese (Brazil).
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Idioma
@@ -62,7 +64,7 @@ app-quil = Editor de código
 app-quil-search = editor de texto, programação
 app-jot = Notas
 app-jot-search = bloco de notas, texto
-app-qupid = Player de mídia
+app-qupid = Reprodutor de mídia
 app-qupid-search = vídeo, música, filmes
 app-patchwork = Loja de apps
 app-patchwork-search = aplicativos, programas, enxertar
@@ -84,7 +86,7 @@ app-mirror = Câmera
 app-mirror-search = foto, webcam
 app-vegavis = Assistente de IA
 app-vegavis-search = assistente, chat, ia
-app-sexport = Inicializador de jogos
+app-sexport = Launcher de jogos
 app-sexport-search = jogos, jogar
 app-mesh = Monitor do sistema
 app-mesh-search = tarefas, processos, atividade

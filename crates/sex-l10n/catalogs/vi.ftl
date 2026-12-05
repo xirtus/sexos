@@ -1,5 +1,7 @@
 # SexOS system catalogue: Vietnamese.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Ngôn ngữ
@@ -139,28 +141,28 @@ setup-banner-button = Tiếp tục thiết lập
 ui-wi-fi = Wi-Fi
 ui-bluetooth = Bluetooth
 ui-appearance = Giao diện
-ui-desktop-widgets = Màn hình nền & tiện ích
+ui-desktop-widgets = Màn hình nền và tiện ích
 ui-displays = Màn hình
 ui-sound = Âm thanh
-ui-trackpad-mouse = Bàn di chuột & chuột
+ui-trackpad-mouse = Bàn di chuột và chuột
 ui-keyboard = Bàn phím
-ui-language-region = Ngôn ngữ & Vùng
+ui-language-region = Ngôn ngữ và vùng
 ui-accessibility = Trợ năng
-ui-lock-screen-power = Màn hình khóa & Nguồn
-ui-users-accounts = Người dùng & Tài khoản
-ui-date-time = Ngày & Giờ
-ui-privacy-security = Quyền riêng tư & Bảo mật
-ui-apps-notifications = Ứng dụng & Thông báo
+ui-lock-screen-power = Màn hình khóa và nguồn
+ui-users-accounts = Người dùng và tài khoản
+ui-date-time = Ngày và giờ
+ui-privacy-security = Quyền riêng tư và bảo mật
+ui-apps-notifications = Ứng dụng và thông báo
 ui-storage = Lưu trữ
 ui-software-update = Cập nhật phần mềm
 ui-about = Giới thiệu
 ui-trackpad = Bàn di chuột
-ui-scroll-spaces = Cuộn & Không gian
+ui-scroll-spaces = Cuộn và không gian
 ui-mouse = Chuột
 ui-output = Đầu ra
 ui-display = Màn hình
 ui-night-light = Ánh sáng ban đêm
-ui-wallpaper-widgets = Hình nền & Tiện ích
+ui-wallpaper-widgets = Hình nền và tiện ích
 ui-hot-corners = Góc nóng
 ui-text-input = Nhập văn bản
 ui-shortcuts = Phím tắt

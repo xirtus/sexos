@@ -323,7 +323,7 @@ impl Strings {
     }
     /// The writing direction of the language shown.
     pub fn direction(&self) -> crate::Direction {
-        crate::language(&self.language).map_or(crate::Direction::Ltr, |l| l.direction)
+        crate::more(&self.language).or_else(|| crate::language(&self.language)).map_or(crate::Direction::Ltr, |l| l.direction)
     }
 
     fn find(&self, id: &str) -> Option<(&Pattern, &Catalog)> {

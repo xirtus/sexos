@@ -2,6 +2,8 @@
 # where the standards differ). The Cyrillic catalogue is this one respelled letter
 # for letter at load time (src/translit.rs); never write a separate sh-Cyrl file.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Jezik
@@ -65,7 +67,7 @@ app-quil = Uređivač koda
 app-quil-search = uređivač teksta, programiranje
 app-jot = Bilješke
 app-jot-search = beleške, tekst
-app-qupid = Medija plejer
+app-qupid = Medijski plejer
 app-qupid-search = video, muzika, glazba, filmovi
 app-patchwork = Prodavnica aplikacija
 app-patchwork-search = aplikacije, programi, kalemiti
@@ -152,36 +154,36 @@ ui-trackpad-mouse = Dodirna ploča i miš
 ui-keyboard = Tastatura
 ui-language-region = Jezik i regija
 ui-accessibility = Pristupačnost
-ui-lock-screen-power = Zaključani zaslon i napajanje
-ui-users-accounts = Korisnici i računi
+ui-lock-screen-power = Zaključani ekran i napajanje
+ui-users-accounts = Korisnici i nalozi
 ui-date-time = Datum i vrijeme
 ui-privacy-security = Privatnost i sigurnost
-ui-apps-notifications = Aplikacije i obavijesti
+ui-apps-notifications = Aplikacije i obavještenja
 ui-storage = Pohrana
 ui-software-update = Ažuriranje softvera
-ui-about = O sustavu
+ui-about = O sistemu
 ui-trackpad = Dodirna ploča
 ui-scroll-spaces = Pomicanje i prostori
 ui-mouse = Miš
 ui-output = Izlaz
-ui-display = Zaslon
+ui-display = Ekran
 ui-night-light = Noćno svjetlo
 ui-wallpaper-widgets = Pozadina i vidžeti
-ui-hot-corners = Aktivni kutovi
+ui-hot-corners = Aktivni uglovi
 ui-text-input = Unos teksta
-ui-shortcuts = Prečaci
-ui-the-grafted-system-starts-with = Kalemljeni sustav počinje s
-ui-lock-screen = Zaključani zaslon
+ui-shortcuts = Prečice
+ui-the-grafted-system-starts-with = Kalemljeni sistem počinje s
+ui-lock-screen = Zaključani ekran
 ui-energy = Energija
 ui-vision = Vid
 ui-default-apps = Zadane aplikacije
 ui-open-at-login = Otvori pri prijavi
-ui-hide-notifications-from = Sakrij obavijesti od
+ui-hide-notifications-from = Sakrij obavještenja od
 ui-language = Jezik
 ui-menus-messages-and-apps = Izbornici, poruke i aplikacije
 ui-formats = Formati
 ui-how-dates-times-and-numbers-are-written = Kako se pišu datumi, vrijeme i brojevi
-ui-keyboard-layout = Raspored tipkovnice
+ui-keyboard-layout = Raspored tastature
 ui-super-ctrl-space-switches-layouts = Super+Ctrl+Razmak mijenja raspored
 ui-time-zone = Vremenska zona
 ui-changes-apply-right-away-without-a-reboot-translations-marked-as-drafts-are-being-checked-by-native-speakers = Promjene vrijede odmah, bez ponovnog pokretanja. Prijevode označene kao nacrt provjeravaju izvorni govornici.
@@ -189,4 +191,4 @@ ui-samples = Primjeri
 ui-date = Datum
 ui-time = Vrijeme
 ui-number = Broj
-ui-week-starts-on = Tjedan počinje
+ui-week-starts-on = Sedmica počinje

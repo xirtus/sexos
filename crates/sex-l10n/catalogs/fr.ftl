@@ -1,5 +1,7 @@
 # SexOS system catalogue: French.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Langue
@@ -97,7 +99,7 @@ setup-keyboard-sub = Choisissez la disposition qui correspond aux touches de vot
 setup-layout-us = Anglais américain (QWERTY)
 setup-zone-title = Choisissez votre fuseau horaire
 setup-zone-sub = Tapez une ville ou une région pour filtrer la liste, puis choisissez la vôtre.
-setup-zone-search = Rechercher : ville ou région
+setup-zone-search = Rechercher : ville ou région
 setup-zone-none = Aucun résultat. Effacez quelques lettres pour voir plus de fuseaux.
 setup-account-title = Créez votre compte
 setup-account-sub = Votre nom vous accueille sur l’écran de verrouillage. Un mot de passe le verrouille et protège vos fichiers.
@@ -111,12 +113,12 @@ setup-password-confirm-needed = Retapez le même mot de passe dans Confirmer.
 setup-password-confirm-now = Retapez-le maintenant dans Confirmer.
 setup-password-none = Laissez les deux vides pour utiliser { -brand } sans mot de passe.
 setup-password-match = Les mots de passe correspondent.
-setup-phone-title = Se connecter avec son téléphone
+setup-phone-title = Se connecter avec votre téléphone
 setup-phone-ready = Scannez le code avec { -leeloo } sur votre téléphone.
-setup-phone-soon = La connexion avec { -leeloo } arrive bientôt : scannez un code avec votre téléphone.
+setup-phone-soon = La connexion avec { -leeloo } arrive bientôt : scannez un code avec votre téléphone.
 setup-phone-later = Ajoutez-la plus tard dans Utilisateurs et comptes.
 setup-phone-scan = Scannez un code avec l’appareil photo du téléphone pour ajouter sa clé d’accès.
-setup-phone-optional = Facultatif : vous pourrez l’ajouter plus tard dans Utilisateurs et comptes.
+setup-phone-optional = Facultatif : vous pourrez l’ajouter plus tard dans Utilisateurs et comptes.
 setup-phone-added = Votre téléphone est ajouté. Choisissez Se connecter avec le téléphone sur l’écran de verrouillage.
 setup-phone-another = Ajoutez-en un autre plus tard dans Utilisateurs et comptes.
 setup-phone-add = Ajouter un téléphone…
@@ -177,7 +179,7 @@ ui-hide-notifications-from = Masquer les notifications de
 ui-language = Langue
 ui-menus-messages-and-apps = Menus, messages et apps
 ui-formats = Formats
-ui-how-dates-times-and-numbers-are-written = Comment s’écrivent dates, heures et nombres
+ui-how-dates-times-and-numbers-are-written = Façon d’écrire les dates, les heures et les nombres
 ui-keyboard-layout = Disposition du clavier
 ui-super-ctrl-space-switches-layouts = Super+Ctrl+Espace change de disposition
 ui-time-zone = Fuseau horaire

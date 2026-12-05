@@ -19,7 +19,9 @@ fn pack_draws_every_catalog_character_and_fits_its_budget() {
     faces.push(Font::new(sex_font::GEIST_SANS).unwrap());
     let mut missing = std::collections::BTreeSet::new();
     let dir = root.join("crates/sex-l10n");
-    let mut files: Vec<_> = std::fs::read_dir(dir.join("catalogs")).unwrap().map(|e| e.unwrap().path()).collect();
+    // Files only: catalogs/more/ holds the waiting languages, which no program embeds
+    // and the pack does not draw until a language is promoted (sex_l10n::MORE).
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("catalogs")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
     files.push(dir.join("src/languages.rs"));
     for f in files {
         for ch in std::fs::read_to_string(&f).unwrap().chars() {

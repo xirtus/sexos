@@ -1,5 +1,7 @@
 # SexOS system catalogue: Korean.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = 언어
@@ -88,7 +90,7 @@ app-mesh-search = 메시, 작업, 프로세스
 app-whorl = 복구 콘솔
 app-whorl-search = 월, 복구
 
-setup-assistant = 설정 지원
+setup-assistant = 설정 도우미
 setup-keyboard-title = 키보드 선택
 setup-keyboard-sub = 키보드 자판에 맞는 배열을 선택하세요.
 setup-layout-us = 영어(미국, QWERTY)
@@ -174,11 +176,11 @@ ui-hide-notifications-from = 알림 숨기기
 ui-language = 언어
 ui-menus-messages-and-apps = 메뉴, 메시지 및 앱
 ui-formats = 형식
-ui-how-dates-times-and-numbers-are-written = 날짜, 시간, 숫자 표기 방식
+ui-how-dates-times-and-numbers-are-written = 날짜, 시간, 숫자를 쓰는 방식
 ui-keyboard-layout = 키보드 레이아웃
 ui-super-ctrl-space-switches-layouts = Super+Ctrl+Space로 레이아웃 전환
 ui-time-zone = 시간대
-ui-changes-apply-right-away-without-a-reboot-translations-marked-as-drafts-are-being-checked-by-native-speakers = 변경 사항은 재시동 없이 바로 적용됩니다. 초안으로 표시된 번역은 원어민이 검토하고 있습니다.
+ui-changes-apply-right-away-without-a-reboot-translations-marked-as-drafts-are-being-checked-by-native-speakers = 변경 사항은 다시 시작하지 않아도 바로 적용됩니다. 초안으로 표시된 번역은 원어민이 검토하고 있습니다.
 ui-samples = 예시
 ui-date = 날짜
 ui-time = 시간

@@ -1,5 +1,7 @@
 # SexOS system catalogue: Ukrainian.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Мова
@@ -102,7 +104,7 @@ setup-zone-sub = Введіть місто чи регіон, щоб звузи�
 setup-zone-search = Пошук: місто або регіон
 setup-zone-none = Нічого не знайдено. Зітріть кілька літер, щоб побачити більше поясів.
 setup-account-title = Створіть обліковий запис
-setup-account-sub = Ваше ім’я зустрічає вас на екрані блокування. Пароль замикає його та захищає ваші файли.
+setup-account-sub = Ваше ім’я зустрічає вас на екрані блокування. Пароль блокує екран і захищає ваші файли.
 setup-name = Ваше ім’я
 setup-name-missing = Ваше ім’я (ще не заповнено)
 setup-name-placeholder = Показується на екрані блокування
