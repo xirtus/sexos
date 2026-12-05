@@ -944,7 +944,7 @@ pub const BLOCK_LAYOUT_LOCKED: u64 = 4;
 /// safely; every later read or write is refused. Files sends it during power off/restart.
 pub const BLOCK_SHUTDOWN: u64 = 8;
 /// Files' direct read: arg0 = byte offset, arg1 = bytes (whole sectors, at most
-/// BLOCK_DEVICE_RUN), arg2 = device address of a waiting program's memory Files lent to
+/// BLOCK_MAX_RUN), arg2 = device address of a waiting program's memory Files lent to
 /// the driver's devices (dma_lend::lend_client). The data goes there and nowhere else.
 pub const BLOCK_READ_DEVICE: u64 = 9;
 
@@ -966,11 +966,6 @@ pub const BLOCK_MAX_XFER:     u64 = 4096;    // Max bytes per transfer (one page
 /// (ioq::MAX_IN_FLIGHT) on a drive whose MDTS allows 128 KiB.
 /// BLOCK_MAX_XFER stays the unit for callers that want pages.
 pub const BLOCK_MAX_RUN:      u64 = 4 * 1024 * 1024;
-/// Largest single direct read (BLOCK_READ_DEVICE): a whole `fs::DIRECT_MAX` request
-/// of side-by-side blocks goes to SexDrive as one batch, so the drive's queue stays
-/// full from the first command to the last instead of draining every BLOCK_MAX_RUN.
-/// The data goes to lent program memory, not the block buffer, so its size is free.
-pub const BLOCK_DEVICE_RUN:   u64 = 32 * 1024 * 1024;
 /// Largest single device command (one PRP list page; within common NVMe MDTS limits).
 pub const BLOCK_CMD_RUN:      u64 = 128 * 1024;
 

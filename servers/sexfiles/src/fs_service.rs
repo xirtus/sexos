@@ -458,7 +458,7 @@ pub(crate) mod direct {
             }
         };
         let t2 = tsc();
-        let run_max = (sex_pdx::BLOCK_DEVICE_RUN / block) as usize;
+        let run_max = (sex_pdx::fs::DEVICE_RUN / block) as usize;
         let (mut k, mut status) = (0usize, 0u64);
         while k < n && status == 0 {
             let mut end = k + 1;

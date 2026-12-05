@@ -45,6 +45,11 @@ pub const READ_DIRECT: u8 = 52;
 pub const DIRECT_DONE: u64 = 0x5345_5844_4952_4543;
 /// Most bytes one direct read moves.
 pub const DIRECT_MAX: u64 = 32 << 20;
+/// Largest single direct read Files sends SexDrive (`BLOCK_READ_DEVICE`): a whole
+/// DIRECT_MAX request of side-by-side blocks goes as one batch, so the drive's queue
+/// stays full from the first command to the last instead of draining every
+/// `BLOCK_MAX_RUN`. The data goes to lent program memory, not the block buffer.
+pub const DEVICE_RUN: u64 = DIRECT_MAX;
 #[inline]
 fn sum_word(hash: u64, word: &[u8]) -> u64 {
     (hash ^ u64::from_le_bytes(word.try_into().unwrap())).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29)
