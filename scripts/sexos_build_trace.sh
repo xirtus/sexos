@@ -292,10 +292,15 @@ stage_count="$(ls -1 "$tmpdir"/stage_*.toml 2>/dev/null | wc -l | tr -d ' ')"
 [[ "$stage_count" -gt 0 ]] || { echo "[FAIL] no stages declared in spec"; exit 1; }
 
 echo "[SEXOS TRACE] deterministic sequence start"
+# Seconds per stage, so CI can show where an image build spends its time.
+STAGE_TIMES="${SEXOS_STAGE_TIMES:-target/build-stage-times.tsv}"
+mkdir -p "$(dirname "$STAGE_TIMES")"; : > "$STAGE_TIMES"
 for stage in "$tmpdir"/stage_*.toml; do
   sid="$(rg -n '^id\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
   echo "[TRACE] stage=$sid"
+  stage_t0=$SECONDS
   run_stage "$stage"
+  printf '%s\t%d\n' "$sid" "$((SECONDS - stage_t0))" >> "$STAGE_TIMES"
 done
 
 echo "[SEXOS TRACE] deterministic sequence complete"
