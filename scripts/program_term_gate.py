@@ -11,7 +11,7 @@ wasm32-wasip1) running behind a terminal stream, reading lines typed into it.
   exits 5; its output reaches the screen through the stream.
 * Tabs and split panes (P1): Ctrl+Shift+E splits, each pane keeps its own output and
   folder, Ctrl+Shift+arrows move the focus, Ctrl+Shift+T opens a tab and Ctrl+PageUp goes
-  back, Ctrl+Shift+Z zooms, Ctrl+Shift+W closes a pane, `exit` closes another.
+  back, Ctrl+Shift+Enter zooms, Ctrl+Shift+W closes a pane, `exit` closes another.
 * Closing the window ends Term; a second run starts clean.
 * `run stdhello vt`: an ordinary Rust std program prints escape sequences, so its console
   window becomes the same terminal; the cursor position report it asks for comes back on

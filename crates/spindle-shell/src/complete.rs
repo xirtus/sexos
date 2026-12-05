@@ -36,7 +36,149 @@ pub struct Completion {
     pub description: String,
 }
 
-pub(crate) fn complete(line: &str, cursor: usize, host: &dyn Host, vars: &BTreeMap<String, Value>) -> Vec<Completion> {
+/// A CLI flag parsed from a program's `--help` output (S12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelpFlag {
+    pub short: Option<char>,
+    pub long: Option<String>,
+    pub value_hint: Option<String>,
+    pub description: String,
+}
+
+/// Parses `--flag / -f   description` lines from a program's `--help` output into
+/// structured [`HelpFlag`] entries (S12).
+pub fn parse_help_flags(help_text: &str) -> Vec<HelpFlag> {
+    let mut out = Vec::new();
+    for raw_line in help_text.lines() {
+        let trimmed = raw_line.trim();
+        if !trimmed.starts_with('-') || trimmed.starts_with("---") {
+            continue;
+        }
+        // Split flag specification from description on 2+ spaces or a tab.
+        let (spec, desc) = match split_spec_and_desc(trimmed) {
+            Some(pair) => pair,
+            None => (trimmed, ""),
+        };
+        let mut short: Option<char> = None;
+        let mut long: Option<String> = None;
+        let mut value_hint: Option<String> = None;
+
+        for token in spec.split(|c: char| c == ',' || c == '/' || c.is_whitespace()) {
+            let tok = token.trim();
+            if tok.is_empty() {
+                continue;
+            }
+            if let Some(rest) = tok.strip_prefix("--") {
+                if rest.is_empty() {
+                    continue;
+                }
+                if let Some((name, val)) = rest.split_once('=') {
+                    if is_valid_flag_name(name) && long.is_none() {
+                        long = Some(String::from(name));
+                        if !val.is_empty() {
+                            value_hint = Some(String::from(val));
+                        }
+                    }
+                } else if is_valid_flag_name(rest) && long.is_none() {
+                    long = Some(String::from(rest));
+                }
+            } else if let Some(rest) = tok.strip_prefix('-') {
+                let mut chars = rest.chars();
+                if let Some(c) = chars.next() {
+                    if c.is_ascii_alphanumeric() && chars.next().is_none() && short.is_none() {
+                        short = Some(c);
+                    }
+                }
+            } else if (tok.starts_with('<') && tok.ends_with('>'))
+                || (tok.starts_with('[') && tok.ends_with(']'))
+                || tok.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c == '-')
+            {
+                if value_hint.is_none() && (short.is_some() || long.is_some()) {
+                    value_hint = Some(String::from(tok));
+                }
+            }
+        }
+
+        if short.is_some() || long.is_some() {
+            out.push(HelpFlag {
+                short,
+                long,
+                value_hint,
+                description: String::from(desc.trim()),
+            });
+        }
+    }
+    out
+}
+
+fn is_valid_flag_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn split_spec_and_desc(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\t' {
+            return Some((s[..i].trim_end(), s[i + 1..].trim_start()));
+        }
+        if bytes[i] == b' ' && i + 1 < bytes.len() && bytes[i + 1] == b' ' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            return Some((s[..i].trim_end(), s[j..].trim_start()));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Converts parsed [`HelpFlag`] entries into [`Completion`] candidates matching `partial`.
+pub fn help_flags_to_completions(
+    flags: &[HelpFlag],
+    partial: &str,
+    replace: Range<usize>,
+) -> Vec<Completion> {
+    let mut out = Vec::new();
+    for f in flags {
+        let primary = match (&f.long, f.short) {
+            (Some(l), _) => format!("--{}", l),
+            (None, Some(s)) => format!("-{}", s),
+            (None, None) => continue,
+        };
+        let short_matches = f
+            .short
+            .map(|c| partial == "-" || (partial.len() == 2 && partial.starts_with('-') && partial.ends_with(c)))
+            .unwrap_or(false);
+        let long_matches = primary.starts_with(partial);
+        if long_matches || short_matches {
+            let desc = match (&f.value_hint, f.description.is_empty()) {
+                (Some(v), false) => format!("{} — {}", v, f.description),
+                (Some(v), true) => v.clone(),
+                (None, false) => f.description.clone(),
+                (None, true) => String::from("flag"),
+            };
+            out.push(Completion {
+                replace: replace.clone(),
+                text: primary,
+                kind: CompletionKind::Flag,
+                description: desc,
+            });
+        }
+    }
+    finish(out)
+}
+
+pub(crate) fn complete_with_help(
+    line: &str,
+    cursor: usize,
+    host: &dyn Host,
+    vars: &BTreeMap<String, Value>,
+    help_cache: Option<&BTreeMap<String, Vec<HelpFlag>>>,
+) -> Vec<Completion> {
     let cursor = cursor.min(line.len());
     let prefix = &line[..cursor];
     let toks: Vec<Token> = lex(prefix).into_iter().filter(|t| t.kind != TokKind::Comment).collect();
@@ -102,6 +244,11 @@ pub(crate) fn complete(line: &str, cursor: usize, host: &dyn Host, vars: &BTreeM
                     push(&mut out, text, CompletionKind::Flag, f.desc);
                 }
             }
+        } else if let (Some(cache), Some(cmd)) = (help_cache, elem.first()) {
+            let cmd_name = cmd.text.trim_start_matches('^');
+            if let Some(flags) = cache.get(cmd_name) {
+                out.extend(help_flags_to_completions(flags, &partial, replace.clone()));
+            }
         }
         return finish(out);
     }
@@ -139,7 +286,8 @@ fn columns_before(src: &str, host: &dyn Host, vars: &BTreeMap<String, Value>) ->
     let [stmt] = block.stmts.as_slice() else { return Vec::new() };
     let p = match stmt { Statement::Pipeline(p) => p, Statement::Let { pipeline, .. } => pipeline };
     let mut ro = ReadOnly(host);
-    let mut ctx = Ctx { vars, host: &mut ro, cols: 0, color: false, theme: "noir", font: "geist-mono" };
+    let mut dir_stack = crate::jobs::DirStack::new();
+    let mut ctx = Ctx { vars, host: &mut ro, dir_stack: &mut dir_stack, cols: 0, color: false, theme: "noir", font: "geist-mono" };
     let mut v = Value::Nothing;
     for el in &p.elements {
         v = match el {

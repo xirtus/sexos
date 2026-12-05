@@ -125,7 +125,7 @@ fn parse_errors_point_at_the_token() {
     assert_eq!(err_at("echo \"abc"), "error: this string is not closed\n  echo \"abc\n       ^^^^\n");
     assert_eq!(err_at("echo \"a\\qb\""), "error: unknown escape `\\q`: use \\n \\t \\r \\0 \\e \\\\ \\\" \\' or \\u{..}\n  echo \"a\\qb\"\n         ^^\n");
     assert_eq!(err_at("ls && pwd"), "error: `&&` is not Spindle syntax: use `;` to run one command after another, or `and` in a condition\n  ls && pwd\n     ^^\n");
-    assert_eq!(err_at("sort-by -x"), "error: `sort-by` has no flag `-x`\n  sort-by -x\n           ^ unknown flag\n  help: its flags are --reverse (-r), --ignore-case (-i)\n");
+    assert_eq!(err_at("sort-by -x"), "error: `sort-by` has no flag `-x`\n  sort-by -x\n           ^ unknown flag\n  help: its flags are --reverse (-r), --desc (-d), --ignore-case (-i)\n");
     assert_eq!(err_at("ls | where size >"), "error: `>` needs a value on its right\n  ls | where size >\n                  ^ nothing after this\n");
     assert_eq!(err_at("ls | where size > 1mb name"), "error: unexpected `name` in the condition\n  ls | where size > 1mb name\n                        ^^^^ expected an operator such as `and`, or the end\n");
     assert_eq!(err_at("str"), "error: `str` needs a subcommand\n  str\n  ^^^ which one?\n  help: try str contains, str replace, str upcase, str downcase, str trim, str length\n");
@@ -149,4 +149,14 @@ fn caret_under_wide_characters() {
     let src = "echo 漢字 | lss";
     let e = spindle_shell::ShellError::at("x", Span::new(src.find("lss").unwrap(), src.len()), "here");
     assert_eq!(e.render(src, false), "error: x\n  echo 漢字 | lss\n              ^^^ here\n");
+}
+
+#[test]
+fn a_pipe_at_line_end_continues_on_the_next_line() {
+    // Term's continuation: `ls |`, Enter, `count` gives "ls |\ncount".
+    let p = pipeline("ls |\ncount");
+    let names: Vec<&str> = p.elements.iter().map(|e| call(e).name.as_str()).collect();
+    assert_eq!(names, ["ls", "count"]);
+    assert!(parse("ls |\n").is_err());
+    assert_eq!(parse("ls\ncount").unwrap().stmts.len(), 2);
 }

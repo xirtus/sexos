@@ -34,6 +34,8 @@ pub struct MemHost {
     pub sys: Value,
     /// Jobs brought to the front with `fg`, in order.
     pub foregrounded: Vec<JobId>,
+    /// Jobs resumed in the background with `bg`, in order.
+    pub backgrounded: Vec<JobId>,
 }
 
 impl Default for MemHost {
@@ -56,6 +58,7 @@ impl MemHost {
             processes: Vec::new(),
             sys: Value::Record(Record::new()),
             foregrounded: Vec::new(),
+            backgrounded: Vec::new(),
         }
     }
 
@@ -91,6 +94,23 @@ impl MemHost {
     pub fn add_program(&mut self, name: &str, program: Program) -> &mut MemHost {
         self.programs.insert(name.to_string(), program);
         self
+    }
+
+    /// Marks job `id` as `Stopped` (e.g., simulating Ctrl+Z in host tests).
+    pub fn stop_job(&mut self, id: JobId) -> Result<(), String> {
+        match self.jobs.iter_mut().find(|j| j.id == id) {
+            Some(j) if !matches!(j.state, JobState::Done(_)) => { j.state = JobState::Stopped; Ok(()) }
+            Some(_) => Err(String::from("it has already ended")),
+            None => Err(String::from("no such job")),
+        }
+    }
+
+    /// Marks job `id` as `Done(code)`.
+    pub fn complete_job(&mut self, id: JobId, code: i32) -> Result<(), String> {
+        match self.jobs.iter_mut().find(|j| j.id == id) {
+            Some(j) => { j.state = JobState::Done(code); Ok(()) }
+            None => Err(String::from("no such job")),
+        }
     }
 
     /// A file's bytes.
@@ -208,8 +228,23 @@ impl Host for MemHost {
     }
     fn jobs(&self) -> Vec<JobInfo> { self.jobs.clone() }
     fn job_foreground(&mut self, id: JobId) -> Result<(), String> {
-        match self.jobs.iter().find(|j| j.id == id) {
-            Some(j) if !matches!(j.state, JobState::Done(_)) => { self.foregrounded.push(id); Ok(()) }
+        match self.jobs.iter_mut().find(|j| j.id == id) {
+            Some(j) if !matches!(j.state, JobState::Done(_)) => {
+                j.state = JobState::Running;
+                self.foregrounded.push(id);
+                Ok(())
+            }
+            Some(_) => Err(String::from("it has already ended")),
+            None => Err(String::from("no such job")),
+        }
+    }
+    fn job_background(&mut self, id: JobId) -> Result<(), String> {
+        match self.jobs.iter_mut().find(|j| j.id == id) {
+            Some(j) if !matches!(j.state, JobState::Done(_)) => {
+                j.state = JobState::Running;
+                self.backgrounded.push(id);
+                Ok(())
+            }
             Some(_) => Err(String::from("it has already ended")),
             None => Err(String::from("no such job")),
         }

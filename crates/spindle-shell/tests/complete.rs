@@ -29,7 +29,7 @@ fn commands_and_subcommands() {
 #[test]
 fn flags_variables_columns_paths() {
     assert_eq!(texts("ls | sort-by name --r"), ["--reverse"]);
-    assert_eq!(texts("ls | sort-by -"), ["--ignore-case", "--reverse"]);
+    assert_eq!(texts("ls | sort-by -"), ["--desc", "--ignore-case", "--reverse"]);
     assert_eq!(texts("echo $an"), ["$answer"]);
     assert_eq!(texts("ls | where si"), ["size"]);
     assert_eq!(texts("ls | where size > 1mb | sort-by "), ["modified", "name", "size", "type"]);
