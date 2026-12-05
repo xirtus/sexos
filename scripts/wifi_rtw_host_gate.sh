@@ -6,7 +6,9 @@
 # firmware download, and the efuse read (main and DAV maps, logical unpacking,
 # MAC/RFE/crystal/TSSI/gain parse, phycap trims) against simulated efuses, and
 # the BB/RF parameter tables (generated from pinned Linux rtw89, checked against
-# their source when it can be fetched) walked and written to the simulated chip.
+# their source when it can be fetched) walked and written to the simulated chip,
+# and the MAC init after firmware ready (BB/RF enable, DMAC/CMAC, normal-mode
+# packet memory, flow control, CMAC0, error masks; tests/init.rs).
 # No radio here: the chip itself is only proven on the ASUS TUF A14.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

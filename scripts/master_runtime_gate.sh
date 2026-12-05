@@ -253,6 +253,11 @@ else
         && python3 scripts/build_input_receipt.py collect sexos_build_spec.toml --out "$GATE_DIR/build-consumed-inputs.json" >>"$BUILD_LOG" 2>&1; then
         BUILD_GATE="PASS"
         echo "[gate] BUILD: PASS"
+        # Where the build spent its time (scripts/sexos_build_trace.sh writes it).
+        if [[ -s target/build-stage-times.tsv ]]; then
+            awk -F'\t' '{t+=$2} END {printf "[gate.build.time] total %ds over %d stages\n", t, NR}' target/build-stage-times.tsv
+            sort -t$'\t' -k2,2nr target/build-stage-times.tsv | head -25 | sed 's/^/[gate.build.time] /'
+        fi
     else
         BUILD_GATE="FAIL"
         echo "[gate] BUILD: FAIL"

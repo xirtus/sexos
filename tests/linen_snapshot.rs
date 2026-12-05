@@ -3,6 +3,8 @@
 extern crate self as sex_pdx;
 #[path="../servers/silk-shell/src/linen_async.rs"]mod linen_async;
 pub const SLOT_LINEN:u64=13;
+/// The host fixture is the VM reference desktop: the BOOT Linen list runs.
+pub mod display_boot{pub fn quiet_desktop()->bool{false}}
 macro_rules! serial_println{($($t:tt)*)=>{let _=format_args!($($t)*);}}
 #[macro_export]macro_rules! serial_record{($($t:tt)*)=>{let _=format_args!($($t)*);}}
 #[derive(Clone,Copy)]pub struct PdxMessage{type_id:u64,caller_pd:u32,arg0:u64}

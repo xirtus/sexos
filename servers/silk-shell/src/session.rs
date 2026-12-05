@@ -80,6 +80,7 @@ unsafe fn snapshot() -> Snapshot {
     for &fid in &ids[..n] {
         if snap.count as usize == MAX_WINDOWS { break; }
         let Some(frame) = FRAMES.iter().flatten().find(|f| f.frame_id == fid) else { continue };
+        if frame.scene_id == HIDDEN_SCENE { continue; }
         let Some(sid) = frame.tabs[frame.active_tab as usize].map(|t| t.surface_id) else { continue };
         if !surface_is_alive(sid) { continue; }
         let Some((x, y, w, h)) = get_surface_bounds(sid) else { continue };
@@ -143,6 +144,8 @@ unsafe fn apply(snap: &Snapshot) {
     }
     for w in windows {
         if !surface_is_alive(w.surface) { continue; }
+        if sex_pdx::display_boot::quiet_desktop() && app_catalog::INCARNATIONS.iter()
+            .any(|app| app.app == app_catalog::App::Browser && app.frame() == w.surface) { continue; }
         let Some(fid) = frame_for_surface(w.surface) else { continue };
         let Some(frame) = FRAMES.iter_mut().flatten().find(|f| f.frame_id == fid) else { continue };
         frame.scene_id = (w.scene.min(last_scene as u32)) as u8;

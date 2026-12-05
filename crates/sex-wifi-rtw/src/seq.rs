@@ -30,9 +30,17 @@ pub enum Op {
     IndirectUpdate(u32, u32, u32),
     /// 16-bit read-modify-write (PHY registers sit two bytes apart).
     Clear16(u32, u16),
+    /// A real two-byte write.
+    Write16(u32, u16),
+    /// Byte / halfword read-modify-write of the bits of `mask` (value already shifted).
+    Field8(u32, u8, u8),
+    Field16(u32, u16, u16),
     /// Wait (up to `.2` microseconds) for bits to be set / cleared.
     WaitSet(u32, u32, u32),
     WaitClear(u32, u32, u32),
+    /// Like `WaitClear`, but a timeout is only counted and the sequence goes
+    /// on (where rtw89 warns and carries on, e.g. the BA CAM reset).
+    WaitClearSoft(u32, u32, u32),
     /// Masked write into the analog block through XTAL SI: (offset, value, mask).
     Xtal(u8, u8, u8),
     Sleep(u32),
@@ -80,6 +88,9 @@ pub struct Sequence {
     xtal_issued: bool,
     /// Register reads spent polling, for the boot log.
     pub polls: u32,
+    /// `WaitClearSoft` steps that ran out of time, and the last one's name.
+    pub soft_timeouts: u32,
+    pub last_soft_timeout: Option<&'static str>,
     cut: u8,
 }
 
@@ -95,7 +106,7 @@ impl Sequence {
 
     /// A sequence for a chip of this cut (steps marked A-cut-only are skipped on others).
     pub fn for_cut(steps: &'static [Step], cut: u8) -> Self {
-        Self { steps, next: 0, wait: Wait::None, xtal_issued: false, polls: 0, cut }
+        Self { steps, next: 0, wait: Wait::None, xtal_issued: false, polls: 0, soft_timeouts: 0, last_soft_timeout: None, cut }
     }
 
     pub fn done(&self) -> bool { self.next >= self.steps.len() }
@@ -141,6 +152,17 @@ impl Sequence {
                     m.write32(r::INDIR_ACCESS, (v | set_bits) & !clear_bits);
                 }
                 Op::Clear16(reg, bits) => { let v = m.read16(reg); m.write16(reg, v & !bits); }
+                Op::Write16(reg, v) => m.write16(reg, v),
+                Op::Field8(reg, mask, value) => { let v = m.read8(reg); m.write8(reg, (v & !mask) | (value & mask)); }
+                Op::Field16(reg, mask, value) => { let v = m.read16(reg); m.write16(reg, (v & !mask) | (value & mask)); }
+                Op::WaitClearSoft(reg, bits, limit) => {
+                    self.polls += 1;
+                    if m.read32(reg) & bits != 0 {
+                        if self.waiting(now_us, limit) { return Ok(Progress::More { wait_us: 1000.min(limit) }); }
+                        self.soft_timeouts += 1;
+                        self.last_soft_timeout = Some(step.name);
+                    }
+                }
                 Op::WaitSet(reg, bits, limit) | Op::WaitClear(reg, bits, limit) => {
                     let want_set = matches!(step.op, Op::WaitSet(..));
                     self.polls += 1;
