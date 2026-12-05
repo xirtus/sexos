@@ -15,3 +15,11 @@ x17 v332: `hw assuit` found nothing. `hw` reads the log's first 256 KiB and its 
 so later app lines roll out within seconds on a busy boot. `sex_app::files::last_pick()` now
 names how far the last pick got (Files refused / Files asked / Shell told + Shell's reply /
 cancelled with Esc / answered), and Assuit shows it: "Save As cancelled (Shell told, Shell=ok 0)".
+
+## Follow-up: Shell says why Loom did not come up
+x17 v333: Assuit's Save As reached Shell (call ok) but no Loom window appeared within 5 s.
+Shell now puts a System notice on screen for each way that can happen: the asker not matched
+(task / no window), no program named loom, Loom could not be started within 5 s (names the busy
+reason: reading another program, helper starting, restart, launch waiting, no free program row,
+store refused), or Loom was started but no window came up in 8 s. Records `[shell.picker.start]`,
+`[shell.picker.start.failed] why=`, `[shell.picker.window] up=`.
