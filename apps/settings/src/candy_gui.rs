@@ -4062,8 +4062,8 @@ fn render_language(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mu
         sex_l10n::Input::Pinyin => "Types with Pinyin input (Super+Ctrl+Space).",
         sex_l10n::Input::Zhuyin => "Zhuyin input is coming; Pinyin works today.",
         sex_l10n::Input::Japanese => "Japanese input (romaji to kana and kanji) is coming.",
-        sex_l10n::Input::Hangul => "Korean (2-set) input is coming.",
-        sex_l10n::Input::Vietnamese => "Vietnamese Telex input is coming; the US International layout types every accent today.",
+        sex_l10n::Input::Hangul => "Types Korean with the Korean (2-set) keyboard: syllables build as you type.",
+        sex_l10n::Input::Vietnamese => "Types Vietnamese with the Vietnamese (Telex) keyboard: aa, ow, dd and the tone keys s f r x j.",
         _ => "",
     };
     if !input.is_empty() { notes[n] = input; n += 1; }

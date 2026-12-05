@@ -72,6 +72,7 @@ pub const WALLPAPERS: &[&str] = &["sexos", "dusk", "forest", "ocean", "slate", "
 /// Keyboard layouts, by `sex_keymap` name (stored by name, so append only).
 pub const LAYOUTS: &[&str] = &[
     "us", "us-intl", "gb", "de", "fr", "es", "it", "pt", "se", "fi", "no", "dk", "us-dvorak", "us-colemak", "zh-pinyin", "ru",
+    "ua", "pl", "tr", "gr", "il", "ge", "ko-2set", "vi-telex",
 ];
 /// Languages SexOS speaks, as BCP 47 tags: the same list, in the same order, as
 /// `sex_l10n::TAGS` (its tests check). Append only.
