@@ -247,7 +247,7 @@ ACPI_AUX_COHORTS=(
  # x17 v325 image: combined tree + megawave sexacpi helper mod lines (#1069) (wait loop unchanged), 2026-12-05
  ('f18a8cc87d5762486c629fb4c1c37ab7f743ef130794251d050955b092bb1387','0c9dc4076a2790ea903e4a51bf76a2affe558adf823a58ba7a20ebf0e6dacb12'),
  # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
- ('9081b695057b49b695d281b66c4829ca8f8c453c13721d6b8b2081002b385ea5','f67374bb275f4204d767cd9d99be8e7df2222387fcb9902f6b2dc57901e21512'))
+ ('7e7919ae292a4387951bc6f13817b2ed3ccff1fa5fae23c47d3e7aeda92bc76c','f67374bb275f4204d767cd9d99be8e7df2222387fcb9902f6b2dc57901e21512'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')

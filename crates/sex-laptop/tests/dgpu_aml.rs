@@ -82,6 +82,9 @@ fn pgon_runs_through_a_statement_call_that_has_no_return() {
 fn a_method_that_fails_inside_a_nested_call_leaves_nothing_behind() {
     let aml = interpreter();
     assert!(eval(&aml, "\\_SB.POFF", vec![]).is_err(), "BAD2 compares a package");
+    let (method, _) = aml.take_last_error_site().expect("a failure site");
+    assert_eq!(method.map(|m| m.as_string()).as_deref(), Some("\\_SB_.BAD2"), "the failure names the method it happened in");
+    assert!(aml.take_last_error_site().is_none());
     // The x17 failure: the next method to finish resumed the stale BAD1 frame.
     eval(&aml, "\\_SB._PS0", vec![]).expect("_PS0 after a failed method");
     assert_eq!(value(&aml, "\\_SB.HPEX"), 0);

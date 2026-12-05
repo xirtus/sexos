@@ -460,6 +460,14 @@ fn resource_on(aml: &Aml, r: &AmlName) -> Option<bool> { eval_int(aml, r, "_STA"
 /// Every resource it runs `_OFF` on goes into `cut`, so power-on runs `_ON` for it whatever
 /// `_STA` says (Linux tracks its own reference counts the same way): on the x17 `PG00._STA`
 /// still reads 1 after `_OFF`, and a power-on that trusted it never ran `_ON`.
+/// Where the last failed AML evaluation stopped: " at=METHOD+PC", or "".
+fn site(aml: &Aml) -> String {
+    match aml.take_last_error_site() {
+        Some((m, pc)) => alloc::format!(" at={}+{}", m.map_or(String::from("table"), |m| m.as_string()), pc),
+        None => String::new(),
+    }
+}
+
 fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &mut String, cut: &mut Vec<AmlName>) -> usize {
     use core::fmt::Write;
     match eval_result(aml, dev, "_PS3", Vec::new()) {
@@ -478,7 +486,8 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
         // Its own line too: the x17's log viewer cuts a long steps line short, and v331
         // lost exactly this error that way.
         let err = res.as_ref().err().map(|e| { let mut m = alloc::format!("{:?}", e); m.truncate(160); m });
-        serial_println!("[sexacpi.gpu.step] {}._OFF sta={} ok={} err=\"{}\"", r, sta, res.is_ok() as u8, err.as_deref().unwrap_or(""));
+        let at = if err.is_some() { site(aml) } else { String::new() };
+        serial_println!("[sexacpi.gpu.step] {}._OFF sta={} ok={}{} err=\"{}\"", r, sta, res.is_ok() as u8, at, err.as_deref().unwrap_or(""));
         if let Some(m) = &err { let _ = write!(log, " err=\"{}\"", m); }
         if res.is_ok() { off += 1; }
         // Even a failed `_OFF` may have cut the power half way (the x17's PGOF drives its
@@ -498,7 +507,8 @@ fn acpi_on(aml: &Aml, dev: &AmlName, cut: &[AmlName], log: &mut String) {
         let res = eval_result(aml, &r, "_ON", Vec::new());
         let _ = write!(log, " {}._ON ok={} sta={}>{}", r, res.is_ok() as u8, before, sta(&r));
         let err = res.as_ref().err().map(|e| { let mut m = alloc::format!("{:?}", e); m.truncate(160); m });
-        serial_println!("[sexacpi.gpu.step] {}._ON ok={} sta={}>{} err=\"{}\"", r, res.is_ok() as u8, before, sta(&r), err.as_deref().unwrap_or(""));
+        let at = if err.is_some() { site(aml) } else { String::new() };
+        serial_println!("[sexacpi.gpu.step] {}._ON ok={} sta={}>{}{} err=\"{}\"", r, res.is_ok() as u8, before, sta(&r), at, err.as_deref().unwrap_or(""));
         if let Some(m) = &err { let _ = write!(log, " err=\"{}\"", m); }
     }
     match eval_result(aml, dev, "_PS0", Vec::new()) {
@@ -521,6 +531,9 @@ fn fw_state(aml: &Aml, dev: &AmlName, phase: &str) {
             None => { let _ = write!(line, " {}=none", n); }
         }
     }
+    // Two lines: the x17's log viewer cuts an entry after three screen rows.
+    serial_println!("[sexacpi.gpu.fw] phase={}{}", phase, line);
+    line.clear();
     // \_SB.GGOV (pad) = the output level of a GPIO pad: power enable and reset.
     for (what, pad) in [("power", "PWG1"), ("reset", "HRG1")] {
         let level = aml.read_value(pad, dev).and_then(|p| {
@@ -529,7 +542,7 @@ fn fw_state(aml: &Aml, dev: &AmlName, phase: &str) {
         }).and_then(|o| int_of(&o));
         let _ = write!(line, " {}_gpio={}", what, level.map_or(String::from("none"), |v| alloc::format!("{}", v)));
     }
-    serial_println!("[sexacpi.gpu.fw] phase={}{}", phase, line);
+    serial_println!("[sexacpi.gpu.fw] phase={} gpio:{}", phase, line);
 }
 
 struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool }
@@ -769,16 +782,32 @@ fn names_in(code: &[u8]) -> Vec<String> {
 /// The serial log keeps its first 512 KiB and newest 64 KiB, so the dump comes in pages
 /// of `PAGE_LINES` (about 50 KiB): `gpu nvidia aml 0`, `1`, ..., each read back at once.
 const PAGE_LINES: usize = 250;
+/// Pages from `HELPER_PAGES` on dump the GPIO/clock helpers the x17's `PGON`/`PGOF` call
+/// (defined in other tables, so the first dump stopped short of them), three calls deep.
+const HELPER_PAGES: usize = 32;
+const HELPERS: [&str; 7] = ["SGPO", "SGPI", "SPCO", "RTDS", "DIWK", "SAVR", "RTEN"];
 fn dump_power_aml(aml: &Aml, p: &Parked, page: usize) {
     use core::fmt::Write;
     let mut todo: Vec<(AmlName, u8)> = Vec::new();
-    for node in [&p.port_node, &p.gpu_node].into_iter().flatten() {
+    let (helpers, page) = if page >= HELPER_PAGES { (true, page - HELPER_PAGES) } else { (false, page) };
+    let max_depth = if helpers { 3 } else { 2 };
+    if helpers {
+        let pc00 = AmlName::from_str("\\_SB.PC00").unwrap_or_else(|_| AmlName::root());
+        for h in HELPERS {
+            let Ok(rel) = AmlName::from_str(h) else { continue };
+            match aml.namespace.lock().search(&rel, &pc00) {
+                Ok((full, _)) => todo.push((full, 0)),
+                Err(_) => serial_println!("[sexacpi.gpu.aml] helper={} absent=1", h),
+            }
+        }
+    }
+    for node in [&p.port_node, &p.gpu_node].into_iter().flatten().filter(|_| !helpers) {
         for m in ["_PS0", "_PS3", "_PR0", "_PR3", "_STA", "_S0W", "_DSM", "_PRW"] {
             if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", node.as_string(), m)) { todo.push((n, 0)); }
         }
     }
     let res: Vec<AmlName> = bounded(|| [&p.port_node, &p.gpu_node].into_iter().flatten().flat_map(|n| resources(aml, n)).collect());
-    for r in res { for m in ["_ON", "_OFF", "_STA"] { if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", r.as_string(), m)) { todo.push((n, 0)); } } }
+    for r in res.iter().filter(|_| !helpers) { for m in ["_ON", "_OFF", "_STA"] { if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", r.as_string(), m)) { todo.push((n, 0)); } } }
     let mut seen: Vec<AmlName> = Vec::new();
     let mut lines = 0usize;
     let (first, end) = (page * PAGE_LINES, (page + 1) * PAGE_LINES);
@@ -800,7 +829,7 @@ fn dump_power_aml(aml: &Aml, p: &Parked, page: usize) {
             for b in chunk { let _ = write!(hex, "{:02x}", b); }
             out!("[sexacpi.gpu.aml] n={} name={} at={} hex={}", lines, n, i * 64, hex);
         }
-        if depth >= 2 { continue; }
+        if depth >= max_depth { continue; }
         let scope = n.parent().unwrap_or_else(|_| AmlName::root());
         for word in names_in(&code) {
             let Ok(rel) = AmlName::from_str(&word) else { continue };
@@ -809,7 +838,7 @@ fn dump_power_aml(aml: &Aml, p: &Parked, page: usize) {
             }
         }
     }
-    serial_println!("[sexacpi.gpu.aml] page={} of={} objects={} lines={}", page, lines.div_ceil(PAGE_LINES), seen.len(), lines);
+    serial_println!("[sexacpi.gpu.aml] page={} of={} objects={} lines={} helpers={}", page, lines.div_ceil(PAGE_LINES), seen.len(), lines, helpers as u8);
 }
 
 // ── Bring-up ───────────────────────────────────────────────────────────────
