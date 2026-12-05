@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "libgit2-sys"
+version = "0.18.5+1.9.4"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS stand-in: native cargo is built without this C-backed crate"
+
+[features]
+vendored = []

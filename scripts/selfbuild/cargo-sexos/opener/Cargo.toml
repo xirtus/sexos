@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "opener"
+version = "0.8.5"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS stand-in: native cargo is built without this C-backed crate"
+
+[features]

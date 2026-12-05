@@ -86,6 +86,8 @@ class WorkflowBuildScalars(unittest.TestCase):
         self.assertEqual(
             [s.get('uses') for s in jobs['native-rustc']['steps']].count('./.github/actions/image'),1
         )
+        self.assertEqual(jobs['native-cargo']['needs'],['changes','image'])
+        self.assertIn("needs.changes.outputs.cargo == 'true'",jobs['native-cargo']['if'])
         for name,job in jobs.items():
             if name in ('changes','build') or name in scheduled:continue
             with self.subTest(job=name):

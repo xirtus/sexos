@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "rusqlite"
+version = "0.40.1"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS stand-in: native cargo is built without this C-backed crate"
+
+[features]
+bundled = []
+fallible_uint = []

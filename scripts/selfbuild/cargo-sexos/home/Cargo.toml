@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "home"
+version = "0.5.12"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS port of the small part of this crate that native cargo uses, over plain std"
