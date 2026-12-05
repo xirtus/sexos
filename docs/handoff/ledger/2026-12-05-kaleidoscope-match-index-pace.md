@@ -63,3 +63,8 @@ drawn at once, and the script goes on. Enter, Escape (when not editing), Stop, a
 shortcut, a toolbar or tab click, or closing the window end the script; unhandled
 events wait in `backlog`. The page's display list is not changed by a running script,
 so drawing it meanwhile is safe; the document is not read (only its owner id).
+
+The same service runs during a loaded page's timers (`tick_inner`): script and bar
+reach the browser through one raw pointer and touch different parts (`draw` uses the
+last seen capture state instead of reading the document while a script has it).
+There, Escape and the Reload button keep their usual meaning (`SERVING_LOADED`).

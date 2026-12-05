@@ -167,6 +167,9 @@ static WINDOW_IS: [core::sync::atomic::AtomicU32; 3] = [const { core::sync::atom
 /// The browser whose page script is being evaluated right now, for `script_stop` to
 /// keep its address bar alive (`Browser::serve_bar`); null otherwise.
 static SERVING: core::sync::atomic::AtomicPtr<Browser> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+/// The script being served is a loaded page's timers, not a loading page's own scripts:
+/// Escape and the Reload button then mean what they usually do.
+static SERVING_LOADED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Lends the browser to `script_stop` for the length of one script evaluation.
 struct Serving;
@@ -1260,7 +1263,17 @@ impl Browser {
         let held = if self.editing.is_none() && self.agent_shown() { alloc::format!("{} is using this tab · {held}", agent::NAME) } else { held };
         let bar = alloc::format!("{held}{bar}");
         let prompt = self.capture.prompt().or_else(|| self.handoff_card());
-        let capturing = if self.capture.owner() == self.doc.get().owner() { self.capture.using } else { (false, false) };
+        // Drawn from `serve_bar` in the middle of a page script, the document is in
+        // the script's hands: use what the last ordinary draw saw.
+        static CAPTURING: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+        let capturing = if !SERVING.load(core::sync::atomic::Ordering::Relaxed).is_null() {
+            let seen = CAPTURING.load(core::sync::atomic::Ordering::Relaxed);
+            (seen & 1 != 0, seen & 2 != 0)
+        } else {
+            let now = if self.capture.owner() == self.doc.get().owner() { self.capture.using } else { (false, false) };
+            CAPTURING.store(now.0 as u8 | (now.1 as u8) << 1, core::sync::atomic::Ordering::Relaxed);
+            now
+        };
         // A single pane repaints every pixel, including the sidebar and chrome.
         // Split views need the other pane's pixels carried into the back buffer.
         let pane = if self.split_pair().is_some() { self.pane() } else { (0, 0) };
@@ -1458,18 +1471,19 @@ impl Browser {
     /// Whatever is not handled here waits in `backlog` for the main loop, in order.
     fn serve_bar(&mut self) -> bool {
         let mut stop = false;
+        let loaded = SERVING_LOADED.load(core::sync::atomic::Ordering::Relaxed);
         while let Some(event) = self.window.poll() {
             let plain = self.in_frame.is_none() && !self.finding && self.naming.is_none() && self.context_menu.is_none();
             let keep = match &event {
                 Event::Close => { stop = true; true }
-                Event::Key(k) if k.code == 0x01 && self.editing.is_none() => { stop = true; false }
+                Event::Key(k) if k.code == 0x01 && self.editing.is_none() && !loaded => { stop = true; false }
                 Event::Key(k) if plain && self.editing.is_some() && !k.control && !k.alt && k.code != 0x1C => { self.key(*k); false }
                 Event::Key(k) => { stop |= k.control || k.alt || self.editing.is_some(); true }
                 Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Down { button: 0 }) && self.in_frame.is_none() => {
                     let (wx, wy) = (p.x as i32, p.y as i32);
                     let shields_w = sex_web::shields_pill_width(Some((self.shields.up(&self.url), self.blocked)));
                     match sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy) {
-                        Some(sex_web::ToolbarHit::Reload) => { stop = true; false }
+                        Some(sex_web::ToolbarHit::Reload) => { stop = true; loaded }
                         Some(sex_web::ToolbarHit::Omnibox) if plain => {
                             if self.editing.is_none() { self.editing = Some(self.url.clone()); self.suggestions.clear(); self.chosen = None; self.draw(); }
                             false
@@ -2410,8 +2424,22 @@ impl Browser {
             self.relayout();
             self.draw();
         }
-        if let Some(script) = self.doc.script() {
-            let next = script.dispatch("tick");
+        if self.doc.script().is_some() {
+            // The page's timers run with the window still served (`serve_bar`). Both the
+            // script and the bar reach the browser through this one pointer, and touch
+            // different parts of it: the bar never reads the document.
+            let this: *mut Browser = self;
+            let next = unsafe {
+                let script = (*this).doc.script().expect("checked above");
+                script.page_mut().stop = Some(script_stop);
+                SERVING_LOADED.store(true, core::sync::atomic::Ordering::Relaxed);
+                SERVING.store(this, core::sync::atomic::Ordering::Relaxed);
+                let next = script.dispatch("tick");
+                SERVING.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
+                SERVING_LOADED.store(false, core::sync::atomic::Ordering::Relaxed);
+                script.page_mut().stop = None;
+                next
+            };
             self.timer = match next { Ok(ms) if ms >= 0 => Some(sex_pdx::get_ticks() + ms as u64), _ => None };
             self.next_frame();
             if let Err(sex_js::Error::Trapped(why)) = next { web_record!("[web.script] trapped={}", why); self.doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", self.view, clock)); }
