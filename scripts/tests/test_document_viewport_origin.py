@@ -1,4 +1,5 @@
 """Run the actual Shell receipt expression against actual native child layouts."""
+import sys
 import json
 from pathlib import Path
 import subprocess
@@ -6,6 +7,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'scripts'))
+import shell_source
 
 
 def run_receipt(expression):
@@ -47,7 +50,7 @@ def run_receipt(expression):
 
 class DocumentViewportOrigin(unittest.TestCase):
     def test_actual_receipt_expression_matches_owned_child_at_every_ui_scale(self):
-        source=(ROOT/'servers/silk-shell/src/main.rs').read_text()
+        source=shell_source.flat(ROOT)
         expression=next(line for line in source.splitlines() if 'let origin=get_surface_bounds(frame)' in line)
         self.assertEqual(run_receipt(expression).returncode,0)
 

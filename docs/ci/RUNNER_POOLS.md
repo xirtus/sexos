@@ -41,3 +41,10 @@ SexOS CI has two pools of GitHub-hosted runners:
 changed (`scripts/ci_paths.sh`), and the nightly full run runs them always. Now: the native LLVM tools
 cross-build (about 1 hour, 9% of PR CI). Add a job only when its inputs are narrow and listed
 completely, and say in the conf what a miss would let through until the nightly run.
+
+## Image build time
+
+`[gate.build.time]` in the image job lists the slowest build stages, followed by the
+`[layout]` relink lines. A program's clean layout seed is saved next to its binary in the
+target cache and reused when the binary comes out unchanged (ledger
+2026-12-05-layout-seed-reuse.md). Baseline: 1675 s over 128 stages, Splicy Studio 829 s.

@@ -7,3 +7,15 @@ description = "sexgate core: SSH-2/SFTPv3 sessions held to the cap:// tokens of 
 
 [dependencies]
 sex-ssh = { path = "../sex-ssh" }
+# xsh: X9's CNSA 2.0 shell protocol (ML-KEM-1024 + X25519, Ed25519 + ML-DSA-87,
+# AES-256-GCM), and the X9 file operations its streams carry. GPL-3.0-or-later,
+# no_std, pinned to a commit of the public repository.
+xsh = { git = "https://github.com/xirtus/x9", rev = "a50f75ae7755ea3c459429c7b0dc789a4c6e0aae" }
+sxp-ns = { git = "https://github.com/xirtus/x9", rev = "a50f75ae7755ea3c459429c7b0dc789a4c6e0aae" }
+sxp-wire = { git = "https://github.com/xirtus/x9", rev = "a50f75ae7755ea3c459429c7b0dc789a4c6e0aae" }
+sxp-cap = { git = "https://github.com/xirtus/x9", rev = "a50f75ae7755ea3c459429c7b0dc789a4c6e0aae" }
+# The shell a session gets: Spindle's own, run in-process against the key's folders.
+spindle-shell = { path = "../spindle-shell" }
+
+[dev-dependencies]
+blake3 = { version = "1.5", default-features = false }
