@@ -1899,6 +1899,12 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
     match result {
         Ok(value) => {
             if grouped { wrote_some(fs, 1); } else if batched && value != 0 { wrote_some(fs, value as u64); }
+            // A rename is how a save is published: the program says "saved" on this
+            // reply, so the group (create, writes, this) is on the disk first.
+            if grouped && r.kind == w::RENAME {
+                if writes_pending() { commit_writes(fs); }
+                if fs.has_changes() { return w::reply(r.seq, w::IO, 0); }
+            }
             if r.kind == w::SYNC { unsafe { UNCOMMITTED = 0; } }
             if !read_only { crate::organize::after(fs, r.kind, path); }
             w::reply(r.seq, w::OK, value)
