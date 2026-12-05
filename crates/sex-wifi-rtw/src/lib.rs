@@ -10,9 +10,13 @@
 //! baseband/RF parameter tables picked for the board and written to the chip
 //! (`phy`, `tables_8852c`), then the MAC init after firmware ready (`init`:
 //! BB/RF enable, DMAC/CMAC enables, normal-mode packet memory, flow control,
-//! CMAC0 and the error interrupt masks). It is `no_std`, never allocates, and every piece
-//! is driven one bounded step at a time against a register trait, so the host
-//! tests run it against a simulated chip (`tests/sim`). The 802.11 frames,
+//! CMAC0 and the error interrupt masks), and the rest of the start sequence in
+//! Linux's order (`start`: PCIe post-init, offload config, BB/RF reset, the
+//! tables, PPDU status, RTS threshold, interrupts, the late host commands;
+//! the PHY "dm init" calibrations are not there yet). It is `no_std`, never
+//! allocates, and every piece is driven one bounded step at a time against a
+//! register trait, so the host tests run it against a simulated chip
+//! (`tests/sim`). The 802.11 frames,
 //! CCMP, SAE, EAPOL and RSN handshakes are chip-neutral and come from
 //! `sex-wifi`; the network service (sexnet) owns the leased device.
 //!
@@ -35,6 +39,8 @@ pub mod phy;
 pub mod power;
 pub mod regs;
 pub mod seq;
+pub mod start;
+pub mod start_regs;
 pub mod tables_8852c;
 
 /// Register access to the chip's BAR. The service maps BAR2 (the MMIO BAR of
