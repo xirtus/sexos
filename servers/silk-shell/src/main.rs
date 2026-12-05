@@ -230,7 +230,7 @@ unsafe fn program_resize_flush() {
     for entry in pending.iter_mut() {
         let Some((sid, w, h)) = *entry else { continue };
         let Some(destination) = program_participant(sid) else { *entry = None; continue };
-        let (aw, ah) = if fullscreen::surface()==Some(sid) { (desktop_width() as u32,desktop_height() as u32) }
+        let (aw, ah) = if fullscreen::member(sid) { (desktop_width() as u32,desktop_height() as u32) }
             else { sex_pdx::pixel_region::area_scaled(w,h,sex_pdx::desktop_style::ui_scale()) };
         let input = app_input::Input::Resize(sex_pdx::pixel_region::resize_wire(aw, ah));
         if APP_INPUT.push_resize(app_input::Item { destination, input }) { *entry = None; }
@@ -10744,7 +10744,13 @@ unsafe fn wm_scratchpad_toggle() -> bool {
 unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
-    if action!=A::Fullscreen && fullscreen::surface().is_some() {fullscreen::clear();}
+    // Actions that move or reshape the focused window take it out of full
+    // screen. Everything else (launcher, terminal, other Spaces, focus moves)
+    // leaves it full screen; it steps aside while another window has focus.
+    if fullscreen::surface().is_some() && matches!(action,
+        A::MoveToWorkspace(_) | A::MoveToNextWorkspace | A::MoveToPrevWorkspace | A::Swap(_)
+        | A::ToggleFloating | A::CycleLayout | A::ToggleMonocle | A::GrowMaster | A::ShrinkMaster
+        | A::ToScratchpad) {fullscreen::clear();}
     let done = match action {
         // Super alone, Super+D and Super+Shift+D: one launcher (Spotlight search with
         // Voyeur's results and the Control Hub docked). The old text palette is no
@@ -14141,7 +14147,6 @@ unsafe fn motion_hint(dir: i8) {
 unsafe fn switch_scene(scene_idx: u8) {
     let idx = scene_idx.min(WORKSPACE_COUNT - 1);
     if idx == ACTIVE_SCENE_IDX { return; }
-    fullscreen::clear();
     let prev = ACTIVE_SCENE_IDX;
     space_slide_glue::before_switch_scene(prev, idx);
     motion_hint(if idx > prev { 1 } else { -1 });
@@ -24979,7 +24984,6 @@ unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool {
     launcher_focus_discard(); // A newer explicit focus supersedes a queued launcher focus.
     program_held_release(sid);
     if sid == 0 {
-        fullscreen::clear();
         FOCUSED_SURFACE_ID = 0;
         let _ = sex_pdx::sched::set_priority_hint(0);
         serial_println!("[silk-shell.focus.change] from=0 to=0 (clear)");
@@ -25043,9 +25047,10 @@ unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool {
         }
     }
     if refresh_children {if let Some((x,y,w,h))=get_surface_bounds(sid) { native_child_geometry(sid,x,y,w,h); }}
-    if fullscreen::surface().is_some_and(|owner|owner!=sid) {fullscreen::clear();}
     let old_focus = FOCUSED_SURFACE_ID;
     FOCUSED_SURFACE_ID = sid;
+    // A full-screen program keeps full screen: fullscreen::poll() steps it
+    // aside (or presents it again) on the next pass of the main loop.
     let _ = sex_pdx::sched::set_priority_hint(focused_domain_for_surface(sid));
     // Alt+Tab order; steps inside an open switcher do not reorder it.
     if !SWITCHER.is_open() { SWITCHER_RECENT.touch(sid); }
