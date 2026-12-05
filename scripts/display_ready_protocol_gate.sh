@@ -52,8 +52,11 @@ send = bar.split('fn send_update_status', 1)[1].split('fn send_update(', 1)[0]
 assert send.index('pdx_call_checked(') < send.index('result.is_ok()') < send.index('[bootgraph.edge.send')
 assert 'if send_update_status(update) != 0' in bar
 grants = init[init.index('[bootgraph.phase25.begin]'):init.index('[bootgraph.phase25.complete]')]
-assert '(sex_pdx::SLOT_SHELL, silkshell_id,' in grants
-assert '(sex_pdx::SLOT_SILKBAR, silkbar_id,' in grants
+# The return edges are rows of BOOT's route table, which init walks inside phase 25.
+routes = Path('crates/sex-pdx/src/boot_routes.rs').read_text()
+assert 'route(Display, SLOT_SHELL, "SLOT_SHELL", Shell, 0),' in routes
+assert 'route(Display, SLOT_SILKBAR, "SLOT_SILKBAR", Bar, 0),' in routes
+assert 'grant_routes(&sex_pdx::boot_routes::EARLY, &service_ids);' in grants
 assert 'assert_eq!(sexdisp_id, sex_pdx::display_ready::DISPLAY_PD_ID' in grants
 print('[display.ready.startup_wiring] PASS')
 PY

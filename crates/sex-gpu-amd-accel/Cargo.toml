@@ -1,0 +1,12 @@
+[package]
+name = "sex-gpu-amd-accel"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Only the register-access trait; the display half's KMS view is not needed.
+sex-gpu-amd = { path = "../sex-gpu-amd", default-features = false }

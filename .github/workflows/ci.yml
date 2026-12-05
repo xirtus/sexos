@@ -93,6 +93,8 @@ jobs:
       run: bash scripts/ipc_fastpath_ci_gate.sh
     - name: Display model (KMS, EDID), Intel Gen12 and AMD DCN display engines on the host
       run: bash scripts/kms_host_gate.sh
+    - name: Radeon acceleration (PSP firmware loading, SMU messages; simulated Strix Halo) on the host
+      run: bash scripts/amd_accel_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
     - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
@@ -107,6 +109,8 @@ jobs:
       run: bash scripts/hwdb_host_gate.sh
     - name: Intel audio DSP (SOF) boot, IPC3 and DMIC graph on the host
       run: bash scripts/sof_host_gate.sh
+    - name: AMD audio coprocessor (ACP) power-up, PDM microphones and SoundWire on the host
+      run: bash scripts/acp_host_gate.sh
     - name: Intel audio DSP lease (sex_pdx::audio_dsp slots, regions, firmware names) on the host
       run: cargo test --locked -p sex-pdx --test audio_dsp
     - name: Driver SDK (Harness), its edu template driver, fuzz hooks and the hardware list on the host
@@ -230,7 +234,7 @@ jobs:
         cargo test --locked -p sex-pdx --test speech_voice
         cargo test --locked -p sex-pdx --test a11y
     - name: Screen sharing wire, picker layout, bank and Shell custody on the host
-      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image
+      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image && cargo test --locked -p sex-pdx --test boot_routes
     - name: Tatami settings pages and pointer settings wire on the host
       run: cargo test --locked -p settings && cargo test --locked -p sex-pdx --test pointer_settings
     - name: Denim page compression (compressed RAM codec)
@@ -353,8 +357,8 @@ jobs:
       run: cargo test --locked -p sex-laptop
     - name: Touchpad model (I2C HID, report descriptors, contacts, gestures)
       run: cargo test --locked -p sex-hid-touch
-    - name: DesignWare I2C bus (simulated controller)
-      run: cargo test --locked -p sex-i2c-dw
+    - name: DesignWare I2C bus (simulated controller) and the touchpad hand-off wire
+      run: cargo test --locked -p sex-i2c-dw && cargo test --locked -p sex-pdx --test touchpad_found
     - name: PCIe power management (ASPM, L1 substates, LTR, D-states on a simulated config space)
       run: cargo test --locked -p sex-pcipm
     - name: CPU idle states (which MWAIT C-state an idle core enters)
@@ -585,14 +589,26 @@ jobs:
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/program_avx_gate.py --copies 4 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/avx-kvm-4"
         out="$RUNNER_TEMP/sexos-runtime/kvm-bench"
         for run in 1 2 3; do
-          python3 scripts/program_bench_gate.py --accel kvm --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku-$run"
+          python3 scripts/program_bench_gate.py --accel kvm --scoreboard-extras --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku-$run"
           python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-nopku-$run"
           SEXOS_GATE_CORES=4 python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/4core-nopku-$run"
         done
-        python3 scripts/bench_median.py "$out"
+        # App launch to first frame on KVM (3 runs of jot).
+        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host python3 scripts/program_start_gate.py --programs jot --runs 3 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/start-kvm"
         # IPC v2 endpoints on the real CPU (kernel pass 2, K1a): 1 core with PKU, 4 cores.
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-1"
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-4"
+        # Ubuntu Linux baseline on the same KVM machine (-cpu host, 1 and 4 cores, median of 3).
+        sudo chmod a+r /boot/vmlinuz-* 2>/dev/null || true
+        python3 tools/bench/linux/run_kvm.py --accel kvm --runs 3 --cores 1,4 --out "$out"
+        python3 scripts/bench_median.py "$out" \
+          --boot-times "$RUNNER_TEMP/sexos-runtime/boot-time-kvm-4/boot-times.json" \
+          --start-times "$out/start-kvm/start-times.json" \
+          --ipc2-1core "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-1/ipc2.json" \
+          --ipc2-4core "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-4/ipc2.json" \
+          --scoreboard-md "$out/SCOREBOARD.md" \
+          --scoreboard-md docs/perf/SCOREBOARD.md \
+          --summary
     - name: Preserve runtime evidence
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4

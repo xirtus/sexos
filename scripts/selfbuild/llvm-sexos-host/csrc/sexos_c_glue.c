@@ -12,11 +12,7 @@
 #include <wctype.h>
 #include <unistd.h>
 
-extern double strtod(const char *nptr, char **endptr);
-
-long double strtold(const char *nptr, char **endptr) {
-  return (long double)strtod(nptr, endptr);
-}
+// strtold, btowc and wctob come from sex-libc.
 
 // Compiler-rt / libgcc instruction cache flush no-op on coherent x86_64 icache.
 void __clear_cache(void *start, void *end) {
@@ -86,8 +82,6 @@ size_t wcsxfrm_l(wchar_t *out, const wchar_t *in, size_t n, locale_t l) {
   }
   return len;
 }
-wint_t btowc(int c) { return c >= 0 && c <= 127 ? (wint_t)c : WEOF; }
-int wctob(wint_t c) { return c <= 127 ? (int)c : EOF; }
 
 double logb(double x) {
   if (x == 0.0) return -INFINITY;

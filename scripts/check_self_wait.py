@@ -243,7 +243,11 @@ ACPI_AUX_COHORTS=(
  # sexacpi: mod lines for standalone fan_curve/power_profile/sleep_state/power_governor helpers (wait loop unchanged), 2026-12-04
  ('a7764fe1890407a2f51c26cd8957e961c74486a7753576562d00041e72d8650a','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
  # master: x17 hotkeys + RTX wake/park cohort with megawave sexacpi helper mod lines (#1069) (wait loop unchanged), 2026-12-05
- ('2c953b69e07a14a9cd70cbb4dca20ad06ccea17807bffd5a9a65c09007c0b790','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
+ ('2c953b69e07a14a9cd70cbb4dca20ad06ccea17807bffd5a9a65c09007c0b790','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # A14 batch: ASUS WMI controls merged with x17 hotkeys + RTX 3070 wake/park (wait loop unchanged), 2026-12-05
+ ('1f3075ce80d961df883ad356392134131982b46aef4f4afa5bda716dd383f701','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # #1092 on master: A14 ASUS WMI + megawave sexacpi helper mod lines (#1069) + x17 hotkeys/RTX wake (wait loop unchanged), 2026-12-05
+ ('cab9ae75fa4d241e872cc65fff63450ad616f813b4d8fd62167a2cc6b4289d66','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')

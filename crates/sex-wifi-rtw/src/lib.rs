@@ -3,8 +3,10 @@
 //! (PCI 10ec:c852, 2x2 802.11ax, 2.4/5/6 GHz) in the ASUS TUF A14 (2026).
 //!
 //! This crate is the chip-specific half of the driver: chip identification,
-//! the firmware file format, the power-on sequence, and (next) the DMA rings
-//! and the firmware download. It is `no_std`, never allocates, and every piece
+//! the firmware file format, the power-on sequence, the PCIe host interface
+//! and DMA rings, the firmware-command channel, the firmware download, and
+//! the efuse (MAC address, RF front-end type, crystal and TSSI/gain
+//! calibration, factory trims; read once the firmware is up). It is `no_std`, never allocates, and every piece
 //! is driven one bounded step at a time against a register trait, so the host
 //! tests run it against a simulated chip (`tests/sim`). The 802.11 frames,
 //! CCMP, SAE, EAPOL and RSN handshakes are chip-neutral and come from
@@ -17,9 +19,15 @@
 #![no_std]
 
 pub mod devices;
+pub mod efuse;
 pub mod fw;
+pub mod h2c;
+pub mod mac;
+pub mod boot;
+pub mod pcie;
 pub mod power;
 pub mod regs;
+pub mod seq;
 
 /// Register access to the chip's BAR. The service maps BAR2 (the MMIO BAR of
 /// rtw89-class PCIe chips); the host tests implement this on a model.
@@ -28,6 +36,12 @@ pub trait Mmio {
     fn write32(&mut self, offset: u32, value: u32);
     /// A real one-byte write: some enables (PLATFORM_ENABLE) are toggled by byte.
     fn write8(&mut self, offset: u32, value: u8);
+    /// A real two-byte write (ring sizes and indexes, PCIe PHY registers).
+    fn write16(&mut self, offset: u32, value: u16);
+    fn read16(&mut self, offset: u32) -> u16 {
+        let shift = (offset & 2) * 8;
+        (self.read32(offset & !3) >> shift) as u16
+    }
     fn read8(&mut self, offset: u32) -> u8 {
         let shift = (offset & 3) * 8;
         (self.read32(offset & !3) >> shift) as u8
