@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Radeon acceleration bring-up (crates/sex-gpu-amd-accel): PSP firmware loading,
-# SMU messages and (later) the GFX and SDMA rings, checked on the host against a
+# SMU messages, the GFX ring, SDMA, MES and compute queues, checked on the host against a
 # simulated Strix Halo GPU.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
