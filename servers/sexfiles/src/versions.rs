@@ -124,6 +124,10 @@ pub fn save<D: Device>(fs: &mut Fs<'static, D>, from: &[u8], to: &[u8], kind: u8
     };
     let kept = fs.rename_keeping(from, to, &keep_at)?;
     prune(fs, to, now)?;
+    if kept {
+        index_add(fs, &hist, now)?;
+        if cap_due(fs) { cap(fs, now)?; }
+    }
     fs.commit()?;
     Ok(kept as u32)
 }
@@ -219,10 +223,88 @@ pub fn follow_remove<D: Device>(fs: &mut Fs<'static, D>, path: &[u8]) -> R<()> {
     }
 }
 
+
+// ---- The whole disk's budget ----
+
+/// Every history folder on this filesystem, one path per line, so the disk-wide cap
+/// finds them without walking the tree. Inside the root shelf, so hidden like the rest.
+/// A line whose folder has gone (its document removed, its folder moved) is dropped
+/// the next time the cap runs; a moved document's history is listed again by its next
+/// kept save.
+pub const INDEX: &[u8] = b"/.versions/.index";
+/// All histories together keep at most this share of the disk...
+pub const DISK_SHARE: u64 = 10;
+/// ...and give up their oldest versions while less than this share is free.
+pub const FREE_SHARE: u64 = 15;
+/// The cap runs on every this-many kept versions (and whenever space is short).
+const CAP_EVERY: u32 = 16;
+static mut KEPT: u32 = 0;
+
+fn index_read<D: Device>(fs: &mut Fs<'static, D>) -> R<Vec<Vec<u8>>> {
+    let st = match fs.open(INDEX) { Ok(st) => st, Err(Error::NotFound) => return Ok(Vec::new()), Err(e) => return Err(e) };
+    let mut buf = alloc::vec![0u8; st.size as usize];
+    let n = fs.read(st.id, 0, &mut buf)?;
+    Ok(buf[..n].split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|l| l.to_vec()).collect())
+}
+fn index_write<D: Device>(fs: &mut Fs<'static, D>, lines: &[Vec<u8>], now: u64) -> R<()> {
+    ensure_dir(fs, b"/.versions", now)?;
+    let id = match fs.open(INDEX) { Ok(st) => { fs.truncate(st.id, 0, now)?; st.id } Err(Error::NotFound) => fs.create(INDEX, now)?, Err(e) => return Err(e) };
+    let mut out = Vec::new();
+    for l in lines { out.extend_from_slice(l); out.push(b'\n'); }
+    fs.write(id, 0, &out, now)?;
+    Ok(())
+}
+fn index_add<D: Device>(fs: &mut Fs<'static, D>, hist: &[u8], now: u64) -> R<()> {
+    let mut lines = index_read(fs)?;
+    if lines.iter().any(|l| l == hist) { return Ok(()); }
+    lines.push(hist.to_vec());
+    index_write(fs, &lines, now)
+}
+
+/// Keeps all histories within `DISK_SHARE` of the disk, and while less than
+/// `FREE_SHARE` is free gives back versions until it is: oldest first, never a
+/// document's newest version. Returns the versions removed. In the caller's commit.
+pub fn cap<D: Device>(fs: &mut Fs<'static, D>, now: u64) -> R<u32> {
+    let st = fs.statfs();
+    let block = sexfs::BLOCK as u64;
+    let budget = st.total * block / 100 * DISK_SHARE;
+    let want_free = st.total * block / 100 * FREE_SHARE;
+    let mut free = st.free * block;
+    let mut lines = index_read(fs)?;
+    let before = lines.len();
+    let mut all = Vec::new(); // (stamp, history, name, size)
+    let mut total = 0u64;
+    lines.retain(|h| matches!(is_dir(fs, h), Ok(Some(true))));
+    for h in &lines {
+        let v = versions(fs, h)?;
+        let newest = v.len().saturating_sub(1);
+        for (i, (stamp, _, name, size)) in v.into_iter().enumerate() {
+            total += size;
+            if i != newest { all.push((stamp, h.clone(), name, size)); }
+        }
+    }
+    if lines.len() != before { index_write(fs, &lines, now)?; }
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut removed = 0;
+    for (_, h, name, size) in all {
+        if total <= budget && free >= want_free { break; }
+        fs.remove_path(&join(&[&h, &name]))?;
+        total -= size;
+        free += size.div_ceil(block) * block;
+        removed += 1;
+    }
+    Ok(removed)
+}
+fn cap_due<D: Device>(fs: &mut Fs<'static, D>) -> bool {
+    let st = fs.statfs();
+    let kept = unsafe { KEPT = KEPT.wrapping_add(1); KEPT };
+    kept % CAP_EVERY == 1 || st.free * 100 < st.total * FREE_SHARE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{boxed::Box, vec};
+    use alloc::{boxed::Box, format, vec};
     use sexfs::{Memory, Slot, BLOCK};
 
     struct Ram(Vec<[u8; BLOCK]>);
@@ -348,5 +430,40 @@ mod tests {
         assert_eq!(save(&mut fs, b"/Docs/.x.saving", b"/Docs/.versions/a", plan::SAVED, T), Err(Error::Name));
         assert_eq!(save(&mut fs, b"/Docs/.x.saving", b"/Docs/y", b'z', T), Err(Error::Name));
         assert_eq!(list(&mut fs, b"/Docs/dir", 0, &mut [0u8; 64]), Err(Error::IsDir));
+    }
+
+    #[test]
+    fn the_disk_cap_keeps_histories_under_a_tenth_and_each_newest_version() {
+        let mut fs = fresh();
+        // 8192 blocks of 4 KiB: the budget is about 3.2 MiB. Four documents, ten 160 KiB
+        // versions each (6.4 MiB) is well over it.
+        let big = vec![7u8; 160 * 1024];
+        for d in 0..4u64 {
+            for n in 0..11u64 {
+                let doc = format!("/Docs/d{d}.bin");
+                let temp = format!("/Docs/.d{d}.bin.saving");
+                put(&mut fs, temp.as_bytes(), &big);
+                save(&mut fs, temp.as_bytes(), doc.as_bytes(), plan::SAVED, T + d * 100 + n).unwrap();
+            }
+        }
+        assert_eq!(index_read(&mut fs).unwrap().len(), 4);
+        cap(&mut fs, T + 1000).unwrap();
+        fs.commit().unwrap();
+        let mut total = 0;
+        for d in 0..4 {
+            let v = page(&mut fs, format!("/Docs/d{d}.bin").as_bytes());
+            assert!(!v.is_empty(), "every document keeps its newest version");
+            total += v.iter().map(|e| e.1).sum::<u64>();
+        }
+        let st = fs.statfs();
+        assert!(total <= st.total * sexfs::BLOCK as u64 / 10, "{total}");
+        // A removed document's line goes at the next cap.
+        follow_remove(&mut fs, b"/Docs/d0.bin").unwrap();
+        fs.remove_path(b"/Docs/d0.bin").unwrap();
+        cap(&mut fs, T + 2000).unwrap();
+        assert_eq!(index_read(&mut fs).unwrap().len(), 3);
+        // The index is never a version or a listed history.
+        assert!(inside(INDEX));
+        fs.verify().unwrap();
     }
 }

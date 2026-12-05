@@ -20,3 +20,7 @@ https://claude.ai/artifact/Cx4aCcWPJfe8hzYuYLgc6N
   document's history moves with RENAME, goes with REMOVE; a folder holding only
   `.versions` removes as empty. Works on the encrypted home too.
 - Tests: `cargo test -p sex-pdx --test versions` (lifts both modules onto a RAM sexfs).
+- Disk cap: all histories on a filesystem keep at most 10% of it, and while less than
+  15% is free give back versions, oldest first, never a document's newest. Histories
+  are listed in `/.versions/.index` (hidden) so the cap needs no tree walk; it runs on
+  every 16th kept version and whenever space is short.
