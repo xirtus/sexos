@@ -2578,3 +2578,20 @@ fn exported_wasm_table_preserves_retrieved_functions_after_mutation() {
     "#, "table.js").unwrap();
     assert_eq!(logs(&mut s), ["0:true 2 3 null 3 4 5"]);
 }
+
+#[test]
+fn stop_hook_ends_a_running_script_and_the_page_lives_on() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    // Says yes from the third time the engine looks, as a Stop pressed mid-script would.
+    fn stop() -> bool { ASKED.fetch_add(1, Ordering::Relaxed) >= 2 }
+    let mut s = page("");
+    s.page_mut().stop = Some(stop);
+    let began = std::time::Instant::now();
+    let r = s.eval("globalThis.reached = 1; for (;;) {} ", "forever.js");
+    assert!(matches!(r, Err(sex_js::Error::Thrown)), "the loop ends as a thrown script");
+    assert!(began.elapsed().as_secs() < 5, "long before the 10 s budget");
+    s.page_mut().stop = None;
+    s.eval("console.log('alive ' + globalThis.reached)", "after.js").expect("the engine still runs scripts");
+    assert_eq!(logs(&mut s).last().map(String::as_str), Some("0:alive 1"));
+}

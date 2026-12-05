@@ -140,6 +140,34 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 }
 
 fn clock() -> u64 { sex_pdx::get_ticks().saturating_mul(1_000_000) }
+
+/// Stop asked while a page's own scripts run (see `script_stop`); cleared with
+/// `Browser::stop` when the main loop takes its next event.
+static SCRIPT_STOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// That Stop was a click in the bar: if it was on the Stop button, it is not also a Reload.
+static STOP_PRESS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static URGENT_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// The window (target, task) and the height of its bar, for `script_stop`.
+static WINDOW_IS: [core::sync::atomic::AtomicU32; 3] = [const { core::sync::atomic::AtomicU32::new(0) }; 3];
+
+/// The script engine asks this each time it reads its clock, so also in the middle of
+/// one long script: Escape, a Control or Alt shortcut, a click in the bar or tabs, or
+/// closing the window ends the page's loading scripts. What was pressed stays queued
+/// for the main loop, so the click or the shortcut then does its own work.
+fn script_stop() -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    if SCRIPT_STOP.load(Relaxed) { return true; }
+    let now = sex_pdx::get_ticks();
+    if now < URGENT_AT.load(Relaxed) + 16 { return false; }
+    URGENT_AT.store(now, Relaxed);
+    let seen = sex_app::urgent(WINDOW_IS[0].load(Relaxed), WINDOW_IS[1].load(Relaxed));
+    let press = seen.press.is_some_and(|(_, y)| y < WINDOW_IS[2].load(Relaxed) as i32);
+    if !(seen.escape || seen.shortcut || seen.close || press) { return false; }
+    if press { STOP_PRESS.store(true, Relaxed); }
+    SCRIPT_STOP.store(true, Relaxed);
+    sex_pdx::serial_record!("[web.stop] script=1 escape={} press={}", seen.escape as u8, press as u8);
+    true
+}
 /// Seconds since the Unix epoch, for cookie expiry.
 fn wall() -> u64 { sex_pdx::civil_time_ms().unwrap_or(0) / 1000 }
 
@@ -1213,8 +1241,13 @@ impl Browser {
     /// button, a click on the tabs or toolbar, a Control or Alt shortcut, or closing the
     /// window ends the wait. Everything read meanwhile (but Escape and Stop themselves)
     /// is kept for the main loop, so a new address typed during a slow load is not lost.
+    fn on_reload_button(&self, wx: i32, wy: i32) -> bool {
+        let shields_w = sex_web::shields_pill_width(Some((self.shields.up(&self.url), self.blocked)));
+        matches!(sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy), Some(sex_web::ToolbarHit::Reload))
+    }
+
     fn stop_asked(&mut self) -> bool {
-        if self.stop { return true; }
+        if self.stop || SCRIPT_STOP.load(core::sync::atomic::Ordering::Relaxed) { self.stop = true; return true; }
         let now = sex_pdx::get_ticks();
         if now < self.stop_looked + 10 { return false; }
         self.stop_looked = now;
@@ -1848,7 +1881,10 @@ impl Browser {
         sex_pdx::serial_record!("[web.script] engine_ticks={} memory={}", sex_pdx::get_ticks() - started, script.memory_bytes());
         #[cfg(feature = "baseline-jit")]
         let scripts_started = sex_pdx::get_ticks();
+        WINDOW_IS[2].store(self.bar_h().max(0) as u32, core::sync::atomic::Ordering::Relaxed);
+        script.page_mut().stop = Some(script_stop);
         for (index, s) in scripts.iter().enumerate() {
+            if self.stop_asked() { break; }
             let step_started = sex_pdx::get_ticks();
             // Keep the beginning in the bounded boot log even if evaluation never
             // returns. A completed page's aggregate script_ticks cannot name a
@@ -1907,7 +1943,8 @@ impl Browser {
         }
         sex_pdx::serial_record!("[web.script.ready.begin] count={}", scripts.len());
         let ready_started = sex_pdx::get_ticks();
-        let _ = script.dispatch("ready");
+        if !SCRIPT_STOP.load(core::sync::atomic::Ordering::Relaxed) { let _ = script.dispatch("ready"); }
+        script.page_mut().stop = None;
         sex_pdx::serial_record!("[web.script.ready.end] ticks={}", sex_pdx::get_ticks().saturating_sub(ready_started));
         self.code_store.later(&self.code_cache.borrow());
         #[cfg(feature = "baseline-jit")]
@@ -3617,6 +3654,8 @@ fn dev_prelude(window: &mut Window) {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
+    WINDOW_IS[0].store(window.target, core::sync::atomic::Ordering::Relaxed);
+    WINDOW_IS[1].store(window.task, core::sync::atomic::Ordering::Relaxed);
     window.title(b"Kaleidoscope");
     sex_web::set_avif_decoder(media::decode_avif);
     dev_prelude(&mut window);
@@ -3687,6 +3726,7 @@ pub extern "C" fn _start() -> ! {
     let (mut bar_until, mut bar_since) = (0u64, 0u64);
     loop {
         b.stop = false;
+        SCRIPT_STOP.store(false, core::sync::atomic::Ordering::Relaxed);
         b.settle();
         // Blocking resource calls can fill the bounded held-event queue. Window
         // still tracks the latest authenticated size even when a resize event
@@ -3729,7 +3769,11 @@ pub extern "C" fn _start() -> ! {
                         other => { queued = other; break; }
                     }
                 }
-                b.pointer(p);
+                // The click that stopped a page's scripts: on the Stop button it has done
+                // its work, and must not now reload the page.
+                let stopping = matches!(p.kind, sex_pdx::app_pointer::Kind::Down { button: 0 })
+                    && STOP_PRESS.swap(false, core::sync::atomic::Ordering::Relaxed);
+                if !(stopping && b.on_reload_button(p.x as i32, p.y as i32)) { b.pointer(p); }
             }
             Event::KeyUp(key) if b.editing.is_none() && !b.finding && b.naming.is_none() => { b.page_key(key, "keyup"); }
             Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => {}
