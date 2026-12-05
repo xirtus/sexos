@@ -317,26 +317,14 @@ pub fn replace_image(target_pd: u32, elf: &[u8]) -> Result<u64, u64> {
             exec[idx] |= seg.executable;
         }
     }
-    let write = |mut at: u64, mut b: &[u8]| -> bool {
-        while !b.is_empty() {
-            let Some(&f) = frames.get((at / 4096) as usize).filter(|&&x| x != 0) else { return false };
-            let n = b.len().min(4096 - (at as usize & 4095));
-            crate::boot_memory::write_frames(f + (at & 4095), &b[..n]); at += n as u64; b = &b[n..];
-        }
-        true
-    };
-    for seg in &parsed.segments[..parsed.count] { if !write(seg.window, &elf[seg.offset as usize..seg.offset as usize + seg.file as usize]) { free_all(&frames, &pristines); return err("segment", w::INVALID); } }
-    for i in 0..parsed.rela_count {
-        let Some((at, val)) = crate::program_image::relocation(elf, &parsed, i, base) else { free_all(&frames, &pristines); return err("relocation", w::INVALID) };
-        if !write(at, &val.to_le_bytes()) { free_all(&frames, &pristines); return err("relocation", w::INVALID); }
+    let frame = |page: u64| frames.get(page as usize).copied().filter(|&f| f != 0);
+    if let Err(step) = crate::program_image::fill(elf, &parsed, base, |page, inside, bytes| frame(page).map(|f| crate::boot_memory::write_frames(f + inside as u64, bytes)).is_some()) {
+        free_all(&frames, &pristines);
+        return err(if step == crate::program_image::Fill::Segment { "segment" } else { "relocation" }, w::INVALID);
     }
     let Some(hhdm) = crate::HHDM_REQUEST.response().map(|r| r.offset) else { free_all(&frames, &pristines); return err("no_hhdm", w::INVALID) };
-    let mut scan = sex_pdx::program_code::Scan::new();
-    for idx in 0..image_pages {
-        if !exec[idx] || frames[idx] == 0 { scan = sex_pdx::program_code::Scan::new(); continue; }
-        let page = unsafe { core::slice::from_raw_parts((frames[idx] + hhdm) as *const u8, 4096) };
-        if scan.feed(page, false).is_some() { free_all(&frames, &pristines); return err("key_instruction", w::DENIED); }
-    }
+    let code = |page: u64| frame(page).filter(|_| exec[page as usize]).map(|f| unsafe { core::slice::from_raw_parts((f + hhdm) as *const u8, 4096) });
+    if sex_pdx::program_code::scan_pages(image_pages as u64, code).is_some() { free_all(&frames, &pristines); return err("key_instruction", w::DENIED); }
     let mut count = 0usize;
     for idx in 0..image_pages {
         if frames[idx] == 0 { continue; }

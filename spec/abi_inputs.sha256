@@ -134,7 +134,7 @@ f9bf5f1c92e000b7ed9072fe3e6343e3738ca61ce544f649ec02829e35b1142a  crates/sex-pro
 
 13e9e86a96f16c8a89efc1d264ff1c6e70e0261f3bc50a3b114b629924798052  crates/silkbar-model/src/lib.rs
 
-a8fdc7c153a9acdc64de30d5f3e4f3e2f21f662b121a89beceae057dd6b045ad  kernel/src/app_resources.rs
+07c6edd1631581aa75f28cefe923087a9078a1a74b28e6b690d4f6d4bc0fb04c  kernel/src/app_resources.rs
 
 f6246b2ba9d3c3aa8354736e5a1f51f9b55972b078efa2008a9e3d0e259125b3  kernel/src/boot_display_state.rs
 
@@ -176,7 +176,7 @@ cae67c2ff9adc1e53c84114f80246865f1b7dd70b6a2718098d45738ed846fda  kernel/src/ipc
 
 7248e9c252909256fcb3706892f226b048ece543a8edaf5ec928c0e603dc5f97  kernel/src/pci_command.rs
 
-69c35dfa3100fad1ac8a27fd5909b99462a539a08041b8e538f0db421dab21ab  kernel/src/service_restart.rs
+17ac2f68f0f6c6bd0f72bf6655a0aaa6168b6a69e07ddff0d1d8e22d4ff3a3c4  kernel/src/service_restart.rs
 
 ebf4f5f735b80f64ec5367fe708805882c764d02a846faa8858a58a28aa45235  kernel/src/svm.rs
 
