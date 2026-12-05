@@ -92,13 +92,13 @@ fn menu_rows_skip_the_windows_own_workspace_and_name_the_state() {
     assert_eq!(items[10], Item::Close);
     assert_eq!(m.item(11), None);
     assert_eq!(m.label(Item::Maximise), "Maximise");
-    assert_eq!(m.label(Item::Float), "Float");
+    assert_eq!(m.label(Item::Float), "Don't Tile");
     assert_eq!(m.label(Item::Workspace(0)), "Move to workspace 1");
     assert_eq!(m.label(Item::Workspace(8)), "Move to workspace 9");
     let restore = Menu::new(0, 0, true, true, 1, 0);
     assert_eq!(restore.rows(), 3);
     assert_eq!(restore.label(Item::Maximise), "Restore");
-    assert_eq!(restore.label(Item::Float), "Tile");
+    assert_eq!(restore.label(Item::Float), "Tile Again");
     assert_eq!(restore.item(2), Some(Item::Close));
     // A group of tabs: Ungroup comes after Float, the workspaces follow.
     let g = Menu::new(10, 20, false, false, 9, 2).grouped(true);

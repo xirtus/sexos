@@ -159,3 +159,37 @@ fn accent_tile_holds_the_light_dark_button() {
         assert_eq!(HitTarget::from_u8(HitTarget::BtnTheme.hover_code()), HitTarget::BtnTheme);
     }
 }
+
+#[test]
+fn windows_row_switches_tiling_and_freely_without_overlap() {
+    for &(w, h, sc) in &[(1280usize, 800usize, 1u32), (1920, 1080, 1), (2560, 1600, 2), (3840, 2160, 3)] {
+        let bar = 28 * sc as usize;
+        let sp = spotlight::Layout::new(w, h, bar, sc).unwrap();
+        let anchor = (sp.panel.0 as i16, sp.panel.1 as i16, sp.panel.2 as u16, sp.panel.3 as u16);
+        let Some(l) = Layout::compute(w, h, bar, sc, MODE_SPOTLIGHT, anchor) else { continue };
+        let inside = |r: (usize, usize, usize, usize), o: (usize, usize, usize, usize)| r.0 >= o.0 && r.1 >= o.1 && r.0 + r.2 <= o.0 + o.2 && r.1 + r.3 <= o.1 + o.3;
+        assert!(inside(l.windows_row, l.panel), "row outside panel on {}x{}@{}", w, h, sc);
+        assert!(inside(l.btn_tiling, l.windows_row) && inside(l.btn_freely, l.windows_row));
+        assert!(rects_disjoint(l.btn_tiling, l.btn_freely));
+        for r in l.tiles.iter().chain([l.slider_brightness, l.volume_pill, l.media_card].iter()) {
+            assert!(rects_disjoint(l.windows_row, *r), "row overlaps on {}x{}@{}", w, h, sc);
+        }
+        let c = |r: (usize, usize, usize, usize)| ((r.0 + r.2 / 2) as i32, (r.1 + r.3 / 2) as i32);
+        assert_eq!(l.hit(c(l.btn_tiling).0, c(l.btn_tiling).1), HitTarget::BtnTiling);
+        assert_eq!(l.hit(c(l.btn_freely).0, c(l.btn_freely).1), HitTarget::BtnFreely);
+        // The quick-launch strip still ends inside the panel.
+        let q = l.quick_actions[QUICK_LAUNCH_COUNT - 1];
+        assert!(q.1 + q.3 <= l.panel.1 + l.panel.3, "dock spills on {}x{}@{}", w, h, sc);
+    }
+    // The choice travels to Display.
+    let mut st = MetaHubState::DEFAULT;
+    st.visible = true;
+    st.hover_target = HitTarget::BtnFreely.hover_code();
+    for tiling in [true, false] {
+        st.tiling = tiling;
+        let mut rx = Receiver::new();
+        let (a, b, c) = st.pack_state();
+        assert_eq!(rx.receive(a, b, c), Some(true));
+        assert_eq!((rx.current.tiling, rx.current.hover_target), (tiling, HitTarget::BtnFreely as u8));
+    }
+}

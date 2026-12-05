@@ -714,7 +714,7 @@ pub unsafe fn carry_drag_to_space(target_space: u8) -> bool {
         return false;
     }
     crate::switch_scene(target_space);
-    if !crate::frame_is_zoomed(fid) {
+    if !crate::frame_is_zoomed(fid) && !crate::tile_drag::dragging() {
         crate::set_frame_floating(fid, true);
     }
     if let Some((_, _, bw, bh)) = saved_bounds {
@@ -830,6 +830,21 @@ pub unsafe fn on_pointer_move(px: i32, py: i32) {
                 let _ = carry_drag_to_space(target);
                 return;
             }
+        }
+        // A tiled window being dragged: outline the tile it would trade places with.
+        if crate::tile_drag::dragging() {
+            let preview = match crate::tile_drag::drag_move(px, py) {
+                Some(r) => SnapPreviewState {
+                    zone: SnapZone::Left,
+                    x: r.x.max(0) as u16,
+                    y: r.y.max(0) as u16,
+                    w: r.w.min(u16::MAX as u32) as u16,
+                    h: r.h.min(u16::MAX as u32) as u16,
+                },
+                None => SnapPreviewState::HIDDEN,
+            };
+            send_snap_preview(preview);
+            return;
         }
         let zone = detect_snap_zone(px, py, w, h, bar, scale);
         let preview = match snap_rect(zone, w, h, bar) {

@@ -4,20 +4,22 @@
 //! step shows what still needs an answer, and Continue saves only what they
 //! picked. Steps: welcome and keyboard, time zone, account (your name for the lock
 //! screen, a local password, and
-//! the place where Leeloo Multipass phone sign-in plugs in), idle behaviour.
+//! the place where Leeloo Multipass phone sign-in plugs in), how windows are
+//! arranged (tiled automatically, or placed freely), idle behaviour.
 //! "Set Up Later" turns `setup.done` and `setup.later` on; Tatami then shows a
 //! "Finish setting up" banner that reopens the assistant.
 //! Host-tested with the model (`scripts/settings_host_gate.sh`).
 use sex_config::{id, LAYOUTS, ZONES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step { Layout, Zone, Account, Idle, Done }
+pub enum Step { Layout, Zone, Account, Windows, Idle, Done }
 
 /// The steps in order, with the names the assistant's side rail shows.
-pub const STEPS: [(Step, &str); 4] = [
+pub const STEPS: [(Step, &str); 5] = [
     (Step::Layout, "Welcome"),
     (Step::Zone, "Time Zone"),
     (Step::Account, "Account"),
+    (Step::Windows, "Windows"),
     (Step::Idle, "Screen & Lock"),
 ];
 
@@ -26,6 +28,12 @@ pub const IDLE: [(&str, i32, i32, i32); 3] = [
     ("Dim after 5 minutes, lock after 10, screen off after 15", 5, 10, 15),
     ("Dim after 10 minutes, lock after 15, screen off after 30", 10, 15, 30),
     ("Never dim, lock or turn off the screen", 0, 0, 0),
+];
+
+/// How windows are arranged (`desktop.arrange`, same order): (title, what it means).
+pub const ARRANGE: [(&str, &str); 2] = [
+    ("Tiling", "Windows share the screen side by side, like Hyprland. Drag one onto another to swap."),
+    ("Freely", "Move and size windows yourself, overlapping, like a Mac or KDE Plasma."),
 ];
 
 /// The zone the list starts on, marked "Suggested" (it is not saved unless the
@@ -57,6 +65,8 @@ pub struct Setup {
     /// The person clicked or typed on the zone list (else the suggestion stands).
     pub zone_touched: bool,
     pub idle: usize,
+    /// `desktop.arrange` choice, by `ARRANGE` index.
+    pub arrange: usize,
     pub filter: [u8; 24],
     pub filter_len: usize,
     pub field: Field,
@@ -71,7 +81,7 @@ pub struct Setup {
     /// Set when Continue was refused, so the missing part glows.
     pub problem: Needs,
     /// Steps already answered (rail check marks), by `STEPS` index.
-    pub done: [bool; 4],
+    pub done: [bool; 5],
     /// A password was set during this setup.
     pub has_password: bool,
 }
@@ -99,10 +109,10 @@ fn wipe(b: &mut [u8; 64], n: &mut usize) {
 impl Setup {
     pub fn new() -> Self {
         Setup {
-            step: Step::Layout, layout: 0, zone: suggested_zone(), zone_touched: false, idle: 0,
+            step: Step::Layout, layout: 0, zone: suggested_zone(), zone_touched: false, idle: 0, arrange: 0,
             filter: [0; 24], filter_len: 0, field: Field::Name, name: [0; NAME_MAX], name_len: 0,
             password: [0; 64], password_len: 0, confirm: [0; 64], confirm_len: 0,
-            sign_in: SignIn::Local, problem: Needs::Nothing, done: [false; 4], has_password: false,
+            sign_in: SignIn::Local, problem: Needs::Nothing, done: [false; 5], has_password: false,
         }
     }
     pub fn index(&self) -> usize { STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(STEPS.len()) }
@@ -128,6 +138,7 @@ impl Setup {
         match self.step {
             Step::Layout => self.layout = step(self.layout, LAYOUTS.len()),
             Step::Idle => self.idle = step(self.idle, IDLE.len()),
+            Step::Windows => self.arrange = step(self.arrange, ARRANGE.len()),
             Step::Account => self.field = match (self.field, down) {
                 (Field::Name, true) | (Field::Confirm, false) => Field::Password,
                 (Field::Password, true) | (Field::Confirm, true) => Field::Confirm,
@@ -171,6 +182,7 @@ impl Setup {
             Step::Layout if index < LAYOUTS.len() => self.layout = index,
             Step::Zone if index < ZONES.len() => { self.zone = index; self.zone_touched = true; }
             Step::Idle if index < IDLE.len() => self.idle = index,
+            Step::Windows if index < ARRANGE.len() => self.arrange = index,
             _ => {}
         }
     }
@@ -220,7 +232,7 @@ impl Setup {
     }
     pub fn back(&mut self) {
         self.problem = Needs::Nothing;
-        self.step = match self.step { Step::Zone => Step::Layout, Step::Account => Step::Zone, Step::Idle => Step::Account, s => s };
+        self.step = match self.step { Step::Zone => Step::Layout, Step::Account => Step::Zone, Step::Windows => Step::Account, Step::Idle => Step::Windows, s => s };
     }
     /// Continue (Enter): the step's answer, and on to the next. Refuses (`Stay`)
     /// while something is missing, marking it in `problem`.
@@ -252,7 +264,7 @@ impl Setup {
             Step::Layout => { self.step = Step::Zone; Out::Values([(id::LAYOUT, self.layout as i32), (0, 0), (0, 0), (0, 0)]) }
             Step::Zone => { self.step = Step::Account; Out::Values([(id::ZONE, self.zone as i32), (0, 0), (0, 0), (0, 0)]) }
             Step::Account => {
-                self.step = Step::Idle;
+                self.step = Step::Windows;
                 let (password, password_len) = (self.password, self.password_len);
                 wipe(&mut self.password, &mut self.password_len);
                 wipe(&mut self.confirm, &mut self.confirm_len);
@@ -262,6 +274,7 @@ impl Setup {
                 if password_len > 0 { self.has_password = true; }
                 if name_len == 0 && password_len == 0 { Out::Nothing } else { Out::Account { name: self.name, name_len, password, password_len } }
             }
+            Step::Windows => { self.step = Step::Idle; Out::Values([(id::ARRANGE, self.arrange as i32), (0, 0), (0, 0), (0, 0)]) }
             Step::Idle => {
                 self.step = Step::Done;
                 let (_, dim, lock, off) = IDLE[self.idle];
@@ -305,10 +318,18 @@ mod tests {
             _ => panic!(),
         }
         assert_eq!((s.password_len, s.confirm_len), (0, 0));
+        assert_eq!(s.step, Step::Windows);
+        assert_eq!(s.arrange, 0, "Tiling is the first choice shown");
+        s.up_down(true);
+        assert!(matches!(s.next(), Out::Values([(id::ARRANGE, 1), ..])), "Freely saves desktop.arrange = free");
+        s.back();
+        assert_eq!(s.step, Step::Windows);
+        s.pick(0);
+        assert!(matches!(s.next(), Out::Values([(id::ARRANGE, 0), ..])));
         s.up_down(true);
         match s.next() { Out::Values(v) => assert_eq!(v, [(id::DIM_AFTER, 10), (id::LOCK_AFTER, 15), (id::BLANK_AFTER, 30), (id::SETUP_DONE, 1)]), _ => panic!() }
         assert_eq!(s.step, Step::Done);
-        assert_eq!(s.done, [true; 4]);
+        assert_eq!(s.done, [true; 5]);
     }
 
     #[test]
@@ -386,6 +407,6 @@ mod tests {
             _ => panic!(),
         }
         assert!(!s.has_password);
-        assert_eq!(s.step, Step::Idle);
+        assert_eq!(s.step, Step::Windows);
     }
 }
