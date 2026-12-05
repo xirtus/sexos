@@ -22,6 +22,9 @@ Each stage is proven on the x17 before the next.
   document apps) open Loom. Shell still admits WORKSPACE_CHANGED only from a
   catalog member's stamped task and absorbs it (`[shell.workspace.changed]`).
 - Seed workspace objects (shell/objects.rs) stay for the Quil stage.
+- Files mounts the disk workspace at start (`vfs::mount_workspace`, record
+  `[sexfiles.workspace.mount]`): Linen's boot listing used to load/bootstrap
+  the V4 manifest, and the input-payload proof seeds from that formatted disk.
 - Display: chrome/title/indicator entries for 200.
 
 ## Gates

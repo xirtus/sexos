@@ -108,6 +108,15 @@ pub(crate) fn diskfs_bridge_buf_peek() -> u64 {
     new_va
 }
 
+/// Mount the disk workspace once at start: load (or bootstrap a blank disk's)
+/// V4 manifest. The retired Linen list used to do this with its boot listing;
+/// without it a fresh disk had no workspace until the first document call.
+pub(crate) fn mount_workspace() {
+    let buf_va = diskfs_bridge_get_buf_va();
+    let ok = buf_va != 0 && buf_va != u64::MAX && v4_ensure(buf_va).is_ok();
+    crate::pdx::serial_println!("[sexfiles.workspace.mount] ok={}", ok as u8);
+}
+
 // ── DiskFS bridge inline handlers ───────────────────────────────────────────
 
 fn handle_diskfs_select(path_id: u64, caller_pd: u32) -> u64 {
