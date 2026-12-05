@@ -86,7 +86,32 @@ static mut TICK:u64=0;static mut CLOSE_FAIL:bool=false;static mut CLOSE_SENDS:Ve
 pub fn get_ticks()->u64{unsafe{TICK}}
 fn pdx_call_checked(slot:u64,op:u64,a:u64,b:u64,c:u64)->Result<u64,u64>{unsafe{CLOSE_SENDS.push((slot,op,a,b,c));if CLOSE_FAIL{Err(2)}else{Ok(0)}}}
 #[test]fn successful_close_enqueue_is_not_exit_and_retries_until_attested_dead(){unsafe{reset();TICK=100;CLOSE_FAIL=false;CLOSE_SENDS.clear();shell_request_app_close(300);assert_eq!(CLOSE_SENDS,vec![(43,0x108,15,80,0)]);assert!(APP_CUSTODY[0].unwrap().close_pending);assert!(!APP_CUSTODY[0].unwrap().dead);assert_eq!(ACKS,0);for tick in 101..116{TICK=tick;shell_close_poll();}assert_eq!(CLOSE_SENDS.len(),1);TICK=116;shell_close_poll();assert_eq!(CLOSE_SENDS.len(),2);shell_lifecycle_hint(&notice(0,15,80));TICK=1000;shell_close_poll();assert_eq!(CLOSE_SENDS.len(),2);assert!(!APP_CUSTODY[0].unwrap().close_pending);}}
-#[test]fn full_close_queue_retains_intent_and_duplicate_ui_requests_do_not_flood(){unsafe{reset();TICK=0;CLOSE_FAIL=true;CLOSE_SENDS.clear();shell_request_app_close(300);for _ in 0..5{shell_request_app_close(300);}assert_eq!(CLOSE_SENDS.len(),1);TICK=16;CLOSE_FAIL=false;shell_close_poll();assert_eq!(CLOSE_SENDS.len(),2);assert!(APP_CUSTODY[0].unwrap().close_pending);assert!(!APP_CUSTODY[0].unwrap().allows_operation(APP_CUSTODY[0].unwrap().task,0xfa,[300,300,15<<8]));assert_eq!(ACKS,0);}}
+#[test]fn full_close_queue_retains_intent_and_duplicate_ui_requests_do_not_flood(){unsafe{reset();INFO_STATUS=5;TICK=0;CLOSE_FAIL=true;CLOSE_SENDS.clear();shell_request_app_close(300);for _ in 0..5{shell_request_app_close(300);}assert_eq!(CLOSE_SENDS.len(),1);TICK=16;CLOSE_FAIL=false;shell_close_poll();assert_eq!(CLOSE_SENDS.len(),2);assert!(APP_CUSTODY[0].unwrap().close_pending);assert!(!APP_CUSTODY[0].unwrap().allows_operation(APP_CUSTODY[0].unwrap().task,0xfa,[300,300,15<<8]));assert_eq!(ACKS,0);}}
+// x17 v351: Quil's domain took no Close, and the Shell asked again every 16 ms for good.
+#[test]fn refused_close_backs_off_to_one_a_second_and_stays_pending(){unsafe{reset();INFO_STATUS=5;TICK=0;CLOSE_FAIL=true;CLOSE_SENDS.clear();
+ shell_request_app_close(300);let mut at=vec![0u64];
+ for tick in 1..=10_000{TICK=tick;let before=CLOSE_SENDS.len();shell_close_poll();if CLOSE_SENDS.len()!=before{at.push(tick);}}
+ let gaps:Vec<u64>=at.windows(2).map(|w|w[1]-w[0]).collect();
+ assert_eq!(&gaps[..7],&[16,32,64,128,256,512,1000]);assert!(gaps[7..].iter().all(|g|*g==1000));
+ assert!(CLOSE_SENDS.len()<=20,"{} sends in ten seconds",CLOSE_SENDS.len());
+ let e=APP_CUSTODY[0].unwrap();assert!(e.close_pending&&!e.dead&&!e.pending);assert_eq!(ACKS,0);
+ // Asking again while it is pending sends nothing and keeps the slow pace.
+ let n=CLOSE_SENDS.len();shell_request_app_close(300);assert_eq!(CLOSE_SENDS.len(),n);
+ // The log line is written for the first send and each doubling, not every send.
+ let mut e=app_custody::Entry::new(38,15,80,300);assert!(e.request_close());let mut lines=0;
+ for i in 0..64u64{e.attempted_close(i);if e.close_sent(2){lines+=1;}}assert_eq!(lines,7);
+ e.attempted_close(64);assert!(e.close_sent(0),"a changed outcome is always logged");
+}}
+#[test]fn refused_close_to_a_run_the_kernel_records_as_ended_is_cleaned_up_without_its_notice(){unsafe{reset();TICK=0;CLOSE_FAIL=true;CLOSE_SENDS.clear();
+ INFO_STATUS=5;shell_request_app_close(300);assert!(APP_CUSTODY[0].unwrap().close_pending&&!PUBLISHED);
+ // The exit notice never came; the next refused Close finds the kernel's record.
+ INFO_STATUS=0;TICK=16;shell_close_poll();
+ let e=APP_CUSTODY[0].unwrap();assert!(e.dead&&e.retired&&e.acked&&!e.close_pending);assert!(PUBLISHED);assert_eq!(RETIRES,1);assert_eq!(ACKS,1);
+ let n=CLOSE_SENDS.len();TICK=5_000;shell_close_poll();assert_eq!(CLOSE_SENDS.len(),n);
+ // Another run's record, or a Close that was taken, proves nothing.
+ reset();CLOSE_SENDS.clear();INFO_TASK=81;TICK=0;shell_request_app_close(300);assert!(!APP_CUSTODY[0].unwrap().dead);
+ reset();CLOSE_SENDS.clear();CLOSE_FAIL=false;TICK=0;shell_request_app_close(300);TICK=16;shell_close_poll();assert!(!APP_CUSTODY[0].unwrap().dead&&!APP_CUSTODY[0].unwrap().pending);
+}}
 #[test]fn close_routes_derive_only_exact_boot_native_associations(){for (target,sid,slot) in [(9,156,41),(12,154,42),(15,300,43)]{let mut e=app_custody::Entry::new(38,target,80,sid);assert_eq!(e.close_slot(),Some(slot));assert!(e.request_close());}let mut wrong=app_custody::Entry::new(38,15,80,205);assert_eq!(wrong.close_slot(),None);assert!(!wrong.request_close());}
 
 static mut REG_REPLY_FAIL:bool=false;static mut REG_REPLIES:Vec<(u32,u64)>=Vec::new();

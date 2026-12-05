@@ -68,11 +68,12 @@ pub(crate) unsafe fn shell_registration_reply_poll() {
 }
 pub(crate) unsafe fn shell_close_poll() {
     let tick = sex_pdx::get_ticks();
+    let mut ended = false;
     for entry in APP_CUSTODY.iter_mut().flatten() {
         if !entry.close_due(tick) { continue; }
         let Some(slot) = entry.close_slot() else { continue; };
         // Even successful enqueue can be consumed by an app's nested wait.
-        // Keep retry ownership until attested death, rate-limited by ticks.
+        // Keep retry ownership until attested death, paced by `close_wait`.
         entry.attempted_close(tick);
         // A program that ignores Close for five seconds is ended. Quil and the other
         // built-in apps may hold unsaved work, and keep the old patient behaviour.
@@ -84,10 +85,23 @@ pub(crate) unsafe fn shell_close_poll() {
             let result=sex_pdx::app_lifecycle::force_end(entry.slot);
             sex_pdx::serial_record!("[shell.app.force] target={} task={} ok={}",entry.target,entry.task,result.is_ok() as u8);
         }
-        let accepted = pdx_call_checked(slot, sex_pdx::app_lifecycle::OP_APP_CLOSE,
-            entry.target as u64, entry.task as u64, entry.close_kind()).is_ok();
-        sex_pdx::serial_record!("[shell.app.close.send] target={} task={} slot={} tick={} accepted={}",entry.target,entry.task,slot,tick,accepted as u8);
+        let status = pdx_call_checked(slot, sex_pdx::app_lifecycle::OP_APP_CLOSE,
+            entry.target as u64, entry.task as u64, entry.close_kind()).err().unwrap_or(0);
+        if entry.close_sent(status) {
+            sex_pdx::serial_record!("[shell.app.close.send] target={} task={} slot={} tick={} accepted={} status={} try={} next_ms={}",entry.target,entry.task,slot,tick,(status==0) as u8,status,entry.close_tries,entry.close_wait());
+        }
+        // A domain that takes no messages may have ended without its exit notice
+        // reaching the Shell. The kernel's record decides; cleanup then runs as usual.
+        if status!=0 {
+            if let Ok(info)=sex_pdx::app_lifecycle::info(entry.slot) {
+                if entry.ended_unannounced(info.target_pd,info.task_id,info.required_mask) {
+                    ended=true;
+                    sex_pdx::serial_record!("[shell.app.close.ended] target={} task={} reason=kernel_record tries={}",entry.target,entry.task,entry.close_tries);
+                }
+            }
+        }
     }
+    if ended { shell_lifecycle_poll(); }
 }
 const _: () = assert!(app_custody::CLOSE_ASK==sex_pdx::app_lifecycle::CLOSE_ASK
     && app_custody::CLOSE_CONFIRMED==sex_pdx::app_lifecycle::CLOSE_CONFIRMED
