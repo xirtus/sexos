@@ -60,4 +60,4 @@ leases the GPU's HDMI audio function to Bell claims it with `resets_it = true`.
   reports holds (stage 4).
 - A lease enrolled parked at BOOT is attached to its IOMMU domain by `iommu::init_boot`
   later in boot; detach it there when stage 3 prepares such a lease on an IOMMU machine.
-- Kernel budget 31,550 to 31,780 (kernel 31,455 to 31,700), row in DESIGN_GUARDRAILS.
+- Kernel budget 31,000 to 31,260 (kernel 30,929 to 31,175), row in DESIGN_GUARDRAILS.

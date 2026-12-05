@@ -20,6 +20,7 @@
 use sex_config::{account as acct, id, secret as p};
 use sex_pdx::screen_state::{self as s, Lock};
 use crate::idle_media::{Inhibit, Step};
+use crate::lock_wink as wink;
 
 const FILES_PD: u32 = 11;
 const MINUTE: u64 = 60_000;
@@ -31,9 +32,11 @@ const SHIFT_L: u8 = 0x2A;
 const SHIFT_R: u8 = 0x36;
 const CTRL_L: u8 = 0x1D;
 const CTRL_R: u8 = 0x61;
+const TAB: u8 = 0x0F;
+const SPACE: u8 = 0x39;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Asked { Nothing, State, Check, Info, Name(u8) }
+enum Asked { Nothing, State, Check, Info, Name(u8), Challenge(u8), SignIn }
 
 struct Session {
     lock: Lock,
@@ -56,12 +59,15 @@ struct Session {
     name_shown: bool,
     /// Enter was pressed while another answer was on its way.
     enter_waiting: bool,
+    /// The Wink challenge as it comes from Files, six bytes an answer.
+    challenge: [u8; 36],
 }
 
 static mut SESSION: Session = Session {
     lock: Lock { locked: false, typed: 0, say: s::SAY_PROMPT },
     typed: [0; p::MAX], asked: Asked::Nothing, asked_at: 0, shift: false, ctrl: false, mode: s::NORMAL, last_input: 0, shown: None,
     name: [0; acct::NAME_MAX], name_len: 0, picture: 0, name_shown: false, enter_waiting: false, pointer_logged: false,
+    challenge: [0; 36],
 };
 fn session() -> &'static mut Session { unsafe { &mut *core::ptr::addr_of_mut!(SESSION) } }
 
@@ -117,6 +123,7 @@ pub fn lock() -> bool {
         se.shift = false;
         se.ctrl = false;
         wipe(se);
+        wink::close();
         // Ask whether a password is set, to say so on the lock surface.
         if se.asked == Asked::Nothing && files(sex_config::wire::request(p::STATE, 0), 0) { se.asked = Asked::State; se.asked_at = sex_pdx::get_ticks(); }
         sex_pdx::serial_record!("[shell.lock] locked=1");
@@ -126,6 +133,7 @@ pub fn lock() -> bool {
 }
 
 fn unlock(se: &mut Session) {
+    wink::close();
     se.lock = Lock { locked: false, typed: 0, say: s::SAY_PROMPT };
     se.shift = false;
     se.ctrl = false;
@@ -146,6 +154,7 @@ pub fn receive(msg: &sex_pdx::PdxMessage) -> bool {
                 let len = if status == acct::OK { (acct::Info::decode(value).name_len as usize).min(acct::NAME_MAX) } else { 0 };
                 se.name_len = len as u8;
                 se.picture = if status == acct::OK { acct::Info::decode(value).picture.code() } else { 0 };
+                wink::set_phone(status == acct::OK && acct::Info::decode(value).phone);
                 se.name_shown = false;
                 if len > 0 && se.lock.locked { ask_account(se, acct::NAME, 0, Asked::Name(0)); }
                 settle(se);
@@ -157,6 +166,21 @@ pub fn receive(msg: &sex_pdx::PdxMessage) -> bool {
                     acct::take_piece(&mut se.name, len, k as usize, value);
                     if (k as usize + 1) < acct::pieces(len) && se.lock.locked { ask_account(se, acct::NAME, k as u16 + 1, Asked::Name(k + 1)); }
                 }
+                settle(se);
+            }
+            Asked::Challenge(k) => {
+                se.asked = Asked::Nothing;
+                if status != acct::OK { wink::challenge(None); } else {
+                    let at = k as usize * acct::PIECE;
+                    se.challenge[at..at + acct::PIECE].copy_from_slice(&value.to_le_bytes()[..acct::PIECE]);
+                    if k < 5 { ask_account(se, acct::CHALLENGE, k as u16 + 1, Asked::Challenge(k + 1)); }
+                    else { wink::challenge(se.challenge[..32].try_into().ok()); }
+                }
+                settle(se);
+            }
+            Asked::SignIn => {
+                se.asked = Asked::Nothing;
+                if wink::signed_in(status) && se.lock.locked { unlock(se); }
                 settle(se);
             }
             _ => {}
@@ -229,6 +253,25 @@ fn key(se: &mut Session, code: u8, value: u64) {
     // Desktop chords must see releases, or Super would stay held after unlocking.
     if value == 0 { unsafe { let _ = (*core::ptr::addr_of_mut!(crate::WM_CHORDS)).event(code, 0); } return; }
     if se.asked == Asked::Check { return; }
+    // The phone sheet: Esc goes back to the password, Enter tries again after a failure.
+    if wink::open() {
+        match code {
+            ESC => wink::close(),
+            ENTER | ENTER_PAD | SPACE => wink::again(),
+            _ => {}
+        }
+        show(se);
+        return;
+    }
+    // Tab moves between the password field and "Sign In with Phone...".
+    if code == TAB { wink::toggle_focus(); return; }
+    if wink::focused() {
+        match code {
+            ENTER | ENTER_PAD | SPACE => { wipe(se); wink::begin(); show(se); return; }
+            ESC => { wink::focus_field(); return; }
+            _ => wink::focus_field(),
+        }
+    }
     match code {
         // Another answer is on its way: check once it is in, so no answer is taken for
         // another (a STATE "OK" is not a CHECK "OK").
@@ -242,6 +285,40 @@ fn key(se: &mut Session, code: u8, value: u64) {
         },
     }
     show(se);
+}
+
+/// A click while locked: the card's button, or the sheet's Use Password / Try Again.
+fn click(se: &mut Session) {
+    let (x, y) = unsafe { (crate::POINTER_X as i64, crate::POINTER_Y as i64) };
+    let l = sex_pdx::wink_lock::layout(crate::desktop_width().max(0) as usize, crate::desktop_height().max(0) as usize, sex_pdx::desktop_style::ui_scale(), wink::phone());
+    if wink::open() {
+        let failed = wink::failed();
+        if l.use_password(failed).contains(x, y) { wink::close(); }
+        else if failed && l.again.contains(x, y) { wink::again(); }
+    } else if wink::phone() && l.button.contains(x, y) {
+        wipe(se);
+        wink::begin();
+    } else if l.field.contains(x, y) {
+        wink::focus_field();
+    }
+    sex_pdx::serial_record!("[shell.lock.click] x={} y={} sheet={}", x, y, wink::open() as u8);
+    show(se);
+}
+
+/// Asks Files for what the phone sheet needs: the challenge, or the phone's answer.
+fn ask_wink(se: &mut Session) {
+    if se.asked != Asked::Nothing || !se.lock.locked { return; }
+    match wink::want() {
+        Some(wink::Want::Challenge) => { ask_account(se, acct::CHALLENGE, 0, Asked::Challenge(0)); if se.asked != Asked::Nothing { wink::challenge_asked(); } }
+        Some(wink::Want::SignIn(answer)) => {
+            // Only the SIGN_IN at the end is answered (`account::answered`).
+            let mut all = true;
+            for (a, b) in acct::blob_requests(acct::SIGN_IN, answer) { all &= files_op(acct::OP, a, b); }
+            wink::answer_sent();
+            if all { se.asked = Asked::SignIn; se.asked_at = sex_pdx::get_ticks(); } else { let _ = wink::signed_in(0xFF); }
+        }
+        None => {}
+    }
 }
 
 /// The first pointer move of each lock says so (the lock gate's proof).
@@ -285,6 +362,8 @@ pub fn input(class: u64, arg0: u64, value: u64) -> bool {
         // dead); clicks and the wheel reach nothing under it.
         match class {
             sex_pdx::EV_KEY => key(se, code, value),
+            // A click on the card's button or the sheet's (left button, pressed).
+            sex_pdx::EV_BTN if value == 1 && arg0 & 1 == 1 => click(se),
             sex_pdx::EV_REL => { unsafe { let _ = crate::apply_rel_pointer(arg0 as i32, value as i32); } moved(se); }
             sex_pdx::EV_ABS => { unsafe { crate::process_abs_tablet(arg0 as i32, value as i32); } moved(se); }
             _ => {}
@@ -316,6 +395,8 @@ pub fn poll() {
     if se.asked != Asked::Nothing && now.saturating_sub(se.asked_at) > ANSWER_TICKS {
         sex_pdx::serial_record!("[shell.lock.check] status=timeout");
         if se.asked == Asked::Check { se.lock.say = s::SAY_WRONG; show(se); }
+        if matches!(se.asked, Asked::Challenge(_)) { wink::challenge(None); }
+        if se.asked == Asked::SignIn { let _ = wink::signed_in(0xFF); }
         se.asked = Asked::Nothing;
         settle(se);
     }
@@ -339,6 +420,7 @@ pub fn poll() {
     // Display may have refused or restarted: keep offering what it should show.
     if se.shown != Some((se.mode, se.lock.word())) { show(se); }
     if se.lock.locked && se.asked == Asked::Nothing && !se.name_shown { show_name(se); }
+    if se.lock.locked { wink::poll(); ask_wink(se); }
 }
 
 /// Ticks until the idle policy next has something to do, for the Shell's wait.
@@ -348,9 +430,10 @@ pub fn next_wake() -> Option<u64> {
     let idle = now.saturating_sub(se.last_input);
     let answer = (se.asked != Asked::Nothing).then(|| (se.asked_at + ANSWER_TICKS + 1).saturating_sub(now).max(1));
     let media = unsafe { (*core::ptr::addr_of!(INHIBIT)).waiting() }.then_some(crate::idle_media::ANSWER_MS + 1);
+    let answer = answer.or(if se.lock.locked { wink::wake() } else { None });
     [minutes(id::DIM_AFTER), minutes(id::LOCK_AFTER), minutes(id::BLANK_AFTER)].iter()
         .filter(|t| **t != 0 && **t > idle).map(|t| t - idle).chain(answer).chain(media).min()
 }
 
 /// Display started again: show it the lock and screen state.
-pub fn display_restarted() { let se = session(); se.shown = None; se.name_shown = false; }
+pub fn display_restarted() { let se = session(); se.shown = None; se.name_shown = false; wink::display_restarted(); }
