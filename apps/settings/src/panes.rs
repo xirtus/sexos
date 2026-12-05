@@ -130,6 +130,16 @@ pub const KEYBOARD: &[Group] = &[
     ] },
 ];
 
+pub const LANGUAGE: &[Group] = &[
+    Group { title: "", note: "Changes apply right away, without a reboot. Translations marked as drafts are being checked by native speakers.", rows: &[
+        row(id::LANGUAGE, "Language", "Menus, messages and apps", Ctl::Menu),
+        row(id::FORMATS, "Formats", "How dates, times and numbers are written", Ctl::Menu),
+    ] },
+    Group { title: "Keyboard", note: "", rows: &[
+        row(id::LAYOUT, "Keyboard layout", "Super+Ctrl+Space switches layouts", Ctl::Menu),
+    ] },
+];
+
 pub const POWER: &[Group] = &[
     Group { title: "Lock Screen", note: "", rows: &[
         row(id::LOCK_ON_IDLE, "Lock when idle", "", Ctl::Toggle),
@@ -355,7 +365,7 @@ fn render_row(
             let open = matches!(gui.menu, Some(mm) if mm.key == r.key);
             let st = if open { ButtonState::Pressed } else { gui.btn_state(act) };
             draw_candy_button(buf, w, h, mx, my, mw, 28, 7, ButtonStyle::Normal, st, pal);
-            draw_sans(buf, w, h, g, mx + 12, my + 6, mw - 36, pretty(name).as_bytes(), pal.text);
+            draw_sans(buf, w, h, g, mx + 12, my + 6, mw - 36, choice_label(r.key, name).as_bytes(), pal.text);
             draw_chevrons(buf, w, h, mx + mw - 20, my + 8, pal.text_dim);
             gui.push_hit(mx, my, mw, 28, act);
             gui.push_anchor(r.key, mx, my + 30, mw);
@@ -373,6 +383,27 @@ fn render_row(
             }
         }
     }
+}
+
+/// What a choice is called on screen: languages by their own names, keyboard layouts
+/// by their titles, everything else [`pretty`].
+pub fn choice_label(key: u16, name: &str) -> PrettyName {
+    let shown = match key {
+        id::LANGUAGE | id::FORMATS => match sex_l10n::language(name) {
+            Some(l) => l.native,
+            None if name == "same" => "Same as the language",
+            None => name,
+        },
+        id::LAYOUT => sex_keymap::layouts::by_name(name).map_or(name, |i| sex_keymap::layouts::ALL[i].title),
+        _ => return pretty(name),
+    };
+    let mut p = PrettyName { buf: [0; 48], len: 0 };
+    // Whole characters only: a cut name never ends in half a letter.
+    let mut end = shown.len().min(48);
+    while !shown.is_char_boundary(end) { end -= 1; }
+    p.buf[..end].copy_from_slice(&shown.as_bytes()[..end]);
+    p.len = end;
+    p
 }
 
 /// Program store names and choice names, capitalised for people (`kaleidoscope` → `Kaleidoscope`).
@@ -431,7 +462,7 @@ pub fn render_menu(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mu
         if gui.hovered == Some(act) { fill_rounded_rect(buf, w, h, mx + 4, iy, mw - 8, item_h, 6, pal.accent); }
         let ink = if gui.hovered == Some(act) { pal.text_on_accent } else { pal.text };
         if i == cur { draw_check(buf, w, h, mx + 12, iy + 9, ink); }
-        draw_sans(buf, w, h, g, mx + 30, iy + 6, mw - 40, pretty(names[i]).as_bytes(), ink);
+        draw_sans(buf, w, h, g, mx + 30, iy + 6, mw - 40, choice_label(menu.key, names[i]).as_bytes(), ink);
         gui.push_hit(mx + 4, iy, mw - 8, item_h, act);
     }
     if max_scroll > 0 {

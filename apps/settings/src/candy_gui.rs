@@ -503,6 +503,8 @@ pub enum SidebarView {
     Keyboard,
     /// Settings › Languages: spelling Language packs to graft and prune.
     Languages,
+    /// Language & Region: the language, formats and keyboard, with samples.
+    Language,
     Accessibility,
     Power,
     DateTime,
@@ -883,7 +885,7 @@ pub struct SidebarItem {
     pub gap: bool,
 }
 
-pub const SIDEBAR_ITEMS: [SidebarItem; 18] = [
+pub const SIDEBAR_ITEMS: [SidebarItem; 19] = [
     SidebarItem { label: "Wi-Fi", view: SidebarView::Wifi, icon: Icon::Network, badge_color: 0x003B_82F6, schema_section: "privacy", gap: false },
     SidebarItem { label: "Bluetooth", view: SidebarView::Bluetooth, icon: Icon::Bluetooth, badge_color: 0x0025_63EB, schema_section: "bluetooth", gap: false },
     SidebarItem { label: "Appearance", view: SidebarView::Appearance, icon: Icon::Appearance, badge_color: 0x0033_3A4D, schema_section: "appearance", gap: true },
@@ -893,6 +895,7 @@ pub const SIDEBAR_ITEMS: [SidebarItem; 18] = [
     SidebarItem { label: "Trackpad & Mouse", view: SidebarView::Trackpad, icon: Icon::Trackpad, badge_color: 0x0064_748B, schema_section: "pointer", gap: true },
     SidebarItem { label: "Keyboard", view: SidebarView::Keyboard, icon: Icon::Keyboard, badge_color: 0x0063_66F1, schema_section: "keyboard", gap: false },
     SidebarItem { label: "Languages", view: SidebarView::Languages, icon: Icon::Globe, badge_color: 0x000D_9488, schema_section: "keyboard", gap: false },
+    SidebarItem { label: "Language & Region", view: SidebarView::Language, icon: Icon::Globe, badge_color: 0x0007_89C9, schema_section: "locale", gap: false },
     SidebarItem { label: "Accessibility", view: SidebarView::Accessibility, icon: Icon::Accessibility, badge_color: 0x0022_77F6, schema_section: "accessibility", gap: false },
     SidebarItem { label: "Lock Screen & Power", view: SidebarView::Power, icon: Icon::Power, badge_color: 0x0016_A34A, schema_section: "session", gap: true },
     SidebarItem { label: "Users & Accounts", view: SidebarView::Accounts, icon: Icon::Person, badge_color: 0x00DB_2777, schema_section: "privacy", gap: false },
@@ -1726,6 +1729,7 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
         return;
     }
     gui.clear_hits();
+    follow_language(m.values.value(id::LANGUAGE));
     let pal = gui.palette(&m.values);
     let (wi, hi) = (w as i32, h as i32);
 
@@ -1863,6 +1867,7 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
             SidebarView::Accounts => render_accounts(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::About => render_about(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::Languages => languages::render(buf, w, h, g, gui, &pal, cx, content_y, cw, body_top, body_bottom),
+            SidebarView::Language => render_language(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             _ => render_system_page(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
         }
     };
@@ -4011,6 +4016,78 @@ fn render_password_modal(
 /// The setup assistant (`setup::Setup`): a side rail of steps (check marks on
 /// answered ones) beside the current step, whose missing input is drawn
 /// highlighted. Buttons: Set Up Later on the left; Back and Continue on the right.
+/// Language & Region: the setting rows, then how dates, times and numbers look in
+/// the chosen formats, and what the language needs (script, direction, input).
+#[allow(clippy::too_many_arguments)]
+fn render_language(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, m: &Model, pal: &CandyPalette, x: i32, y: i32, cw: i32, top: i32, bottom: i32) -> i32 {
+    let mut used = panes::render_groups(buf, w, h, g, gui, m, pal, x, y, cw, panes::LANGUAGE, top, bottom);
+    let lang = sex_config::LANGUAGES.get(m.values.value(id::LANGUAGE).max(0) as usize).and_then(|t| sex_l10n::language(t));
+    let formats = match m.values.value(id::FORMATS) {
+        f if f > 0 => sex_config::FORMATS.get(f as usize).and_then(|t| sex_l10n::language(t)),
+        _ => lang,
+    };
+    let (Some(lang), Some(fmt)) = (lang, formats) else { return used };
+    let c = &fmt.conventions;
+    // A fixed moment so the samples read the same every time: 5 Dec 2026, 14:05.
+    let date = sex_l10n::format::date(c, 2026, 12, 5);
+    let time = sex_l10n::format::time(c, 14, 5);
+    let number = sex_l10n::format::number(c, 1_234_567.89, 2);
+    let rows: [(&str, alloc::string::String); 4] = [
+        ("Date", date),
+        ("Time", time),
+        ("Number", number),
+        ("Week starts on", alloc::string::String::from(weekday_name(c.first_weekday))),
+    ];
+    let card_y = y + used + 4;
+    let title_h = 26;
+    draw_sans_bold(buf, w, h, g, x + 4, card_y, cw, 13, b"Samples", pal.text_dim);
+    let ch = rows.len() as i32 * 40;
+    draw_noir_card(buf, w, h, x, card_y + title_h, cw, ch, 12, pal);
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let ry = card_y + title_h + i as i32 * 40;
+        if i > 0 { fill_solid(buf, w, h, x + 16, ry, cw - 32, 1, pal.hairline); }
+        draw_sans(buf, w, h, g, x + 16, ry + 12, cw / 2, k.as_bytes(), pal.text);
+        let vw = g.measure(0, 13, v.as_bytes()).min(cw / 2 - 16);
+        draw_sans(buf, w, h, g, x + cw - 16 - vw, ry + 12, cw / 2 - 16, v.as_bytes(), pal.text_dim);
+    }
+    used += 4 + title_h + ch + 18;
+    // What the language needs from the system, so nothing missing is a surprise.
+    let mut notes: [&str; 3] = [""; 3];
+    let mut n = 0;
+    if lang.direction == sex_l10n::Direction::Rtl { notes[n] = "Written right to left."; n += 1; }
+    let input = match lang.input {
+        sex_l10n::Input::Pinyin => "Types with Pinyin input (Super+Ctrl+Space).",
+        sex_l10n::Input::Zhuyin => "Zhuyin input is coming; Pinyin works today.",
+        sex_l10n::Input::Japanese => "Japanese input (romaji to kana and kanji) is coming.",
+        sex_l10n::Input::Hangul => "Korean (2-set) input is coming.",
+        sex_l10n::Input::Vietnamese => "Vietnamese Telex input is coming; the US International layout types every accent today.",
+        _ => "",
+    };
+    if !input.is_empty() { notes[n] = input; n += 1; }
+    if lang.review == sex_l10n::Review::MachineDraft { notes[n] = "This translation is a machine draft until a native speaker reviews it."; n += 1; }
+    for note in &notes[..n] {
+        draw_sans_sm(buf, w, h, g, x + 4, y + used, cw - 8, note.as_bytes(), pal.text_dim);
+        used += 22;
+    }
+    used + 12
+}
+
+fn weekday_name(d: sex_l10n::Weekday) -> &'static str {
+    match d { sex_l10n::Weekday::Monday => "Monday", sex_l10n::Weekday::Saturday => "Saturday", _ => "Sunday" }
+}
+
+/// Follows `locale.language` live: Han characters take the new language's shapes
+/// from this frame on (and Tatami's catalogue words, as they are translated).
+fn follow_language(value: i32) {
+    static mut SHOWN: i32 = -1;
+    // SAFETY: Tatami draws from one task.
+    unsafe {
+        if SHOWN == value { return; }
+        SHOWN = value;
+    }
+    if let Some(tag) = sex_config::LANGUAGES.get(value.max(0) as usize) { sex_app::fonts::set_language(tag); }
+}
+
 /// A keyboard layout's name (`sex_keymap`), for lists.
 fn keymap_title(name: &str) -> &'static str {
     sex_keymap::layouts::by_name(name).map_or("?", |i| sex_keymap::layouts::ALL[i].title)
@@ -4287,7 +4364,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
             let zone = ZONES.get(s.zone).copied().unwrap_or("UTC");
             let language = sex_l10n::LANGUAGES.get(lang).map_or("English", |l| l.native);
             let password = tr(if s.has_password { "setup-done-password-set" } else { "setup-done-password-none" });
-            let rows: [(String, &str); 3] = [
+            let rows: [(alloc::string::String, &str); 3] = [
                 (tr("setup-done-language"), language),
                 (tr("setup-done-zone"), zone),
                 (tr("setup-done-password"), password.as_str()),
