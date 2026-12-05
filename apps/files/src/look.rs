@@ -76,6 +76,14 @@ pub enum Hit {
     Field,
     /// Outside an open menu or sheet.
     Scrim,
+    /// A folder tab, its close button, and the strip's new-tab button.
+    Tab(usize),
+    TabClose(usize),
+    NewTab,
+    /// The split view's other pane: a click there makes it the active one.
+    OtherPane,
+    /// A choice in a sheet's list (the archive format in Compress).
+    Choice(usize),
 }
 
 /// What a menu row or button does.
@@ -85,6 +93,7 @@ pub enum Cmd {
     Compress, Extract, Tags, Rate(u8), Restore, EmptyTrash, Eject, ShowHidden, SelectAll,
     Disks, Network, BatchRename, Duplicates, Usage, Compare, Reload, Undo, LockHome, Find,
     ViewAs(View), Allow, Deny, PickHere, PickCancel, Ok, Cancel, Confirm, Keep, Stop,
+    NewTab, CloseTab, ReopenTab, Split, CompressAs, OpenInTab,
 }
 
 pub struct Row<'a> {
@@ -114,7 +123,17 @@ pub enum Style { Plain, Primary, Danger }
 /// A text field being typed into: text, caret byte, selected bytes, shown as dots.
 pub struct Field<'a> { pub text: &'a str, pub caret: usize, pub select: Option<(usize, usize)>, pub secret: bool, pub hint: &'a str }
 
-pub struct Sheet<'a> { pub title: &'a str, pub message: &'a str, pub field: Option<Field<'a>>, pub buttons: Vec<Button<'a>>, pub icon: &'static str }
+pub struct Sheet<'a> {
+    pub title: &'a str, pub message: &'a str, pub field: Option<Field<'a>>, pub buttons: Vec<Button<'a>>, pub icon: &'static str,
+    /// Radio choices under the field: (label, detail), and which one is on.
+    pub choices: Vec<(&'a str, &'a str)>, pub chosen: usize,
+}
+
+/// A folder tab in the strip.
+pub struct TabLabel<'a> { pub label: &'a str, pub active: bool }
+
+/// The split view's other pane: its folder and listing, drawn quieter than the active one.
+pub struct OtherPane<'a> { pub title: &'a str, pub rows: Vec<Row<'a>>, pub right: bool, pub scroll: i32 }
 
 pub struct Banner<'a> { pub text: &'a str, pub buttons: Vec<Button<'a>> }
 
@@ -166,6 +185,10 @@ pub struct Scene<'a> {
     pub hover: Option<Hit>,
     pub accent: u32,
     pub scale: i32,
+    /// Folder tabs, shown as a strip when there are two or more.
+    pub tabs: Vec<TabLabel<'a>>,
+    /// Split view (F3): the other pane.
+    pub other: Option<OtherPane<'a>>,
 }
 
 /// Where things landed in the last frame.
@@ -452,14 +475,28 @@ impl Painter {
         // Like Finder, a narrow window gives its room to the files: the sidebar needs 480 px of content beside it.
         let side_w = if s.sidebar && w >= 688 * k { 208 * k } else { 0 };
         let banner_h = if s.banner.is_some() { 44 * k } else { 0 };
-        let prev_w = if s.preview_on && w - side_w >= 640 * k && s.tool.is_none() { 248 * k } else { 0 };
+        let tabs_h = if s.tabs.len() > 1 && !compact { 34 * k } else { 0 };
+        // Split view gives both panes the room the preview panel would take.
+        let split = s.other.is_some() && s.tool.is_none() && w - side_w >= 480 * k;
+        let prev_w = if s.preview_on && !split && w - side_w >= 640 * k && s.tool.is_none() { 248 * k } else { 0 };
 
         // Sidebar, full height, like Finder.
         if side_w > 0 { self.sidebar(c, s, &mut l, Rect::new(0, 0, side_w, h - status_h)); }
         let main = Rect::new(side_w, 0, w - side_w, h);
         if tool_h > 0 { self.toolbar(c, s, &mut l, Rect::new(main.x, 0, main.w, tool_h)); }
         if let Some(b) = &s.banner { self.banner(c, s, &mut l, b, Rect::new(main.x, tool_h, main.w, banner_h)); }
-        let body = Rect::new(main.x, tool_h + banner_h, main.w - prev_w, h - tool_h - banner_h - status_h);
+        if tabs_h > 0 { self.tab_strip(c, s, &mut l, Rect::new(main.x, tool_h + banner_h, main.w, tabs_h)); }
+        let mut body = Rect::new(main.x, tool_h + banner_h + tabs_h, main.w - prev_w, h - tool_h - banner_h - tabs_h - status_h);
+        if let (true, Some(o)) = (split, &s.other) {
+            // Two halves with a hairline between; the active one is marked with the accent.
+            let half = body.w / 2;
+            let (mine, theirs) = if o.right { (Rect::new(body.x, body.y, half, body.h), Rect::new(body.x + half + 1, body.y, body.w - half - 1, body.h)) }
+                                 else { (Rect::new(body.x + body.w - half, body.y, half, body.h), Rect::new(body.x, body.y, body.w - half - 1, body.h)) };
+            c.fill(Rect::new(body.x + if o.right { half } else { body.w - half - 1 }, body.y, 1, body.h), HAIRLINE);
+            self.other_pane(c, s, &mut l, o, theirs);
+            c.fill(Rect::new(mine.x, mine.y, mine.w, 2 * k), s.accent);
+            body = Rect::new(mine.x, mine.y + 2 * k, mine.w, mine.h - 2 * k);
+        }
         l.content = body;
         if let Some((title, text)) = s.tool {
             self.tool(c, s, body, title, text);
@@ -1058,6 +1095,72 @@ impl Painter {
         }
     }
 
+    /// Folder tabs, like Dolphin's: the active one joins the folder below it.
+    fn tab_strip(&mut self, c: &mut Canvas, s: &Scene, l: &mut Layout, r: Rect) {
+        let k = s.scale;
+        c.fill(r, TOOLBAR);
+        c.fill(Rect::new(r.x, r.y + r.h - 1, r.w, 1), HAIRLINE);
+        let plus = 30 * k;
+        let n = s.tabs.len() as i32;
+        let tw = ((r.w - 16 * k - plus) / n.max(1)).clamp(60 * k, 220 * k);
+        let mut x = r.x + 8 * k;
+        for (i, t) in s.tabs.iter().enumerate() {
+            if x + tw > r.x + r.w - plus { break; }
+            let tr = Rect::new(x, r.y + 4 * k, tw - 4 * k, r.h - 4 * k);
+            if t.active {
+                c.round(tr, 7 * k, CANVAS);
+                c.fill(Rect::new(tr.x, tr.y + tr.h - 7 * k, tr.w, 7 * k), CANVAS);
+                c.fill(Rect::new(tr.x + 10 * k, tr.y, tr.w - 20 * k, 2 * k), s.accent);
+            } else if Self::hover(s, Hit::Tab(i)) || Self::hover(s, Hit::TabClose(i)) { c.round(Rect::new(tr.x, tr.y, tr.w, tr.h - 4 * k), 7 * k, CONTROL); }
+            self.icon(c, 0, "folder", (14 * k) as usize, if t.active { mix(s.accent, 0xFFFFFF, 120) } else { DIM }, tr.x + 10 * k, tr.y + 8 * k);
+            let label = self.fit(t.label, 13 * k, false, tr.w - 60 * k);
+            self.text(c, tr.x + 30 * k, tr.y + 7 * k, 13 * k, false, if t.active { TEXT } else { DIM }, &label, tr);
+            l.hits.push((tr, Hit::Tab(i)));
+            let cr = Rect::new(tr.x + tr.w - 24 * k, tr.y + 6 * k, 18 * k, 18 * k);
+            if t.active || Self::hover(s, Hit::Tab(i)) || Self::hover(s, Hit::TabClose(i)) {
+                if Self::hover(s, Hit::TabClose(i)) { c.round(cr, 5 * k, CONTROL_HOVER); }
+                self.icon(c, 0, "close", (12 * k) as usize, DIM, cr.x + 3 * k, cr.y + 3 * k);
+            }
+            l.hits.push((cr, Hit::TabClose(i)));
+            x += tw;
+        }
+        let pr = Rect::new(x + 2 * k, r.y + 5 * k, plus - 6 * k, r.h - 10 * k);
+        self.tool_button(c, s, l, pr, "plus", Hit::NewTab, true, false);
+    }
+
+    /// The split view's other pane: a folder header and its names, quieter than the active pane.
+    fn other_pane(&mut self, c: &mut Canvas, s: &Scene, l: &mut Layout, o: &OtherPane, r: Rect) {
+        let k = s.scale;
+        let tint = mix(CANVAS, SIDEBAR, 90);
+        c.fill(r, tint);
+        let head = Rect::new(r.x, r.y, r.w, 30 * k);
+        c.fill(head, mix(TOOLBAR, SIDEBAR, 60));
+        c.fill(Rect::new(r.x, r.y + head.h - 1, r.w, 1), HAIRLINE);
+        self.icon(c, 0, "folder", (14 * k) as usize, DIM, head.x + 12 * k, head.y + 8 * k);
+        let title = self.fit(o.title, 13 * k, true, head.w - 44 * k);
+        self.text(c, head.x + 32 * k, head.y + 7 * k, 13 * k, true, DIM, &title, head);
+        let row_h = 28 * k;
+        let list = Rect::new(r.x, r.y + head.h, r.w, r.h - head.h);
+        let first = (o.scroll / row_h).max(0) as usize;
+        for (i, row) in o.rows.iter().enumerate().skip(first) {
+            let y = list.y + 4 * k + (i - first) as i32 * row_h;
+            if y + row_h > list.y + list.h { break; }
+            let rr = Rect::new(r.x + 6 * k, y, r.w - 12 * k, row_h - 2 * k);
+            if row.selected { c.round(rr, 6 * k, mix(tint, s.accent, 45)); }
+            self.icon(c, 1, row.kind, (20 * k) as usize, 0, rr.x + 8 * k, rr.y + 3 * k);
+            let size_w = if row.dir || rr.w < 260 * k { 0 } else { 80 * k };
+            let name = self.fit(row.name, 13 * k, false, rr.w - 46 * k - size_w);
+            self.text(c, rr.x + 36 * k, rr.y + 6 * k, 13 * k, false, mix(TEXT, DIM, 110), &name, rr);
+            if size_w > 0 {
+                let sz = human(row.size);
+                let sw = self.measure(&sz, 12 * k, false);
+                self.text(c, rr.x + rr.w - 10 * k - sw, rr.y + 7 * k, 12 * k, false, FAINT, &sz, rr);
+            }
+        }
+        if o.rows.is_empty() { self.text(c, list.x + 20 * k, list.y + 20 * k, 13 * k, false, FAINT, "This folder is empty.", list); }
+        l.hits.push((r, Hit::OtherPane));
+    }
+
     fn sheet(&mut self, c: &mut Canvas, s: &Scene, l: &mut Layout, sh: &Sheet) {
         let k = s.scale;
         let (w, h) = (c.w as i32, c.h as i32);
@@ -1067,7 +1170,7 @@ impl Painter {
         let sw = (440 * k).min(w - 24 * k);
         let mut lines = self.wrap(sh.message, 13 * k, sw - 104 * k, 4);
         if sh.message.is_empty() { lines.clear(); }
-        let sh_h = 64 * k + lines.len() as i32 * 18 * k + if sh.field.is_some() { 46 * k } else { 0 } + 56 * k;
+        let sh_h = 64 * k + lines.len() as i32 * 18 * k + if sh.field.is_some() { 46 * k } else { 0 } + sh.choices.len() as i32 * 34 * k + 56 * k;
         let r = Rect::new((w - sw) / 2, (h - sh_h) / 3, sw, sh_h);
         c.shadow(r, 14 * k);
         c.framed(r, 14 * k, CARD, mix(HAIRLINE, 0xFFFFFF, 20));
@@ -1087,6 +1190,20 @@ impl Painter {
             c.framed(fr, 7 * k, WELL, s.accent);
             self.field_text(c, s, Rect::new(fr.x + 10 * k, fr.y, fr.w - 20 * k, fr.h), f);
             y += 40 * k;
+        }
+        for (i, (label, detail)) in sh.choices.iter().enumerate() {
+            let row = Rect::new(tx - 8 * k, y, r.x + r.w - 14 * k - tx, 30 * k);
+            let on = i == sh.chosen;
+            if on { c.round(row, 7 * k, mix(CARD, s.accent, 40)); } else if Self::hover(s, Hit::Choice(i)) { c.round(row, 7 * k, CONTROL); }
+            // A radio dot, then the label and what it is for.
+            let dot = Rect::new(row.x + 8 * k, row.y + 8 * k, 14 * k, 14 * k);
+            c.framed(dot, 7 * k, WELL, if on { s.accent } else { mix(HAIRLINE, 0xFFFFFF, 40) });
+            if on { c.round(Rect::new(dot.x + 4 * k, dot.y + 4 * k, 6 * k, 6 * k), 3 * k, s.accent); }
+            let lw = self.text(c, row.x + 30 * k, row.y + 7 * k, 13 * k, on, TEXT, label, row);
+            let d = self.fit(detail, 12 * k, false, row.w - 46 * k - lw);
+            self.text(c, row.x + 40 * k + lw, row.y + 8 * k, 12 * k, false, FAINT, &d, row);
+            l.hits.push((row, Hit::Choice(i)));
+            y += 34 * k;
         }
         let mut bx = r.x + r.w - 20 * k;
         let by = r.y + r.h - 46 * k;

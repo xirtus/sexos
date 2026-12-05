@@ -38,6 +38,8 @@ const PAGE_UP: u8 = 0x49;
 const PAGE_DOWN: u8 = 0x51;
 const F9: u8 = 0x43;
 const F10: u8 = 0x44;
+const F3: u8 = 0x3D;
+const KEY_W: u8 = 0x11;
 const KEY_A: u8 = 0x1E;
 const KEY_DOT: u8 = 0x34;
 const KEY_L: u8 = 0x26;
@@ -62,16 +64,16 @@ pub struct Gui {
     preview: bool,
     pub hidden: bool,
     pub sort: (Sort, bool),
-    back: Vec<Vec<u8>>,
-    forward: Vec<Vec<u8>>,
+    pub(crate) back: Vec<Vec<u8>>,
+    pub(crate) forward: Vec<Vec<u8>>,
     /// A back/forward step is under way: the move is not new history.
-    stepping: bool,
-    last_cwd: Vec<u8>,
+    pub(crate) stepping: bool,
+    pub(crate) last_cwd: Vec<u8>,
     /// Selected names in the folder shown.
-    sel: BTreeSet<Vec<u8>>,
-    anchor: usize,
-    scroll: i32,
-    follow: bool,
+    pub(crate) sel: BTreeSet<Vec<u8>>,
+    pub(crate) anchor: usize,
+    pub(crate) scroll: i32,
+    pub(crate) follow: bool,
     hover: Option<Hit>,
     menu: Option<MenuState>,
     press: Option<(i32, i32, Option<Hit>)>,
@@ -95,6 +97,15 @@ pub struct Gui {
     drop_target: Option<usize>,
     /// The window was drawn as the GUI at least once (pixels shown).
     drawn: bool,
+    /// Folder tabs: every tab's place; the active one's is live in `App` and refreshed on a switch.
+    pub(crate) tabs: Vec<crate::tabs::Tab>,
+    pub(crate) tab: usize,
+    /// Tabs closed this run, newest last, for Ctrl+Shift+T.
+    pub(crate) closed: Vec<crate::tabs::Tab>,
+    /// Split view (F3): the other pane.
+    pub(crate) pane: Option<crate::tabs::Pane>,
+    /// Compress dialog: the format chosen (0 zip, 1 tar.gz, 2 tar.zst, 3 tar).
+    pub(crate) pack_format: usize,
 }
 
 fn key(code: u8, shift: bool, control: bool) -> Key { Key::new(code, shift, control) }
@@ -107,6 +118,7 @@ impl Gui {
             anchor: 0, scroll: 0, follow: true, hover: None, menu: None, press: None, last_click: (0, None), caret: 0, mark: None,
             field_live: false, places: Vec::new(), places_at: 0, columns: Vec::new(), mtimes: BTreeMap::new(), space: String::new(),
             accent: look::ROSE, typed: (Vec::new(), 0), queue: VecDeque::new(), clip: Vec::new(), ask_delete: None, drop_target: None, drawn: false,
+            tabs: Vec::new(), tab: 0, closed: Vec::new(), pane: None, pack_format: 0,
         }
     }
     /// How the window was set up last time (view, panels, sort).
@@ -154,9 +166,9 @@ pub fn arrange(app: &mut App) {
 
 impl App {
     fn virtual_view(&self) -> bool { self.loom.inside.is_some() || self.loom.image.is_some() || self.loom.places.active() }
-    fn typing(&self) -> bool { self.input.is_some() || self.loom.prompt.is_some() }
+    pub(crate) fn typing(&self) -> bool { self.input.is_some() || self.loom.prompt.is_some() }
     fn tool_open(&self) -> bool { !matches!(self.loom.mode, crate::loom::Mode::None) }
-    fn picked_names(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn picked_names(&self) -> Vec<Vec<u8>> {
         let mut v: Vec<Vec<u8>> = self.entries.iter().filter(|e| self.gui.sel.contains(&e.name)).map(|e| e.name.clone()).collect();
         if v.is_empty() { if let Some(e) = self.entries.get(self.cursor) { v.push(e.name.clone()); } }
         v
@@ -411,6 +423,20 @@ impl App {
             },
             Cmd::PickCancel | Cmd::Cancel | Cmd::Stop => self.key(window, key(ESC, false, false)),
             Cmd::Ok => self.key(window, key(ENTER, false, false)),
+            Cmd::NewTab => self.tab_new(window, None, false),
+            Cmd::CloseTab => { let t = self.gui.tab; self.tab_close(window, t); }
+            Cmd::ReopenTab => self.tab_reopen(window),
+            Cmd::Split => self.split_toggle(window),
+            Cmd::OpenInTab => {
+                if let Some(e) = self.entries.get(self.cursor).filter(|e| e.dir) { let d = join(&self.cwd, &e.name); self.tab_new(window, Some(d), true); }
+            }
+            Cmd::CompressAs => {
+                let names = self.picked_names();
+                if names.is_empty() || self.virtual_view() { return; }
+                let stem = crate::archive::pack_stem(&self.entries, &names);
+                let paths = names.iter().map(|n| join(&self.cwd, n)).collect();
+                self.input = Some((Input::Compress(paths), stem));
+            }
         }
     }
 
@@ -453,6 +479,25 @@ impl App {
             return true;
         }
         if self.typing() { return self.field_key(k); }
+        // Dolphin's tabs and split view.
+        if !self.tool_open() {
+            if k.control && !k.alt {
+                match (k.code, k.shift) {
+                    (crate::KEY_T, false) => { self.command(window, Cmd::NewTab); return true; }
+                    (crate::KEY_T, true) => { self.command(window, Cmd::ReopenTab); return true; }
+                    (KEY_W, false) if self.gui.tabs.len() > 1 => { self.command(window, Cmd::CloseTab); return true; }
+                    (PAGE_UP, false) if self.gui.tabs.len() > 1 => { self.tab_step(window, false); return true; }
+                    (PAGE_DOWN, false) if self.gui.tabs.len() > 1 => { self.tab_step(window, true); return true; }
+                    _ => {}
+                }
+            }
+            if k.alt && !k.control && (0x02..=0x0A).contains(&k.code) && self.gui.tabs.len() > 1 {
+                let to = (k.code - 0x02) as usize;
+                self.tab_show(window, to.min(self.gui.tabs.len() - 1));
+                return true;
+            }
+            if k.code == F3 && !k.control && !k.alt { self.command(window, Cmd::Split); return true; }
+        }
         // A network place's form and lists take every key themselves.
         if self.loom.places.active() { return false; }
         if self.tool_open() || self.disk_ask.is_some() && matches!(k.code, crate::KEY_Y | crate::KEY_N) && !k.control { return false; }
@@ -638,7 +683,11 @@ impl App {
                 }
                 let modal = self.typing() && !matches!(self.input, Some((Input::Search | Input::Location, _))) || self.confirm.is_some() || self.gui.ask_delete.is_some();
                 if modal {
-                    if let Some(Hit::Button(cmd)) = hit { self.command(window, cmd); }
+                    match hit {
+                        Some(Hit::Button(cmd)) => self.command(window, cmd),
+                        Some(Hit::Choice(i)) => self.gui.pack_format = i.min(crate::archive::FORMATS.len() - 1),
+                        _ => {}
+                    }
                     return true;
                 }
                 // Clicking away from the toolbar field ends it, as Esc would.
@@ -646,6 +695,17 @@ impl App {
                     self.key(window, key(ESC, false, false));
                 }
                 if button == 2 { return self.context_menu(window, x, y, hit); }
+                // A middle click on a folder opens it in a tab behind this one, as in Dolphin.
+                if button == 1 {
+                    if let Some(Hit::Item(i)) = hit {
+                        if let Some(e) = self.entries.get(i).filter(|e| e.dir && !self.virtual_view()) {
+                            let dir = join(&self.cwd, &e.name);
+                            self.tab_new(window, Some(dir), true);
+                            return true;
+                        }
+                    }
+                    return false;
+                }
                 if button != 0 { return false; }
                 let now = sex_pdx::get_ticks();
                 let double = self.gui.last_click.1 == hit && hit.is_some() && now.saturating_sub(self.gui.last_click.0) <= DOUBLE_MS;
@@ -663,9 +723,14 @@ impl App {
                 let Some(pl) = self.gui.places.get(i) else { return };
                 let (path, trash, network) = (pl.path.clone(), pl.trash, pl.network);
                 if network { self.command(window, Cmd::Network); }
-                else if trash { for _ in 0..16 { if !self.virtual_view() { break; } self.key(window, key(ESC, false, false)); } self.key(window, key(crate::KEY_T, false, true)); }
+                else if trash { let t = join(&disk_root(&self.cwd), TRASH); self.gui_go(window, t); }
                 else { self.gui_go(window, path); }
             }
+            Hit::Tab(i) => self.tab_show(window, i),
+            Hit::TabClose(i) => self.tab_close(window, i),
+            Hit::NewTab => self.tab_new(window, None, false),
+            Hit::OtherPane => self.split_focus(window),
+            Hit::Choice(i) => self.gui.pack_format = i.min(crate::archive::FORMATS.len() - 1),
             Hit::Back => self.back(window),
             Hit::Forward => self.forward(window),
             Hit::Up => self.up(window),
@@ -814,6 +879,7 @@ impl App {
                 let archive = !e.dir && crate::archive::is_archive(&e.name);
                 rows.push((if e.dir { "Open".into() } else { "Open".into() }, "Enter", Some(Cmd::Open), n == 1, false));
                 if !e.dir && !virt { rows.push(("Open With\u{2026}".into(), "Ctrl+Shift+O", Some(Cmd::OpenWith), n == 1, false)); }
+                if e.dir && !virt { rows.push(("Open in New Tab".into(), "Middle click", Some(Cmd::OpenInTab), n == 1, false)); }
                 sep(&mut rows);
                 if in_trash {
                     rows.push(("Put Back".into(), "Ctrl+R", Some(Cmd::Restore), n == 1 && !busy, false));
@@ -828,8 +894,9 @@ impl App {
                     rows.push(("Paste".into(), "Ctrl+V", Some(Cmd::Paste), self.clip.is_some() && !busy, false));
                     sep(&mut rows);
                     rows.push(("Rename\u{2026}".into(), "F2", Some(Cmd::Rename), n == 1 && !busy, false));
-                    if archive { rows.push(("Extract Here".into(), "Ctrl+Shift+X", Some(Cmd::Extract), !busy, false)); }
-                    else { rows.push(("Compress to Zip".into(), "Ctrl+Shift+A", Some(Cmd::Compress), !busy, false)); }
+                    if archive && n == 1 { rows.push(("Extract Here".into(), "Ctrl+Shift+X", Some(Cmd::Extract), !busy, false)); }
+                    rows.push(("Compress to Zip".into(), "Ctrl+Shift+A", Some(Cmd::Compress), !busy, false));
+                    rows.push(("Compress\u{2026}".into(), "", Some(Cmd::CompressAs), !busy, false));
                     rows.push(("Tags\u{2026}".into(), "Ctrl+Shift+G", Some(Cmd::Tags), n == 1, false));
                     rows.push(("Rate \u{2605}\u{2605}\u{2605}\u{2605}\u{2605}".into(), "Ctrl+5", Some(Cmd::Rate(5)), n == 1, false));
                     rows.push(("Rate \u{2605}\u{2605}\u{2605}".into(), "Ctrl+3", Some(Cmd::Rate(3)), n == 1, false));
@@ -850,6 +917,12 @@ impl App {
                 rows.push(("Select All".into(), "Ctrl+A", Some(Cmd::SelectAll), !self.entries.is_empty(), false));
                 rows.push((if self.gui.hidden { "Hide Hidden Files".into() } else { "Show Hidden Files".into() }, "Alt+.", Some(Cmd::ShowHidden), !virt, false));
                 rows.push(("Reload".into(), "F5", Some(Cmd::Reload), true, false));
+                sep(&mut rows);
+                rows.push(("New Tab".into(), "Ctrl+T", Some(Cmd::NewTab), true, false));
+                if self.gui.tabs.len() > 1 { rows.push(("Close Tab".into(), "Ctrl+W", Some(Cmd::CloseTab), true, false)); }
+                if !self.gui.closed.is_empty() { rows.push(("Reopen Closed Tab".into(), "Ctrl+Shift+T", Some(Cmd::ReopenTab), true, false)); }
+                rows.push((if self.gui.pane.is_some() { "Close Split View".into() } else { "Split View".into() }, "F3", Some(Cmd::Split), true, false));
+                sep(&mut rows);
                 rows.push(("Undo".into(), "Ctrl+Z", Some(Cmd::Undo), !self.undo.is_empty() && !busy, false));
                 sep(&mut rows);
                 rows.push(("View as Icons".into(), "Ctrl+G", Some(Cmd::ViewAs(View::Icons)), self.gui.view != View::Icons, false));
@@ -957,18 +1030,24 @@ impl App {
             },
             (None, Some((crate::loom::Prompt::Tags(p), _))) => ("Tags".into(), format!("Tags for \u{201c}{}\u{201d}, with commas between.", shown(base(p))), "Save", "work, holiday"),
             (None, Some((crate::loom::Prompt::Compare, _))) => ("Compare Folders".into(), "Compare this folder with another (a path).".into(), "Compare", "/media/STICK/backup"),
+            (Some((Input::Compress(paths), _)), _) => ("Compress".into(), match paths.as_slice() {
+                [one] => format!("Pack \u{201c}{}\u{201d} into an archive here. Name it, then pick a format.", shown(base(one))),
+                many => format!("Pack {} items into one archive here. Name it, then pick a format.", many.len()),
+            }, "Compress", "Archive name"),
             _ => (String::new(), String::new(), "", ""),
         };
         let delete_msg = self.gui.ask_delete.as_ref().map(|p| format!("Delete {} items for good? They won't go to the Trash.", p.len()));
         let sheet = if let Some(msg) = &delete_msg {
-            Some(Sheet { title: "Delete Permanently?", message: msg, field: None, icon: "trash",
+            Some(Sheet { title: "Delete Permanently?", message: msg, field: None, icon: "trash", choices: Vec::new(), chosen: 0,
                 buttons: vec![Button { label: "Keep", cmd: Cmd::Keep, style: Style::Plain }, Button { label: "Delete", cmd: Cmd::Confirm, style: Style::Danger }] })
         } else if let Some(c) = &self.confirm {
             let (title, ok) = match c { Confirm::DeleteForever(_) => ("Delete Permanently?", "Delete"), Confirm::EmptyTrash(_) => ("Empty the Trash?", "Empty Trash") };
-            Some(Sheet { title, message: &self.status, field: None, icon: "trash",
+            Some(Sheet { title, message: &self.status, field: None, icon: "trash", choices: Vec::new(), chosen: 0,
                 buttons: vec![Button { label: "Keep", cmd: Cmd::Keep, style: Style::Plain }, Button { label: ok, cmd: Cmd::Confirm, style: Style::Danger }] })
         } else if !sheet_title.is_empty() {
-            Some(Sheet { title: &sheet_title, message: &sheet_msg, field: mk_field(sheet_hint), icon: "edit",
+            let packing = matches!(self.input, Some((Input::Compress(_), _)));
+            let choices = if packing { crate::archive::FORMATS.iter().map(|(_, l, d)| (*l, *d)).collect() } else { Vec::new() };
+            Some(Sheet { title: &sheet_title, message: &sheet_msg, field: mk_field(sheet_hint), icon: "edit", choices, chosen: self.gui.pack_format,
                 buttons: vec![Button { label: "Cancel", cmd: Cmd::Cancel, style: Style::Plain }, Button { label: sheet_ok, cmd: Cmd::Ok, style: Style::Primary }] })
         } else { None };
         let banner_text: Option<String>;
@@ -1004,6 +1083,17 @@ impl App {
         });
         let empty = if self.found.is_some() { "Nothing found" } else if base(&self.cwd) == TRASH { "The Trash is empty" } else { "This folder is empty" };
         let follow = self.gui.follow.then_some(self.cursor);
+        let tab_labels = self.tab_labels();
+        let tabs: Vec<look::TabLabel> = tab_labels.iter().map(|(l, a)| look::TabLabel { label: l.as_str(), active: *a }).collect();
+        let pane_title = self.gui.pane.as_ref().map(crate::tabs::pane_title).unwrap_or_default();
+        let pane_names: Vec<&str> = self.gui.pane.as_ref().map(|p| p.entries.iter().map(|e| shown(&e.name)).collect()).unwrap_or_default();
+        let other = self.gui.pane.as_ref().map(|p| look::OtherPane {
+            title: &pane_title, right: p.right, scroll: p.tab.scroll,
+            rows: p.entries.iter().enumerate().map(|(i, e)| Row {
+                name: pane_names[i], dir: e.dir, size: e.size, selected: p.tab.sel.contains(&e.name), cursor: false, target: false,
+                note: "", kind: sex_icons::file_for(&e.name, e.dir), modified: None, thumb: None,
+            }).collect(),
+        });
         let scene = Scene {
             crumbs, can_back: !self.gui.back.is_empty() || self.virtual_view(), can_forward: !self.gui.forward.is_empty(),
             can_up: self.found.is_some() || (self.cwd != self.root && self.cwd.len() > 1) || self.virtual_view(),
@@ -1011,6 +1101,7 @@ impl App {
             follow, scroll: self.gui.scroll, sort: self.gui.sort, search, location, search_label: "Search",
             status: &self.status, counts: &counts, space: &self.gui.space, progress, banner, sheet, menu,
             tool: tool.as_ref().map(|(t, s)| (*t, s.as_str())), preview, empty, hover: self.gui.hover, accent: self.gui.accent, scale: k,
+            tabs, other,
         };
         let px = window.frame(w, h);
         let mut canvas = Canvas { px: &mut px[..w * h], w, h };

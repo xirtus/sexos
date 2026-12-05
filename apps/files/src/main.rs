@@ -30,6 +30,7 @@ mod meta;
 mod places;
 mod rename;
 mod search;
+mod tabs;
 mod thumbs;
 mod usage;
 
@@ -84,6 +85,8 @@ enum Undo { Moved { from: Vec<u8>, to: Vec<u8> }, Trashed { from: Vec<u8>, to: V
     /// A batch rename in `dir`: the moves that take it back, in order.
     Renamed { dir: Vec<u8>, moves: Vec<(Vec<u8>, Vec<u8>)> } }
 enum Input { Rename(Vec<u8>), NewFolder, SaveAs, Search, Password(Secret),
+    /// The Compress dialog: what to pack; the text is the archive's name before its extension.
+    Compress(Vec<Vec<u8>>),
     /// Ctrl+L or a click on the path bar: a folder typed in.
     Location }
 /// What a password typed into Files is for.
@@ -496,7 +499,7 @@ impl App {
     }
     /// Ctrl+E in a trash folder: deletes everything in it for good.
     fn empty_trash(&mut self, window: &mut Window) {
-        if base(&self.cwd) != TRASH { self.status = "Ctrl+T opens the trash; Ctrl+E there empties it.".into(); return; }
+        if base(&self.cwd) != TRASH { self.status = "Open the Trash in the sidebar; Ctrl+E there empties it.".into(); return; }
         let ask = Confirm::EmptyTrash(self.cwd.clone());
         if self.confirm.as_ref() != Some(&ask) {
             let n = self.entries.len();
@@ -534,7 +537,7 @@ impl App {
     /// Puts the selected item of a trash folder back where it was.
     fn restore(&mut self, window: &mut Window) {
         let Some(path) = self.selected() else { return };
-        if base(&self.cwd) != TRASH { self.status = "Ctrl+T opens the trash; Ctrl+R there puts the item back.".into(); return; }
+        if base(&self.cwd) != TRASH { self.status = "Open the Trash in the sidebar; Ctrl+R there puts the item back.".into(); return; }
         let note = join(&join(&self.cwd, b".info"), base(&path));
         let mut buf = [0u8; w::PATH_BYTES];
         let Ok(n) = files::read(window, &at(&note), &mut buf) else { self.status = "Where this came from isn't known.".into(); return };
@@ -648,6 +651,20 @@ impl App {
             self.last_drawn = 0;
             return;
         }
+        // A typed location has slashes in it: it is a path, not a name.
+        if let Input::Location = kind {
+            // A path typed in: absolute, or from the folder shown; never above what this run was given.
+            let typed = shown(&text).trim().trim_end_matches('/');
+            let mut path = if typed.starts_with('/') { typed.as_bytes().to_vec() } else { join(&self.cwd, typed.as_bytes()) };
+            if path.is_empty() { path = b"/".to_vec(); }
+            if !(path.starts_with(&self.root) || self.root == b"/") { self.status = format!("{} is outside what Files was given.", shown(&path)); return; }
+            match files::stat(window, &at(&path)) {
+                Ok(st) if st.dir => { sex_pdx::serial_record!("[files.app.location] dir={}", shown(&path)); self.go(window, path); }
+                Ok(_) => { let name = base(&path).to_vec(); self.go(window, parent(&path)); self.select(&name); }
+                Err(e) => self.status = format!("Can't open {}: {}.", shown(&path), shown(files::message(e))),
+            }
+            return;
+        }
         if text.is_empty() || text.contains(&b'/') || text == b"." || text == b".." { self.status = "That name can't be used.".into(); return; }
         match kind {
             Input::Rename(from) => {
@@ -675,20 +692,12 @@ impl App {
                     Err(e) => self.status = format!("Couldn't make the folder: {}.", shown(files::message(e))),
                 }
             }
-            Input::Location => {
-                // A path typed in: absolute, or from the folder shown; never above what this run was given.
-                let typed = shown(&text).trim().trim_end_matches('/');
-                let mut path = if typed.starts_with('/') { typed.as_bytes().to_vec() } else { join(&self.cwd, typed.as_bytes()) };
-                if path.is_empty() { path = b"/".to_vec(); }
-                if !(path.starts_with(&self.root) || self.root == b"/") { self.status = format!("{} is outside what Files was given.", shown(&path)); return; }
-                match files::stat(window, &at(&path)) {
-                    Ok(st) if st.dir => { sex_pdx::serial_record!("[files.app.location] dir={}", shown(&path)); self.go(window, path); }
-                    Ok(_) => { let name = base(&path).to_vec(); self.go(window, parent(&path)); self.select(&name); }
-                    Err(e) => self.status = format!("Can't open {}: {}.", shown(&path), shown(files::message(e))),
-                }
+            Input::Compress(paths) => {
+                let format = archive::FORMATS[self.gui.pack_format.min(archive::FORMATS.len() - 1)].0;
+                self.make_archive(window, paths, text.clone(), format);
                 return;
             }
-            Input::Search | Input::Password(_) => {}
+            Input::Search | Input::Password(_) | Input::Location => {}
             Input::SaveAs => { let path = join(&self.cwd, &text); self.answer(window, Some(path)); }
         }
         let _ = files::sync(window);
@@ -797,7 +806,6 @@ impl App {
                 KEY_V => self.paste(window),
                 KEY_Z => self.undo(window),
                 KEY_N => self.input = Some((Input::NewFolder, Vec::new())),
-                KEY_T => { let t = join(&disk_root(&self.cwd), TRASH); self.go(window, t); }
                 KEY_R => self.restore(window),
                 // Ctrl+E: Empty in a trash, Eject on a stick or disk.
                 KEY_E if base(&self.cwd) != TRASH && (self.cwd == w::MEDIA || disk_root(&self.cwd) != b"/") => self.eject(window),
@@ -911,6 +919,8 @@ pub extern "C" fn _start() -> ! {
     app.loom.actions.load(&mut window);
     let start = app.root.clone();
     app.go(&mut window, start);
+    // The tabs open when Files last closed, when there were two or more.
+    app.tabs_restore(&mut window);
     // A locked home asks for its password first: Files opened at login unlocks it.
     if portal && files::home_state(&mut window) == Ok(sex_pdx::home_lock::STATE_LOCKED) {
         sex_pdx::serial_record!("[files.app.home] state=locked");
@@ -948,6 +958,7 @@ pub extern "C" fn _start() -> ! {
             Some(Event::Close) => {
                 // Nothing half-copied stays behind a closed window.
                 if let Some(job) = app.job.as_mut() { while job.finishing() { if !matches!(job.step(&mut window), Outcome::Running) { break; } } let _ = job.cancel(&mut window); }
+                app.tabs_save(&mut window);
                 let _ = files::sync(&mut window); sex_pdx::serial_record!("[files.app.closed]"); window.close()
             }
             Some(Event::Key(key)) => { app.key(&mut window, key); app.render(&mut window); }
@@ -964,7 +975,7 @@ pub extern "C" fn _start() -> ! {
             None => {
                 let mut redraw = app.poll_questions(&mut window);
                 let now = sex_pdx::get_ticks();
-                if now.saturating_sub(app.last_look) >= 1000 { app.last_look = now; redraw |= app.look_for_pulled(&mut window); }
+                if now.saturating_sub(app.last_look) >= 1000 { app.last_look = now; redraw |= app.look_for_pulled(&mut window); redraw |= app.pane_refresh(&mut window); }
                 if redraw { app.render(&mut window); }
             }
         }

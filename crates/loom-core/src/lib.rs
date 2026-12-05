@@ -12,6 +12,7 @@
 //! - [`compare`]: two folder trees side by side, sync plans, and `.sha256` sum files.
 //! - [`actions`]: declarative custom context actions and Collar capability grant planning.
 //! - [`journal`]: transactional file operation undo/redo journal and transfer progress state.
+//! - [`session`]: the folder tabs Loom reopens with, as a small checked file.
 //!
 //! Paths and names are bytes (`Vec<u8>`), as Loom keeps them; `/` separates path parts.
 //! Times are whole seconds since 1970-01-01 UTC.
@@ -27,6 +28,7 @@ pub mod glob;
 pub mod hash;
 pub mod journal;
 pub mod rename;
+pub mod session;
 pub mod tags;
 mod text;
 pub mod usage;
