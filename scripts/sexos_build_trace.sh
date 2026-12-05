@@ -158,33 +158,52 @@ run_stage() {
       else
         unset __CARGO_TESTS_ONLY_SRC_ROOT
       fi
-      RUSTFLAGS="${linker_flag}-C relocation-model=pic -C link-arg=-pie ${extra_rustflags:-}" cargo build --locked \
-        -Z build-std="${stage_std:-core,compiler_builtins,alloc}" \
-        -Z build-std-features=compiler-builtins-mem \
-        --manifest-path "$manifest" \
-        --target "$effective_target" \
-        --profile "${stage_profile:-release}"
       # Programs and BOOT services alike: the loaders refuse code holding WRPKRU/XRSTOR
       # bytes at any offset. A displacement that holds them by chance moves when the
       # binary links with its sections in another order: programs read SEX_LAYOUT_SEED
       # in build.rs, services get the same shuffle as link arguments. A big program
       # (Gestalt: 44 MiB of code) averages 2-5 chance hits per layout, so a clean one can
       # take a few hundred tries; each relink takes about 3 s.
-      local seed=0 shuffle=""
-      while ! python3 scripts/key_bytes.py "$src"; do
+      # layout_build SEED: one cargo build at that layout ("" = the default layout).
+      layout_build() {
+        local shuffle=""
+        if [[ -n $1 && $effective_target != x86_64-sex-app.json && $effective_target != x86_64-sex-std.json ]]; then
+          shuffle="-C link-arg=--shuffle-sections=.rodata*=$1 -C link-arg=--shuffle-sections=.text*=$1"
+        fi
+        ${1:+env SEX_LAYOUT_SEED=$1} env RUSTFLAGS="${linker_flag}-C relocation-model=pic -C link-arg=-pie ${extra_rustflags:-}${shuffle:+ $shuffle}" cargo build --locked \
+          -Z build-std="${stage_std:-core,compiler_builtins,alloc}" \
+          -Z build-std-features=compiler-builtins-mem \
+          --manifest-path "$manifest" \
+          --target "$effective_target" \
+          --profile "${stage_profile:-release}"
+      }
+      # Saved seed: the clean layout the last search found sits next to the binary (it
+      # rides the target cache). Build at that layout first: when the binary comes out
+      # byte for byte as it was, nothing it is made of changed and the search from 0
+      # would end at the same seed, so it is skipped (no relinks, and for services no
+      # rebuild of every crate under other RUSTFLAGS). Anything else searches from 0,
+      # so the result never depends on what the cache held.
+      local seed=0 seedfile="$src.layout-seed" saved="" before=""
+      saved="$(cat "$seedfile" 2>/dev/null || true)"
+      if [[ $saved =~ ^[1-9][0-9]*$ && -f $src ]]; then
+        before="$(sha256sum "$src" | cut -d' ' -f1)"
+        layout_build "$saved"
+        if [[ "$(sha256sum "$src" | cut -d' ' -f1)" == "$before" ]] && python3 scripts/key_bytes.py "$src" >/dev/null; then
+          echo "[layout] $src: unchanged at saved SEX_LAYOUT_SEED=$saved"
+          seed=-1
+        fi
+      fi
+      if [[ $seed -eq 0 ]]; then
+        layout_build ""
+        while ! python3 scripts/key_bytes.py "$src"; do
           seed=$((seed + 1))
           [[ $seed -le 512 ]] || { echo "[FAIL] $src holds a refused instruction at every layout tried"; exit 1; }
           echo "[layout] $src: linking again with SEX_LAYOUT_SEED=$seed"
-          if [[ $effective_target != x86_64-sex-app.json && $effective_target != x86_64-sex-std.json ]]; then
-            shuffle="-C link-arg=--shuffle-sections=.rodata*=$seed -C link-arg=--shuffle-sections=.text*=$seed"
-          fi
-          SEX_LAYOUT_SEED=$seed RUSTFLAGS="${linker_flag}-C relocation-model=pic -C link-arg=-pie ${extra_rustflags:-}${shuffle:+ $shuffle}" cargo build --locked \
-            -Z build-std="${stage_std:-core,compiler_builtins,alloc}" \
-            -Z build-std-features=compiler-builtins-mem \
-            --manifest-path "$manifest" \
-            --target "$effective_target" \
-            --profile "${stage_profile:-release}"
-      done
+          layout_build "$seed"
+        done
+        echo "$seed" > "$seedfile"
+        [[ $seed -eq 0 ]] || echo "[layout] $src: clean at SEX_LAYOUT_SEED=$seed (saved)"
+      fi
       cp "$src" "$dst"
       python3 scripts/build_input_receipt.py finish "$stage"
       ;;
