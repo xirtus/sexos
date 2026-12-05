@@ -32,5 +32,9 @@ What changed:
   its guide fixtures, and #820's QEMU gate changes (prompts are unchanged from
   #820; the gate on master still covers open, edit, save, find, replace, styles).
 
-Known gap: many commands still ask in a one-line prompt in the status line
-(as #820 did); proper dialogs are the next Assuit step.
+- Dialogs instead of #820's one-line status prompts: every command that needs
+  input opens a card with labelled text boxes and segmented choices, Cancel and
+  OK (`form.rs`, `dialogs.rs`); a refusal from the command shows in the dialog.
+  Insert > Picture opens Loom. Find/Replace is a KDE-style find bar along the
+  bottom; spelling (F7) is a card listing suggestions. Assuit takes Tab now
+  (Shell's DESKTOP_KEYS), so Tab moves between dialog fields and types tabs.
