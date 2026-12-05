@@ -182,6 +182,9 @@ d=$((SECONDS+240)); while ((SECONDS<d)); do
   sleep 2
 done
 sleep 2
+# Load leaves Quil's menu open; close it so the viewport shows the document.
+kv esc '\[quil\.palette\.action\] kind=esc clear=1' "$L2" 8
+sleep 1
 dump "$GATE_DIR/final.ppm"; sleep 1
 stop
 
