@@ -118,3 +118,4 @@ __pycache__/
 !keys/release.pub
 # Zebra kernel fixtures for the Satin simulator tests
 !crates/sex-satin/tests/zebra/*.bin
+/.x17-train.json

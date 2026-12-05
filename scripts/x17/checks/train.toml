@@ -1,0 +1,15 @@
+# Runs first on every train: the image booted on the x17 with the timer and the log
+# working. Keep it short and stable; series checks go in <series>.toml.
+name = "train"
+about = "the train booted: crystal timer, no crash records since boot"
+proof = "P3"
+
+[[step]]
+send = "hw timer"
+wait = 6
+expect = ['source=crystal']
+
+[[step]]
+send = "crashes"
+wait = 6
+forbid = ['(?i)panic', 'KERNEL PAGE FAULT']
