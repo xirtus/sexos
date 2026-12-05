@@ -27,7 +27,10 @@
 //! from the firmware file or the generated fallback) and DPK (`dpk`), run on
 //! a small register-program engine, `prog`; `txpwr`: the TX power it sets for the channel and the
 //! regulation, with its tables in `txpwr_tables_8852c` or the firmware
-//! file). It is `no_std`, never
+//! file), and the firmware-offloaded scan (`scan`: probe request templates,
+//! the channel list, start / stop, the scan events, the chip state saved and
+//! restored around it; `scan_chan`: the default channel list; `ppdu`: the
+//! signal strength of received frames from the PPDU status reports). It is `no_std`, never
 //! allocates, and every piece is driven one bounded step at a time against a
 //! register trait, so the host tests run it against a simulated chip
 //! (`tests/sim`). The 802.11 frames,
@@ -68,7 +71,11 @@ pub mod rf;
 pub mod rfk;
 pub mod rfk_regs;
 pub mod rfk_tables_8852c;
+pub mod ppdu;
 pub mod rx;
+pub mod scan;
+pub mod scan_chan;
+pub mod scan_regs;
 pub mod seq;
 pub mod start;
 pub mod start_regs;

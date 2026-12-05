@@ -125,6 +125,54 @@ pub struct SimChip {
     pub h2creg_stuck: bool,
     /// Register messages taken: the four H2C data registers.
     pub h2creg: Vec<[u32; 4]>,
+    /// The firmware's scan offload (packet offload, channel lists, start /
+    /// stop, the scan events and the frames heard).
+    pub scan: ScanSim,
+}
+
+/// One beacon the simulated air carries on a channel: delivered as an
+/// 802.11 frame (long descriptor, management) and then its PPDU status
+/// report (PHY status header only) when the firmware enters the channel.
+#[derive(Clone, Debug)]
+pub struct AirFrame {
+    /// enum rtw89_band and the primary channel it is heard on.
+    pub band: u8,
+    pub ch: u8,
+    pub frame: Vec<u8>,
+    /// Raw RSSI of path A and B in the report; None: no report follows.
+    pub rssi: Option<(u8, u8)>,
+    /// PPDU counter, data rate and bandwidth of descriptor and report.
+    pub ppdu_cnt: u8,
+    pub data_rate: u16,
+}
+
+/// What the simulated firmware does with scan commands. The default model
+/// answers every packet offload with its length, acks the commands (through
+/// `fw_acks`) and, when `autorun`, walks the channel list of the last list
+/// command on start: per channel an "enter" event, the `air` frames for it,
+/// a "leave" event; then "end of scan". A stop command answers with "end of
+/// scan". (Model choices, not firmware measurements: the event order and
+/// that a delete is answered with the template's length.)
+#[derive(Clone, Debug, Default)]
+pub struct ScanSim {
+    pub autorun: bool,
+    /// Templates the firmware holds: id -> bytes.
+    pub templates: BTreeMap<u8, Vec<u8>>,
+    /// Every packet offload command: (id, op, length field, bytes after the word).
+    pub pkt_cmds: Vec<(u8, u8, u16, Vec<u8>)>,
+    /// Answer the next this many packet offload adds with length 0 (refused).
+    pub refuse_adds: u32,
+    /// Never answer packet offload commands.
+    pub pkt_silent: bool,
+    /// Each list command's payload.
+    pub lists: Vec<Vec<u8>>,
+    /// Each scan offload command's payload.
+    pub starts: Vec<Vec<u8>>,
+    pub air: Vec<AirFrame>,
+    /// Status of the end-of-scan event (1 = success).
+    pub end_status: u8,
+    /// Do not answer a stop with an end-of-scan event.
+    pub stop_silent: bool,
 }
 
 /// What the KIP reports during DPK. `R_RPT_COM` (BB 0x80fc) shows, by the
@@ -238,7 +286,7 @@ impl SimChip {
             swsi_read_reads: Some(0), swsi_read: None, rck_code: None, rx_dck_ok: false, rx_dck_tia: BTreeMap::new(),
             dack_msbk: None, hfc_lost_pages: 0, fw_acks: false, h2c_reject: BTreeMap::new(), c2h_sent: 0,
             c2h_dropped: 0, phycap: None, h2creg_stuck: false, h2creg: Vec::new(), nctl_ok: false, nctl_cmds: Vec::new(),
-            nctl_never: Vec::new(), dpk: None }
+            nctl_never: Vec::new(), dpk: None, scan: ScanSim { end_status: 1, ..ScanSim::default() } }
     }
 
     /// A chip whose RF calibrations answer: DRCK done with code 0x15, the
@@ -409,6 +457,84 @@ impl SimChip {
             let ret = self.h2c_reject.get(&(hdr.class, hdr.func)).copied().unwrap_or(0);
             self.deliver_c2h(&c2h::done_ack_packet(cmd, ret));
         }
+        if hdr.cat == 1 && hdr.class == 0x9 { self.scan_take(hdr.func, &payload[8..]); }
+    }
+
+    /// The firmware's side of the scan offload commands.
+    fn scan_take(&mut self, func: u8, p: &[u8]) {
+        use sex_wifi_rtw::scan::{self, PktOfldRsp, Reason, ScanNotify};
+        match func {
+            0x1 => {
+                let w = u32::from_le_bytes(p[..4].try_into().unwrap());
+                let (id, op, len) = ((w & 0xff) as u8, ((w >> 8) & 7) as u8, (w >> 16) as u16);
+                self.scan.pkt_cmds.push((id, op, len, p[4..].to_vec()));
+                if self.scan.pkt_silent { return; }
+                let rlen = if op == 0 {
+                    if self.scan.refuse_adds > 0 { self.scan.refuse_adds -= 1; 0 } else {
+                        self.scan.templates.insert(id, p[4..].to_vec());
+                        len
+                    }
+                } else {
+                    self.scan.templates.remove(&id).map(|t| t.len() as u16).unwrap_or(1)
+                };
+                self.deliver_c2h(&scan::pkt_ofld_rsp_c2h(&PktOfldRsp { id, op, len: rlen }));
+            }
+            0x16 => self.scan.lists.push(p.to_vec()),
+            0x17 => {
+                self.scan.starts.push(p.to_vec());
+                let w0 = u32::from_le_bytes(p[..4].try_into().unwrap());
+                let enable = (w0 >> 20) & 3 != 0;
+                let note = |reason, ch: u8, band: u8, status| ScanNotify { pri_ch: ch, reason, status, period: 0, tx_fail: 0,
+                    air_density: 0, band, mac_idx: 0 };
+                if !enable {
+                    if !self.scan.stop_silent {
+                        let st = self.scan.end_status;
+                        self.deliver_c2h(&scan::scan_notify_c2h(&note(Reason::EndScan, 0, 0, st)));
+                    }
+                    return;
+                }
+                if !self.scan.autorun { return; }
+                let list = self.scan.lists.last().cloned().unwrap_or_default();
+                let n = list[0] as usize;
+                for i in 0..n {
+                    let e = &list[4 + i * 28..4 + (i + 1) * 28];
+                    let w0 = u32::from_le_bytes(e[..4].try_into().unwrap());
+                    let w1 = u32::from_le_bytes(e[4..8].try_into().unwrap());
+                    let (pri, band) = ((w0 >> 24) as u8, ((w1 >> 14) & 3) as u8);
+                    self.deliver_c2h(&scan::scan_notify_c2h(&note(Reason::EnterCh, pri, band, 0)));
+                    for f in self.scan.air.clone() {
+                        if f.band == band && f.ch == pri { self.deliver_air(&f); }
+                    }
+                    self.deliver_c2h(&scan::scan_notify_c2h(&note(Reason::LeaveCh, pri, band, 0)));
+                }
+                let st = self.scan.end_status;
+                self.deliver_c2h(&scan::scan_notify_c2h(&note(Reason::EndScan, 0, 0, st)));
+            }
+            _ => {}
+        }
+    }
+
+    /// An 802.11 frame behind a long RX descriptor (management), then its
+    /// PPDU status report behind a short one.
+    pub fn deliver_air(&mut self, f: &AirFrame) -> bool {
+        let w1 = (f.ppdu_cnt as u32 & 7) << 4 | (f.data_rate as u32 & 0x1ff) << 16;
+        let mut d = [0u8; 32];
+        d[..4].copy_from_slice(&(f.frame.len() as u32 | 1 << 31).to_le_bytes());
+        d[4..8].copy_from_slice(&w1.to_le_bytes());
+        let mut b = d.to_vec();
+        b.extend_from_slice(&f.frame);
+        let ok = self.deliver(pcie::RXQ, true, true, &b);
+        let Some((a, bb)) = f.rssi else { return ok };
+        let avg = ((a as u32 + bb as u32) / 2) & 0xff;
+        let hw0: u32 = 11 | 1 << 7 | 1 << 8 | avg << 24;
+        let hw1: u32 = a as u32 | (bb as u32) << 8;
+        let mut r = [0u8; 16];
+        r[..4].copy_from_slice(&(8u32 | 1 << 24).to_le_bytes());
+        r[4..8].copy_from_slice(&w1.to_le_bytes());
+        let mut b = r.to_vec();
+        b.extend_from_slice(&hw0.to_le_bytes());
+        b.extend_from_slice(&hw1.to_le_bytes());
+        ok && self.deliver(pcie::RXQ, true, true, &b)
     }
 
     /// A short RX descriptor (16 bytes): packet length in word 0 bits 13:0,
