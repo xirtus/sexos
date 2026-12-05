@@ -311,6 +311,7 @@ pub fn init() {
     crate::boot_memory::init_uiir(silkshell_id, sexdisp_id);
     crate::boot_memory::init_text_regions(sexdisp_id);
     crate::boot_memory::init_pixel_regions(sexdisp_id);
+    crate::boot_memory::init_font_pack(sexdisp_id, silkshell_id);
     crate::boot_memory::init_screen_capture(sexdisp_id);
     crate::boot_memory::init_screen_share(sexdisp_id);
     // Recorder authority exists only in the explicit profile with a retained,

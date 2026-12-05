@@ -220,6 +220,31 @@ const MAX_GLYPH_H: usize = 32;
 const GLYPH_SLOTS: usize = 192;
 const GLYPH_ARENA: usize = 192 * 18 * 20;
 
+/// A line's characters in the order they are shown, left to right: Hebrew and other
+/// right-to-left runs reversed by the Unicode Bidirectional Algorithm (sex-shape,
+/// no heap), with brackets mirrored inside them.
+struct VisualLine { chars: [char; sex_shape::bidi::MAX], order: [u16; sex_shape::bidi::MAX], levels: [u8; sex_shape::bidi::MAX], n: usize, reordered: bool }
+
+impl VisualLine {
+    fn new(s: &str) -> Self {
+        let mut v = VisualLine { chars: ['\0'; sex_shape::bidi::MAX], order: [0; sex_shape::bidi::MAX], levels: [0; sex_shape::bidi::MAX], n: 0, reordered: false };
+        for c in s.chars() { if v.n == v.chars.len() { break; } v.chars[v.n] = c; v.n += 1; }
+        if sex_shape::bidi::needs_reorder(s) && s.chars().count() <= v.chars.len() {
+            if let (Some(n), Some(_)) = (sex_shape::bidi::visual_order_into(s, &mut v.order), sex_shape::bidi::levels_into(s, &mut v.levels)) {
+                v.reordered = n == v.n;
+            }
+        }
+        v
+    }
+    fn chars(&self) -> impl Iterator<Item = char> + '_ {
+        (0..self.n).map(move |k| {
+            if !self.reordered { return self.chars[k]; }
+            let i = self.order[k] as usize;
+            if self.levels[i] % 2 == 1 { sex_shape::bidi::mirror(self.chars[i]) } else { self.chars[i] }
+        })
+    }
+}
+
 /// Zero-heap proportional Geist Sans + Geist Mono glyph cache.
 pub struct Glyphs {
     sans_reg: Option<Font<'static>>,
@@ -269,23 +294,29 @@ impl Glyphs {
     /// Measures pixel width of UTF-8/ASCII bytes in Geist Sans/Mono at `px_h`.
     pub fn measure(&mut self, kind: u8, px_h: i32, text: &[u8]) -> i32 {
         let s = core::str::from_utf8(text).unwrap_or("");
-        let Some(font) = self.font_ref(kind) else {
+        self.ensure_fonts();
+        let primary = match kind {
+            1 => self.sans_bold.as_ref().or(self.sans_reg.as_ref()),
+            2 => self.mono.as_ref().or(self.sans_reg.as_ref()),
+            _ => self.sans_reg.as_ref(),
+        };
+        let Some(primary) = primary else {
             return (text.len() as i32) * (px_h * 6 / 10);
         };
         let size = (px_h.max(9) as u32) * 64;
         let mut pen = 0i32;
         let mut prev = None;
         for ch in s.chars() {
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else {
+            let Some((font, id, fi)) = sex_app::fonts::pick(primary, ch, kind == 1) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
-            if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+            if let Some((p, pf)) = prev {
+                if pf == fi { pen += font.kerning(p, id, size); }
             }
             pen += font.advance(id, size);
-            prev = Some(id);
+            prev = Some((id, fi));
         }
         (pen + FX - 1) / FX
     }
@@ -314,34 +345,35 @@ impl Glyphs {
             2 => self.mono.as_ref().or(self.sans_reg.as_ref()),
             _ => self.sans_reg.as_ref(),
         };
-        let Some(font) = font_opt else { return };
+        let Some(primary) = font_opt else { return };
 
         let px_size = px_h.clamp(9, 26) as usize;
         let size = (px_size * 64) as u32;
-        let asc = font.ascender(size);
-        let desc = font.descender(size);
+        let asc = primary.ascender(size);
+        let desc = primary.descender(size);
         let line_h = (((asc - desc) / FX) + 2).clamp(px_size as i32, MAX_GLYPH_H as i32) as usize;
         let limit = (x + max_w).min(bw as i32);
         let pad = 2usize;
         let render = Render::ui_for(color);
         let k = contrast_for(color);
-        let font_key = kind * 2 + render.darken as u8;
 
         let s = core::str::from_utf8(text).unwrap_or("");
+        let line = VisualLine::new(s);
         let mut pen = x * FX;
         let mut prev = None;
 
-        for ch in s.chars() {
+        for ch in line.chars() {
             if pen / FX >= limit - 2 {
                 break;
             }
-            let Some(id) = font.glyph(ch as u32).or_else(|| font.glyph('?' as u32)) else {
+            let Some((font, id, fi)) = sex_app::fonts::pick(primary, ch, kind == 1) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
-            if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+            let font_key = if fi == 0 { kind * 2 + render.darken as u8 } else { 8 + fi * 2 + render.darken as u8 };
+            if let Some((p, pf)) = prev {
+                if pf == fi { pen += font.kerning(p, id, size); }
             }
             let adv = font.advance(id, size);
             if (pen + adv) / FX > limit + 1 && pen > x * FX {
@@ -423,7 +455,7 @@ impl Glyphs {
                 }
             }
             pen += adv;
-            prev = Some(id);
+            prev = Some((id, fi));
         }
     }
 }

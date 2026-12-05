@@ -13,6 +13,7 @@ pub mod sound;
 pub mod mailbox;
 pub mod autofill;
 pub mod settings;
+pub mod fonts;
 pub mod keychain;
 pub mod text_field;
 pub mod doc;

@@ -4540,6 +4540,24 @@ mod snapshots {
         std::fs::write(format!("{}/{}.ppm", dir, name), out).unwrap();
     }
     #[test]
+    fn every_language_draws_its_own_letters() {
+        let mut g = Glyphs::new();
+        let (w, h) = (720usize, 30 + 22 * sex_l10n::LANGUAGES.len());
+        let mut buf = vec![0x0010_1216u32; w * h];
+        let qmark = g.measure(0, 13, b"?");
+        for (i, l) in sex_l10n::LANGUAGES.iter().enumerate() {
+            let s = sex_l10n::Strings::system(l.tag);
+            let line = alloc::format!("{}  {}  {}", l.native, s.get("language-title"), s.get("app-loom"));
+            draw_sans(&mut buf, w, h, &mut g, 12, 12 + 22 * i as i32, w as i32 - 24, line.as_bytes(), 0x00F0_F0F0);
+            // No character falls back to "?": every script has a face.
+            let width = g.measure(0, 13, line.as_bytes());
+            let qs = line.chars().filter(|c| !c.is_whitespace()).count() as i32 * qmark;
+            assert!(width != qs, "{}: drawn as question marks", l.tag);
+        }
+        dump("languages", &buf, w, h);
+    }
+
+    #[test]
     fn setup_buttons_never_overlap() {
         let mut g = Glyphs::new();
         let mut gui = GuiState::new();
@@ -4607,6 +4625,25 @@ mod snapshots {
         assert_eq!((known, total), (3, 4));
         assert_eq!(leeloo_trousseau::word(w[1]), "winner");
     }
+    /// Host timing of full Tatami page renders in English (run with --release --ignored).
+    #[test]
+    #[ignore]
+    fn bench_english_pages() {
+        let (w, h) = (1280, 800);
+        let m = Model::new(Config::new());
+        let mut gui = GuiState::new();
+        let mut g = Glyphs::new();
+        let mut buf = vec![0u32; w * h];
+        for item in SIDEBAR_ITEMS.iter() { gui.view = item.view; render_gui(&mut buf, w, h, &mut g, &mut gui, &m); }
+        let rounds = 30;
+        let t = std::time::Instant::now();
+        for _ in 0..rounds {
+            for item in SIDEBAR_ITEMS.iter() { gui.view = item.view; gui.scroll_y = 0; render_gui(&mut buf, w, h, &mut g, &mut gui, &m); }
+        }
+        let n = rounds * SIDEBAR_ITEMS.len();
+        std::println!("BENCH frames={} us_per_frame={:.1}", n, t.elapsed().as_secs_f64() * 1e6 / n as f64);
+    }
+
     #[test]
     fn snapshot_every_page() {
         let (w, h) = (1280, 800);
