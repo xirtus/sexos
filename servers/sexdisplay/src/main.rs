@@ -5646,6 +5646,15 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                sex_pdx::wink_lock::OP_LOCK_WINK => {
+                    // Only the Shell drives the lock card's phone sheet.
+                    if msg.caller_pd == 3 {
+                        match lock_screen::wink(msg.arg0, msg.arg1, msg.arg2) {
+                            Some(changed) => { if changed && sex_pdx::screen_state::lock().locked { needs_full_redraw = true; } }
+                            None => sex_pdx::serial_record!("[display.lock.wink.refused] word={:#x}", msg.arg0),
+                        }
+                    }
+                }
                 sex_pdx::clock_zone::OP_CLOCK_ZONE => {
                     // Only the Shell picks the bar clock's time zone (from settings).
                     if msg.caller_pd == 3 && sex_pdx::clock_zone::set(msg.arg0) {

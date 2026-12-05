@@ -4,7 +4,7 @@ extern crate self as sex_pdx;
 #[path="../crates/sex-pdx/src/app_catalog.rs"]pub mod app_catalog;
 #[path="../crates/sex-pdx/src/program_store.rs"]pub mod program_store;
 #[path="../crates/sex-pdx/src/denim.rs"]pub mod denim;
-#[path="../kernel/src/app_resource_state.rs"] mod production;
+#[path="../crates/sex-program-rules/src/app_resource_state.rs"] mod production;
 use production::*;
 use std::cell::RefCell;
 fn page(va:u64,leaf:u64,pa:u64)->PrivatePage{PrivatePage{va,leaf,expected:pa|5|(15u64<<59)}}
