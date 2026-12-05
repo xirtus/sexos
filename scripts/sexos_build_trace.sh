@@ -264,6 +264,11 @@ run_stage() {
         || echo "[sof.firmware] note: fetch incomplete; the pack is empty"
       python3 scripts/make_sof_firmware_pack.py --firmware target/sof-firmware --out iso_root/firmware/sof.pack
       ;;
+    font_pack)
+      # Every UI face in one SXFP pack, mapped read-only into every program at boot.
+      mkdir -p iso_root/firmware
+      cargo run -q --release -p sex-font --example make_font_pack -- iso_root/firmware/fonts.pack
+      ;;
     boot_image)
       if [[ "${SEXOS_RECORDER:-0}" == "1" ]]; then
         # Never silently use decoder-only libraries for a capture profile.

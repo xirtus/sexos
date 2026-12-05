@@ -57,6 +57,8 @@ def main():
         g['focus'](153); time.sleep(.5); s = len(t())
         typed('run tatami'); q.key('ret')
         step(r'\[settings.setup\] step=start', s, 120); time.sleep(1)
+        # Language first, nothing picked: Down picks the suggested one (English).
+        q.key('down'); time.sleep(.2); q.key('ret'); step(r'\[settings.setup\] step=Language ok=1', s, 60)
         q.key('ret'); step(r'\[settings.setup\] step=Layout ok=1', s, 60)
         typed('berlin'); time.sleep(.3); q.key('ret'); step(r'\[settings.setup\] step=Zone ok=1', s, 60)
         q.key('ret'); step(r'\[settings.setup\] step=Account ok=1', s, 60)
