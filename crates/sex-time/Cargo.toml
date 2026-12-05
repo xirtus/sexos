@@ -6,7 +6,7 @@ license = "GPL-3.0-only"
 
 [dependencies]
 # Shared Maya calendar math (Long Count, Calendar Round, Dreamspell): github.com/xirtus/dreamroot
-dreamroot-core = { git = "https://github.com/xirtus/dreamroot", rev = "40ffa2d72cbcda868436c5ddbb9b07fd716802ea" }
+dreamroot-core = { git = "https://github.com/xirtus/dreamroot", rev = "c142033b67a6a489f6eecf83e12fbe5b712f8de8" }
 
 [dev-dependencies]
 sex-config = { path = "../sex-config" }

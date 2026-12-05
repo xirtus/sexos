@@ -10,14 +10,18 @@
 //! runs on sex-app; until then [`ui`] shows the caret's page.
 //!
 //! Keys are WordCraft's (Word's): arrows, Home/End, Ctrl+arrows, Shift to select,
-//! Enter, Backspace, Delete, Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+A. Ctrl+S saves (a .doc beside
-//! itself as .docx), Ctrl+Shift+S saves as and Ctrl+O opens through Loom, the system
-//! file dialog (`sex_app::doc`); Ctrl+Shift+E writes a copy in Assuit's own folder (the
-//! extension picks docx, odt, rtf, html, md, txt or pdf), Ctrl+Shift+Y applies a
-//! paragraph style, Ctrl+P writes a PDF beside the file, Ctrl+G goes to a page, Ctrl+= and
-//! Ctrl+- zoom. A click places the caret; the wheel scrolls. Unsaved changes are kept
-//! aside after a quiet moment, and come back the next time the file opens; closing with
-//! unsaved changes asks Save, Discard or Cancel.
+//! Enter, Backspace, Delete, Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+A. Every command is also in the
+//! menu bar (File, Edit, Insert, Format, Layout, Tools, View, Help; F10 opens it) and the
+//! common ones on the toolbar, with a styles panel beside the pages. Ctrl+N starts a
+//! new document, Ctrl+S saves (a .doc beside itself as .docx), Ctrl+Shift+S saves as and
+//! Ctrl+O opens through Loom, the system file dialog (`sex_app::doc`); Ctrl+Shift+E
+//! writes a copy in Assuit's own folder (the extension picks docx, odt, rtf, html, md,
+//! txt or pdf), Ctrl+Shift+Y applies a paragraph style, F7 checks spelling, Ctrl+P
+//! writes a PDF beside the file, Ctrl+G goes to a page, Ctrl+= and Ctrl+- zoom, and
+//! Ctrl+Shift+/ lists every shortcut (tables, pictures, lists, notes, links, contents,
+//! page numbers, headers and footers). A click places the caret; the wheel scrolls.
+//! Unsaved changes are kept aside after a quiet moment, and come back the next time the
+//! file opens; closing with unsaved changes asks Save, Discard or Cancel.
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod ai_writing_assist;
 mod book;
@@ -25,16 +29,26 @@ mod comments_track;
 mod crdt_doc;
 mod outline_export;
 #[cfg(target_os = "hermit")]
+mod chrome;
+#[cfg(target_os = "hermit")]
+mod dialogs;
+#[cfg(target_os = "hermit")]
 mod ui;
 
 /// The first document, hand-written WordprocessingML (apps/assuit/make_welcome.py).
 const WELCOME: &[u8] = include_bytes!("../assets/welcome.docx");
+/// A small first-run picture for trying the insert command, using SexOS's own mark.
+#[cfg(target_os = "hermit")]
+const MARK: &[u8] = include_bytes!("../../../assets/brand/sexos-lips-badge-64.png");
 
 #[cfg(target_os = "hermit")]
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_else(|| {
         if std::fs::metadata("welcome.docx").is_err() {
             if let Err(e) = std::fs::write("welcome.docx", WELCOME) { eprintln!("Could not write welcome.docx: {e}"); }
+        }
+        if std::fs::metadata("assuitmark.png").is_err() {
+            if let Err(e) = std::fs::write("assuitmark.png", MARK) { eprintln!("Could not write assuitmark.png: {e}"); }
         }
         "welcome.docx".to_string()
     });
@@ -52,6 +66,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(e) = book.use_spell_dictionaries(std::path::Path::new(book::Book::SPELL_DICTIONARIES)) {
+        sex_std::record(&format!("[assuit.spell-dictionaries.error] {e}"));
+    }
+    match book.restore_proofing_preference(book::Book::PROOFING_PREFERENCE) {
+        Ok(saved) => sex_std::record(&format!("[assuit.proofing.preference] enabled={} source={}",
+            book.proofing_marks() as u8, if saved.is_some() { "saved" } else { "default" })),
+        Err(e) => sex_std::record(&format!("[assuit.proofing.preference.error] {e}")),
+    }
     let (target, task) = sex_std::identity();
     sex_std::record(&format!("[assuit.open] target={target} task={task} name={name} pages={}", book.pages()));
     let window = sex_std::window();

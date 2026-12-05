@@ -16,3 +16,8 @@ sex-theme = { path = "../../crates/sex-theme" }
 sex-calendar = { path = "../../crates/sex-calendar" }
 sex-dav = { path = "../../crates/sex-dav" }
 sex-fetch = { path = "../../crates/sex-fetch" }
+sex-icons = { path = "../../crates/sex-icons" }
+# The Maya counts (Dreamspell kin, wave spells, Long Count), shared with the Silkbar clock.
+dreamroot-core = { git = "https://github.com/xirtus/dreamroot", rev = "c142033b67a6a489f6eecf83e12fbe5b712f8de8" }
+libm = "0.2"
+sex-office = { path = "../../crates/sex-office" }

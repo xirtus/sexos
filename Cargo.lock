@@ -373,8 +373,11 @@ name = "assuit"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "sex-font",
+ "sex-icons",
  "sex-office",
  "sex-std",
+ "sex-theme",
  "sha2 0.10.9",
  "wordcraft-engine",
 ]
@@ -917,11 +920,15 @@ dependencies = [
 name = "calendar"
 version = "0.1.0"
 dependencies = [
+ "dreamroot-core",
+ "libm",
  "sex-app",
  "sex-calendar",
  "sex-dav",
  "sex-fetch",
  "sex-font",
+ "sex-icons",
+ "sex-office",
  "sex-pdx",
  "sex-theme",
 ]
@@ -2196,7 +2203,7 @@ dependencies = [
 [[package]]
 name = "dreamroot-core"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/dreamroot?rev=40ffa2d72cbcda868436c5ddbb9b07fd716802ea#40ffa2d72cbcda868436c5ddbb9b07fd716802ea"
+source = "git+https://github.com/xirtus/dreamroot?rev=c142033b67a6a489f6eecf83e12fbe5b712f8de8#c142033b67a6a489f6eecf83e12fbe5b712f8de8"
 
 [[package]]
 name = "driftspark"
@@ -7991,6 +7998,8 @@ name = "sex-office"
 version = "0.1.0"
 dependencies = [
  "sex-font",
+ "sex-icons",
+ "sex-pdx",
 ]
 
 [[package]]
