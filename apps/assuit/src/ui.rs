@@ -6,6 +6,7 @@
 //! toolbar, beside them the styles panel ([`chrome`]).
 use crate::book::{Book, Chord, Picture, TableStyleChoice};
 use crate::chrome::{self, Act, Chrome, Hit};
+use crate::form::{self, Done, Form};
 use sex_office::{Canvas, Pen};
 use sex_std::sex_app::{self, doc, Event, Nav};
 use sex_std::sex_pdx::app_key::Key;
@@ -25,6 +26,14 @@ impl Palette {
             bar: self.bar_bg, tool: self.bar_bg, ink: self.ink, dim: self.dim, line: self.line,
             accent: self.selected, on_accent: self.on_selected,
             hover: sex_office::mix(self.bar_bg, self.ink, 28), shadow: self.shadow,
+        }
+    }
+
+    fn form(&self) -> form::Colors {
+        form::Colors {
+            card: self.bar_bg, field: sex_office::mix(self.bar_bg, 0x00ffffff, if self.ink > 0x00808080 { 20 } else { 200 }),
+            ink: self.ink, dim: self.dim, line: self.line, accent: self.selected, on_accent: self.on_selected,
+            error: 0x00d03a3a, shadow: self.shadow,
         }
     }
 
@@ -52,6 +61,10 @@ pub struct Ui {
     injected: Option<Act>,
     /// A new document that has no file yet: its first Ctrl+S asks where (Loom).
     untitled: bool,
+    /// The open dialog, and the command it fills in.
+    form: Option<(Form, fn(String) -> Ask)>,
+    /// Dialog titles.
+    bold: Pen,
     theme_generation: u64,
     book: Book,
     name: String,
@@ -107,14 +120,17 @@ pub struct Ui {
 
 /// A Loom dialog the window will show.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Want { SaveAs, Open, SaveThenClose, SaveThenOpen, SaveThenNew }
+enum Want { SaveAs, Open, SaveThenClose, SaveThenOpen, SaveThenNew, Picture }
 
 /// What the unsaved-changes question decides.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Then { Close, Open, New }
 
-/// A one-line prompt in the status line.
-enum Ask {
+/// A document command waiting for its words; [`crate::dialogs`] asks for them in a dialog.
+pub(crate) enum Ask {
+    /// Ctrl+O's old status-line prompt (Open is Loom's dialog now; kept for programs driving it).
+    #[allow(dead_code)]
+    Open(String),
     /// Ctrl+Shift+E: a name in its own folder (export); its extension picks the format.
     SaveAs(String),
     /// Ctrl+G: a page number.
@@ -291,7 +307,7 @@ impl Ui {
         let palette = Palette::from_tokens(theme);
         let theme_generation = sex_app::settings::generation().unwrap_or(0);
         sex_std::record(&format!("[assuit.theme] mode={:?} accent={:06x}", theme.mode, palette.selected));
-        Ui { palette, chrome: Chrome::new(), panel_styles: Vec::new(), injected: None, untitled: false, theme_generation, book, name, zoom: 1.0, scroll: 0, shown: Vec::new(), message: String::new(), pen: Pen::sans(13), places: Vec::new(), surface_size: (0, 0), find: None, picker: None, table_gallery: None, ask: None, dictionary: None, proof: None, help: false, recovered: false, unkept: None, closing_after_keep_failure: false, close_decline_pending: false, scroll_to: None, preview_page: None, want: None, unsaved: None, dialog: None, close_declined: false, quit: false }
+        Ui { palette, chrome: Chrome::new(), panel_styles: Vec::new(), injected: None, untitled: false, form: None, bold: Pen::new(sex_font::GEIST_SANS_SEMIBOLD, 15), theme_generation, book, name, zoom: 1.0, scroll: 0, shown: Vec::new(), message: String::new(), pen: Pen::sans(13), places: Vec::new(), surface_size: (0, 0), find: None, picker: None, table_gallery: None, ask: None, dictionary: None, proof: None, help: false, recovered: false, unkept: None, closing_after_keep_failure: false, close_decline_pending: false, scroll_to: None, preview_page: None, want: None, unsaved: None, dialog: None, close_declined: false, quit: false }
     }
 
     fn scale(&mut self, page: usize, width: i32) -> f32 {
@@ -477,6 +493,8 @@ impl Ui {
             let footer = match &dict.adding { Some(word) => format!("Add: {word}_   Enter saves, Esc cancels"), None => String::from("A add  ·  Delete remove  ·  Esc close") };
             self.pen.text(&mut canvas, bx + 10, by + bh - 26, &footer, palette.dim, Some((bx, bw - 20)));
         }
+        self.draw_find_bar(&mut canvas, palette, page_w, view_b);
+        self.draw_spelling(&mut canvas, palette, page_w);
         canvas.fill(0, view_b, w, STATUS_H, palette.bar_bg);
         canvas.fill(0, view_b, w, 1, palette.line);
         let pages = self.places.len();
@@ -484,6 +502,7 @@ impl Ui {
         let status = if let Some(ask) = &self.ask {
             let said = |hint: &str| if self.message.is_empty() { hint.to_string() } else { self.message.clone() };
             match ask {
+                Ask::Open(name) => format!("Open: {name}_   {}", said("docx, doc, odt, rtf, html, md or txt; Enter opens, Esc closes")),
                 Ask::SaveAs(name) => format!("Save as: {name}_   {}", said("docx, odt, rtf, html, md, txt or pdf; Enter saves, Esc closes")),
                 Ask::GoTo(page) => format!("Go to page: {page}_   {}", said(&format!("1 to {pages}; Enter goes, Esc closes"))),
                 Ask::Table(size) => format!("Insert table: {size}_   {}", said("rows x columns, for example 2x3; Enter inserts, Esc closes")),
@@ -509,29 +528,10 @@ impl Ui {
                 Ask::Contents(action) => format!("Contents: {action}_   {}", said("insert 1–9 heading levels, update, or remove")),
                 Ask::Language(lang) => format!("Default proofing language: {lang}_   {}", said("English, installed ll-RR dictionary, or none (DOCX); applies to selection")),
             }
-        } else if let Some(p) = &self.find {
-            match &p.with {
-                None => {
-                    let said = if self.message.is_empty() { "Enter finds the next, Esc closes" } else { &self.message };
-                    format!("Find: {}_   {said}", p.what)
-                }
-                Some(with) => {
-                    let said = if self.message.is_empty() { "Tab switches, Enter replaces all, Esc closes" } else { &self.message };
-                    let (a, b) = if p.on_with { ("", "_") } else { ("_", "") };
-                    format!("Find: {}{a}   Replace with: {with}{b}   {said}", p.what)
-                }
-            }
         } else if let Some((styles, at)) = &self.table_gallery {
             format!("Table styles: {} of {}  ·  {}", at + 1, styles.len(), styles[*at].name)
         } else if let Some(dict) = &self.dictionary {
             format!("Custom dictionary: {} words   {}", dict.words.len(), self.message)
-        } else if let Some(proof) = &self.proof {
-            if proof.suggestions.is_empty() {
-                format!("Spelling: {}. No suggestion; A adds to dictionary, F7 next, Esc closes", proof.word)
-            } else {
-                format!("Spelling: {} → {} ({}/{})   Enter changes, A adds to dictionary, F7 next, Esc closes",
-                    proof.word, proof.suggestions[proof.at], proof.at + 1, proof.suggestions.len())
-            }
         } else if self.message.is_empty() {
             if let Some(kind) = self.book.editing_inserted_note() {
                 format!("Editing {kind} on page {}  ·  Esc returns to body  ·  Ctrl+S saves", page + 1)
@@ -547,6 +547,7 @@ impl Ui {
         self.pen.text(&mut canvas, 10, view_b + (STATUS_H - self.pen.line_height()) / 2, &status, palette.dim, Some((0, w - 10)));
         let panel_on = self.chrome.panel_w(w) > 0;
         self.chrome.draw_menu(&mut canvas, &mut self.pen, palette.chrome(), panel_on);
+        if let Some((f, _)) = &mut self.form { f.draw(&mut canvas, &mut self.pen, &mut self.bold, palette.form(), w, h); }
         self.dialog = self.unsaved.map(|_| {
             let labels: Vec<&str> = doc::UNSAVED_BUTTONS.iter().map(|b| b.0).collect();
             sex_office::dialog::draw(&mut canvas, doc::UNSAVED_TITLE, &doc::unsaved_message(&self.name), &labels, labels.len() - 1)
@@ -667,7 +668,7 @@ impl Ui {
         }
     }
 
-    /// A key while the Save As or Go To prompt is open.
+    /// A key while the Open, Save As or Go To prompt is open.
     fn ask_key(&mut self, key: Key) {
         let Some(ask) = &mut self.ask else { return };
         let link_prompt = matches!(ask, Ask::Link(_));
@@ -684,6 +685,36 @@ impl Ui {
         }
         let typed = text.trim().to_string();
         if typed.is_empty() { return; }
+        if matches!(ask, Ask::Open(_)) {
+            self.keep();
+            // Changes kept for this document (by `keep()` or a crash) come back first, as at start.
+            let recovered = Book::open_recovered(&typed);
+            let was_recovered = recovered.is_some();
+            let opened = match recovered {
+                Some(book) => Ok(book),
+                None if std::fs::metadata(&typed).is_ok() => Book::open(&typed),
+                None => Ok(Book::blank(&typed)),
+            };
+            match opened {
+                Ok(book) => {
+                    self.ask = None;
+                    self.book = book;
+                    self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
+                    self.scroll = 0;
+                    self.recovered = was_recovered;
+                    self.unkept = None;
+                    self.invalidate();
+                    sex_std::record(&format!("[assuit.open] name={typed} pages={} recovered={}", self.book.pages(), was_recovered as u8));
+                    self.message = if was_recovered {
+                        "Brought back the changes not saved last time: Ctrl+S keeps them, Esc throws them away".into()
+                    } else {
+                        format!("Opened {}", self.name)
+                    };
+                }
+                Err(e) => self.message = e,
+            }
+            return;
+        }
         if matches!(ask, Ask::GoTo(_)) {
             let Ok(n) = typed.parse::<usize>() else { self.message = format!("{typed} is not a page number"); return };
             self.ask = None;
@@ -1020,6 +1051,7 @@ impl Ui {
             Want::SaveAs => { self.save_as(window); }
             Want::Open | Want::SaveThenOpen => self.open(window),
             Want::SaveThenNew => self.new_document(),
+            Want::Picture => self.insert_picture(window),
             Want::SaveThenClose => {}
         }
         self.draw(window);
@@ -1086,6 +1118,10 @@ impl Ui {
     /// One key: Assuit's own (save, zoom), then WordCraft's shortcut, then typed text.
     fn key(&mut self, key: Key) {
         if self.unsaved.is_some() { if let Some(a) = doc::unsaved_key(key) { self.answer(a); } return; }
+        if let Some((f, _)) = &mut self.form {
+            match f.key(key) { Done::Open => {} Done::Cancel => self.form = None, Done::Ok(words) => self.submit_form(words) }
+            return;
+        }
         if self.ask.is_none() && self.find.is_none() && self.picker.is_none() {
             match self.chrome.key(key) {
                 Hit::Pass => {}
@@ -1554,6 +1590,14 @@ impl Ui {
             }
             return false;
         }
+        if let Some((f, _)) = &mut self.form {
+            match f.pointer(p) {
+                Some(Done::Cancel) => self.form = None,
+                Some(Done::Ok(words)) => self.submit_form(words),
+                _ => {}
+            }
+            return true;
+        }
         // The menu bar, toolbar and styles panel; a modal list or prompt keeps the
         // pointer to itself.
         if self.table_gallery.is_none() && self.picker.is_none() && self.dictionary.is_none() {
@@ -1610,6 +1654,7 @@ impl Ui {
         let dirty = self.book.dirty();
         let edits = self.book.edits;
         if !self.clipboard_key(key, window) { self.key(key); }
+        self.promote_ask();
         self.files(window);
         if self.quit { return true; }
         // An edit (typing, formatting, a style, undo): keep it soon, and the
@@ -1642,6 +1687,114 @@ impl Ui {
         }
     }
 
+    /// Ctrl+F / Ctrl+H: a find bar along the bottom of the pages, as KDE's editors have.
+    fn draw_find_bar(&mut self, canvas: &mut Canvas, palette: Palette, w: i32, bottom: i32) {
+        let Some(p) = &self.find else { return };
+        let fc = palette.form();
+        let bar_h = 44;
+        let y = bottom - bar_h;
+        canvas.fill(0, y, w, bar_h, palette.bar_bg);
+        canvas.fill(0, y, w, 1, palette.line);
+        let boxes: Vec<(&str, &str, bool)> = match &p.with {
+            None => vec![("Find", p.what.as_str(), true)],
+            Some(with) => vec![("Find", p.what.as_str(), !p.on_with), ("Replace with", with.as_str(), p.on_with)],
+        };
+        let mut x = 12;
+        let box_w = 240;
+        for (label, text, focused) in boxes {
+            let lw = self.pen.measure(label);
+            self.pen.text(canvas, x, y + (bar_h - self.pen.line_height()) / 2, label, palette.dim, Some((x, lw + 4)));
+            x += lw + 10;
+            let by = y + 8;
+            canvas.fill(x, by, box_w, 28, fc.field);
+            canvas.frame(x, by, box_w, 28, if focused { palette.selected } else { palette.line });
+            if focused { canvas.frame(x - 1, by - 1, box_w + 2, 30, palette.selected); }
+            let tw = self.pen.text(canvas, x + 8, by + (28 - self.pen.line_height()) / 2, text, palette.ink, Some((x + 4, box_w - 12)));
+            let _ = tw;
+            if focused { let cw = self.pen.measure(text).min(box_w - 16); canvas.fill(x + 9 + cw, by + 6, 1, 16, palette.ink); }
+            x += box_w + 16;
+        }
+        let hint = if !self.message.is_empty() { self.message.clone() }
+            else if p.with.is_some() { "Tab switches · Enter replaces all · Esc closes".into() }
+            else { "Enter finds the next · Esc closes".into() };
+        self.pen.text(canvas, x, y + (bar_h - self.pen.line_height()) / 2, &hint, palette.dim, Some((x, (w - x - 10).max(0))));
+    }
+
+    /// F7: the spelling card in the top right of the pages.
+    fn draw_spelling(&mut self, canvas: &mut Canvas, palette: Palette, w: i32) {
+        let Some(proof) = &self.proof else { return };
+        let fc = palette.form();
+        let row = self.pen.line_height() + 8;
+        let shown = proof.suggestions.len().min(6);
+        let (cw, ch) = (320, 96 + row * shown.max(1) as i32 + 40);
+        let (cx, cy) = ((w - cw - 16).max(0), chrome::TOP + 12);
+        canvas.fill(cx + 3, cy + 5, cw, ch, palette.shadow);
+        canvas.fill(cx, cy, cw, ch, palette.bar_bg);
+        canvas.frame(cx, cy, cw, ch, palette.line);
+        self.bold.text(canvas, cx + 16, cy + 12, "Spelling", palette.ink, Some((cx, cw - 32)));
+        self.pen.text(canvas, cx + 16, cy + 42, "Not in dictionary:", palette.dim, Some((cx, 140)));
+        self.pen.text(canvas, cx + 150, cy + 42, &proof.word, 0x00d03a3a, Some((cx + 150, cw - 166)));
+        let ly = cy + 70;
+        canvas.fill(cx + 16, ly, cw - 32, row * shown.max(1) as i32 + 8, fc.field);
+        canvas.frame(cx + 16, ly, cw - 32, row * shown.max(1) as i32 + 8, palette.line);
+        if proof.suggestions.is_empty() {
+            self.pen.text(canvas, cx + 26, ly + 8, "No suggestions", palette.dim, Some((cx + 16, cw - 52)));
+        }
+        let first = proof.at.saturating_sub(shown.saturating_sub(1));
+        for (i, s) in proof.suggestions.iter().enumerate().skip(first).take(shown) {
+            let y = ly + 4 + (i - first) as i32 * row;
+            let on = i == proof.at;
+            if on { canvas.fill(cx + 20, y, cw - 40, row, palette.selected); }
+            self.pen.text(canvas, cx + 28, y + 4, s, if on { palette.on_selected } else { palette.ink }, Some((cx + 20, cw - 56)));
+        }
+        let hint = "Enter Change · A Add to Dictionary · F7 Next · Esc";
+        self.pen.text(canvas, cx + 16, cy + ch - 28, hint, palette.dim, Some((cx + 16, cw - 32)));
+    }
+
+    /// A command that wants words opens its dialog (a picture opens Loom).
+    fn promote_ask(&mut self) {
+        if self.form.is_some() { return; }
+        let Some(ask) = &self.ask else { return };
+        if matches!(ask, Ask::Picture(_)) { self.ask = None; self.want = Some(Want::Picture); return; }
+        if let Some((form, wrap)) = crate::dialogs::for_ask(ask, self.book.pages()) {
+            sex_std::record(&format!("[assuit.dialog] {}", form.title));
+            self.ask = None;
+            self.message.clear();
+            self.form = Some((form, wrap));
+        }
+    }
+
+    /// OK in a dialog: the command runs on its words; a refusal stays in the dialog.
+    fn submit_form(&mut self, words: String) {
+        let Some((mut form, wrap)) = self.form.take() else { return };
+        sex_std::record(&format!("[assuit.dialog.ok] {} words={words}", form.title));
+        self.message.clear();
+        self.ask = Some(wrap(words));
+        self.ask_key(Key::new(code::ENTER, false, false));
+        if self.ask.is_some() {
+            self.ask = None;
+            form.error = if self.message.is_empty() { "Fill in every field.".into() } else { std::mem::take(&mut self.message) };
+            self.form = Some((form, wrap));
+        }
+    }
+
+    /// Insert > Picture: Loom's Open dialog, then the picture goes in at the caret.
+    fn insert_picture(&mut self, window: &mut sex_app::Window) {
+        let picked = match doc::open_target(window) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = "Insert picture cancelled".into(); return; }
+        };
+        match self.book.insert_picture(&picked) {
+            Ok(()) => {
+                self.invalidate();
+                self.note_edit();
+                sex_std::record(&format!("[assuit.picture] path={picked}"));
+                self.message = format!("Inserted {}", picked.rsplit('/').next().unwrap_or(&picked));
+            }
+            Err(e) => self.message = e,
+        }
+    }
+
     /// Ctrl+N: an empty document in Assuit's folder; its first save asks where.
     fn new_document(&mut self) {
         let path = Book::next_untitled_name(std::path::Path::new("."));
@@ -1668,7 +1821,7 @@ impl Ui {
 
     pub fn run(mut self, window: &mut sex_app::Window) {
         self.draw(window);
-        let _ = window.want_keys(sex_std::sex_pdx::app_key::FUNCTION_KEYS);
+        let _ = window.want_keys(sex_std::sex_pdx::app_key::DESKTOP_KEYS);
         let mut theme_next = sex_std::sex_pdx::get_ticks().saturating_add(1000);
         loop {
             self.decline_failed_close();
@@ -1719,6 +1872,7 @@ impl Ui {
                 Event::Key(key) => { if self.on_key(key, window) { break; } }
                 Event::Pointer(p) => {
                     let changed = self.pointer(p);
+                    self.promote_ask();
                     self.files(window);
                     if self.quit { break; }
                     if let Some(act) = self.injected.take() {

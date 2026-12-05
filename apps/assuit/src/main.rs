@@ -27,6 +27,10 @@ mod book;
 #[cfg(target_os = "hermit")]
 mod chrome;
 #[cfg(target_os = "hermit")]
+mod dialogs;
+#[cfg(target_os = "hermit")]
+mod form;
+#[cfg(target_os = "hermit")]
 mod ui;
 
 /// The first document, hand-written WordprocessingML (apps/assuit/make_welcome.py).
