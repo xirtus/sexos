@@ -1,0 +1,2 @@
+name = "SYS_TASK_FINISH"
+note = "Self-only task finish; never returns to the exited frame."

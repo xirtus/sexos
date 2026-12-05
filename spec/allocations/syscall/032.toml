@@ -1,0 +1,2 @@
+name = "SYSCALL_YIELD"
+note = "SYSCALL_YIELD — cooperative scheduling fallback"

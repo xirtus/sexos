@@ -1,0 +1,2 @@
+name = "PDX_WAIT_SELF"
+note = "PDX_WAIT_SELF: only this domain's own inbox/reply events."

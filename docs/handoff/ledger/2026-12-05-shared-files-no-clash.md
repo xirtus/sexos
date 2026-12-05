@@ -10,3 +10,7 @@
 - `scripts/merge_master.sh`: merges master and regenerates `spec/abi_inputs.sha256`
   and `Cargo.lock` instead of hand-merging them.
 - Guide: `docs/ci/SHARED_FILES.md`.
+- Allocations: `spec/allocations/syscall/NNN.toml` (57 numbers incl. 5 retired)
+  and `spec/allocations/config/NNNN.toml` (63 ids), one file per number;
+  `scripts/tests/test_allocations.py` keeps them in step with the kernel dispatch
+  and `sex_config::id`.

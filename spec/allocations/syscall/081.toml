@@ -1,0 +1,2 @@
+name = "SYS_PROGRAM_MEMORY"
+note = "SYS_PROGRAM_MEMORY: self-only, pages from the caller's own row window."

@@ -1,0 +1,2 @@
+name = "SYS_DMA"
+note = "SYS_DMA: IOMMU loans of the caller's own memory to its own devices."

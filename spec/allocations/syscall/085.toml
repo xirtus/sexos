@@ -1,0 +1,2 @@
+name = "SYS_CRASH_LOG"
+note = "crash records (sex_pdx::crash_log::SYSCALL)"
