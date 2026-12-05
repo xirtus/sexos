@@ -58,8 +58,7 @@ pub fn init_program_image(files: u32) {
     let physical = loop { match try_backing(length) { Some(p) => break p, None if length > IMAGE_BYTES as u64 => length /= 2, None => panic!("BOOT_REGION_NO_FRAMES") } };
     PROGRAM_IMAGE_BYTES.store(length, core::sync::atomic::Ordering::Release);
     let virtual_base = alias(pd, physical, length, true, false);
-    grant(pd, IMAGE_SLOT_FILES, RegionGrant { region_id: IMAGE_REGION_ID, virtual_base, length,
-        rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: None });
+    grant(pd, IMAGE_SLOT_FILES, RegionGrant::view(IMAGE_REGION_ID, virtual_base, length, QUERY_VIEW | READ | WRITE));
     PROGRAM_IMAGE_PHYSICAL.store(physical, core::sync::atomic::Ordering::Release);
     // A kernel-only window as large as the region, for the copy each load makes. Its tables
     // are made now (mapped over the region itself); a load points its leaves at single
@@ -88,8 +87,7 @@ pub fn init_boot_image(files: u32) {
     if virt % 4096 != 0 || length == 0 { return; }
     let pd = DOMAIN_REGISTRY.get(files).expect("BOOT_IMAGE_FILES");
     let virtual_base = alias(pd, virt - hhdm, length, false, false);
-    grant(pd, w::BOOT_IMAGE_SLOT, RegionGrant { region_id: w::BOOT_IMAGE_REGION_ID, virtual_base, length,
-        rights: QUERY_VIEW | READ, dma_base: None, peer_pd: None });
+    grant(pd, w::BOOT_IMAGE_SLOT, RegionGrant::view(w::BOOT_IMAGE_REGION_ID, virtual_base, length, QUERY_VIEW | READ));
     crate::serial_println!("[boot.image.region] files={} bytes={}", files, data.len());
 }
 /// Where Limine loaded the kernel from, read-only in Files (see `sex_pdx::fs::BOOT_FACTS_SLOT`).
@@ -114,8 +112,7 @@ pub fn init_boot_facts(files: u32) {
     }
     let pd = DOMAIN_REGISTRY.get(files).expect("BOOT_FACTS_FILES");
     let virtual_base = alias(pd, physical, 4096, false, false);
-    grant(pd, w::BOOT_FACTS_SLOT, RegionGrant { region_id: w::BOOT_FACTS_REGION_ID, virtual_base, length: 4096,
-        rights: QUERY_VIEW | READ, dma_base: None, peer_pd: None });
+    grant(pd, w::BOOT_FACTS_SLOT, RegionGrant::view(w::BOOT_FACTS_REGION_ID, virtual_base, 4096, QUERY_VIEW | READ));
 }
 /// One region per possible Spindle for the open-internet stream, shared with the
 /// network service alone.
@@ -353,8 +350,7 @@ fn dma_at(pd_id: u32, slot: u64, region_id: u32, length: u64) {
     let pd = DOMAIN_REGISTRY.get(pd_id).expect("BOOT_DMA_PD_MISSING");
     let physical = backing(length);
     let virtual_base = alias(pd, physical, length, true, false);
-    grant(pd, slot, RegionGrant { region_id, virtual_base, length,
-        rights: QUERY_VIEW | READ | WRITE | DMA_ADDRESS, dma_base: Some(physical), peer_pd: None });
+    grant(pd, slot, RegionGrant::view(region_id, virtual_base, length, QUERY_VIEW | READ | WRITE | DMA_ADDRESS).dma(physical));
 }
 
 fn paired(first_id: u32, second_id: u32, slot: u64, region_id: u32, length: u64, second_writable: bool) {
@@ -371,8 +367,7 @@ fn paired_at(first_id: u32, second_id: u32, first_slot: u64, second_slot: u64,
     let physical = backing(length);
     let first_va = alias(first, physical, length, true, false);
     let second_va = alias(second, physical, length, second_writable, false);
-    grant(first, first_slot, RegionGrant { region_id, virtual_base: first_va, length,
-        rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: Some(second.id) });
+    grant(first, first_slot, RegionGrant::view(region_id, first_va, length, QUERY_VIEW | READ | WRITE).peer(second.id));
     grant(second, second_slot, RegionGrant { region_id, virtual_base: second_va, length,
         rights: QUERY_VIEW | READ | if second_writable { WRITE } else { 0 },
         dma_base: None, peer_pd: Some(first.id) });
@@ -408,8 +403,7 @@ pub fn init_display_frames(display: u32, layout: sex_pdx::display_frames::Layout
     assert!(pd.find_capability(SLOT as u32).is_none(), "BOOT_DISPLAY_FRAME_SLOT_OCCUPIED");
     let physical = backing(layout.total_bytes());
     let virtual_base = alias(pd, physical, layout.total_bytes(), true, false);
-    let region = RegionGrant { region_id: REGION_ID, virtual_base, length: layout.total_bytes(),
-        rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: None };
+    let region = RegionGrant::view(REGION_ID, virtual_base, layout.total_bytes(), QUERY_VIEW | READ | WRITE);
     grant(pd, SLOT, region);
     let info = sex_pdx::memory_region::resolve_info(Some(&region)).expect("BOOT_DISPLAY_FRAME_INFO");
     let view = sex_pdx::memory_region::resolve_view(Some(&region), sex_pdx::memory_region::ViewRequest {
@@ -517,10 +511,8 @@ pub fn init_pixel_regions(display: u32) {
         let first_va = empty_view(first, length);
         let second_va = empty_view(second, length);
         crate::pixel_pages::add(row.target, display, first_va, second_va, length, first.pku_key, second.pku_key);
-        grant(first, CLIENT_SLOT, RegionGrant { region_id: region_id(k), virtual_base: first_va, length,
-            rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: Some(second.id) });
-        grant(second, display_slot(k), RegionGrant { region_id: region_id(k), virtual_base: second_va, length,
-            rights: QUERY_VIEW | READ, dma_base: None, peer_pd: Some(first.id) });
+        grant(first, CLIENT_SLOT, RegionGrant::view(region_id(k), first_va, length, QUERY_VIEW | READ | WRITE).peer(second.id));
+        grant(second, display_slot(k), RegionGrant::view(region_id(k), second_va, length, QUERY_VIEW | READ).peer(first.id));
     }
     crate::serial_println!("[boot.pixel.regions] display={} bytes={} whole_pages=1 rows={} lazy=1 runtime_mint=0", display, length, rows);
 }
@@ -549,10 +541,8 @@ pub fn init_sound_rings(bell: u32) {
         let first = DOMAIN_REGISTRY.get(row.target).expect("BOOT_SOUND_PROGRAM_MISSING");
         let first_va = alias(first, physical, BYTES, true, false);
         let second_va = alias(second, physical, BYTES, true, false);
-        grant(first, CLIENT_SLOT, RegionGrant { region_id: region_id(k), virtual_base: first_va, length: BYTES,
-            rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: Some(second.id) });
-        grant(second, bell_slot(k), RegionGrant { region_id: region_id(k), virtual_base: second_va, length: BYTES,
-            rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: Some(first.id) });
+        grant(first, CLIENT_SLOT, RegionGrant::view(region_id(k), first_va, BYTES, QUERY_VIEW | READ | WRITE).peer(second.id));
+        grant(second, bell_slot(k), RegionGrant::view(region_id(k), second_va, BYTES, QUERY_VIEW | READ | WRITE).peer(first.id));
     }
     crate::serial_println!("[boot.sound.rings] bell={} rows={} bytes={} runtime_mint=0", bell, rows, BYTES);
 }
@@ -827,8 +817,7 @@ pub fn amd_fch(pd_id: u32) -> bool {
         let slot = sex_pdx::touchpad::AMD_FCH_SLOT + i as u64;
         if crate::hal::acpi::memory_refused(page as u64, 4096, true) { crate::serial_println!("[boot.amd_fch.skip] page={:#x} reason=memory", page); continue; }
         let virtual_base = alias(pd, page as u64, 4096, true, true);
-        grant(pd, slot, RegionGrant { region_id: 0x10000 + pd.id * 1024 + slot as u32, virtual_base, length: 4096,
-            rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: None });
+        grant(pd, slot, RegionGrant::view(0x10000 + pd.id * 1024 + slot as u32, virtual_base, 4096, QUERY_VIEW | READ | WRITE));
         any = true;
     }
     any
@@ -868,8 +857,7 @@ pub fn intel_scanout(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice){
     let flush=kernel_mmio(bar+0x101000,4096)+8;
     unsafe{core::ptr::write_volatile(flush as *mut u32,1);let _=core::ptr::read_volatile(flush as *const u32);}
     let virtual_base=alias(pd,physical,layout.total,true,false);
-    grant(pd,INTEL_SCANOUT_SLOT,RegionGrant{region_id:INTEL_SCANOUT_REGION_ID,virtual_base,length:layout.total,
-        rights:QUERY_VIEW|READ|WRITE|DMA_ADDRESS,dma_base:Some(physical),peer_pd:None});
+    grant(pd,INTEL_SCANOUT_SLOT,RegionGrant::view(INTEL_SCANOUT_REGION_ID, virtual_base, layout.total, QUERY_VIEW|READ|WRITE|DMA_ADDRESS).dma(physical));
     crate::serial_println!("[boot.display.intel_scanout] pd={} granted=1 slot={} region={:#x} bytes={} width={} height={} stride={} ggtt={:#x} ggtt_bytes={:#x} entries={} runtime_mint=0",
         pd.id,INTEL_SCANOUT_SLOT,INTEL_SCANOUT_REGION_ID,layout.total,fb.width,fb.height,layout.stride,INTEL_GGTT_WINDOW,ggtt_bytes,pages);
 }
@@ -896,8 +884,7 @@ pub fn amd_scanout(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice){
         matches!(e.type_ as u64,0|5|6)&&p.physical<e.base+e.length&&p.physical+p.total>e.base));
     if usable{return skip("usable_ram")}
     let virtual_base=alias(pd,p.physical,p.total,true,false);
-    grant(pd,AMD_SCANOUT_SLOT,RegionGrant{region_id:AMD_SCANOUT_REGION_ID,virtual_base,length:p.total,
-        rights:QUERY_VIEW|READ|WRITE|DMA_ADDRESS,dma_base:Some(p.physical),peer_pd:None});
+    grant(pd,AMD_SCANOUT_SLOT,RegionGrant::view(AMD_SCANOUT_REGION_ID, virtual_base, p.total, QUERY_VIEW|READ|WRITE|DMA_ADDRESS).dma(p.physical));
     crate::serial_println!("[boot.display.amd_scanout] pd={} granted=1 slot={} region={:#x} bytes={} width={} height={} stride={} carve_base={:#x} carve_top={:#x} carve_physical={:#x} frames_at={:#x} runtime_mint=0",
         pd.id,AMD_SCANOUT_SLOT,AMD_SCANOUT_REGION_ID,p.total,fb.width,fb.height,p.stride,ap.base,ap.top,ap.offset,p.carve_offset);
 }
@@ -915,7 +902,7 @@ pub fn amd_vbios(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice){
     let hhdm=crate::HHDM_REQUEST.response().expect("BOOT_REGION_NO_HHDM").offset;
     unsafe{core::ptr::copy_nonoverlapping(t[r.clone()].as_ptr(),(physical+hhdm) as *mut u8,r.len());}
     let virtual_base=alias(pd,physical,length,false,false);
-    grant(pd,AMD_VBIOS_SLOT,RegionGrant{region_id:AMD_VBIOS_REGION_ID,virtual_base,length,rights:QUERY_VIEW|READ,dma_base:None,peer_pd:None});
+    grant(pd,AMD_VBIOS_SLOT,RegionGrant::view(AMD_VBIOS_REGION_ID, virtual_base, length, QUERY_VIEW|READ));
     crate::serial_println!("[boot.display.amd_vbios] pd={} granted=1 slot={} region={:#x} image_bytes={} runtime_mint=0",pd.id,AMD_VBIOS_SLOT,AMD_VBIOS_REGION_ID,r.len());
 }
 
@@ -973,8 +960,7 @@ pub fn hda_dsp(pd:&ProtectionDomain,dev:&crate::hal::pci::PciDevice,bar0_bytes:u
     let Some((physical,actual))=dev.probe_boot_bar(d::BAR) else{return absent("bar4")};
     if actual<d::REGISTER_BYTES{return absent("bar4_short")}
     let virtual_base=alias(pd,physical,d::REGISTER_BYTES,true,true);
-    grant(pd,d::SLOT_REGISTERS,RegionGrant{region_id:d::REGISTERS_REGION_ID,virtual_base,length:d::REGISTER_BYTES,
-        rights:QUERY_VIEW|READ|WRITE,dma_base:None,peer_pd:None});
+    grant(pd,d::SLOT_REGISTERS,RegionGrant::view(d::REGISTERS_REGION_ID, virtual_base, d::REGISTER_BYTES, QUERY_VIEW|READ|WRITE));
     dma_at(pd.id,d::SLOT_DMA,d::DMA_REGION_ID,d::DMA_BYTES);
     module_region(pd.id,d::SLOT_FIRMWARE,d::FIRMWARE_REGION_ID,d::FIRMWARE_MODULE);
     crate::serial_println!("[boot.hda.dsp] pd={} bar4={:#x} bytes={} slot={} region={:#x}",pd.id,physical,d::REGISTER_BYTES,d::SLOT_REGISTERS,d::REGISTERS_REGION_ID);
@@ -1001,8 +987,7 @@ fn module_region(pd_id:u32, slot:u64, region_id:u32, name:&str){
     if virt % 4096 != 0 || length == 0 { return; }
     let pd = DOMAIN_REGISTRY.get(pd_id).expect("BOOT_FIRMWARE_PD");
     let virtual_base = alias(pd, virt - hhdm, length, false, false);
-    grant(pd, slot, RegionGrant { region_id, virtual_base, length,
-        rights: QUERY_VIEW | READ, dma_base: None, peer_pd: None });
+    grant(pd, slot, RegionGrant::view(region_id, virtual_base, length, QUERY_VIEW | READ));
     crate::serial_println!("[boot.firmware.region] pd={} bytes={} module={}", pd_id, data.len(), name);
 }
 
@@ -1037,13 +1022,11 @@ pub fn init_usb_uvc(usb: u32, uvc: u32) {
     if let Some(d) = (usb != 0).then(|| DOMAIN_REGISTRY.get(usb)).flatten() { d.grant_capability(u::NOTIFY_SLOT, CapabilityData::Domain(uvc)); }
     let physical = backing(u::FRAME_BYTES);
     let writer_va = alias(uvc_pd, physical, u::FRAME_BYTES, true, false);
-    grant(uvc_pd, u::FRAME_WRITER_SLOT, RegionGrant { region_id: u::FRAME_REGION_ID, virtual_base: writer_va, length: u::FRAME_BYTES,
-        rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: None });
+    grant(uvc_pd, u::FRAME_WRITER_SLOT, RegionGrant::view(u::FRAME_REGION_ID, writer_va, u::FRAME_BYTES, QUERY_VIEW | READ | WRITE));
     for row in sex_pdx::app_catalog::INCARNATIONS.iter().filter(|r| r.app == sex_pdx::app_catalog::App::Program && r.target != 0) {
         if let Some(pd) = DOMAIN_REGISTRY.get(row.target) {
             let va = alias(pd, physical, u::FRAME_BYTES, false, false);
-            grant(pd, u::FRAME_CLIENT_SLOT, RegionGrant { region_id: u::FRAME_REGION_ID, virtual_base: va, length: u::FRAME_BYTES,
-                rights: QUERY_VIEW | READ, dma_base: None, peer_pd: Some(uvc) });
+            grant(pd, u::FRAME_CLIENT_SLOT, RegionGrant::view(u::FRAME_REGION_ID, va, u::FRAME_BYTES, QUERY_VIEW | READ).peer(uvc));
             pd.grant_capability(u::CLIENT_NOTIFY_SLOT, CapabilityData::Domain(uvc));
         }
     }
@@ -1067,8 +1050,7 @@ pub fn init_screen_share(display: u32) {
 fn pci_view(pd:&ProtectionDomain,slot:u64,physical:u64,actual_length:u64,length:u64)->RegionGrant{
     require_boot();
     let virtual_base = alias(pd, physical, length, true, true);
-    let region = RegionGrant { region_id: 0x10000 + pd.id * 1024 + slot as u32,
-        virtual_base, length, rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: None };
+    let region = RegionGrant::view(0x10000 + pd.id * 1024 + slot as u32, virtual_base, length, QUERY_VIEW | READ | WRITE);
     sex_pdx::memory_region::resolve_info(Some(&region)).expect("BOOT_MMIO_INVALID_VIEW");
     crate::serial_println!("[boot.memory.mmio] pd={} slot={} bytes={} actual_bytes={}", pd.id, slot, length, actual_length);
     region
