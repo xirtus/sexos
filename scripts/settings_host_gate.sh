@@ -10,7 +10,9 @@ out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
 rustc --edition 2021 --crate-type rlib --crate-name sex_config crates/sex-config/src/lib.rs -o "$out/libsex_config.rlib"
 rustc --edition 2021 --test -A dead_code --extern sex_config="$out/libsex_config.rlib" apps/settings/src/model.rs -o "$out/settings-model"
 "$out/settings-model" -q
-rustc --edition 2021 --test -A dead_code --extern sex_config="$out/libsex_config.rlib" apps/settings/src/setup.rs -o "$out/settings-setup"
+# Setup's Language step reads sex-l10n's language table (which needs libm): built by cargo.
+cargo build -q --locked -p sex-l10n
+rustc --edition 2021 --test -A dead_code --extern sex_config="$out/libsex_config.rlib" --extern sex_l10n=target/debug/libsex_l10n.rlib -L dependency=target/debug/deps apps/settings/src/setup.rs -o "$out/settings-setup"
 "$out/settings-setup" -q
 rustc --edition 2021 --test -A dead_code apps/settings/src/grants.rs -o "$out/settings-grants"
 "$out/settings-grants" -q
