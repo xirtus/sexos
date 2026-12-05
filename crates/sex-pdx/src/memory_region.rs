@@ -27,6 +27,17 @@ pub struct RegionGrant {
     pub peer_pd: Option<u32>,
 }
 
+impl RegionGrant {
+    /// A grant with no DMA address and no bound peer; set those fields after.
+    pub const fn view(region_id: u32, virtual_base: u64, length: u64, rights: u8) -> Self {
+        Self { region_id, virtual_base, length, rights, dma_base: None, peer_pd: None }
+    }
+    /// The same grant, showing its physical base to the holder (boot DMA regions).
+    pub const fn dma(self, base: u64) -> Self { Self { dma_base: Some(base), ..self } }
+    /// The same grant, bound to the peer of a paired shared region.
+    pub const fn peer(self, pd: u32) -> Self { Self { peer_pd: Some(pd), ..self } }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ViewRequest {
     pub offset: u64,

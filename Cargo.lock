@@ -7473,6 +7473,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-acp"
+version = "0.1.0"
+
+[[package]]
 name = "sex-app"
 version = "0.1.0"
 dependencies = [
@@ -7574,6 +7578,14 @@ dependencies = [
  "drag-vmm",
  "libc",
  "sex-pdx",
+]
+
+[[package]]
+name = "sex-crt"
+version = "0.1.0"
+dependencies = [
+ "sex-libc",
+ "sex-std",
 ]
 
 [[package]]
@@ -7702,6 +7714,13 @@ name = "sex-gpu-amd"
 version = "0.1.0"
 dependencies = [
  "sex-kms",
+]
+
+[[package]]
+name = "sex-gpu-amd-accel"
+version = "0.1.0"
+dependencies = [
+ "sex-gpu-amd",
 ]
 
 [[package]]
@@ -7845,6 +7864,7 @@ dependencies = [
  "raw-cpuid 11.6.0",
  "scopeguard",
  "sex-gate",
+ "sex-gpu-amd",
  "sex-hotplug",
  "sex-hwdb",
  "sex-idle",
@@ -8019,6 +8039,10 @@ dependencies = [
  "sex-pdx",
  "spin",
 ]
+
+[[package]]
+name = "sex-rt721"
+version = "0.1.0"
 
 [[package]]
 name = "sex-rtc"
@@ -8295,6 +8319,7 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "linked_list_allocator",
+ "sex-i2c-dw",
  "sex-laptop",
  "sex-pdx",
 ]
@@ -8378,6 +8403,7 @@ dependencies = [
  "linked_list_allocator",
  "sex-hid-touch",
  "sex-i2c-dw",
+ "sex-laptop",
  "sex-pdx",
  "sex-rt",
  "x86_64",
@@ -8405,13 +8431,30 @@ dependencies = [
 name = "sexport"
 version = "0.1.0"
 dependencies = [
- "libm",
  "sex-app",
- "sex-archive",
  "sex-fetch",
  "sex-image",
  "sex-pdx",
+ "sexport-ui",
+ "weft",
+]
+
+[[package]]
+name = "sexport-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/sexport?rev=d1b17dc03ecd28935ff6faa2e989ded446ca1d65#d1b17dc03ecd28935ff6faa2e989ded446ca1d65"
+dependencies = [
+ "sex-archive",
+ "sex-fetch",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "sexport-ui"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/sexport?rev=d1b17dc03ecd28935ff6faa2e989ded446ca1d65#d1b17dc03ecd28935ff6faa2e989ded446ca1d65"
+dependencies = [
+ "sexport-core",
  "weft",
 ]
 

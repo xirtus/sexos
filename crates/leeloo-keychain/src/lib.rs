@@ -155,21 +155,34 @@ pub enum FillError {
 /// for HTTP Basic sign-ins (`authorization: Basic {{secret nas.lan base64}}` with the
 /// value `user:password`).
 pub const BASE64_SUFFIX: &[u8] = b" base64";
+/// The same placeholder inside an address, whose spaces the request line carries as
+/// `%20` (`?key={{secret%20steampowered.com}}`).
+pub const PLACEHOLDER_OPEN_IN_ADDRESS: &[u8] = b"{{secret%20";
+const BASE64_SUFFIX_IN_ADDRESS: &[u8] = b"%20base64";
 
-/// `request` with every `{{secret name}}` (or `{{secret name base64}}`) replaced by
+/// The next placeholder in `r`: where it starts, how long its opening is, and its
+/// base64 suffix.
+fn next_placeholder(r: &[u8]) -> Option<(usize, usize, &'static [u8])> {
+    let plain = find(r, PLACEHOLDER_OPEN).map(|k| (k, PLACEHOLDER_OPEN.len(), BASE64_SUFFIX));
+    let coded = find(r, PLACEHOLDER_OPEN_IN_ADDRESS).map(|k| (k, PLACEHOLDER_OPEN_IN_ADDRESS.len(), BASE64_SUFFIX_IN_ADDRESS));
+    match (plain, coded) { (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }), (a, b) => a.or(b) }
+}
+
+/// `request` with every `{{secret name}}` (or `{{secret name base64}}`, or either with
+/// `%20` for the space, as in an address) replaced by
 /// `value`. Every placeholder must name this entry, and at least one must be there.
 pub fn fill(request: &[u8], name: &[u8], value: &[u8], max: usize) -> Result<Vec<u8>, FillError> {
     let mut out = Vec::new();
     let mut at = 0;
     let mut found = false;
     let mut coded = Vec::new();
-    while let Some(k) = find(&request[at..], PLACEHOLDER_OPEN) {
+    while let Some((k, open, suffix)) = next_placeholder(&request[at..]) {
         let start = at + k;
-        let inner = start + PLACEHOLDER_OPEN.len();
+        let inner = start + open;
         let Some(len) = find(&request[inner..], PLACEHOLDER_CLOSE) else { wipe(&mut out); wipe(&mut coded); return Err(FillError::Other) };
         let said = &request[inner..inner + len];
         let v: &[u8] = if said == name { value }
-            else if said.strip_suffix(BASE64_SUFFIX) == Some(name) { if coded.is_empty() { coded = base64(value); } &coded }
+            else if said.strip_suffix(suffix) == Some(name) { if coded.is_empty() { coded = base64(value); } &coded }
             else { wipe(&mut out); wipe(&mut coded); return Err(FillError::Other); };
         if out.len() + (start - at) + v.len() > max { wipe(&mut out); wipe(&mut coded); return Err(FillError::TooLong); }
         out.extend_from_slice(&request[at..start]);

@@ -40,6 +40,9 @@ fn fill_replaces_only_this_entry() {
     assert_eq!(fill(b"authorization: Basic {{secret nas.lan base64}}\r\n", b"nas.lan", b"user:pass", 128).unwrap(), b"authorization: Basic dXNlcjpwYXNz\r\n".to_vec());
     assert_eq!(fill(b"{{secret nas.lan base64}}", b"nas.lan", b"f", 64).unwrap(), b"Zg==".to_vec());
     assert_eq!(fill(b"{{secret nas.lan hex}}", b"nas.lan", b"f", 64), Err(FillError::Other));
+    assert_eq!(fill(b"GET /x?a=1&key={{secret%20steampowered.com}} HTTP/1.1\r\n\r\n", b"steampowered.com", b"ABC", 4096).unwrap(), b"GET /x?a=1&key=ABC HTTP/1.1\r\n\r\n".to_vec());
+    assert_eq!(fill(b"{{secret%20nas.lan%20base64}} {{secret nas.lan}}", b"nas.lan", b"f", 64).unwrap(), b"Zg== f".to_vec());
+    assert_eq!(fill(b"{{secret%20other}}", b"nas.lan", b"f", 64), Err(FillError::Other));
 }
 
 #[test]

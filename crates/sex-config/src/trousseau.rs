@@ -71,7 +71,7 @@ pub const KEY_PATH: &str = "/system/trousseau/key";
 pub const STATE_PATH: &str = "/system/trousseau/state";
 
 /// What a bundle holds: (item name, file). Accounts come as `accounts/<id hex>` too.
-pub const ITEMS: [(&str, &str); 8] = [
+pub const ITEMS: [(&str, &str); 9] = [
     ("settings", "/system/settings.toml"),
     ("password", "/system/password"),
     ("accounts.order", "/system/accounts/order"),
@@ -81,6 +81,9 @@ pub const ITEMS: [(&str, &str); 8] = [
     ("dotfiles", "/data/tatami/dotfiles.conf"),
     // The Leeloo keychain: its keys, and the master key cloud saves are sealed under.
     ("keychain", crate::keychain::STORE_PATH),
+    // Sexport's library, settings and mod lists without this computer's own facts
+    // (github.com/xirtus/sexport core/src/sync.rs); skipped past ITEM_MAX.
+    ("sexport", "/data/sexport/sync.txt"),
 ];
 const ACCOUNTS_DIR: &str = "/system/accounts/";
 
