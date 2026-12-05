@@ -5,7 +5,7 @@ switch display language" (2026-12-05).
 
 The goal: pick a language in the setup assistant, when grafting SexOS onto a disk, and in
 Tatami > Language at any time. The whole system then speaks it at once, with no reboot,
-written the way people of that culture like to read it. The first list has 19 entries.
+written the way people of that culture like to read it. The first list has 20 entries.
 The roughly 90 languages a modern desktop ships come after it, through the same files.
 
 ## The first languages
@@ -31,6 +31,7 @@ The roughly 90 languages a modern desktop ships come after it, through the same 
 | `zh-Hans-CN` | 简体中文（中国大陆） "PRC Chinese" | Simplified Han | Pinyin IME | |
 | `zh-Hant-TW` | 繁體中文（台灣） "Taiwan Chinese" | Traditional Han | Zhuyin IME | Taiwan's own words, not converted Simplified |
 | `ko` | 한국어 | Hangul | 2-set Hangul IME | needs all 11,172 syllables (stage 4) |
+| `uk` | Українська | Cyrillic | keys | needs a `ua` keyboard layout (stage 4) |
 
 Serbo-Croatian is one language with two alphabets. The Latin catalogue is the one people
 write. The Cyrillic one is made from it letter by letter when it loads

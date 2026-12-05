@@ -79,6 +79,8 @@ fn formatted_messages_in_several_languages() {
     assert_eq!(fmt("ru", 19), "19 языков");
     assert_eq!(fmt("ru", 21), "21 язык");
     assert_eq!(fmt("pl", 22), "22 języki");
+    assert_eq!(fmt("uk", 3), "3 мови");
+    assert_eq!(fmt("uk", 20), "20 мов");
     assert_eq!(fmt("he", 2), "שתי שפות");
     assert_eq!(fmt("ja", 19), "19 言語");
     assert_eq!(fmt("sh-Latn", 3), "3 jezika");

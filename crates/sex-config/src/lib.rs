@@ -74,11 +74,11 @@ pub const LAYOUTS: &[&str] = &["us"];
 /// Languages SexOS speaks, as BCP 47 tags: the same list, in the same order, as
 /// `sex_l10n::TAGS` (its tests check). Append only.
 pub const LANGUAGES: &[&str] = &[
-    "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko",
+    "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
 ];
 /// `locale.formats`: "same" (follow the language) then every language. Append only.
 pub const FORMATS: &[&str] = &[
-    "same", "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko",
+    "same", "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
 ];
 /// Time zones by IANA name. Append-only; `sex-time` holds their rules.
 pub const ZONES: &[&str] = &[

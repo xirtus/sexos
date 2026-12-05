@@ -169,11 +169,14 @@ pub const LANGUAGES: &[Language] = &[
     Language { tag: "ko", english: "Korean", native: "한국어", script: Script::Hangul, direction: Direction::Ltr, input: Input::Hangul,
         keyboards: &["kr", "us"], zone: "Asia/Seoul",
         conventions: Conventions { am: "오전", pm: "오후", ampm_first: true, ..c('.', ',', 1, Ymd, ". ", ".", false, false, Sunday, ("\u{201c}", "\u{201d}"), false) }, review: Review::MachineDraft },
+    Language { tag: "uk", english: "Ukrainian", native: "Українська", script: Script::Cyrillic, direction: Direction::Ltr, input: Input::Keys,
+        keyboards: &["ua", "us"], zone: "Europe/Kyiv",
+        conventions: c(',', '\u{a0}', 1, Dmy, ".", "", true, true, Monday, ("\u{ab}", "\u{bb}"), false), review: Review::MachineDraft },
 ];
 
 /// Every tag, in [`LANGUAGES`] order: the choice list of `locale.language`.
 pub const TAGS: &[&str] = &[
-    "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko",
+    "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
 ];
 
 /// The language with tag `tag`, or the closest one (`pt` finds `pt-BR`, `zh-TW` finds
