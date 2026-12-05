@@ -85,6 +85,7 @@ crates = [
   "apps/stdnet/Cargo.toml",
   "apps/zebra/Cargo.toml",
   "apps/ssh/Cargo.toml",
+  "apps/sexgate/Cargo.toml",
   "apps/swingers/Cargo.toml",
   "apps/needle/Cargo.toml",
   "apps/chello/Cargo.toml",
@@ -620,6 +621,16 @@ build_std = "std,panic_abort"
 manifest = "apps/ssh/Cargo.toml"
 source_artifact = "target/x86_64-sex-std/release/ssh"
 dest_artifact = "iso_root/programs/ssh"
+
+# sexgate: SSH/SFTP access for outside clients, held to authorized_keys caps= (crates/sexgate-core).
+[[stage]]
+id = "build_sexgate"
+action = "cargo_manifest"
+target = "x86_64-sex-std.json"
+build_std = "std,panic_abort"
+manifest = "apps/sexgate/Cargo.toml"
+source_artifact = "target/x86_64-sex-std/release/sexgate"
+dest_artifact = "iso_root/programs/sexgate"
 
 # Swingers: the BitTorrent client (engine in crates/sex-torrent).
 [[stage]]
