@@ -18,3 +18,4 @@ Plan: https://claude.ai/artifact/24vBb3sHXASRYTQouWyEyc (stages 0-5; thread "Swi
   active x8 (lnksta 0x3084) yet the GPU never answers. Every failing `_PS0/_PS3/_ON/_OFF` now logs its AmlError,
   and `gpu nvidia aml` follows the names each power method uses two levels down (methods, fields with their
   regions) under `[sexacpi.gpu.aml]`.
+- `gpu nvidia aml N` writes page N (250 lines, ~50 KiB) of the dump, since the readable log is its first 512 KiB plus newest 64 KiB; the last line gives the page count.

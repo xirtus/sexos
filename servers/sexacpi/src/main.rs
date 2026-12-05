@@ -618,6 +618,10 @@ fn gpu_park(aml: &Aml, p: &mut Parked, why: &str) {
 /// broker follows, or the firmware dump.
 pub(crate) fn dgpu_control(aml: &Aml, parked: &mut [Parked], value: u8) {
     let (mode, index) = (value & 3, (value >> 2) as usize);
+    if mode == w::DGPU_AML {
+        if let Some(p) = parked.first() { dump_power_aml(aml, p, index); }
+        return;
+    }
     let Some(p) = parked.iter_mut().find(|p| p.g.index == index) else {
         serial_println!("[sexacpi.gpu] index={} mode={} ok=0 reason=not_parked_at_boot", index, mode);
         return;
@@ -627,7 +631,8 @@ pub(crate) fn dgpu_control(aml: &Aml, parked: &mut [Parked], value: u8) {
         w::DGPU_ON => Mode::On,
         w::DGPU_OFF => Mode::Off,
         w::DGPU_AUTO => Mode::Auto,
-        _ => { dump_power_aml(aml, p); return; }
+        // `aml`: index bits carry the page of the dump instead (one discrete GPU).
+        _ => { return; }
     };
     p.policy.set_mode(m, now);
     serial_println!("[sexacpi.gpu.policy] at={} mode={:?} by=desktop", p.g.gpu, m);
@@ -708,7 +713,10 @@ fn names_in(code: &[u8]) -> Vec<String> {
 /// `gpu nvidia aml`: the bytecode of the firmware methods the GPU's power uses, and of
 /// every method, field and region they name (two levels down), for a power path that
 /// does not come back. Lines `[sexacpi.gpu.aml] name= kind=` then `name= at= hex=`.
-fn dump_power_aml(aml: &Aml, p: &Parked) {
+/// The serial log keeps its first 512 KiB and newest 64 KiB, so the dump comes in pages
+/// of `PAGE_LINES` (about 50 KiB): `gpu nvidia aml 0`, `1`, ..., each read back at once.
+const PAGE_LINES: usize = 250;
+fn dump_power_aml(aml: &Aml, p: &Parked, page: usize) {
     use core::fmt::Write;
     let mut todo: Vec<(AmlName, u8)> = Vec::new();
     for node in [&p.port_node, &p.gpu_node].into_iter().flatten() {
@@ -720,23 +728,24 @@ fn dump_power_aml(aml: &Aml, p: &Parked) {
     for r in res { for m in ["_ON", "_OFF", "_STA"] { if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", r.as_string(), m)) { todo.push((n, 0)); } } }
     let mut seen: Vec<AmlName> = Vec::new();
     let mut lines = 0usize;
+    let (first, end) = (page * PAGE_LINES, (page + 1) * PAGE_LINES);
+    // Every line is numbered; only this page's lines are written.
+    macro_rules! out { ($($t:tt)*) => {{ if (first..end).contains(&lines) { serial_println!($($t)*); } lines += 1; }} }
     while let Some((n, depth)) = (!todo.is_empty()).then(|| todo.remove(0)) {
-        if seen.contains(&n) || seen.len() >= 120 || lines >= 1500 { continue; }
+        if seen.contains(&n) || seen.len() >= 160 || lines >= 4000 { continue; }
         seen.push(n.clone());
         let got = aml.namespace.lock().get(n.clone()).ok();
-        let Some(o) = got else { serial_println!("[sexacpi.gpu.aml] name={} absent=1", n); continue };
+        let Some(o) = got else { out!("[sexacpi.gpu.aml] n={} name={} absent=1", lines, n); continue };
         let (kind, code) = match &*o {
             Object::Method { code, flags } => (alloc::format!("Method args={} serialized={}", flags.arg_count(), (flags.0 >> 3) & 1), Some(code.clone())),
             other => (describe(other), None),
         };
-        serial_println!("[sexacpi.gpu.aml] name={} depth={} kind=\"{}\" len={}", n, depth, kind, code.as_ref().map_or(0, |c| c.len()));
-        lines += 1;
+        out!("[sexacpi.gpu.aml] n={} name={} depth={} kind=\"{}\" len={}", lines, n, depth, kind, code.as_ref().map_or(0, |c| c.len()));
         let Some(code) = code else { continue };
         for (i, chunk) in code.chunks(64).enumerate().take(48) {
             let mut hex = String::new();
             for b in chunk { let _ = write!(hex, "{:02x}", b); }
-            serial_println!("[sexacpi.gpu.aml] name={} at={} hex={}", n, i * 64, hex);
-            lines += 1;
+            out!("[sexacpi.gpu.aml] n={} name={} at={} hex={}", lines, n, i * 64, hex);
         }
         if depth >= 2 { continue; }
         let scope = n.parent().unwrap_or_else(|_| AmlName::root());
@@ -747,7 +756,7 @@ fn dump_power_aml(aml: &Aml, p: &Parked) {
             }
         }
     }
-    serial_println!("[sexacpi.gpu.aml] done objects={} lines={}", seen.len(), lines);
+    serial_println!("[sexacpi.gpu.aml] page={} of={} objects={} lines={}", page, lines.div_ceil(PAGE_LINES), seen.len(), lines);
 }
 
 // ── Bring-up ───────────────────────────────────────────────────────────────
