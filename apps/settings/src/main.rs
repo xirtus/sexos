@@ -14,6 +14,7 @@ mod a11y_settings;
 mod about;
 mod candy_gui;
 mod facts;
+mod l10n;
 mod grants;
 mod model;
 mod os_migrator;

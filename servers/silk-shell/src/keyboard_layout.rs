@@ -15,12 +15,22 @@ pub static mut KEYBOARD: sex_keymap::Keyboard = sex_keymap::Keyboard::new();
 static mut PINYIN: sex_ime::Pinyin = sex_ime::Pinyin::new();
 #[allow(static_mut_refs)]
 fn pinyin() -> &'static mut sex_ime::Pinyin { unsafe { &mut *core::ptr::addr_of_mut!(PINYIN) } }
-static mut CHOSEN: bool = false;
+/// The `keyboard.layout` setting last applied (-1: none yet).
+static mut CHOSEN: i32 = -1;
 
 #[allow(static_mut_refs)]
 fn keyboard() -> &'static mut sex_keymap::Keyboard {
     let k = unsafe { &mut *core::ptr::addr_of_mut!(KEYBOARD) };
-    unsafe { if !CHOSEN { CHOSEN = true; k.choose(DEFAULT_CHOSEN); } }
+    // The person's layout (setup assistant, Tatami) comes first; the defaults follow
+    // for Super+Ctrl+Space. Before the settings walk ends, the defaults alone.
+    let want = if crate::config_watch::current() { crate::config_watch::value(sex_config::id::LAYOUT).max(0) } else { 0 };
+    unsafe {
+        if CHOSEN != want {
+            CHOSEN = want;
+            let first = sex_config::LAYOUTS.get(want as usize).copied().unwrap_or("us");
+            k.choose(core::iter::once(first).chain(DEFAULT_CHOSEN));
+        }
+    }
     k
 }
 

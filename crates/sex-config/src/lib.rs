@@ -69,8 +69,10 @@ impl Key {
 
 /// Wallpapers, in `sex_pdx::desktop_look::WALLPAPERS` order.
 pub const WALLPAPERS: &[&str] = &["sexos", "dusk", "forest", "ocean", "slate", "midnight"];
-/// Keyboard layouts. Workstream A appends its layouts here.
-pub const LAYOUTS: &[&str] = &["us"];
+/// Keyboard layouts, by `sex_keymap` name (stored by name, so append only).
+pub const LAYOUTS: &[&str] = &[
+    "us", "us-intl", "gb", "de", "fr", "es", "it", "pt", "se", "fi", "no", "dk", "us-dvorak", "us-colemak", "zh-pinyin", "ru",
+];
 /// Languages SexOS speaks, as BCP 47 tags: the same list, in the same order, as
 /// `sex_l10n::TAGS` (its tests check). Append only.
 pub const LANGUAGES: &[&str] = &[
@@ -97,6 +99,8 @@ pub const ZONES: &[&str] = &[
     "Africa/Cairo", "Africa/Johannesburg", "Africa/Lagos", "Africa/Nairobi",
     "Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Perth",
     "Australia/Adelaide", "Pacific/Auckland",
+    // The usual zones of the languages SexOS speaks (sex-l10n).
+    "Europe/Belgrade", "Asia/Tbilisi", "Asia/Ho_Chi_Minh",
 ];
 
 /// Stable key numbers.
