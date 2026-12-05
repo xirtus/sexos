@@ -8,12 +8,17 @@
 //! caps it gets nothing. There is no root, no user account to fall back on, no shell
 //! that can reach the rest of the system.
 //!
-//! Shells and commands over SSH are refused for now: interactive work between SexOS
-//! machines goes through xsh (X9's CNSA 2.0 shell protocol). Outside clients use
-//! `sftp`, `scp` (OpenSSH 9+, which runs over SFTP) and SFTP GUI clients.
+//! Shells and commands over SSH are refused: interactive work goes through xsh, X9's
+//! CNSA 2.0 shell protocol, which sexgate serves on its own port ([`xshd`]): files as
+//! X9 operations ([`x9files`]) and Spindle's shell ([`shell`]), under the same caps.
+//! Outside clients use `sftp`, `scp` (OpenSSH 9+, which runs over SFTP) and SFTP GUI
+//! clients.
 pub mod caps;
 pub mod files;
 pub mod sftp;
+pub mod shell;
+pub mod x9files;
+pub mod xshd;
 
 use caps::CapSet;
 use files::Files;
@@ -22,6 +27,8 @@ use sftp::Sftp;
 use std::collections::BTreeMap;
 
 pub use sex_ssh::authorized;
+/// The xsh protocol core (identities, fingerprints), for the program that reads the key files.
+pub use xsh;
 
 enum Channel { Waiting, Sftp(Sftp) }
 
@@ -98,3 +105,5 @@ impl Connection {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod xsh_tests;
