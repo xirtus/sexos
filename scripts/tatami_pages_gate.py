@@ -9,7 +9,7 @@ Right on Abacus hides its notifications (key 40); `run abacus` makes the Shell a
 which program the row runs, and Files names Abacus (program 3), hidden. About: the page
 shows the kernel's numbers (cores, domains) and, from Files (`sex_pdx::facts`, Tatami
 only), the boot image's SHA-256, hashed a step per request. Updates and Storage, the
-pages after Privacy, show
+pages after Privacy, Bluetooth and Language & Region, show
 Files' slot state and the SexOS filesystem's size and free blocks. The second start on
 the same disk reads the settings back, and the Shell starts Mesh by itself, once."""
 import argparse,re,shutil,time
@@ -37,8 +37,8 @@ def main():
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(1)
   g['focus'](153);time.sleep(.5);s=len(t());typ('run tatami');first_start(g,q,t,s);g['wait'](r'\[settings\.open\] generation=\d+',s,120);time.sleep(1)
-  # Startup programs: seven pages back from the first (Bluetooth, Updates and Storage come last). Mesh is the third program.
-  keys('pgup','pgup','pgup','pgup','pgup','pgup','pgup','down','down')
+  # Startup programs: eight pages back from the first (Bluetooth, Language & Region, Updates and Storage come last). Mesh is the third program.
+  keys('pgup','pgup','pgup','pgup','pgup','pgup','pgup','pgup','down','down')
   s=len(t());q.key('right');g['wait'](r'\[settings\.set\] key=33 value=4 status=0',s,30)
   g['wait'](r'\[files\.config\.set\] caller=\d+ key=33 value=4 status=0',s,30)
   # Shortcuts: the overview is the third row; Left from "default" wraps to Escape.
@@ -56,8 +56,8 @@ def main():
   g['wait'](r'\[settings\.facts\] page=setup status=0 slot=\S+ version=\S+ filesystem=- health=- image=(hashing \d+%|[0-9a-f]{64})\n',s,30)
   m=g['wait'](r'\[settings\.facts\] page=setup status=0 slot=(\S+) version=\S+ filesystem=- health=- image=([0-9a-f]{64})\n',s,300);out['image']=m[2]
   out['about_requests']=t()[s:].count('page=setup status=0')
-  # Updates and Storage: seven pages on from About, after Privacy and Bluetooth. Files answers Tatami alone.
-  s=len(t());keys('pgdn','pgdn','pgdn','pgdn','pgdn','pgdn','pgdn')
+  # Updates and Storage: eight pages on from About, after Privacy, Bluetooth and Language & Region. Files answers Tatami alone.
+  s=len(t());keys('pgdn','pgdn','pgdn','pgdn','pgdn','pgdn','pgdn','pgdn')
   m=g['wait'](r'\[settings\.facts\] page=updates status=0 slot=(none|a|b) ',s,30);out['slot']=m[1]
   g['wait'](r'\[files\.facts\] topic=1 bytes=\d+',s,5)
   s=len(t());keys('pgdn')
