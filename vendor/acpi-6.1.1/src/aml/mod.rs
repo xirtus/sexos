@@ -1730,9 +1730,12 @@ where
                     context.start(OpInFlight::new(Opcode::CreateField, &[ResolveBehaviour::TermArg; 3]))
                 }
 
+                // SexOS: `LNot` takes one operand. Upstream started it with two, so it swallowed
+                // the next term and then failed: `If (!IBSY || (IERR == One))` in the x17 R1's
+                // `\IPCS`, and every other plain `!x`.
+                Opcode::LNot => context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg])),
                 Opcode::LAnd
                 | Opcode::LOr
-                | Opcode::LNot
                 | Opcode::LNotEqual
                 | Opcode::LLessEqual
                 | Opcode::LGreaterEqual
@@ -2200,21 +2203,29 @@ where
         let index = index.clone().unwrap_transparent_reference().as_integer()? as usize;
         let length = length.clone().unwrap_transparent_reference().as_integer()? as usize;
 
-        let result = match **source {
+        /*
+         * SexOS: the source may sit in a Local or Arg (`Mid (Local1, 0, 31, FLD)`, the x17
+         * R1's `\MDBG`): look through the slot. Upstream matched the slot's reference and
+         * failed with "Mid on String". The end is clamped to the source's length (upstream
+         * clamped to `index + len`, past the end for any index > 0), and a string is cut by
+         * bytes, as AML strings are ASCII.
+         */
+        let source = source.clone().unwrap_transparent_reference();
+        let result = match *source {
             Object::String(ref string) => {
                 if index >= string.len() {
                     Object::String(String::new())
                 } else {
-                    let upper = usize::min(index + length, index + string.len());
-                    let chars = &string[index..upper];
-                    Object::String(String::from(chars))
+                    let upper = usize::min(index.saturating_add(length), string.len());
+                    let chars = &string.as_bytes()[index..upper];
+                    Object::String(String::from_utf8_lossy(chars).into_owned())
                 }
             }
             Object::Buffer(ref buffer) => {
                 if index >= buffer.len() {
                     Object::Buffer(vec![])
                 } else {
-                    let upper = usize::min(index + length, index + buffer.len());
+                    let upper = usize::min(index.saturating_add(length), buffer.len());
                     let bytes = &buffer[index..upper];
                     Object::Buffer(bytes.to_vec())
                 }
@@ -2587,11 +2598,22 @@ where
     fn do_field_write(&self, field: &FieldUnit, value: WrappedObject) -> Result<(), AmlError> {
         trace!("AML field write. Field = {:?}. Value = {}", field, value);
         let value = value.unwrap_reference();
-        let value_bytes = match &*value {
+        /*
+         * SexOS: a String is stored as its bytes (ACPI 6.5 §19.3.5.7), and whatever is stored is
+         * zero-extended or cut to the field's length. Upstream refused strings and read past
+         * the end of any value shorter than the field. The x17 R1's `\MDBG` stores a 31
+         * character string into a 256-bit field of its debug buffer.
+         */
+        let source_bytes = match &*value {
             Object::Integer(value) => &value.to_le_bytes() as &[u8],
             Object::Buffer(bytes) => bytes,
+            Object::String(string) => string.as_bytes(),
             _ => Err(AmlError::ObjectNotOfExpectedType { expected: ObjectType::Integer, got: value.typ() })?,
         };
+        let mut padded = vec![0u8; field.bit_length.div_ceil(8).max(8)];
+        let copied = usize::min(padded.len(), source_bytes.len());
+        padded[..copied].copy_from_slice(&source_bytes[..copied]);
+        let value_bytes = padded.as_slice();
         let access_width_bits = field.flags.access_type_bytes()? * 8;
 
         enum WriteSink<'a> {
