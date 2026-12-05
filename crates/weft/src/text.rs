@@ -151,6 +151,10 @@ impl Fonts {
         if let Some(fb) = &self.fallback {
             if let Some((id, f)) = fb.outline(c as u32) { return f.glyph(c as u32).map(|g| (10 + id, g)); }
         }
+        // Colour emoji come before the stack's symbol face (as in sex_font::fallback),
+        // so a heart is the emoji, not Symbols 2's outline.
+        #[cfg(feature = "color-emoji")]
+        if self.emoji.as_ref().is_some_and(|e| e.has(c as u32)) { return None; }
         // The program's shared stack (font pack): Georgian, Greek, Hebrew, Han and
         // Hangul in the reader's shapes.
         let bold = face.style.bold;
