@@ -948,7 +948,11 @@ pub(super) fn install_recording_binding(task:Option<u32>){
 }
 /// One question to the person per program row: (ticket, mode, suggestion, answer).
 #[derive(Clone, Copy)]
-struct Pick { ticket: u32, mode: u8, hint: [u8; w::PICK_HINT_MAX], hint_len: usize, answer: Answer }
+/// `shown_to`: the picker run that listed the question first (its row + 1, `SPINDLE_PICKER`
+/// for Spindle, 0 for none yet). Only that run sees it afterwards, so two Loom windows
+/// never both open a Save As box for one question.
+struct Pick { ticket: u32, mode: u8, hint: [u8; w::PICK_HINT_MAX], hint_len: usize, answer: Answer, shown_to: u16 }
+const SPINDLE_PICKER: u16 = u16::MAX;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer { Waiting, Cancelled, Chosen }
 static mut PICKS: [Option<Pick>; PROGRAM_ROWS] = [None; PROGRAM_ROWS];
@@ -1263,7 +1267,7 @@ fn picker(program: Option<usize>, r: w::Request, path: &[u8], data: &mut [u8]) -
             // Only a name: a suggestion can't point anywhere.
             for (i, b) in data[1..1 + n].iter().enumerate() { hint[i] = if *b == b'/' || *b < 0x20 { b'_' } else { *b }; }
             let ticket = unsafe { PICK_TICKET = PICK_TICKET % 0xFF_FFFE + 1; PICK_TICKET };
-            picks[k] = Some(Pick { ticket, mode, hint, hint_len: n, answer: Answer::Waiting });
+            picks[k] = Some(Pick { ticket, mode, hint, hint_len: n, answer: Answer::Waiting, shown_to: 0 });
             sex_pdx::serial_record!("[files.pick.asked] row={} mode={} ticket={}", k, mode, ticket);
             (w::OK, ticket)
         }
@@ -1291,9 +1295,16 @@ fn picker(program: Option<usize>, r: w::Request, path: &[u8], data: &mut [u8]) -
             };
             if !whole { return (w::DENIED, 0); }
             if r.kind == w::PICKS {
+                let me = program.map_or(SPINDLE_PICKER, |k| k as u16 + 1);
                 let mut used = 0;
-                for (row, pick) in picks.iter().enumerate() {
-                    let Some(p) = pick.filter(|p| p.answer == Answer::Waiting) else { continue };
+                for (row, pick) in picks.iter_mut().enumerate() {
+                    let Some(p) = pick.as_mut().filter(|p| p.answer == Answer::Waiting) else { continue };
+                    // A picker that has gone (its row unbound) gives the question back.
+                    let holder_gone = p.shown_to != 0 && p.shown_to != SPINDLE_PICKER && bindings[p.shown_to as usize - 1].is_none();
+                    if p.shown_to != 0 && p.shown_to != me && !holder_gone { continue; }
+                    if p.shown_to != me { sex_pdx::serial_record!("[files.pick.shown] row={} ticket={} to={}", row, p.ticket, me); }
+                    p.shown_to = me;
+                    let p = *p;
                     let Some(b) = bindings[row].as_ref() else { continue };
                     let data_dir = sex_pdx::program_store::DATA;
                     let name = &b.root[data_dir.len().min(b.len)..b.len];
