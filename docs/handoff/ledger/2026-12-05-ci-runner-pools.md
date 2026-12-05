@@ -15,3 +15,4 @@
   when an input changed; master pushes, nightly and manual runs always run them. First user: the
   native LLVM cross-build (llvm-sexos), whose LLVM sources are pinned. `build` accepts it skipped when
   its inputs did not change.
+- fork-gate-queue.yml: checkout without persisted credentials (the GITHUB_TOKEN header overrode FORK_TOKEN on push: 403), default 2 fork runs at once. First live tick with the tokens merged #1104 on its green Xaebia build.
