@@ -174,7 +174,11 @@ pub fn fan_command(sb: &mut Scrollback) {
 /// restores the saved PCI headers. `aml` logs the firmware's power methods. Logs
 /// `[sexacpi.gpu]`.
 pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
-    let usage = b"Usage: gpu nvidia auto|on|off|status|aml [page]";
+    let usage = b"Usage: gpu nvidia auto|on|off|status|aml [page]   or   gpu nvk add-one";
+    if let Some(rest) = args.strip_prefix(b"nvk") {
+        crate::gpu_nvk_command::command(rest.trim_ascii(), sb);
+        return;
+    }
     let mut words = args.split(|b| *b == b' ').filter(|w| !w.is_empty());
     let (Some(b"nvidia"), what) = (words.next(), words.next()) else { sb.push(usage); return; };
     // `aml N`: page N of the firmware dump (in the index bits).
