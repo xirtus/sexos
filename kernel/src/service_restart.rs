@@ -459,6 +459,8 @@ fn poll_one(index: usize) -> bool {
         let Some(mut swap) = PENDING.try_lock() else { return true };
         if swap.pd == s.pd { apply_swap(&mut s, pd, &swap); swap.pd = 0; PENDING_PD.store(0, Ordering::Release); }
     }
+    // Pages the dead run lent to programs leave their sight before the new run reuses them.
+    if crate::app_resources::end_loans_of(s.pd).is_none() { return true; }
     for page in s.pages[..s.count].iter().filter(|p| p.pristine != 0) { crate::boot_memory::copy_frame(page.pristine, page.frame); }
     // Requests to the dead run, and answers it was owed, belong to that run.
     let (dropped, _) = pd.inbox.clear();
