@@ -315,3 +315,48 @@ fn window_close_with_unsaved_work_asks_first() {
     assert!(h.quit, "S saves through the Save As dialog, then closes");
     assert_eq!(h.files.get(b"draft.txt".as_slice()).map(|v| v.as_slice()), Some(b"draft".as_slice()));
 }
+
+#[test]
+fn symbols_definition_and_word_completion_from_the_open_file() {
+    let src = "fn alpha() {}\nstruct Beta;\nfn main() {\n    alpha();\n    let total = 1;\n    tot";
+    let (mut a, mut h, mut px) = app_with(&[("main.rs", src)]);
+    a.open(b"main.rs", &mut h);
+    a.draw(&mut px, W, H);
+    a.run(Command::GotoSymbol, &mut h);
+    let Overlay::List { items, .. } = &a.overlay else { panic!("symbol list") };
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["fn alpha", "struct Beta", "fn main"]);
+    a.draw(&mut px, W, H);
+    typed(&mut a, &mut h, "beta\n");
+    assert_eq!(a.tabs.list[a.tabs.active].ed.cursor(), src.find("Beta").unwrap());
+    // F12 on the call jumps to the declaration.
+    a.tabs.list[a.tabs.active].ed.set_cursor(src.find("alpha();").unwrap() + 1);
+    a.run(Command::GotoDefinition, &mut h);
+    assert_eq!(a.tabs.list[a.tabs.active].ed.cursor(), src.find("alpha").unwrap());
+    // Ctrl+Space completes a word already in the document.
+    a.tabs.list[a.tabs.active].ed.set_cursor(src.len());
+    a.key(KeyIn::ctrl(' '), &mut h);
+    assert!(matches!(a.overlay, Overlay::List { .. }));
+    a.draw(&mut px, W, H);
+    a.key(KeyIn::named(Named::Enter), &mut h);
+    assert!(text(&a).ends_with("    total"), "{}", text(&a));
+    a.key(KeyIn::ctrl('z'), &mut h);
+    assert!(text(&a).ends_with("    tot"));
+}
+
+#[test]
+fn changed_files_compare_the_folder_with_the_git_index() {
+    let index: &[u8] = include_bytes!("../../../tests/fixtures/quil-git-index");
+    let tracked = quil_core::git::parse_index(index).unwrap();
+    assert!(tracked.len() >= 2);
+    let (mut a, mut h, mut px) = app_with(&[("readme.txt", "x")]);
+    h.files.insert(b".git/index".to_vec(), index.to_vec());
+    h.files.insert(b".git/HEAD".to_vec(), b"ref: refs/heads/main\n".to_vec());
+    h.files.insert(tracked[0].path.clone(), b"changed since the index".to_vec());
+    a.run(Command::GitChanges, &mut h);
+    let Overlay::List { items, .. } = &a.overlay else { panic!("changed files: {}", a.status) };
+    let first = lossy(&tracked[0].path);
+    assert!(items.iter().any(|i| i.label == first && i.detail == "Modified"));
+    assert!(items.iter().any(|i| i.detail == "Deleted"));
+    a.draw(&mut px, W, H);
+}

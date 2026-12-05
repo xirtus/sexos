@@ -30,7 +30,8 @@ use alloc::{format, vec};
 use quil_core::buffer::{Buffer, MemSource};
 use quil_core::editor::{After, Editor, Motion, Sel};
 use quil_core::fuzzy;
-use quil_core::highlight;
+use quil_core::highlight::{self, Lang};
+use quil_core::{git, lsp};
 use quil_core::keymap::{self, Command, Keymap, Keys, Lookup, Named, Press, K};
 use quil_core::project::{self, Query, Tree};
 use quil_core::vim::{self, VKey, Vim};
@@ -96,6 +97,28 @@ pub enum Overlay {
     Palette { query: String, sel: usize },
     QuickOpen { query: String, sel: usize, files: Vec<Vec<u8>> },
     Search { query: String, with: String, field: usize, hits: Vec<project::Hit>, sel: usize, note: String },
+    /// A list to pick from: symbols, completions, bracket problems, changed files.
+    List { title: &'static str, query: String, sel: usize, items: Vec<ListItem> },
+}
+
+/// One row of [`Overlay::List`] and what choosing it does.
+#[derive(Clone, Debug)]
+pub struct ListItem { pub label: String, pub detail: String, pub icon: &'static str, pub go: Go }
+
+#[derive(Clone, Debug)]
+pub enum Go {
+    /// Put the cursor at this byte of the current document.
+    At(usize),
+    /// Open this file.
+    Open(Vec<u8>),
+    /// Replace bytes `start..cursor` of the current document with this text.
+    Insert { start: usize, text: String },
+}
+
+/// The rows of a list that match what is typed, as (index, item).
+pub fn list_rank<'a>(query: &str, items: &'a [ListItem]) -> Vec<(usize, &'a ListItem)> {
+    let q = query.to_ascii_lowercase();
+    items.iter().enumerate().filter(|(_, it)| q.is_empty() || it.label.to_ascii_lowercase().contains(&q) || it.detail.to_ascii_lowercase().contains(&q)).collect()
 }
 
 /// An open menu: where, and its rows (label, shortcut, icon, checked, command).
@@ -458,6 +481,8 @@ impl App {
                 else if self.focus == Focus::Tree { self.show_tree = false; self.focus = Focus::Editor; } else { self.focus = Focus::Tree; }
             }
             Command::ToggleNumbers => self.numbers = !self.numbers,
+            Command::GotoSymbol | Command::GotoDefinition | Command::Complete | Command::CheckBrackets => self.code_list(c, h),
+            Command::GitChanges => self.git_changes(h),
             Command::AddCursorAbove => self.tabs.list[i].ed.add_cursor(false),
             Command::AddCursorBelow => self.tabs.list[i].ed.add_cursor(true),
             Command::AddNextOccurrence => { self.tabs.list[i].ed.add_next_occurrence(); }
@@ -787,6 +812,16 @@ impl App {
                     }
                 }
             }
+            Overlay::List { query, sel, items, .. } => {
+                edit(query);
+                let ranked = list_rank(query, items);
+                if typed.is_some() || bs { *sel = 0; }
+                *sel = (*sel as isize + updown).clamp(0, ranked.len().saturating_sub(1) as isize) as usize;
+                if enter {
+                    keep = false;
+                    if let Some((_, it)) = ranked.get(*sel) { let go = it.go.clone(); self.list_go(go, h); }
+                }
+            }
             Overlay::None => keep = false,
         }
         if keep && matches!(self.overlay, Overlay::None) { self.overlay = take; }
@@ -802,6 +837,105 @@ impl App {
         h.log(&format!("[quil.code.search] matches={} files={} ms={}", found.len(), read, ms));
         *hits = found;
         *sel = 0;
+    }
+
+    /// Symbols, the declaration under the cursor, word completion and bracket checks,
+    /// from `quil_core::lsp` over the open document (no language server needed).
+    fn code_list(&mut self, c: Command, h: &mut dyn Host) {
+        let t = self.tab();
+        let lang = match t.lang { Lang::Rust => "rust", Lang::Python => "python", Lang::Js => "javascript", _ => "" };
+        let bytes = t.ed.text();
+        if bytes.len() > 4 << 20 { self.status = String::from("This file is too big for the symbol list"); return; }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let cursor = t.ed.cursor().min(text.len());
+        let at = |line: u32, ch: u32| lsp::offset_at_position(&text, line as u64, ch as u64).unwrap_or(0);
+        let (title, items): (&'static str, Vec<ListItem>) = match c {
+            Command::GotoDefinition => {
+                match lsp::definition(&text, lang, cursor) {
+                    Some(s) => { let to = at(s.line, s.character); self.list_go(Go::At(to), h); h.log(&format!("[quil.code.definition] name={} line={}", s.name, s.line + 1)); }
+                    None => self.status = String::from(if lang.is_empty() { "Go to Definition knows Rust, Python and JavaScript" } else { "No single declaration of that name in this file" }),
+                }
+                return;
+            }
+            Command::GotoSymbol => {
+                if lang.is_empty() { self.status = String::from("Symbols are listed for Rust, Python and JavaScript"); return; }
+                let items = lsp::symbols(&text, lang).into_iter().map(|s| ListItem {
+                    detail: format!("line {}", s.line + 1), icon: "list", go: Go::At(at(s.line, s.character)),
+                    label: format!("{}{}", match s.kind { 12 => "fn ", 23 => "struct ", 10 => "enum ", 11 => "trait ", 5 => "class ", 2 => "mod ", _ => "" }, s.name),
+                }).collect();
+                ("Go to symbol", items)
+            }
+            Command::Complete => {
+                let (start, mut words) = lsp::complete(&text, lang, cursor);
+                // Words already in the document, as Kate's word completion offers.
+                let prefix = &text[start..cursor];
+                if !prefix.is_empty() {
+                    for w in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                        if words.len() >= 12 { break; }
+                        if w.len() > prefix.len() && w.starts_with(prefix) && !words.iter().any(|x| x == w) { words.push(String::from(w)); }
+                    }
+                }
+                if words.is_empty() { self.status = String::from("No completions here"); return; }
+                let items = words.into_iter().map(|w| ListItem { detail: String::new(), icon: "edit", go: Go::Insert { start, text: w.clone() }, label: w }).collect();
+                ("Complete word", items)
+            }
+            _ => {
+                let items: Vec<ListItem> = lsp::diagnose(&text, lang).into_iter().map(|d| ListItem {
+                    detail: format!("line {}", d.line + 1), icon: "warning", go: Go::At(at(d.line, d.character)), label: d.message,
+                }).collect();
+                if items.is_empty() { self.status = String::from("Brackets match; no trailing spaces"); return; }
+                ("Bracket and spacing problems", items)
+            }
+        };
+        h.log(&format!("[quil.code.list] title={title} items={}", items.len()));
+        self.overlay = Overlay::List { title, query: String::new(), sel: 0, items };
+    }
+
+    /// Files whose contents differ from the Git index in the open folder.
+    fn git_changes(&mut self, h: &mut dyn Host) {
+        let root = self.root.clone();
+        let mut fs = HostFs(h);
+        let Some(index) = quil_core::project::Fs::read(&mut fs, &project::join(&root, b".git/index")) else {
+            self.status = String::from("The open folder is not a Git repository");
+            return;
+        };
+        let branch = quil_core::project::Fs::read(&mut fs, &project::join(&root, b".git/HEAD")).and_then(|b| git::head_label(&b)).unwrap_or_default();
+        let tracked = match git::parse_index(&index) { Ok(t) => t, Err(e) => { self.status = format!("Git index not understood ({e:?})"); return; } };
+        let mut items = Vec::new();
+        for t in tracked.iter().filter(|t| t.stage == 0).take(5000) {
+            let path = project::join(&root, &t.path);
+            let state = match fs.0.stat(&path) {
+                Err(_) => Some("Deleted"),
+                Ok(st) if st.size != t.size as u64 => Some("Modified"),
+                Ok(st) if st.size > git::MAX_FILE => None,
+                Ok(_) => match quil_core::project::Fs::read(&mut fs, &path) { Some(b) if git::blob_id(&b) != t.id => Some("Modified"), _ => None },
+            };
+            if let Some(state) = state {
+                items.push(ListItem { label: lossy(&t.path), detail: String::from(state), icon: sex_icons::file_for(&t.path, false), go: if state == "Deleted" { Go::At(usize::MAX) } else { Go::Open(path) } });
+            }
+        }
+        for t in tracked.iter().filter(|t| t.stage != 0) {
+            if !items.iter().any(|i| i.label.as_bytes() == t.path.as_slice()) {
+                items.push(ListItem { label: lossy(&t.path), detail: String::from("Conflict"), icon: "warning", go: Go::Open(project::join(&root, &t.path)) });
+            }
+        }
+        h.log(&format!("[quil.git.changes] branch={branch} files={}", items.len()));
+        if items.is_empty() { self.status = format!("No changes{}", if branch.is_empty() { String::new() } else { format!(" on {branch}") }); return; }
+        self.overlay = Overlay::List { title: if branch.is_empty() { "Changed files" } else { "Changed files on this branch" }, query: String::new(), sel: 0, items };
+    }
+
+    fn list_go(&mut self, go: Go, h: &mut dyn Host) {
+        match go {
+            Go::At(usize::MAX) => self.status = String::from("That file was deleted"),
+            Go::At(at) => { self.tab().ed.set_cursor(at); self.focus = Focus::Editor; }
+            Go::Open(path) => self.open(&path, h),
+            Go::Insert { start, text } => {
+                let ed = &mut self.tab().ed;
+                let cursor = ed.cursor();
+                if start <= cursor { ed.set_selection(start, cursor); ed.type_text(text.as_bytes()); }
+                self.focus = Focus::Editor;
+            }
+        }
     }
 
     fn open_hit(&mut self, hit: &project::Hit, len: usize, h: &mut dyn Host) {
@@ -845,7 +979,9 @@ impl App {
             self.row("Save", "save", Command::Save), self.row("Save As…", "", Command::SaveAs), self.row("Close", "close", Command::CloseTab), sep(),
             self.row("Undo", "undo", Command::Undo), self.row("Redo", "redo", Command::Redo), sep(),
             self.row("Find…", "search", Command::Find), self.row("Replace…", "edit", Command::Replace), self.row("Find in Folder…", "", Command::ProjectSearch),
-            self.row("Go to Line…", "", Command::GotoLine), self.row("Go to File…", "file-text", Command::QuickOpen), sep(),
+            self.row("Go to Line…", "", Command::GotoLine), self.row("Go to File…", "file-text", Command::QuickOpen),
+            self.row("Go to Symbol…", "list", Command::GotoSymbol), self.row("Go to Definition", "", Command::GotoDefinition),
+            self.row("Changed Files (Git)…", "", Command::GitChanges), sep(),
             sidebar, numbers, self.row("Zoom In", "plus", Command::ZoomIn), self.row("Zoom Out", "minus", Command::ZoomOut), sep(),
             self.row("Command Palette…", "command", Command::Palette), self.row("Quit", "power", Command::Quit),
         ]
@@ -856,7 +992,7 @@ impl App {
         vec![
             self.row("Cut", "cut", Command::Cut), self.row("Copy", "copy", Command::Copy), self.row("Paste", "paste", Command::Paste), sep(),
             self.row("Select All", "", Command::SelectAll), sep(),
-            self.row("Toggle Comment", "", Command::ToggleComment), self.row("Duplicate Line", "", Command::DuplicateLine), self.row("Find Selection", "search", Command::Find),
+            self.row("Complete Word", "", Command::Complete), self.row("Toggle Comment", "", Command::ToggleComment), self.row("Duplicate Line", "", Command::DuplicateLine), self.row("Find Selection", "search", Command::Find),
         ]
     }
 

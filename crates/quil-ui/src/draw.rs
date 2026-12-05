@@ -511,6 +511,15 @@ impl App {
                 extra.push((if note.is_empty() { String::from("Enter searches the folder. Tab: replace field. Ctrl+A replaces in every file.") } else { note.clone() }, false));
                 ("Search in folder", query.clone(), Some((with.clone(), *field == 1)))
             }
+            Overlay::List { title, query, sel, items } => {
+                let ranked = crate::list_rank(query, items);
+                let first = sel.saturating_sub(max_rows - 1);
+                for (k, (_, it)) in ranked.iter().enumerate().skip(first).take(max_rows) {
+                    rows.push((it.label.clone(), it.detail.clone(), it.icon, k == *sel, k));
+                }
+                if ranked.is_empty() { extra.push((String::from("Nothing matches"), false)); }
+                (*title, query.clone(), None)
+            }
         };
         let field_h = 40;
         let mut h = 12 + field_h + 8;
@@ -535,7 +544,7 @@ impl App {
             if selected { c.round(rr, 7, mix_rgb(pal.card, pal.accent, 110)); } else if hover { c.round(rr, 7, mix_rgb(pal.card, pal.text, 14)); }
             let mut tx = rr.x + 12;
             if !icon.is_empty() {
-                let kind = if icon == "search" { sex_icons::Kind::Line } else { sex_icons::Kind::File };
+                let kind = if matches!(icon, "search" | "list" | "edit" | "warning") { sex_icons::Kind::Line } else { sex_icons::Kind::File };
                 ink.icon(c, kind, icon, tx, rr.y + (PANEL_ROW - 16) / 2, 16, if selected { pal.text } else { pal.text_dim });
                 tx += 26;
             }
