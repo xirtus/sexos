@@ -9,3 +9,9 @@
 - satin.yml: a new push to a PR cancels its older run.
 - Program ELFs are reproducible: fortune and jot built byte-identical from clean target dirs at two
   checkout paths. v332 vs v333 program hashes differed because sex-app changed between them.
+- Rust CI cost by job (pull requests, 24 h): Proof builds 24%, Native LLVM cross-build 9% (58 min per
+  run, from source, no cache), Lossless encoder 8%, Host regressions 7%, wild linker 6%.
+- scripts/ci_paths.sh + scripts/ci_paths.conf: heavy jobs with narrow inputs run on pull requests only
+  when an input changed; master pushes, nightly and manual runs always run them. First user: the
+  native LLVM cross-build (llvm-sexos), whose LLVM sources are pinned. `build` accepts it skipped when
+  its inputs did not change.

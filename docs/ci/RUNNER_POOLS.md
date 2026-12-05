@@ -34,3 +34,10 @@ SexOS CI has two pools of GitHub-hosted runners:
 - Fork: 127 runs, 346 job-hours, queue median 0 min, but mostly idle after 21:00 UTC (0 to 12 jobs
   average). Automatic overflow needs the two token secrets.
 - x17 test image: 21 min wall (median), of which about 18 min is the image build.
+
+## Heavy jobs scoped by path
+
+`scripts/ci_paths.conf` lists the inputs of heavy jobs; on pull requests they run only when an input
+changed (`scripts/ci_paths.sh`), and the nightly full run runs them always. Now: the native LLVM tools
+cross-build (about 1 hour, 9% of PR CI). Add a job only when its inputs are narrow and listed
+completely, and say in the conf what a miss would let through until the nightly run.
