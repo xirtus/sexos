@@ -27,7 +27,8 @@ static mut STATE: State = State::Untried;
 /// not committed one request at a time (each commit costs two device flushes, and a save
 /// is four or five requests). They are committed together on SYNC, before any larger
 /// change, once this many bytes wait, when no request has come for `COMMIT_DELAY` ticks,
-/// and never later than `COMMIT_AGE` ticks after the first of them. A commit is all or
+/// when a rename publishes a save, and never later than `COMMIT_AGE` ticks after the
+/// first of them. A commit is all or
 /// nothing, so a power cut leaves the files as they were before or after the whole
 /// group; a program that needs its bytes on the disk before it goes on asks with SYNC.
 const COMMIT_BYTES: u64 = 8 * 1024 * 1024;
@@ -1861,7 +1862,12 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         Ok(value) => {
             if grouped || (batched && value != 0) {
                 pend(if grouped { 1 } else { value as u64 });
-                if unsafe { UNCOMMITTED >= COMMIT_BYTES || LAST_WRITE.saturating_sub(FIRST_WRITE) >= COMMIT_AGE } { commit_writes(fs); }
+                // A rename is how a save is published (write the saving name, rename it
+                // over the file): the program says "saved" on this reply, so the group
+                // (the create and the writes before it, and this) is on the disk first.
+                let publish = grouped && r.kind == w::RENAME;
+                if publish || unsafe { UNCOMMITTED >= COMMIT_BYTES || LAST_WRITE.saturating_sub(FIRST_WRITE) >= COMMIT_AGE } { commit_writes(fs); }
+                if publish && fs.has_changes() { return w::reply(r.seq, w::IO, 0); }
             }
             if r.kind == w::SYNC { unsafe { UNCOMMITTED = 0; } }
             if !read_only { crate::organize::after(fs, r.kind, path); }

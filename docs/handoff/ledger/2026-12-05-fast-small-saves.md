@@ -27,8 +27,11 @@ file) took about 3.9 s. Two causes in Files and sexfs, none in the drive:
   and the files it frees are at most 16 MiB, so it cannot run out of room half way;
   otherwise it commits alone as before. The encrypted home and other volumes are
   unchanged.
-- Durability: as on Linux, a create or rename is on the disk a moment after the reply,
-  not before it. A commit is all or nothing, so a power cut leaves the old file or the
+- Durability: a rename commits the group before it replies, so a save (write the
+  saving name, rename it over the file) is on the disk when the program hears "saved",
+  in one commit instead of three or four (the Chastity autofill gate cuts power right
+  after `[chastity.saved]`). A create, remove or truncate alone is on the disk a moment
+  after its reply, as on Linux. A commit is all or nothing, so a power cut leaves the old file or the
   new one, never a mix. Programs that need the bytes down first use SYNC (`fsync`).
 - Spindle: `sweep save [FOLDER]` times a small save step by step (refused remove,
   create, write 4 KiB, rename, sync), 16 rounds, and records `[spindle.sweep.save]`.
