@@ -8,8 +8,10 @@ and stage 2 (the power broker in `sexacpi`) are in `2026-12-05-dgpu-hybrid-broke
 - `crates/sex-pcipm/src/handover.rs`: the rules, host-tested (10 tests). A lease is
   `Parked` or `Held` and carries a reset generation. A claim names the generation the
   claimer read and is refused when stale, unpowered or already held. A release and the
-  holder's death both end in `Parked`; death also bumps the generation. Power may be cut
-  only while parked, and a cut bumps the generation. `Table` holds every enrolled lease
+  holder's death both end in `Parked`. Death leaves the lease dirty (nothing was reset,
+  so the generation stays): only a power cut cleans it, unless the claimer says it resets
+  the controller itself (`LEASE_RESETS_IT`; sound, not a GPU running its own firmware).
+  Power may be cut only while parked, and a cut bumps the generation. `Table` holds every enrolled lease
   for the kernel and marks a holder `wanted` when the power broker was refused because of it.
 - `kernel/src/lease_handover.rs`: the hardware half, with no device names. Parked means
   bus mastering off, MSI/MSI-X/INTx off, the IOMMU requester id pointing at nothing, and
@@ -44,9 +46,11 @@ and stage 2 (the power broker in `sexacpi`) are in `2026-12-05-dgpu-hybrid-broke
 ## Behaviour change to know
 
 On the NVIDIA boot entry a restarted `sexgpu-nv` no longer runs on the GPU the dead run
-left: its lease is parked with a new generation and the new run must claim it
-(`lease(slot)` then `lease_claim(slot, generation)`), which is what stage 3 builds on. A
-tree that leases the GPU's HDMI audio function to Bell needs the same two calls in Bell.
+left: its lease is parked and dirty, and a claim is refused (`LEASE_DIRTY`) until the
+power broker has cut the GPU's power, because its firmware may still be writing the DMA
+pool. After the cut the new run claims with `lease(slot)` then
+`lease_claim(slot, generation, false)`, which is what stage 3 builds on. A tree that
+leases the GPU's HDMI audio function to Bell claims it with `resets_it = true`.
 
 ## Not yet (later stages)
 

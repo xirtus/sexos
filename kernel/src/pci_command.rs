@@ -37,8 +37,8 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     if a==w::QUERY_WINDOW && b|c|d==0 { return window(pd,slot); }
     if a==w::QUERY_SUBSYSTEM && b|c|d==0 { return subsystem(pd,slot); }
     if a==sex_pdx::nvidia_gpu::QUERY_BARS && b|c|d==0 { return nvidia_bars(pd,slot); }
-    if matches!(a,w::LEASE_STATE|w::LEASE_CLAIM|w::LEASE_RELEASE) && c|d==0 {
-        return crate::capability_slot::decode_capability_slot(slot).map_or(fail,|slot|crate::lease_handover::call(pd,slot,a,b));
+    if matches!(a,w::LEASE_STATE|w::LEASE_CLAIM|w::LEASE_RELEASE) && d==0 {
+        return crate::capability_slot::decode_capability_slot(slot).map_or(fail,|slot|crate::lease_handover::call(pd,slot,a,b,c));
     }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};

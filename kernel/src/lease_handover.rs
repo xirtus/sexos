@@ -68,7 +68,8 @@ fn park(pd: &ProtectionDomain, hw: &Hw) {
     crate::serial_println!("[lease.handover.park] pd={} slot={} bus_master=0 irq=0 requester_detached={} view=0", pd.id, hw.slot, detached as u8);
 }
 
-/// The holder's run ended (service restart): its held leases park and count as reset.
+/// The holder's run ended (service restart): its held leases park, dirty until a power
+/// cut (or until a driver that resets its controller itself claims them).
 pub fn holder_died(pd: &ProtectionDomain) {
     let Some((dead, hw)) = table(|t| (t.0.holder_died(pd.id), t.1)) else { return };
     for hw in hw.iter().enumerate().filter(|(i, _)| dead & 1 << i != 0).filter_map(|(_, hw)| hw.as_ref()) {
@@ -85,17 +86,17 @@ pub fn power_restored(group: u8) { table(|t| t.0.power_restored(group)); }
 pub fn group_state(group: u8) -> (bool, bool) { table(|t| t.0.group_state(group)).unwrap_or((false, false)) }
 
 /// `LEASE_STATE`, `LEASE_CLAIM`, `LEASE_RELEASE` on the caller's own lease slot.
-pub fn call(pd: &ProtectionDomain, slot: u32, op: u64, seen: u64) -> [u64; 5] {
+pub fn call(pd: &ProtectionDomain, slot: u32, op: u64, seen: u64, flags: u64) -> [u64; 5] {
     // Only a lease BOOT gave this domain, with a command grant of its own.
     let Some(CapabilityData::Pci(device)) = pd.find_capability(slot).map(|c| c.data) else { return [w::DENIED, 0, 0, 0, 0] };
     if !device.command.is_some_and(|g| g.subject == pd.id) { return [w::DENIED, 0, 0, 0, 0]; }
     let answer = |r: Result<(usize, u32), (u64, u32)>| match r { Ok((_, g)) => [0, g as u64, 0, 0, 0], Err((status, g)) => [status, g as u64, 0, 0, 0] };
     match op {
         // A lease that is never handed over is always held, at generation 1.
-        w::LEASE_STATE => table(|t| t.0.find(pd.id, slot)).flatten().map_or([0, 1, 1, 1, 0], |(_, r)|
-            [0, r.lease.generation() as u64, (r.lease.state() == State::Held) as u64, r.lease.powered() as u64, r.wanted as u64]),
-        w::LEASE_CLAIM => {
-            let claimed = table(|t| t.0.claim(pd.id, slot, seen as u32).map(|(i, g)| (i, g, t.1[i]))).unwrap_or(Err((w::DENIED, 0)));
+        w::LEASE_STATE if flags == 0 => table(|t| t.0.find(pd.id, slot)).flatten().map_or([0, 1, 1, 1, 0], |(_, r)|
+            [0, r.lease.generation() as u64, (r.lease.state() == State::Held) as u64 | (r.lease.dirty() as u64) << 1, r.lease.powered() as u64, r.wanted as u64]),
+        w::LEASE_CLAIM if flags & !w::LEASE_RESETS_IT == 0 => {
+            let claimed = table(|t| t.0.claim(pd.id, slot, seen as u32, flags == w::LEASE_RESETS_IT).map(|(i, g)| (i, g, t.1[i]))).unwrap_or(Err((w::DENIED, 0)));
             if let Ok((_, generation, Some(hw))) = claimed {
                 let attached = crate::iommu::requester(pd.id, hw.at, true);
                 crate::device_irq::rearm(pd.id, slot as u64);
@@ -104,7 +105,7 @@ pub fn call(pd: &ProtectionDomain, slot: u32, op: u64, seen: u64) -> [u64; 5] {
             }
             answer(claimed.map(|(i, g, _)| (i, g)))
         }
-        w::LEASE_RELEASE => {
+        w::LEASE_RELEASE if flags == 0 => {
             let released = table(|t| t.0.release(pd.id, slot).map(|(i, g)| (i, g, t.1[i]))).unwrap_or(Err((w::DENIED, 0)));
             if let Ok((_, _, Some(hw))) = released { park(pd, &hw); }
             answer(released.map(|(i, g, _)| (i, g)))

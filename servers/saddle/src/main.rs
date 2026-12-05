@@ -83,7 +83,7 @@ pub extern "C" fn _start() -> ! {
             let until = sex_pdx::get_ticks() + 30_000;
             let claimed = loop {
                 match sex_pdx::pci_command::lease(l.slot) {
-                    Ok(s) if s.powered => break sex_pdx::pci_command::lease_claim(l.slot, s.generation).ok(),
+                    Ok(s) if s.powered => break sex_pdx::pci_command::lease_claim(l.slot, s.generation, false).ok(),
                     Ok(_) if sex_pdx::get_ticks() < until => sex_pdx::sys_yield(),
                     _ => break None,
                 }

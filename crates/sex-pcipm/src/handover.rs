@@ -30,20 +30,25 @@ pub enum Refused {
     Held,
     /// Nobody holds the lease, so there is nothing to release.
     NotHeld,
+    /// The last holder died without releasing: the function was not reset since, and the
+    /// claimer did not say it resets the function itself.
+    Dirty,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Lease { state: State, generation: u32, powered: bool }
+pub struct Lease { state: State, generation: u32, powered: bool, dirty: bool }
 
 impl Lease {
     /// As BOOT prepares it: parked, at generation 1 (0 never names a real generation).
-    pub const fn prepared(powered: bool) -> Lease { Lease { state: State::Parked, generation: 1, powered } }
+    pub const fn prepared(powered: bool) -> Lease { Lease { state: State::Parked, generation: 1, powered, dirty: false } }
     /// A lease BOOT hands straight to its driver, as every lease was before hand-over existed.
-    pub const fn held_from_boot() -> Lease { Lease { state: State::Held, generation: 1, powered: true } }
+    pub const fn held_from_boot() -> Lease { Lease { state: State::Held, generation: 1, powered: true, dirty: false } }
 
     pub const fn state(&self) -> State { self.state }
     pub const fn generation(&self) -> u32 { self.generation }
     pub const fn powered(&self) -> bool { self.powered }
+    /// The last holder died and the function has not lost power or been reset since.
+    pub const fn dirty(&self) -> bool { self.dirty }
     /// Power may be cut only while nobody drives the function.
     pub const fn may_cut_power(&self) -> bool { matches!(self.state, State::Parked) }
 
@@ -51,11 +56,15 @@ impl Lease {
 
     /// The claimer takes the lease. `seen` is the generation it read before deciding how to
     /// bring the function up. On success the caller maps the view and enables the lease.
-    pub fn claim(&mut self, seen: u32) -> Result<u32, Refused> {
+    /// `resets_it`: the claimer brings the function up from any state (it resets the
+    /// controller itself), so it may take a lease a dead holder left dirty. A function
+    /// that runs firmware of its own (a GPU) must not: only a power cut cleans it.
+    pub fn claim(&mut self, seen: u32, resets_it: bool) -> Result<u32, Refused> {
         if self.state == State::Held { return Err(Refused::Held); }
         if !self.powered { return Err(Refused::Unpowered); }
         if seen != self.generation { return Err(Refused::Stale { current: self.generation }); }
-        self.state = State::Held;
+        if self.dirty && !resets_it { return Err(Refused::Dirty); }
+        (self.state, self.dirty) = (State::Held, false);
         Ok(self.generation)
     }
 
@@ -67,12 +76,12 @@ impl Lease {
     }
 
     /// The holder's task ended. True when the caller must run the park steps (the same ones
-    /// a release runs). The function may be left in any state, so it also counts as reset:
-    /// the next claimer must not assume what the dead holder programmed.
+    /// a release runs). The function is left in whatever state the dead holder programmed
+    /// (its firmware may still run): the lease is dirty until a power cut, and the generation
+    /// stays, because nothing was reset.
     pub fn holder_died(&mut self) -> bool {
         if self.state != State::Held { return false; }
-        self.state = State::Parked;
-        self.bump();
+        (self.state, self.dirty) = (State::Parked, true);
         true
     }
 
@@ -81,7 +90,7 @@ impl Lease {
     /// [`Lease::holder_reset`].
     pub fn power_cut(&mut self) -> Result<u32, Refused> {
         if self.state == State::Held { return Err(Refused::Held); }
-        self.powered = false;
+        (self.powered, self.dirty) = (false, false);
         self.bump();
         Ok(self.generation)
     }
@@ -101,8 +110,7 @@ impl Lease {
     /// when a holder lost its function and the caller must run the park steps.
     pub fn power_lost(&mut self) -> bool {
         let held = self.state == State::Held;
-        self.state = State::Parked;
-        self.powered = false;
+        (self.state, self.powered, self.dirty) = (State::Parked, false, false);
         self.bump();
         held
     }
@@ -111,7 +119,7 @@ impl Lease {
 impl Refused {
     /// The status a refused claim or release answers (`sex_pdx::pci_command::LEASE_*`).
     pub const fn code(self) -> u64 {
-        match self { Refused::Held => 1, Refused::Unpowered => 2, Refused::Stale { .. } => 3, Refused::NotHeld => 4 }
+        match self { Refused::Held => 1, Refused::Unpowered => 2, Refused::Stale { .. } => 3, Refused::NotHeld => 4, Refused::Dirty => 5 }
     }
 }
 
@@ -150,8 +158,8 @@ impl<const N: usize> Table<N> {
         }
     }
     /// Ok((row to arm, generation)), or Err((status, current generation)).
-    pub fn claim(&mut self, owner: u32, slot: u32, seen: u32) -> Result<(usize, u32), (u64, u32)> {
-        self.change(owner, slot, |l| l.claim(seen).map(|_| ()))
+    pub fn claim(&mut self, owner: u32, slot: u32, seen: u32, resets_it: bool) -> Result<(usize, u32), (u64, u32)> {
+        self.change(owner, slot, |l| l.claim(seen, resets_it).map(|_| ()))
     }
     /// Ok((row to park, generation)), or Err((status, current generation)).
     pub fn release(&mut self, owner: u32, slot: u32) -> Result<(usize, u32), (u64, u32)> { self.change(owner, slot, |l| l.release()) }
@@ -189,18 +197,18 @@ mod tests {
     #[test]
     fn a_parked_powered_lease_is_claimed_with_the_current_generation() {
         let mut l = Lease::prepared(true);
-        assert_eq!(l.claim(l.generation()), Ok(1));
+        assert_eq!(l.claim(l.generation(), false), Ok(1));
         assert_eq!(l.state(), State::Held);
-        assert_eq!(l.claim(1), Err(Refused::Held));
+        assert_eq!(l.claim(1, false), Err(Refused::Held));
     }
 
     #[test]
     fn every_hand_over_goes_through_parked() {
         let mut l = Lease::held_from_boot();
-        assert_eq!(l.claim(1), Err(Refused::Held));
+        assert_eq!(l.claim(1, false), Err(Refused::Held));
         assert_eq!(l.release(), Ok(()));
         assert_eq!(l.release(), Err(Refused::NotHeld));
-        assert_eq!(l.claim(1), Ok(1), "a clean release keeps the generation: nothing was lost");
+        assert_eq!(l.claim(1, false), Ok(1), "a clean release keeps the generation: nothing was lost");
     }
 
     #[test]
@@ -211,20 +219,26 @@ mod tests {
         l.release().unwrap();
         assert!(l.may_cut_power());
         assert_eq!(l.power_cut(), Ok(2));
-        assert_eq!(l.claim(2), Err(Refused::Unpowered));
+        assert_eq!(l.claim(2, false), Err(Refused::Unpowered));
         l.power_restored();
-        assert_eq!(l.claim(1), Err(Refused::Stale { current: 2 }));
-        assert_eq!(l.claim(2), Ok(2));
+        assert_eq!(l.claim(1, false), Err(Refused::Stale { current: 2 }));
+        assert_eq!(l.claim(2, false), Ok(2));
     }
 
     #[test]
-    fn a_dead_holder_parks_the_lease_and_counts_as_a_reset() {
+    fn a_dead_holder_leaves_the_lease_dirty_until_a_power_cut() {
         let mut l = Lease::held_from_boot();
         assert!(l.holder_died());
         assert!(!l.holder_died(), "only once");
-        assert_eq!((l.state(), l.generation()), (State::Parked, 2));
-        assert_eq!(l.claim(1), Err(Refused::Stale { current: 2 }));
-        assert_eq!(l.claim(2), Ok(2));
+        assert_eq!((l.state(), l.generation(), l.dirty()), (State::Parked, 1, true), "nothing was reset");
+        assert_eq!(l.claim(1, false), Err(Refused::Dirty), "its firmware may still run");
+        assert_eq!(l.power_cut(), Ok(2));
+        l.power_restored();
+        assert_eq!(l.claim(2, false), Ok(2));
+        // A driver that resets its controller itself may take a dirty lease.
+        assert!(l.holder_died());
+        assert_eq!(l.claim(2, true), Ok(2));
+        assert!(!l.dirty());
     }
 
     #[test]
@@ -259,19 +273,19 @@ mod tests {
         assert_eq!(t.enroll(54, 28, 0, false, false), Some(0));
         assert!(!t.held(54, 28), "parked from BOOT");
         assert!(t.held(54, 29), "a lease that is not enrolled is always held");
-        assert_eq!(t.claim(54, 28, 1), Err((Refused::Unpowered.code(), 1)));
+        assert_eq!(t.claim(54, 28, 1, false), Err((Refused::Unpowered.code(), 1)));
         t.power_restored(0);
-        assert_eq!(t.claim(54, 28, 1), Ok((0, 1)));
+        assert_eq!(t.claim(54, 28, 1, false), Ok((0, 1)));
         assert_eq!(t.group_state(0), (true, true));
         assert!(!t.power_cut(0), "never under a driver");
         assert!(t.find(54, 28).unwrap().1.wanted);
         assert_eq!(t.release(54, 28), Ok((0, 1)));
         assert!(!t.find(54, 28).unwrap().1.wanted);
         assert!(t.power_cut(0));
-        assert_eq!(t.claim(54, 28, 1), Err((Refused::Unpowered.code(), 2)));
+        assert_eq!(t.claim(54, 28, 1, false), Err((Refused::Unpowered.code(), 2)));
         t.power_restored(0);
-        assert_eq!(t.claim(54, 28, 1), Err((Refused::Stale { current: 2 }.code(), 2)));
-        assert_eq!(t.claim(54, 28, 2), Ok((0, 2)));
+        assert_eq!(t.claim(54, 28, 1, false), Err((Refused::Stale { current: 2 }.code(), 2)));
+        assert_eq!(t.claim(54, 28, 2, false), Ok((0, 2)));
     }
 
     #[test]
@@ -282,13 +296,14 @@ mod tests {
         t.enroll(53, 22, 1, false, true);
         assert_eq!(t.holder_died(53), 0b001);
         assert!(!t.held(53, 20) && t.held(12, 21));
-        assert_eq!(t.find(53, 20).unwrap().1.lease.generation(), 2, "what it programmed is not trusted");
+        assert!(t.find(53, 20).unwrap().1.lease.dirty(), "what it programmed is not trusted");
+        assert_eq!(t.claim(53, 20, 1, false), Err((Refused::Dirty.code(), 1)));
         assert!(!t.power_cut(0), "the other function behind the port is still driven");
         assert_eq!(t.holder_died(12), 0b010);
         assert!(t.power_cut(0));
         assert_eq!(t.group_state(1), (true, false));
         assert_eq!(t.release(53, 22), Err((Refused::NotHeld.code(), 1)));
-        assert_eq!(t.claim(9, 9, 1), Err((u64::MAX, 0)), "not enrolled");
+        assert_eq!(t.claim(9, 9, 1, false), Err((u64::MAX, 0)), "not enrolled");
     }
 
     #[test]

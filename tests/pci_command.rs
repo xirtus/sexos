@@ -22,7 +22,7 @@ mod virtio_boot{pub fn supported(vendor:u16,device:u16)->bool{vendor==crate::vir
 /// A lease that changes hands answers only while held; `PARKED` parks every lease here.
 mod lease_handover{pub static PARKED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
  pub fn held(_:u32,_:u32)->bool{!PARKED.load(std::sync::atomic::Ordering::SeqCst)}
- pub fn call(_:&crate::capability::ProtectionDomain,_:u32,_:u64,_:u64)->[u64;5]{[7,0,0,0,0]}}
+ pub fn call(_:&crate::capability::ProtectionDomain,_:u32,_:u64,_:u64,_:u64)->[u64;5]{[7,0,0,0,0]}}
 #[path="../kernel/src/pci_command.rs"]mod mechanism;
 mod ipc{pub const MAX_DOMAINS:usize=1024;}
 use pci_command as w;
