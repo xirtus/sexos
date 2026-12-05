@@ -8888,8 +8888,10 @@ dependencies = [
  "gridcraft-engine",
  "quick-xml 0.41.0",
  "serde_json",
+ "sex-font",
  "sex-office",
  "sex-std",
+ "sex-theme",
  "zip 3.0.0",
 ]
 
