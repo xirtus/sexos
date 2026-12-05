@@ -66,7 +66,13 @@ def main():
   m=g['wait'](r'\[web.ready\] target=(\d+) task=(\d+)',s,60);target,task=m[1],m[2]
   s=len(t());q.key('slash');time.sleep(.3);keys(local);q.key('ret')
   g['wait'](loaded,s,600);g['wait'](r'\[web.console\] level=0 shields ok script ran',s,60)
-  assert len(re.findall(r'\[web.shields.blocked\]',t()[s:]))==4 and not [h for h in hits if h in TRACKERS],hits
+  # Pictures are asked for after the first paint, so their blocks can follow the script's line.
+  for _ in range(60):
+   if len(re.findall(r'\[web.shields.blocked\]',t()[s:]))>=4:break
+   time.sleep(.5)
+  time.sleep(1)
+  blocked_local=re.findall(r'\[web.shields.blocked\] kind=(\S+)',t()[s:])
+  assert len(blocked_local)==4 and not [h for h in hits if h in TRACKERS],(blocked_local,hits)
   # Ctrl+Shift+S: Shields down for 10.0.2.2, and the page reloads.
   s=len(t());q.cmd('input-send-event',{'events':[{'type':'key','data':{'down':dn,'key':{'type':'qcode','data':x}}} for dn,ks in((True,('ctrl','shift','s')),(False,('s','shift','ctrl'))) for x in ks]})
   g['wait'](r'\[web.shields.toggle\] up=0 host=10\.0\.2\.2',s,60)
