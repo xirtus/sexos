@@ -5,7 +5,7 @@ This finite workflow does not replace alpha_session's 1800s/12-cycle policy.
 All app input is real QMP hardware, never an injected application operation.
 """
 from input_payload_profile import assert_payload_proof, require_payload_proof
-import argparse,gzip,hashlib,json,os,re,shutil,socket,subprocess,threading,time
+import argparse,gzip,hashlib,json,os,re,shutil,socket,subprocess,sys,threading,time
 from pathlib import Path
 import clipboard_workflow_gate as clip
 import http_content_gate as http
@@ -525,7 +525,7 @@ def run_boot(root,iso,binding,seed,out,c,model,resolution_text,recovery=False,ex
    try:check=verify_frame(snapshot,path.read_bytes(),frame,c,resolution,doc);break
    except(ValueError,KeyError,IndexError,OverflowError)as exc:error=str(exc);time.sleep(.05)
   else:
-   frame.update(serial_end=len(snapshot),serial_sha256=sha(snapshot.encode()),screenshot_sha256=sha(path.read_bytes()));(out/'failed-frame.json').write_text(json.dumps(dict(frame=frame,error=error),indent=2)+'\n');raise ValueError(name+': '+error)
+   frame.update(serial_end=len(snapshot),serial_sha256=sha(snapshot.encode()),screenshot_sha256=sha(path.read_bytes()));(out/'failed-frame.json').write_text(json.dumps(dict(frame=frame,error=error),indent=2)+'\n');print('\n'.join([line for line in snapshot.splitlines()if re.search(r'\[(quil|shell\.(focus|document|app\.viewport|wm)|display\.(focus|raise))',line)][-80:]),file=sys.stderr);raise ValueError(name+': '+error)
   frame.update(serial_end=len(snapshot),serial_sha256=sha(snapshot.encode()),screenshot_sha256=sha(path.read_bytes()),result=check);frames.append(frame);(out/'frames.json').write_text(json.dumps(frames,indent=2)+'\n');return check
  def launcher(action):
   start=len(text());key('grave_accent',pattern=r'\[shell.palette.item\] idx=0');key('ret',pattern=rf'\[launcher.action\] target=12 task=12 frame=153 action={action} .*activated=0 queued=0 accepted=1 ok=1 pixels=unconfirmed');wait(r'\[command_palette.close\]',start)
