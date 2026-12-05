@@ -12,6 +12,7 @@ sexfs = { path = "../../crates/sexfs", features = ["repair"] }
 sex-organize = { path = "../../crates/sex-organize" }
 sex-disk = { path = "../../crates/sex-disk" }
 sex-pkg = { path = "../../crates/sex-pkg" }
+sex-langpacks = { path = "../../crates/sex-langpacks" }
 sex-volumes = { path = "../../crates/sex-volumes" }
 sex-crypt = { path = "../../crates/sex-crypt" }
 sex-rt = { path = "../../sex-rt" }

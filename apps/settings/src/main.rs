@@ -15,6 +15,7 @@ mod about;
 mod candy_gui;
 mod facts;
 mod grants;
+mod lang_packs;
 mod model;
 mod os_migrator;
 mod profile_sync;
@@ -1244,6 +1245,11 @@ pub extern "C" fn _start() -> ! {
                                 sync_page_for_view(&mut m, v);
                                 if v == SidebarView::Install && !gui.install.loaded {
                                     refresh_install_parts(&mut window, gui, &mut m);
+                                } else if v == SidebarView::Languages {
+                                    // The region's own spelling is marked "Suggested", never grafted by itself.
+                                    let zone = m.values.value(sex_config::id::ZONE);
+                                    gui.languages.suggested = sex_config::ZONES.get(zone.max(0) as usize).and_then(|z| sex_langpacks::suggested_for_zone(z));
+                                    lang_packs::refresh(&mut window, &mut gui.languages);
                                 } else if v == SidebarView::Wifi {
                                     if !gui.wifi.loaded {
                                         load_wifi_conf(&mut window, gui);
@@ -1413,6 +1419,33 @@ pub extern "C" fn _start() -> ! {
                             UiAction::KeychainKind => gui.keychain.kind = (gui.keychain.kind + 1) % candy_gui::KEY_KINDS.len(),
                             UiAction::KeychainAdd => keychain_add(gui),
                             UiAction::KeychainPrune(row) => keychain_prune(gui, row),
+                            UiAction::OpenInputMethod(n) => {
+                                if let Some(lang) = sex_langpacks::language(n as usize) {
+                                    m.clear_search();
+                                    gui.view = SidebarView::Keyboard;
+                                    gui.scroll_y = 0;
+                                    sync_page_for_view(&mut m, SidebarView::Keyboard);
+                                    let note = candy_gui::languages::input_method_note(&lang);
+                                    sex_pdx::serial_record!("[settings.languages.input-method] locale={}", lang.locale);
+                                    m.say(&note);
+                                }
+                            }
+                            UiAction::ToggleLanguage(n) => {
+                                if gui.languages.busy.is_none() {
+                                    if let Some(lang) = sex_langpacks::language(n as usize) {
+                                        let grafting = !gui.languages.grafted.get(n as usize).copied().unwrap_or(false);
+                                        gui.languages.busy = Some(n);
+                                        let what = if grafting { "Grafting" } else { "Pruning" };
+                                        gui.languages.set_status(format!("{what} {}\u{2026}", lang.english).as_bytes(), false);
+                                        show(&mut window, &m, gui);
+                                        if let Some(said) = lang_packs::toggle(&mut window, &mut gui.languages, n as usize) {
+                                            m.say(said);
+                                        } else {
+                                            gui.languages.busy = None;
+                                        }
+                                    }
+                                }
+                            }
                             UiAction::CancelPassword => {
                                 m.password_key(27);
                             }
