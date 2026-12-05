@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # DISK_PERSISTENCE_GATE — frozen product gate for the disk/data layer + text-model V2.
 # Two boots sharing one NVMe image prove:
-#   boot 1: linen publishes 3 disk-backed session objects, spindle `disk`
+#   boot 1: Files mounts the disk workspace (3 objects), spindle `disk`
 #           command lists all 3 via REAL sync DiskFS probe, quil types +
 #           palette-saves to RamFS AND DiskFS ([quil.persist.save.ok]).
 #   boot 2: fresh RamFS, same NVMe — quil palette-load restores the document
-#           from DiskFS ([quil.persist.load.ok] with same doc, byte count and fingerprint),
+#           from DiskFS twice ([quil.persist.load.ok] with same doc, byte count and fingerprint),
 #           text-color occupancy appears inside the native Quil viewport.
 #           Document identity comes from matching transport fingerprints;
 #           this occupancy check does not identify document glyphs.
@@ -120,10 +120,8 @@ dd if=/dev/zero of="$NVME" bs=512 count=2048 2>/dev/null
 L="$GATE_DIR/b1.log"
 echo "[dpg] boot 1"
 boot "$L"
-wait_marker '\[linen\.ready\]' "$L" 90 || echo "[dpg] WARN ready timeout b1"
-# Linen's disk publish holds sexfiles through boot; user disk ops must land
-# after it (a mid-publish request can be lost under IPC contention).
-wait_marker '\[linen\.disk\.publish\.done\]' "$L" 300 || echo "[dpg] WARN publish timeout b1"
+wait_marker '\[sexfiles\.workspace\.mount\]' "$L" 90 || echo "[dpg] WARN workspace mount timeout b1"
+wait_marker '\[spindle\.ready\]' "$L" 300 || echo "[dpg] WARN spindle ready timeout b1"
 sleep 6
 
 # Spindle: focus, type "disk", run — all marker-verified
@@ -156,8 +154,8 @@ stop
 L2="$GATE_DIR/b2.log"
 echo "[dpg] boot 2"
 boot "$L2"
-wait_marker '\[linen\.ready\]' "$L2" 90 || echo "[dpg] WARN ready timeout b2"
-wait_marker '\[linen\.disk\.publish\.done\]' "$L2" 300 || echo "[dpg] WARN publish timeout b2"
+wait_marker '\[sexfiles\.workspace\.mount\]' "$L2" 90 || echo "[dpg] WARN workspace mount timeout b2"
+wait_marker '\[spindle\.ready\]' "$L2" 300 || echo "[dpg] WARN spindle ready timeout b2"
 sleep 6
 kv grave_accent '\[shell\.palette\.item\] idx=0' "$L2" 8
 kv j '\[shell\.palette\.select\] old=0 new=1' "$L2" 8
@@ -169,17 +167,15 @@ k ret
 wait_marker '\[quil\.persist\.load\.(ok|err|miss)' "$L2" 180 || echo "[dpg] WARN persist load timeout"
 sleep 2
 
-# LINEN_DISK_OPEN_V1: open the disk-backed quil doc from the Linen list —
-# 3rd entry (disk-nquil-v1) → Enter → shell intent → quil PD DiskFS load.
+# A second palette Load of the same saved document (the retired Linen list
+# used to open it a second way): both loads must match the save.
 kv grave_accent '\[shell\.palette\.item\] idx=0' "$L2" 8
 kv j '\[shell\.palette\.select\] old=0 new=1' "$L2" 8
-kv j '\[shell\.palette\.select\] old=1 new=2' "$L2" 8
-kv ret '\[shell\.palette\.exec\] idx=2' "$L2" 10
-sleep 3
-kv j '\[linen\.nav\.select\.ok\]|\[shell\.action\.select_next_linen\]' "$L2" 8
-kv j '\[linen\.nav\.select\.ok\]|\[shell\.action\.select_next_linen\]' "$L2" 8
+kv ret '\[shell\.palette\.exec\] idx=1' "$L2" 10
+sleep 2
+kv down '\[quil\.palette\.selected\] row=1' "$L2" 8
+kv down '\[quil\.palette\.selected\] row=2' "$L2" 8
 k ret
-wait_marker '\[quil\.open\.disk_doc\.recv\]' "$L2" 30 || echo "[dpg] WARN no disk_doc recv"
 # wait for the SECOND persist load completion (first was the palette load)
 d=$((SECONDS+240)); while ((SECONDS<d)); do
   [[ $(count_re '\[quil\.persist\.load\.(ok|err|miss)' "$L2") -ge 2 ]] && break
@@ -193,27 +189,20 @@ stop
 has1() { grep -qE "$1" "$GATE_DIR/b1.log" 2>/dev/null; }
 has2() { grep -qE "$1" "$GATE_DIR/b2.log" 2>/dev/null; }
 
-has1 '\[linen\.disk\.publish\.done\] count=3' && r linen_disk_publish_b1 PASS || r linen_disk_publish_b1 FAIL
-has2 '\[linen\.disk\.publish\.done\] count=3' && r linen_disk_publish_b2 PASS || r linen_disk_publish_b2 FAIL
-# Spindle's `disk` lists the published objects through its storage probe.
+has1 '\[sexfiles\.workspace\.mount\] ok=1' && r workspace_mount_b1 PASS || r workspace_mount_b1 FAIL
+has2 '\[sexfiles\.workspace\.mount\] ok=1' && r workspace_mount_b2 PASS || r workspace_mount_b2 FAIL
+# Spindle's `disk` lists the workspace objects through its storage probe.
 has1 '\[spindle\.probe\.result\] .*kind=done job=List' && [[ $(count_re '\[spindle\.probe\.entry\] object=' "$GATE_DIR/b1.log") -ge 3 ]] && r spindle_disk_cmd PASS || r spindle_disk_cmd FAIL
 has1 '\[quil\.persist\.save\.ok\]' && r quil_persist_save PASS || r quil_persist_save FAIL
 has2 '\[quil\.persist\.load\.ok\]' && r quil_persist_load_reboot PASS || r quil_persist_load_reboot FAIL
 
-# Both palette Load and Linen Open must restore the saved document's length
+# Both palette Loads must restore the saved document's length
 # and FNV-1a fingerprint. Missing/malformed evidence is a failure.
 python3 scripts/check_disk_persistence.py logs "$GATE_DIR/b1.log" "$GATE_DIR/b2.log" \
   >"$GATE_DIR/persistrows.txt" || FAILED=1
 cat "$GATE_DIR/persistrows.txt"
 
-has2 '\[linen\.quil\.disk_doc\.intent\].*ok=1' && r linen_disk_open_intent PASS || r linen_disk_open_intent FAIL
-# Quil no longer logs the receipt itself; the load it starts must follow Linen's intent.
-python3 - "$GATE_DIR/b2.log" <<'PY' && r quil_disk_doc_recv PASS || r quil_disk_doc_recv FAIL
-import re,sys
-t=open(sys.argv[1],errors='replace').read();i=re.search(r'\[linen\.quil\.disk_doc\.intent\].*ok=1',t)
-sys.exit(0 if i and re.search(r'\[quil\.persist\.load\.ok\]',t[i.end():]) else 1)
-PY
-[[ $(count_re '\[quil\.persist\.load\.ok\]' "$GATE_DIR/b2.log") -ge 2 ]] && r quil_disk_doc_load PASS || r quil_disk_doc_load FAIL
+[[ $(count_re '\[quil\.persist\.load\.ok\]' "$GATE_DIR/b2.log") -ge 2 ]] && r quil_second_load PASS || r quil_second_load FAIL
 grep -qE "$FAULT_RE" "$GATE_DIR/b1.log" && r fault_free_b1 FAIL || r fault_free_b1 PASS
 grep -qE "$FAULT_RE" "$GATE_DIR/b2.log" && r fault_free_b2 FAIL || r fault_free_b2 PASS
 ./scripts/rsp0_regression_gate.sh "$GATE_DIR/b1.log" >/dev/null 2>&1 && r rsp0_gate PASS || r rsp0_gate FAIL

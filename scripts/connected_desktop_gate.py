@@ -19,7 +19,6 @@ import tls_responsiveness_gate as desktop
 from desktop_close_gate import QMP
 from desktop_focus import focus_surface
 from check_document_disk import recover,fnv
-from check_desktop_pixels import final_view,verify as linen_pixels
 from check_quil_ui_pixels import view as quil_view,verify as quil_pixels
 from check_spindle_viewport_pixels import verify as spindle_pixels
 from check_nic_command import inspect as nic_check
@@ -28,7 +27,7 @@ from network_contention_gate import frozen_binding,cleanup_receipts,MAX_PCAP
 
 NAME='connote';BODY=http.READER_BODY;FINAL=BODY+b'z';COMMAND='echo connected108';DRAFT=b'draft'
 SERIAL_UNITS=http.WHEEL_SERIAL_UNITS
-LIVE_FRAMES=('quil-network-wait','image-fit','image-actual','reader','reader-down','reader-up','reader-hidden','reader-returned','browser-copied','quil-edited','quil-saved','linen-selected','quil-reopened','spindle-recalled','spindle-brought')
+LIVE_FRAMES=('quil-network-wait','image-fit','image-actual','reader','reader-down','reader-up','reader-hidden','reader-returned','browser-copied','quil-edited','quil-saved','quil-reopened','spindle-recalled','spindle-brought')
 COLD_FRAMES=('quil-cold','spindle-cold')
 SCOPE=('Representative connected session, not full alpha acceptance: one live boot and exact same-image/terminal-disk cold boot per profile. '
        'Actual fixed public-lab-root TLS QOI response is withheld while real Quil typing completes; this proves network-wait overlap, not simultaneous CPU execution. '
@@ -37,7 +36,7 @@ SCOPE=('Representative connected session, not full alpha acceptance: one live bo
        'All authority remains existing BOOT routes in GLOBAL_VAS. No publicweb/publicCA, arbitrary endpoint, Unix/POSIX, sustained1800s alpha, power-loss/crash, physical/SMP or hostile-isolation claim.')
 sha=launch.sha
 KEY_CODES={char:code for base,letters in((0x10,'qwertyuiop'),(0x1e,'asdfghjkl'),(0x2c,'zxcvbnm'),(2,'1234567890'))for code,char in enumerate(letters,base)}
-KEY_CODES.update(ctrl=0x1d,shift=0x2a,alt=0x38,tab=0x0f,ret=0x1c,spc=0x39,grave_accent=0x29,up=0x48,down=0x50,end=0x4f,home=0x47,f11=0x57,scroll_lock=0x46)
+KEY_CODES.update(ctrl=0x1d,shift=0x2a,alt=0x38,tab=0x0f,ret=0x1c,spc=0x39,grave_accent=0x29,up=0x48,down=0x50,end=0x4f,home=0x47,f11=0x57,scroll_lock=0x46,esc=0x01)
 
 def source_contract(root):
  root=Path(root);parts=dict(text=clip.source_contract(root),wheel=http.load_wheel_contract(root),image=asset.source_contract(root),launcher=launch.source_contract(root),quil=readability.source_contract(root),import_view=storage.source_contract(root));hashes={}
@@ -278,10 +277,9 @@ def check_document(trace,disk,seed,recovery=False,expected=None):
   if not durable.start()<saved.start()<clean.start()or clean[1]!=clean[2]:raise ValueError('Save lacks exact durable effect/current revision acknowledgement')
  loads=list(re.finditer(rf'\[quil.persist.load.ok\] bytes={len(FINAL)} hash={hex(fnv(FINAL))} doc={meta["object"]}(?=\s|$)',trace))
  if len(loads)!=1:raise ValueError('missing/duplicate exact user-selected load')
- opened=one(trace,r'\[shell.document.open\] target=(?:9|15) linen=200')
- selected=list(re.finditer(r'\[linen.object_select.current\] selected=(\d+)',trace))
- # The complete Linen pixel oracle separately binds the selected visible name.
- if opened.start()>=loads[0].start():raise ValueError('load preceded explicit Files UI')
+ # The user's own Load from Quil's menu (the retired Linen list was the old route).
+ menu=list(re.finditer(r'\[quil\.palette\.selected\] row=2',trace))
+ if not menu or menu[-1].start()>=loads[0].start():raise ValueError('load preceded the explicit Quil menu Load')
  return meta
 
 def inspect_session(trace,peer,wire,raw,c,manifest,evidence,seed,disk,before_save=None,root=None):
@@ -386,16 +384,12 @@ def verify_frame(trace,image,frame,c,resolution,doc=None):
   if name!='quil-network-wait'and v['cursor']!=len(FINAL):errors.append('Quil complete source caret differs')
   if errors:raise ValueError(str(errors))
   result=dict(ok=True,geometry=v)
- elif kind=='linen':
-  v,labels=final_view(trace);errors=linen_pixels(trace,image,c['text']['font'],resolution)
-  if errors or doc is None or not any(identity==v['selected']and label==NAME for identity,_,label in labels):raise ValueError('actual full Linen saved-name selection/pixels differ: '+str(errors))
-  result=dict(ok=True,geometry=v)
  elif kind=='spindle':
   errors=spindle_pixels(trace,image,c['launcher']['font'],target=12,require_prompt='> '+COMMAND,require_echo=False,require_all_ink=False,resolution=resolution)
   if errors:raise ValueError(str(errors))
   result=dict(ok=True,geometry=launch.spindle_geometry(trace,12))
  else:raise ValueError('unsupported connected frame kind')
- if kind in('quil','linen','spindle'):historical_launcher_erasure(trace,image,c['quil'],resolution,kind=='spindle')
+ if kind in('quil','spindle'):historical_launcher_erasure(trace,image,c['quil'],resolution,kind=='spindle')
  return result
 
 def empty_import_geometry(trace,c):
@@ -434,7 +428,7 @@ def frame_contract(frames,cold=False):
  expected=COLD_FRAMES if cold else LIVE_FRAMES
  if [f['name']for f in frames]!=list(expected):raise ValueError('missing/reordered finite connected frames')
  kinds={name:'quil'for name in expected}
- kinds.update({'image-fit':'image','image-actual':'image','reader':'reader','reader-down':'reader','reader-up':'reader','reader-hidden':'overlay','reader-returned':'selected','browser-copied':'copied','linen-selected':'linen','spindle-recalled':'spindle','spindle-brought':'spindle','spindle-cold':'spindle'})
+ kinds.update({'image-fit':'image','image-actual':'image','reader':'reader','reader-down':'reader','reader-up':'reader','reader-hidden':'overlay','reader-returned':'selected','browser-copied':'copied','spindle-recalled':'spindle','spindle-brought':'spindle','spindle-cold':'spindle'})
  for frame in frames:
   if frame['kind']!=kinds[frame['name']]or frame['screenshot']!=frame['name']+'.ppm':raise ValueError('frame substituted another app oracle/file')
   if frame['kind']=='image'and frame['mode']!=('Fit'if frame['name']=='image-fit'else'Actual'):raise ValueError('image mode phase differs')
@@ -541,15 +535,12 @@ def run_boot(root,iso,binding,seed,out,c,model,resolution_text,recovery=False,ex
   focus(sid);key('f11',pattern=rf'\[sext.app.pool.ready\] target={target} task={target} .*ok=1');start=actions[-1]['serial_start']
   evidence['closes'].append(dict(target=target,task=target,serial_start=start));exact_cleanup(text(),target,target,start)
  def reopen():
-  focus(201);key('ctrl','o',pattern=r'\[shell.document.open\] target=9 linen=200');focus(200)
-  for _ in range(40):
-   try:
-    view,labels=final_view(text())
-    if any(label==NAME and identity==view['selected']for identity,_,label in labels):break
-   except ValueError:pass
-   key('j',pattern=r'\[shell.action.select_next_linen\] id=\d+')
-  else:raise ValueError('actual Linen selection never reached connected document')
-  if not recovery:picture('linen-selected','linen')
+  # Reload the saved document through Quil's own menu Load (Files no longer has
+  # a BOOT list to pick it from).
+  focus(201)
+  # Esc toggles Quil's menu; a menu already open closes first, then reopens at row 0.
+  if key('esc',pattern=r'\[quil\.palette\.action\] kind=esc (clear|toggle_on)=1')[1]=='clear':key('esc',pattern=r'\[quil\.palette\.action\] kind=esc toggle_on=1')
+  key('down',pattern=r'\[quil\.palette\.selected\] row=1');key('down',pattern=r'\[quil\.palette\.selected\] row=2')
   key('ret',pattern=rf'\[quil.persist.load.ok\] bytes={len(FINAL)} hash={hex(fnv(FINAL))} doc={doc["object"]}(?=\s|$)');focus(201);key('ctrl','end',pattern=rf'\[quil.cursor.move\] old=\d+ new={len(FINAL)} len={len(FINAL)} dir=doc_end ok=1')
  def wheel(name,delta,before):
   tile,_=http.wheel_viewport(text());x,y=tile['x']+tile['w']-24,tile['y']+64;pointer=len(text());launch.pointer_move(q,x,y,resolution,text,wait,lambda row:actions.append(dict(row,kind='move')));after=http.wheel_move(http.reader_geometry(text(),BODY,c['wheel'],before),delta)[0];row=dict(name=name,wheel=delta,target='body',before=before,after=after,x=x,y=y,pointer_start=pointer,serial_start=len(text()),host_start=time.monotonic(),transport='input-send-event',events=http.wheel_events(delta));evidence['wheel'].append(row);q.cmd('input-send-event',{'events':row['events']});row.update(serial_qmp_return=len(text()),host_qmp_return=time.monotonic());deadline=time.monotonic()+30;error='no actual wheel'

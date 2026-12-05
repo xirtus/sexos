@@ -59,7 +59,7 @@ def persistence_rows(boot1: str, boot2: str) -> list[ProofRow]:
         saved = document_markers(boot1, "save")[-1]
         loads = document_markers(boot2, "load")
         matching = [proof for proof in loads if proof.document == saved.document]
-        # The gate triggers both palette Load and Linen disk-document Open.
+        # The gate triggers palette Load twice in boot 2.
         enough = len(matching) >= 2
         lengths_ok = enough and all(proof.length == saved.length for proof in matching)
         hashes_ok = lengths_ok and all(proof.fingerprint == saved.fingerprint for proof in matching)

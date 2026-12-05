@@ -35,6 +35,11 @@ Each stage is proven on the x17 before the next.
   gate, document_policy, workspace_refresh). linen_text_delivery_gate now
   covers palette/desktop-state delivery only.
 - Shell lifecycle capacity: 16 BOOT surfaces (was 17).
+- QEMU gates that drove the Linen list now use other routes: desktop_close
+  proves surviving input via the palette (Linen refresh/minimize checks gone);
+  disk_persistence waits for `[sexfiles.workspace.mount]` and does a second
+  Quil menu Load instead of a Linen open; connected_desktop reopens the saved
+  document through Quil's menu Load (no linen-selected frame).
 - ABI pins: desktop_style.rs and sex-pdx lib.rs re-pinned. Self-wait pins
   added for sex-pdx lib.rs and kernel init.rs.
 
