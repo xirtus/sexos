@@ -69,3 +69,17 @@ TATAMI_SNAP_DIR it dumps languages.ppm); `bench_english_pages` (ignored) times p
   vi-telex; appended to `sex_config::LAYOUTS`. Shell `keyboard_layout::compose` runs the
   Korean/Vietnamese methods for ko-2set/vi-telex; `preedit_cleared` tells the panel.
 - Still to do: Japanese (kana + kanji dictionary), Zhuyin, br/hr-rs/jp layouts.
+
+## Tatami's own words
+
+- `apps/settings/src/l10n.rs` `ui(english)`: an English label in the chosen language,
+  looked up as `ui-` plus its words (`ui_id`). English returns the label itself (no
+  lookup, no allocation). A label a language has no entry for stays English.
+- Sidebar, page title, group titles and notes, row titles and subtitles, and the
+  Language & Region samples go through it. 48 labels in all 19 catalogs (machine draft).
+- Test `tatami_speaks_the_chosen_language` draws the Language & Region page in de, ja,
+  ko and ru (TATAMI_SNAP_DIR dumps them).
+- Fix: `sex_font::stack` drew '?' when two threads used the stack at once (only host
+  tests do); it now waits briefly for the lock.
+- Still English: values such as "Same as the language" and weekday names, the account
+  card, Search, and pane bodies outside panes.rs.

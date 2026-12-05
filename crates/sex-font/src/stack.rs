@@ -211,7 +211,15 @@ pub fn set_source(source: fn(&mut Stack)) {
 
 fn with_system<R>(f: impl FnOnce(&mut Stack) -> R) -> Option<R> {
     use core::sync::atomic::Ordering::*;
-    STATE.compare_exchange(0, 1, Acquire, Relaxed).ok()?;
+    // Programs draw from one thread, so the stack is almost never busy; when two
+    // threads do share it (host tests), wait briefly rather than draw '?'. The bound
+    // keeps a re-entrant call (a source that draws) from hanging.
+    let mut spins = 0u32;
+    while STATE.compare_exchange_weak(0, 1, Acquire, Relaxed).is_err() {
+        spins += 1;
+        if spins > 1 << 20 { return None; }
+        core::hint::spin_loop();
+    }
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(SYSTEM) };
     if !BUILT.swap(true, AcqRel) { slot.write(Stack::new()); }
     let s = unsafe { slot.assume_init_mut() };
