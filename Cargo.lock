@@ -7465,8 +7465,10 @@ dependencies = [
  "sex-config",
  "sex-fetch",
  "sex-font",
+ "sex-l10n",
  "sex-langpacks",
  "sex-pdx",
+ "sex-shape",
  "sex-theme",
 ]
 

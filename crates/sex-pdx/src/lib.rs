@@ -1280,6 +1280,7 @@ pub mod network_config;
 
 pub mod desktop_style;
 pub mod pixel_region;
+pub mod fonts;
 pub mod sound_ring;
 pub mod sound_mixer;
 pub mod wifi_status;
