@@ -158,6 +158,7 @@ fn scaled_image_dda_matches_exact_integer_division() {
         h: dh,
         src: String::from("test://img"),
         alt: String::new(),
+        pixelated: true,
     });
 
     let (w, h) = (64, 64);
