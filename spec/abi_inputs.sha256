@@ -176,7 +176,7 @@ bb237163e8c9f3e59c9b639001218d7094e3ef2bf6fc48afb0fb25c2cc4c672d  kernel/src/ipc
 
 7f7d006b92498234fb2fa1c0b4714b5df4f6a6b2cfce3fd9a532556b643d7c1a  kernel/src/pci_command.rs
 
-f3b955fe83bb0dc5d50cec8fb51d9e2d31f925c6cc61d47d48cfa964584ef946  kernel/src/service_restart.rs
+abc0b351a3b816fc3def03fdd01ae9410c3d915f6b97890a9a1f28c3e788c9cb  kernel/src/service_restart.rs
 
 ebf4f5f735b80f64ec5367fe708805882c764d02a846faa8858a58a28aa45235  kernel/src/svm.rs
 
