@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Commands and the keys that run them. Every command has a name, so the command
-//! palette can list it; keymaps (VS Code by default, Emacs) map key presses to commands,
-//! and Vim mode lives in [`crate::vim`]. SexOS keys carry Ctrl and Shift but no Alt, so
-//! VS Code's Alt chords move to Ctrl+Shift, and Emacs Meta is Escape-then-key, as Emacs
-//! itself allows.
+//! palette can list it; keymaps (KDE/Kate by default, VS Code, Emacs) map key presses to
+//! commands, and Vim mode lives in [`crate::vim`]. The KDE keys are Kate's defaults,
+//! Alt chords included; VS Code's Alt chords stay on Ctrl+Shift as they always were here,
+//! and Emacs Meta is Escape-then-key, as Emacs itself allows.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Named { Enter, Esc, Backspace, Delete, Tab, Left, Right, Up, Down, Home, End, PageUp, PageDown, F(u8) }
+pub enum Named { Enter, Esc, Backspace, Delete, Insert, Tab, Left, Right, Up, Down, Home, End, PageUp, PageDown, F(u8) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum K { Char(char), Named(Named) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Press { pub k: K, pub ctrl: bool, pub shift: bool }
+pub struct Press { pub k: K, pub ctrl: bool, pub shift: bool, pub alt: bool }
 impl Press {
-    pub const fn ch(c: char) -> Press { Press { k: K::Char(c), ctrl: false, shift: false } }
-    pub const fn ctrl(c: char) -> Press { Press { k: K::Char(c), ctrl: true, shift: false } }
-    pub const fn ctrl_shift(c: char) -> Press { Press { k: K::Char(c), ctrl: true, shift: true } }
-    pub const fn named(n: Named) -> Press { Press { k: K::Named(n), ctrl: false, shift: false } }
+    pub const fn ch(c: char) -> Press { Press { k: K::Char(c), ctrl: false, shift: false, alt: false } }
+    pub const fn ctrl(c: char) -> Press { Press { k: K::Char(c), ctrl: true, shift: false, alt: false } }
+    pub const fn ctrl_shift(c: char) -> Press { Press { k: K::Char(c), ctrl: true, shift: true, alt: false } }
+    pub const fn ctrl_alt(c: char) -> Press { Press { k: K::Char(c), ctrl: true, shift: false, alt: true } }
+    pub const fn alt(c: char) -> Press { Press { k: K::Char(c), ctrl: false, shift: false, alt: true } }
+    pub const fn alt_shift(c: char) -> Press { Press { k: K::Char(c), ctrl: false, shift: true, alt: true } }
+    pub const fn named(n: Named) -> Press { Press { k: K::Named(n), ctrl: false, shift: false, alt: false } }
+    /// A named key with modifiers.
+    pub const fn key(n: Named, ctrl: bool, shift: bool, alt: bool) -> Press { Press { k: K::Named(n), ctrl, shift, alt } }
 }
 
 macro_rules! commands {
@@ -72,6 +77,12 @@ commands! {
     MoveLineDown => "Edit: Move Line Down",
     JoinLines => "Edit: Join Lines",
     DeleteWordBack => "Edit: Delete Word Backwards",
+    DeleteWordForward => "Edit: Delete Word Forward",
+    CloseOthers => "View: Close Other Tabs",
+    ZoomIn => "View: Zoom In",
+    ZoomOut => "View: Zoom Out",
+    ZoomReset => "View: Reset Zoom",
+    KeymapKde => "Preferences: KDE Keys",
     KeymapVsCode => "Preferences: VS Code Keys",
     KeymapVim => "Preferences: Vim Mode",
     KeymapEmacs => "Preferences: Emacs Keys",
@@ -87,14 +98,53 @@ commands! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Keymap { VsCode, Vim, Emacs }
+pub enum Keymap { Kde, VsCode, Vim, Emacs }
+
+impl Keymap {
+    pub fn label(self) -> &'static str { match self { Keymap::Kde => "kde", Keymap::VsCode => "vscode", Keymap::Vim => "vim", Keymap::Emacs => "emacs" } }
+}
+
+const fn n(k: Named, ctrl: bool, shift: bool, alt: bool) -> Press { Press::key(k, ctrl, shift, alt) }
+
+/// KDE's standard keys and Kate's defaults (KF6). Ctrl+Home/End are not bound here so
+/// that Ctrl+Shift+Home/End keep selecting, as in every KDE text field.
+const KDE: &[(Press, Command)] = &[
+    (Press::ctrl('n'), Command::NewTab), (Press::ctrl('t'), Command::NewTab), (Press::ctrl('o'), Command::Open),
+    (Press::ctrl_shift('o'), Command::OpenFolder), (Press::ctrl('s'), Command::Save), (Press::ctrl_shift('s'), Command::SaveAs),
+    (Press::ctrl('w'), Command::CloseTab), (Press::ctrl('q'), Command::Quit),
+    (n(Named::Tab, true, false, false), Command::NextTab), (n(Named::Tab, true, true, false), Command::PrevTab),
+    (n(Named::PageDown, true, false, false), Command::NextTab), (n(Named::PageUp, true, false, false), Command::PrevTab),
+    (n(Named::Right, false, false, true), Command::NextTab), (n(Named::Left, false, false, true), Command::PrevTab),
+    (Press::ctrl('z'), Command::Undo), (Press::ctrl_shift('z'), Command::Redo),
+    (Press::ctrl('c'), Command::Copy), (Press::ctrl('x'), Command::Cut), (Press::ctrl('v'), Command::Paste),
+    (n(Named::Insert, true, false, false), Command::Copy), (n(Named::Insert, false, true, false), Command::Paste),
+    (n(Named::Delete, false, true, false), Command::Cut),
+    (Press::ctrl('a'), Command::SelectAll), (Press::ctrl_shift('a'), Command::Collapse),
+    (Press::ctrl('f'), Command::Find), (n(Named::F(3), false, false, false), Command::FindNext), (n(Named::F(3), false, true, false), Command::FindPrev),
+    (Press::ctrl('r'), Command::Replace), (Press::ctrl('g'), Command::GotoLine),
+    (Press::ctrl_alt('i'), Command::Palette), (Press::ctrl_shift('p'), Command::Palette),
+    (Press::ctrl_alt('o'), Command::QuickOpen), (Press::ctrl('p'), Command::QuickOpen),
+    (Press::ctrl_alt('f'), Command::ProjectSearch), (Press::ctrl_shift('f'), Command::ProjectSearch),
+    (n(Named::F(9), false, false, false), Command::ToggleTree), (Press::ctrl('b'), Command::ToggleTree),
+    (Press::ctrl('d'), Command::ToggleComment), (Press::ctrl_shift('d'), Command::ToggleComment), (Press::ctrl('/'), Command::ToggleComment),
+    (Press::ctrl('i'), Command::Indent), (Press::ctrl_shift('i'), Command::Outdent),
+    (Press::ctrl('k'), Command::DeleteLine), (Press::ctrl('j'), Command::JoinLines),
+    (n(Named::Down, true, false, true), Command::DuplicateLine),
+    (n(Named::Up, true, true, false), Command::MoveLineUp), (n(Named::Down, true, true, false), Command::MoveLineDown),
+    (n(Named::Up, false, true, true), Command::AddCursorAbove), (n(Named::Down, false, true, true), Command::AddCursorBelow),
+    (Press::alt('j'), Command::AddNextOccurrence), (Press::alt_shift('j'), Command::SelectAllOccurrences),
+    (Press::alt_shift('i'), Command::SplitIntoLines),
+    (n(Named::Backspace, true, false, false), Command::DeleteWordBack), (n(Named::Delete, true, false, false), Command::DeleteWordForward),
+    (Press::ctrl('='), Command::ZoomIn), (Press::ctrl_shift('='), Command::ZoomIn), (Press::ctrl('+'), Command::ZoomIn),
+    (Press::ctrl('-'), Command::ZoomOut), (Press::ctrl('0'), Command::ZoomReset),
+];
 
 /// VS Code's default keys (Alt chords as Ctrl+Shift).
 const VSCODE: &[(Press, Command)] = &[
     (Press::ctrl('s'), Command::Save), (Press::ctrl_shift('s'), Command::SaveAs), (Press::ctrl('o'), Command::Open),
     (Press::ctrl_shift('o'), Command::OpenFolder), (Press::ctrl('n'), Command::NewTab), (Press::ctrl('w'), Command::CloseTab),
-    (Press { k: K::Named(Named::PageDown), ctrl: true, shift: false }, Command::NextTab),
-    (Press { k: K::Named(Named::PageUp), ctrl: true, shift: false }, Command::PrevTab),
+    (Press { k: K::Named(Named::PageDown), ctrl: true, shift: false, alt: false }, Command::NextTab),
+    (Press { k: K::Named(Named::PageUp), ctrl: true, shift: false, alt: false }, Command::PrevTab),
     (Press::ctrl('q'), Command::Quit),
     (Press::ctrl('z'), Command::Undo), (Press::ctrl('y'), Command::Redo), (Press::ctrl_shift('z'), Command::Redo),
     (Press::ctrl('c'), Command::Copy), (Press::ctrl('x'), Command::Cut), (Press::ctrl('v'), Command::Paste),
@@ -102,18 +152,18 @@ const VSCODE: &[(Press, Command)] = &[
     (Press::ctrl_shift('g'), Command::FindPrev), (Press::ctrl('h'), Command::Replace), (Press::ctrl('l'), Command::GotoLine),
     (Press::ctrl_shift('p'), Command::Palette), (Press::ctrl('p'), Command::QuickOpen), (Press::ctrl_shift('f'), Command::ProjectSearch),
     (Press::ctrl('b'), Command::ToggleTree),
-    (Press { k: K::Named(Named::Up), ctrl: true, shift: true }, Command::AddCursorAbove),
-    (Press { k: K::Named(Named::Down), ctrl: true, shift: true }, Command::AddCursorBelow),
+    (Press { k: K::Named(Named::Up), ctrl: true, shift: true, alt: false }, Command::AddCursorAbove),
+    (Press { k: K::Named(Named::Down), ctrl: true, shift: true, alt: false }, Command::AddCursorBelow),
     (Press::ctrl('d'), Command::AddNextOccurrence), (Press::ctrl_shift('l'), Command::SelectAllOccurrences),
     (Press::ctrl_shift('i'), Command::SplitIntoLines),
     (Press::ctrl(']'), Command::Indent), (Press::ctrl('['), Command::Outdent), (Press::ctrl('/'), Command::ToggleComment),
     (Press::ctrl_shift('d'), Command::DuplicateLine), (Press::ctrl_shift('k'), Command::DeleteLine),
-    (Press { k: K::Named(Named::Up), ctrl: true, shift: false }, Command::MoveLineUp),
-    (Press { k: K::Named(Named::Down), ctrl: true, shift: false }, Command::MoveLineDown),
+    (Press { k: K::Named(Named::Up), ctrl: true, shift: false, alt: false }, Command::MoveLineUp),
+    (Press { k: K::Named(Named::Down), ctrl: true, shift: false, alt: false }, Command::MoveLineDown),
     (Press::ctrl('j'), Command::JoinLines),
-    (Press { k: K::Named(Named::Backspace), ctrl: true, shift: false }, Command::DeleteWordBack),
-    (Press { k: K::Named(Named::Home), ctrl: true, shift: false }, Command::DocStart),
-    (Press { k: K::Named(Named::End), ctrl: true, shift: false }, Command::DocEnd),
+    (Press { k: K::Named(Named::Backspace), ctrl: true, shift: false, alt: false }, Command::DeleteWordBack),
+    (Press { k: K::Named(Named::Home), ctrl: true, shift: false, alt: false }, Command::DocStart),
+    (Press { k: K::Named(Named::End), ctrl: true, shift: false, alt: false }, Command::DocEnd),
 ];
 
 /// Emacs keys; `M-x` is Escape then `x`.
@@ -151,9 +201,10 @@ impl Keys {
     pub fn lookup(&mut self, map: Keymap, p: Press) -> Lookup {
         fn same(a: &Press, b: &Press) -> bool {
             let fold = |k: K| if let K::Char(c) = k { K::Char(c.to_ascii_lowercase()) } else { k };
-            fold(a.k) == fold(b.k) && a.ctrl == b.ctrl && a.shift == b.shift
+            fold(a.k) == fold(b.k) && a.ctrl == b.ctrl && a.shift == b.shift && a.alt == b.alt
         }
         match map {
+            Keymap::Kde => KDE.iter().find(|(k, _)| same(k, &p)).map_or(Lookup::Unbound, |(_, c)| Lookup::Run(*c)),
             Keymap::VsCode | Keymap::Vim => {
                 // Vim mode passes only the keys it doesn't use (Ctrl chords) to here.
                 VSCODE.iter().find(|(k, _)| same(k, &p)).map_or(Lookup::Unbound, |(_, c)| Lookup::Run(*c))
@@ -176,7 +227,7 @@ impl Keys {
     }
     /// The key shown beside a command in the palette.
     pub fn binding(map: Keymap, c: Command) -> Option<Press> {
-        let table = if map == Keymap::Emacs { EMACS } else { VSCODE };
+        let table = match map { Keymap::Emacs => EMACS, Keymap::Kde => KDE, _ => VSCODE };
         table.iter().find(|(_, x)| *x == c).map(|(k, _)| *k)
     }
 }
@@ -184,14 +235,15 @@ impl Keys {
 pub fn describe(p: Press) -> alloc::string::String {
     let mut s = alloc::string::String::new();
     if p.ctrl { s.push_str("Ctrl+"); }
+    if p.alt { s.push_str("Alt+"); }
     if p.shift { s.push_str("Shift+"); }
     match p.k {
         K::Char(' ') => s.push_str("Space"),
         K::Char(c) => s.push(c.to_ascii_uppercase()),
         K::Named(n) => s.push_str(match n {
-            Named::Enter => "Enter", Named::Esc => "Esc", Named::Backspace => "Backspace", Named::Delete => "Delete", Named::Tab => "Tab",
+            Named::Enter => "Enter", Named::Esc => "Esc", Named::Backspace => "Backspace", Named::Delete => "Delete", Named::Insert => "Ins", Named::Tab => "Tab",
             Named::Left => "Left", Named::Right => "Right", Named::Up => "Up", Named::Down => "Down", Named::Home => "Home", Named::End => "End",
-            Named::PageUp => "PageUp", Named::PageDown => "PageDown", Named::F(_) => "F",
+            Named::PageUp => "PgUp", Named::PageDown => "PgDown", Named::F(n) => { s.push('F'); if n >= 10 { s.push((b'0' + n / 10) as char); } s.push((b'0' + n % 10) as char); return s; }
         }),
     }
     s

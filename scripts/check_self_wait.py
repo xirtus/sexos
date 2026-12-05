@@ -233,7 +233,13 @@ ACPI_AUX_COHORTS=(
  # noir x17 WMI hotkeys merged with power::RESTART_ONLY (wait loop unchanged), 2026-11-28
  ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','c9ad1784233989efcdcb7d5a84cc174d155850fda2659f1c4bd0bb35acbe2ec5'),
  # noir x17 WMI hotkeys merged with power::OP_DISPLAY_BACKLIGHT (wait loop unchanged), 2026-11-28
- ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'))
+ ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
+ # x17 brightness hotkeys from Dell WMI / ACPI video forwarded to Input (touchpad::OP_HOTKEY; wait loop unchanged), 2026-11-29
+ ('67a8de668922f5fbed17255d2ac13c1b1a5b24367722615c81a7a2b9f912ea40','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
+ # RTX 3070 run-time wake/park, power::CTL_DGPU (wait loop unchanged), 2026-11-29
+ ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','5fa9bedff98465e6733f25993635fce644b3d257ea05415ca414237facbf1604'),
+ # backlog image: x17 brightness hotkeys (#853) merged with RTX 3070 wake/park power::CTL_DGPU (#930) (wait loop unchanged), 2026-12-04
+ ('63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
@@ -368,11 +374,11 @@ PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d65
  'servers/silk-shell/src/main.rs': 'wait-v1:be9e938c6bbdc5e952457d2f9f366404b6d1a3bb14d3990b036606bee9a83069',
  'crates/sex-pdx/src/system_stats.rs': '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6',
  'crates/sex-pdx/src/crash_log.rs': '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e',  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
- 'crates/sex-pdx/src/web.rs': '404f9c07116a41ef3ac80c797ffea6d54e008ca038aaac79fa7b4e81c5ca91c4',  # web protocol words for H2/H3 (no observer change), 2026-11-25
+ 'crates/sex-pdx/src/web.rs': '8306dfdb3d2413bd996ebfa0601ffdb35b8036da5907191794b605924e1ce4cf',  # SEND_SECRET kind 23 for the Leeloo keychain (no observer change; PR 1087), 2026-12-04  # web protocol words for H2/H3 (no observer change), 2026-11-25
  # core_view: Relaxed reads only (reviewed by the microkernel thread, 2026-11-20); #396 Denim counter merged (x17 PR sweep, 2026-11-21).
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
  'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/app_resources.rs': 'a1ea50bd67e79b18ae7d66a53995220c456777c746fc9188d3d2abd08bd6bff7',  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/app_resources.rs': 'a8c5235dfafbb49a1eaefc1931955283d882d5c02dbc9ccfb1aaad5474051fca',  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/service_restart.rs': '5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28

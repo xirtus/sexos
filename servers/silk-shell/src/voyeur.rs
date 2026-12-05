@@ -119,7 +119,7 @@ fn window_name(sid: u64) -> &'static str {
         crate::SURFACE_ID_COLLAR => "Collar",
         crate::SURFACE_ID_BELL_PLACEHOLDER => "Bell",
         crate::SURFACE_ID_BROWSER => "Browser",
-        crate::SURFACE_ID_SPINDLE => "Spindle",
+        crate::SURFACE_ID_SPINDLE => "Whorl",
         _ => "Program window",
     }
 }
@@ -451,7 +451,7 @@ pub unsafe fn enter() -> Enter {
             let ok = match target {
                 LaunchTarget::Browser => crate::spotlight_glue::start_program("kaleidoscope"),
                 LaunchTarget::Spindle => crate::open_spindle_in_active_scene(),
-                LaunchTarget::Quil => crate::open_quil_in_active_scene(),
+                LaunchTarget::Quil => launch_program("quil", false) || crate::open_quil_in_active_scene(),
                 LaunchTarget::PdGraph => launch_program("mesh", false) || crate::open_mesh_in_active_scene(),
                 LaunchTarget::Files => if sex_pdx::display_boot::quiet_desktop() { crate::open_loom() }
                     else { launch_program("loom", false) || crate::open_linen_in_active_scene() },
@@ -459,7 +459,11 @@ pub unsafe fn enter() -> Enter {
                 LaunchTarget::Audio => launch_program("qupid", true),
                 LaunchTarget::Program(name) => {
                     let resolved = resolve_program_alias(name);
-                    launch_program(resolved, true) || (resolved == "moan-studio" && launch_program("moan", true))
+                    launch_program(resolved, true)
+                        || match sex_pdx::spotlight::program_fallback(resolved) {
+                            Some(smaller) => launch_program(smaller, true),
+                            None => false,
+                        }
                 }
                 LaunchTarget::Command(name) => crate::launcher_command(name),
                 LaunchTarget::QueryProgram(_) => false,

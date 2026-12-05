@@ -29,12 +29,12 @@ def sectors_for(sizes,pack_bytes):
 NVIDIA_ENTRY=':SexOS with NVIDIA GPU'
 NV_ISO_PACK='boot:///firmware/NVGSP.PAK'
 NV_ESP_PACK='boot:///EFI/SEXOS/NVGSP.PAK'
-def installed_cfg(text,wifi):
- """The ISO's limine.cfg as an installed system boots it: no install image, no Wi-Fi line
- without the pack, and the NVIDIA entry's firmware read from the ESP."""
+def installed_cfg(text,wifi,sof=True):
+ """The ISO's limine.cfg as an installed system boots it: no install image, no Wi-Fi or SOF
+ line without its pack, and the NVIDIA entry's firmware read from the ESP."""
  out=[]
  for l in text.splitlines(True):
-  if 'boot:///boot.img' in l or (not wifi and 'boot:///firmware/wifi.pack' in l):continue
+  if 'boot:///boot.img' in l or (not wifi and 'boot:///firmware/wifi.pack' in l) or (not sof and 'boot:///firmware/sof.pack' in l):continue
   out.append(l.replace(NV_ISO_PACK,NV_ESP_PACK))
  return ''.join(out)
 
@@ -59,11 +59,13 @@ def main():
  p=argparse.ArgumentParser();p.add_argument('--root',type=Path,default=ROOT/'iso_root');p.add_argument('--out',type=Path,required=True);a=p.parse_args()
  img=a.out;img.parent.mkdir(parents=True,exist_ok=True)
  pack=a.root/'firmware'/'wifi.pack'
- installed=installed_cfg((a.root/'limine.cfg').read_text(),pack.is_file())
+ # Tiger Lake's audio DSP firmware (about 1 MB), for Bell on a cAVS controller.
+ sof=a.root/'firmware'/'sof.pack'
+ installed=installed_cfg((a.root/'limine.cfg').read_text(),pack.is_file(),sof.is_file())
  record=recorder_module(a.root,installed)
  # Everything copied in, plus room for FAT tables and the loader.
- files=[a.root/'sexos-kernel']+[f for sub in ('servers','apps') for f in (a.root/sub).iterdir() if f.is_file()]+([pack] if pack.is_file() else [])+([record] if record is not None else [])
- firmware_bytes=pack.stat().st_size if pack.is_file() else 0
+ files=[a.root/'sexos-kernel']+[f for sub in ('servers','apps') for f in (a.root/sub).iterdir() if f.is_file()]+[x for x in (pack,sof) if x.is_file()]+([record] if record is not None else [])
+ firmware_bytes=sum(x.stat().st_size for x in (pack,sof) if x.is_file())
  sectors=sectors_for([f.stat().st_size for f in files],firmware_bytes)
  with img.open('wb') as f:f.truncate(sectors*512)
  def run(*c):
@@ -86,5 +88,6 @@ def main():
   run('mmd','-i',str(img),'::/programs')
   run('mcopy','-i',str(img),str(record),'::/programs/record')
  if pack.is_file():run('mcopy','-i',str(img),str(pack),'::/firmware/wifi.pack')
+ if sof.is_file():run('mcopy','-i',str(img),str(sof),'::/firmware/sof.pack')
  print(img,img.stat().st_size)
 if __name__=='__main__':main()

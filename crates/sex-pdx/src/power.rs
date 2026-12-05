@@ -91,7 +91,8 @@ pub const REQUEST: u8 = 1;
 pub const FLUSH: u8 = 2;
 pub const SENSE: u8 = 4;
 pub const FIRMWARE: u8 = 8;
-/// May change CPU/thermal power profiles (`CTL_PROFILE`, `CTL_THERMAL_PROFILE`), never off/restart/sleep.
+/// May change CPU/thermal power profiles (`CTL_PROFILE`, `CTL_THERMAL_PROFILE`) and turn a
+/// parked discrete GPU on or off (`CTL_DGPU`), never off/restart/sleep.
 pub const PROFILE: u8 = 16;
 /// May ask for a `RESTART` only (Files still flushes first): Spindle's `restart`, so an
 /// update applied over the tether can be tried without someone at the machine.
@@ -281,6 +282,14 @@ pub const THERMAL_PERFORMANCE: u8 = 4;
 pub const THERMAL_COOL: u8 = 5;
 pub const THERMAL_LOW_POWER: u8 = 6;
 pub const THERMAL_GMODE: u8 = 7;
+/// A discrete GPU parked in D3cold at boot, back on or off at run time, queued for the ACPI
+/// service: value = `DGPU_ON` or `DGPU_OFF` | index << 1 (the kernel's `FW_DGPU` list; the
+/// x17's RTX 3070 is index 0). On: firmware `_ON` for the port and the GPU, then the kernel
+/// restores the saved headers (`DGPU_RESTORE`). Off: the boot path again (`DGPU_PREPARE`,
+/// `_PS3`, `_OFF`). Logs `[sexacpi.gpu]`. `PROFILE` right is enough (Spindle's `gpu`).
+pub const CTL_DGPU: u64 = 8;
+pub const DGPU_OFF: u8 = 0;
+pub const DGPU_ON: u8 = 1;
 pub const BUTTON_FALLBACK_TICKS: u64 = 10_000;
 pub const fn control_word(command: u64, value: u8) -> u64 { command | (value as u64) << 8 }
 

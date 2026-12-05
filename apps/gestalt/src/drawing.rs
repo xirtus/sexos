@@ -40,6 +40,9 @@ fn format_of(path: &str) -> Option<&'static str> {
         .into_iter().find(|(ext, _)| lower.ends_with(ext)).map(|(_, f)| f)
 }
 
+/// Whether Gestalt writes the format `path`'s name asks for.
+pub fn writes(path: &str) -> bool { format_of(path).is_some() }
+
 impl Drawing {
     /// A new document, `width` by `height` points, that saves to `path`.
     pub fn blank(path: &str, width: f64, height: f64) -> Drawing {
@@ -79,6 +82,15 @@ impl Drawing {
         Ok(data.len())
     }
 
+    /// Save As: from now on the drawing is `path` (one the person chose in Loom, `@/...`);
+    /// the format is the one its name asks for. On failure the drawing keeps its old file.
+    pub fn save_as(&mut self, path: &str) -> Result<usize, String> {
+        let old = core::mem::replace(&mut self.path, path.to_string());
+        let saved = self.save();
+        if saved.is_err() { self.path = old; }
+        saved
+    }
+
     /// The document in `format` (svg, png, pdf, vectorcraft, …).
     pub fn serialize(&mut self, format: &str) -> Result<Vec<u8>, String> {
         let r = self.s.execute("document.serialize", &json!({ "format": format })).map_err(err)?;
@@ -90,7 +102,10 @@ impl Drawing {
     /// Writes the document beside its file as `format` (png or pdf); returns the name and size.
     pub fn export(&mut self, format: &str) -> Result<(String, usize), String> {
         let data = self.serialize(format)?;
-        let stem = self.path.rsplit_once('.').map_or(self.path.as_str(), |(s, _)| s);
+        // Beside the drawing, or in Gestalt's own folder for a file chosen in Loom (only
+        // that file itself is Gestalt's to write).
+        let base = if self.path.starts_with('@') { self.path.rsplit('/').next().unwrap_or("drawing") } else { self.path.as_str() };
+        let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
         let name = format!("{stem}.{format}");
         std::fs::write(&name, &data).map_err(|e| format!("Could not write {name}: {e}"))?;
         Ok((name, data.len()))

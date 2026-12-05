@@ -108,6 +108,9 @@ pub const DESK_OUT: u64 = 26;
 /// Console: the line ended with exit code `length`.
 pub const DESK_DONE: u64 = 27;
 pub const DESK_LINE_BYTES: usize = 480;
+
+/// Lines a remote caller may not hand the console desk (see [`crate::console_remote`]).
+pub use crate::console_remote::remote_refused;
 pub const DESK_OUTPUT_BYTES: usize = 16 * 1024;
 pub const DESK_STATUS_BYTES: usize = 8;
 /// A line nobody finished in this long is dropped, so the desk cannot stay taken.
@@ -390,3 +393,4 @@ pub fn split_env_block(block: &[u8]) -> (&[u8], impl Iterator<Item = &[u8]>) {
     let rest = block.get(end + 1..).unwrap_or(&[]);
     (&block[..end], rest.split(|b| *b == 0).filter(|e| !e.is_empty()))
 }
+
