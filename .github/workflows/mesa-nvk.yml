@@ -37,7 +37,7 @@ jobs:
   # release tree on a read-only reference branch (never merged, never built from:
   # builds always start from the verified tarball).
   mirror:
-    if: github.repository == 'xirtus/sexos-surculus'
+    if: github.repository == 'xirtus/sexos-surculus' && github.event_name == 'workflow_dispatch'
     needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 15
