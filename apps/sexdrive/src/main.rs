@@ -10,13 +10,15 @@ use sex_pdx::{
     BLOCK_READ, BLOCK_WRITE, BLOCK_SYNC, BLOCK_CAPACITY, BLOCK_SHUTDOWN,
     BLOCK_RAW_READ, BLOCK_RAW_WRITE, BLOCK_LAYOUT, BLOCK_READ_DEVICE,
     BLOCK_ERR_BAD_CMD, BLOCK_ERR_BAD_LEN, BLOCK_ERR_NO_DEVICE,
-    BLOCK_SECTOR_SIZE, BLOCK_MAX_XFER, BLOCK_MAX_RUN, BLOCK_CMD_RUN, BLOCK_DEVICE_RUN,
+    BLOCK_SECTOR_SIZE, BLOCK_MAX_XFER, BLOCK_MAX_RUN, BLOCK_CMD_RUN,
 };
 
 
 mod dma_transfer;
 mod lens;
 use lens::{Lens, LENS, RAW};
+/// Largest direct read into lent program memory: one batch per Files request.
+const DEVICE_RUN: u64 = sex_pdx::fs::DEVICE_RUN;
 mod completion_wait;
 mod raid;
 mod ahci;
@@ -664,7 +666,7 @@ fn nvme_read_into_bounce(offset: u64, size: u64) -> u64 {
 /// of a program waiting for Files that Files lent to this driver's devices, as one batch
 /// of commands in flight. Single NVMe drives only; Files reads through its buffer otherwise.
 fn device_read(offset: u64, size: u64, address: u64) -> u64 {
-    if address == 0 || address % PAGE_SIZE != 0 || size == 0 || size > BLOCK_DEVICE_RUN
+    if address == 0 || address % PAGE_SIZE != 0 || size == 0 || size > DEVICE_RUN
         || size % NVME_LBA_BYTES != 0 || offset % NVME_LBA_BYTES != 0 { return BLOCK_ERR_BAD_LEN; }
     if (raid::serving() && !raid::raw()) || serving_ahci() || block_loan() == 0 { return BLOCK_ERR_NO_DEVICE; }
     // One batch for the whole run, however long: commands are refilled as others finish.
@@ -933,7 +935,7 @@ fn nvme_read_into_mapped_va(offset: u64, size: u64, dst_va: u64, loan: u64) -> u
 fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
     let run = cmd_run();
     // A direct read into lent program memory (loan != 0) may be one whole Files request.
-    let max = if loan != 0 && !write { BLOCK_DEVICE_RUN } else { BLOCK_MAX_RUN };
+    let max = if loan != 0 && !write { DEVICE_RUN } else { BLOCK_MAX_RUN };
     if size == 0 || size > max || run == 0 || run % NVME_LBA_BYTES != 0
         || offset % NVME_LBA_BYTES != 0 || size % NVME_LBA_BYTES != 0
         || offset.checked_add(size).is_none() || va == 0 || va == u64::MAX
