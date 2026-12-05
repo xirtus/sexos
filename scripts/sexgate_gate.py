@@ -9,7 +9,7 @@ whose only cap is `cap://sexfiles/in?ops=rwcd`. Then, in Spindle:
 
 and from the host, through a forwarded port:
 
-1. sftp uploads a 300 KB file into `in`, lists it, renames it, makes and removes a
+1. sftp uploads a 300 KB file into `/in` (the key's one folder, where it also lands), lists it, renames it, makes and removes a
    folder, and downloads the file again: the bytes match.
 2. Spindle's `sum` of the file on the guest's disk matches the host's FNV: the
    upload really is a file in the person's folder.
@@ -136,7 +136,7 @@ def main():
         (a.out / 'back.bin').unlink(missing_ok=True)
         r = None
         for _ in range(20):
-            r = sftp('listed', 'put up.bin in/up.bin\nls -l in\nrename in/up.bin in/moved.bin\nmkdir in/sub\nrmdir in/sub\nget in/moved.bin back.bin\n')
+            r = sftp('listed', 'put up.bin /in/up.bin\nls -l /in\nrename /in/up.bin /in/moved.bin\nmkdir /in/sub\nrmdir /in/sub\nget /in/moved.bin back.bin\n')
             if r.returncode == 0 or 'Connection refused' not in r.stderr and 'Connection reset' not in r.stderr and 'closed by remote' not in r.stderr:
                 break
             time.sleep(3)
@@ -155,9 +155,9 @@ def main():
         report['on_disk'] = m[2]
 
         # 3. The caps hold: nothing outside `in`, and nothing beside it is readable.
-        r = sftp('listed', 'put up.bin outside.bin\n')
+        r = sftp('listed', 'put up.bin /outside.bin\n')
         assert r.returncode != 0, f'a write outside the cap went through:\n{r.stdout}\n{r.stderr}'
-        r = sftp('listed', 'mkdir other\n')
+        r = sftp('listed', 'mkdir /other\n')
         assert r.returncode != 0, f'a folder outside the cap was made:\n{r.stdout}\n{r.stderr}'
         s3 = len(t())
         line('ls pub')
