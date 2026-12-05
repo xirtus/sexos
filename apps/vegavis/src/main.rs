@@ -135,6 +135,9 @@ fn main() {
         a.sample_usage(5_210, 640, 9.0);
         if let Ok(path) = std::env::var("VEGAVIS_SOMA") {
             a.soma.load_now(&path);
+            // VEGAVIS_SOMA_LIVE=N makes epoch N live first (on a copy!); VEGAVIS_SOMA_PROBE routes a prompt.
+            let live = std::env::var("VEGAVIS_SOMA_LIVE").ok().and_then(|n| n.parse().ok());
+            a.soma.sample(live, &std::env::var("VEGAVIS_SOMA_PROBE").unwrap_or_default());
             let first = a.soma.state.as_ref().and_then(|s| s.as_ref().ok()).and_then(|v| v.bundle.crafts.first().cloned());
             if let (Some(c), Some(id)) = (first, a.current) {
                 let e = a.entries.iter_mut().find(|e| e.id == id).unwrap();

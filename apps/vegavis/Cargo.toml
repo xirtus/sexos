@@ -17,7 +17,7 @@ egui = { version = "0.37.0", default-features = false, features = ["default_font
 vegavis-core = { git = "https://github.com/xirtus/Vegavis", rev = "13c7d204021d13e14b56459a45a9b5b2254d2561" }
 # Soma's runtime half (github.com/xirtus/soma, crates/soma-core): opens and verifies
 # .soma bundles for the Soma window. no_std + alloc, no dependencies; `std` adds folders.
-soma-core = { git = "https://github.com/xirtus/soma", rev = "c69f11607d9dca191fb61d6a56ed84fe60a35fc8", features = ["std"] }
+soma-core = { git = "https://github.com/xirtus/soma", rev = "6860cf571e61e3232014330dbede9395c3957e04", features = ["std"] }
 # Qlue, SexOS's shell engine (no_std), for the qlue tools.
 spindle-shell = { path = "../../crates/spindle-shell" }
 

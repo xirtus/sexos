@@ -7,8 +7,10 @@
 use std::sync::mpsc::{channel, Receiver};
 
 use egui::{Align, Color32, Layout, RichText, Vec2};
-use soma_core::bundle::{self, Bundle, Fs};
+use soma_core::bundle::{self, Bundle};
+use soma_core::epoch::{self, EpochSummary, JournalEntry};
 use soma_core::host::Dir;
+use soma_core::route::{self, Pick};
 use soma_core::value::Value;
 use vegavis_core::chat::CraftMount;
 
@@ -18,37 +20,11 @@ const GOOD: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
 const BAD: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6F);
 const WARN: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
 
-/// One epoch file, live or not.
-pub struct EpochRow {
-    pub n: u64,
-    pub created: String,
-    pub reason: String,
-    /// "name version" of each craft it holds.
-    pub crafts: Vec<String>,
-    pub scores: Vec<(String, f64)>,
-    /// Empty when the file reads as an epoch; else what is wrong with it.
-    pub problem: String,
-}
-
-/// A receipt the live epoch lists (soma-core has already checked its hash and gate).
-pub struct ReceiptRow {
-    pub subject: String,
-    pub suite: String,
-    pub level: String,
-    pub passed: bool,
-    pub primary: String,
-    pub baseline: Option<f64>,
-    pub candidate: Option<f64>,
-}
-
 pub struct View {
     pub bundle: Bundle,
-    pub epochs: Vec<EpochRow>,
-    pub receipts: Vec<ReceiptRow>,
-}
-
-impl View {
-    fn receipts_for<'a>(&'a self, hash: &'a str) -> impl Iterator<Item = &'a ReceiptRow> + 'a { self.receipts.iter().filter(move |r| r.subject == hash) }
+    /// Every epoch, newest first.
+    pub epochs: Vec<EpochSummary>,
+    pub journal: Vec<JournalEntry>,
 }
 
 #[derive(Default)]
@@ -61,6 +37,13 @@ pub struct Soma {
     loaded: String,
     /// Verification runs off the window's thread: big craft weights take a while to hash.
     pending: Option<Receiver<Result<View, String>>>,
+    /// The epoch waiting for "Make Live" to be confirmed.
+    confirm: Option<u64>,
+    /// What went wrong the last time an epoch was made live (the bundle stays as it was).
+    note: String,
+    /// "Which crafts would this prompt use?"
+    pub probe: String,
+    picks: Option<Vec<Pick>>,
 }
 
 /// What the window asks the app to do.
@@ -73,60 +56,24 @@ pub enum Action {
     Choose,
 }
 
-fn text(v: &Value, keys: &[&str]) -> String {
-    let mut v = v;
-    for k in keys { match v.get(k) { Some(x) => v = x, None => return String::new() } }
-    v.str().unwrap_or("").into()
-}
-
-fn num(v: &Value, keys: &[&str]) -> Option<f64> {
-    let mut v = v;
-    for k in keys { v = v.get(k)?; }
-    v.num()
-}
-
 /// `blake3:65afb293…`: enough to tell hashes apart on screen.
 pub fn short_hash(h: &str) -> String {
     match h.strip_prefix("blake3:") { Some(x) if x.len() > 8 => format!("{}\u{2026}", &x[..8]), _ => h.into() }
 }
 
-/// Opens and verifies the bundle at `path`, then reads its whole epoch history and the
-/// live epoch's receipts.
+/// Opens and verifies the bundle at `path`, with its whole epoch history.
 pub fn read(path: &str) -> Result<View, String> {
     let fs = Dir::new(path);
-    let b = bundle::open(&fs)?;
-    let mut names: Vec<(u64, String)> = fs.files("epochs").unwrap_or_default().into_iter().filter_map(|f| {
-        let n = f.strip_prefix("epoch_")?.strip_suffix(".toml")?.parse::<u64>().ok()?;
-        Some((n, f))
-    }).collect();
-    names.sort();
-    let epochs = names.into_iter().rev().map(|(n, f)| match bundle::load(&fs, &format!("epochs/{f}"), "epoch") {
-        Ok(d) => EpochRow {
-            n,
-            created: text(&d, &["created_at"]),
-            reason: text(&d, &["reason"]),
-            crafts: d.get("crafts").and_then(Value::arr).unwrap_or(&[]).iter().map(|c| format!("{} {}", text(c, &["name"]), text(c, &["version"]))).collect(),
-            scores: d.get("scores").and_then(Value::obj).unwrap_or(&[]).iter().filter_map(|(k, v)| v.num().map(|x| (k.clone(), x))).collect(),
-            problem: String::new(),
-        },
-        Err(e) => EpochRow { n, created: String::new(), reason: String::new(), crafts: Vec::new(), scores: Vec::new(), problem: e },
-    }).collect();
-    let mut receipts = Vec::new();
-    for r in b.doc.get("receipts").and_then(Value::arr).unwrap_or(&[]) {
-        let Some(p) = r.get("path").and_then(Value::str) else { continue };
-        let Ok(d) = bundle::load(&fs, p, "receipt") else { continue };
-        let primary = text(&d, &["results", "primary_metric"]);
-        receipts.push(ReceiptRow {
-            subject: text(&d, &["subject", "hash"]),
-            suite: format!("{} {}", text(&d, &["suite", "id"]), text(&d, &["suite", "version"])).trim().into(),
-            level: text(&d, &["attestation", "level"]),
-            passed: d.get("gate").and_then(|g| g.get("passed")).and_then(Value::bool).unwrap_or(false),
-            baseline: num(&d, &["results", "baseline", &primary]),
-            candidate: num(&d, &["results", "candidate", &primary]),
-            primary,
-        });
-    }
-    Ok(View { bundle: b, epochs, receipts })
+    let bundle = bundle::open(&fs)?;
+    let mut epochs = epoch::history(&fs)?.epochs;
+    epochs.reverse();
+    Ok(View { bundle, epochs, journal: epoch::journal(&fs).unwrap_or_default() })
+}
+
+/// Makes epoch `n` live (soma-core verifies it in full first), then reads the bundle again.
+pub fn activate(path: &str, n: u64) -> Result<View, String> {
+    epoch::activate(&Dir::new(path), n, &soma_core::host::now(), "chosen in Vegavis")?;
+    read(path)
 }
 
 impl Soma {
@@ -136,8 +83,19 @@ impl Soma {
         if path.is_empty() { return; }
         self.path = path.clone();
         self.loaded = path.clone();
+        self.spawn(move || read(&path));
+    }
+
+    /// Makes epoch `n` live, off the window's thread.
+    fn make_live(&mut self, n: u64) {
+        let path = self.loaded.clone();
+        self.spawn(move || activate(&path, n).map_err(|e| format!("\u{0}{e}")));
+    }
+
+    fn spawn(&mut self, job: impl FnOnce() -> Result<View, String> + Send + 'static) {
+        self.picks = None;
         let (tx, rx) = channel();
-        let started = std::thread::Builder::new().name("soma-verify".into()).spawn(move || { let _ = tx.send(read(&path)); });
+        let started = std::thread::Builder::new().name("soma-verify".into()).spawn(move || { let _ = tx.send(job()); });
         match started {
             Ok(_) => { self.pending = Some(rx); }
             Err(e) => self.state = Some(Err(format!("Couldn't start checking the bundle: {e}"))),
@@ -151,6 +109,15 @@ impl Soma {
         self.state = Some(read(path));
     }
 
+    /// Host screenshots: make epoch `n` live now, and route a prompt.
+    pub fn sample(&mut self, live: Option<u64>, probe: &str) {
+        if let Some(n) = live { self.state = Some(activate(&self.loaded, n)); }
+        if let (false, Some(Ok(v))) = (probe.is_empty(), &self.state) {
+            self.picks = Some(route::route(&v.bundle.crafts, probe, &[], route::MAX_ON_DEMAND));
+            self.probe = probe.into();
+        }
+    }
+
     pub fn busy(&self) -> bool { self.pending.is_some() }
 
     /// `chat` is the current chat's crafts, if a chat is open.
@@ -158,7 +125,8 @@ impl Soma {
         let mut out = Vec::new();
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
-                Ok(r) => { if r.is_ok() { out.push(Action::Remember(self.loaded.clone())); } self.state = Some(r); self.pending = None; }
+                Ok(Err(e)) if e.starts_with('\u{0}') => { self.note = format!("Couldn't make that epoch live: {}", &e[1..]); self.pending = None; }
+                Ok(r) => { if r.is_ok() { out.push(Action::Remember(self.loaded.clone())); } self.note.clear(); self.state = Some(r); self.pending = None; }
                 Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
                 Err(_) => { self.state = Some(Err("Checking the bundle stopped unexpectedly.".into())); self.pending = None; }
             }
@@ -166,6 +134,8 @@ impl Soma {
         if !self.open { return out; }
         let mut open = true;
         let mut chat = chat;
+        let (mut confirm, mut live_now, note) = (self.confirm, None, self.note.clone());
+        let (mut probe, mut picks) = (std::mem::take(&mut self.probe), self.picks.take());
         egui::Window::new("Soma").open(&mut open).collapsible(false).resizable(false).default_width(780.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Bundle").strong());
@@ -240,18 +210,24 @@ impl Soma {
                             for d in c.domains.iter().chain(&c.keywords) { chip(ui, d, p); }
                             if !c.exclusive_group.is_empty() { ui.label(RichText::new(format!("one per {}", c.exclusive_group)).size(11.0).color(p.dim)).on_hover_text("Only one craft of this group is mounted at a time"); }
                         });
-                        for r in v.receipts_for(&c.hash) {
+                        for r in &c.receipts {
                             ui.horizontal(|ui| {
-                                let (mark, col) = if r.passed { ("\u{2714}", GOOD) } else { ("\u{2716}", BAD) };
-                                ui.label(RichText::new(mark).color(col));
-                                ui.label(RichText::new(&r.suite).size(12.0));
-                                if let (Some(b0), Some(c0)) = (r.baseline, r.candidate) {
+                                let ok = r.verified.is_ok();
+                                let (mark, col, tip) = match (&r.verified, r.gate_passed) {
+                                    (Err(e), _) => ("\u{2716}", BAD, format!("This receipt doesn't hold up: {e}")),
+                                    (Ok(()), true) => ("\u{2714}", GOOD, "Passed the gate on its own numbers".to_string()),
+                                    (Ok(()), false) => ("\u{2716}", WARN, "Did not pass the gate".to_string()),
+                                };
+                                ui.label(RichText::new(mark).color(col)).on_hover_text(tip);
+                                ui.label(RichText::new(r.suite.replace('@', " ")).size(12.0));
+                                let find = |l: &[(String, f64)]| l.iter().find(|(k, _)| *k == r.primary_metric).map(|(_, x)| *x);
+                                if let (true, Some(b0), Some(c0)) = (ok, find(&r.baseline), find(&r.candidate)) {
                                     let d = c0 - b0;
-                                    ui.label(RichText::new(format!("{} {:.1}% \u{2192} {:.1}%", r.primary.replace('_', " "), b0 * 100.0, c0 * 100.0)).size(12.0));
+                                    ui.label(RichText::new(format!("{} {:.1}% \u{2192} {:.1}%", r.primary_metric.replace('_', " "), b0 * 100.0, c0 * 100.0)).size(12.0));
                                     ui.label(RichText::new(format!("{:+.1}", d * 100.0)).size(12.0).color(if d >= 0.0 { GOOD } else { BAD }));
                                 }
                                 let (lv, tip) = match r.level.as_str() {
-                                    "self" => (WARN, "Measured by its author; a hub hasn't re-run it yet"),
+                                    "self" => (WARN, "Measured by its author; nobody else has re-run it yet"),
                                     "" => (p.dim, ""),
                                     _ => (GOOD, "Re-run by someone other than the author"),
                                 };
@@ -270,31 +246,79 @@ impl Soma {
                 });
             }
             ui.separator();
-            ui.label(RichText::new("History").strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("History").strong());
+                ui.label(RichText::new("Making an earlier epoch live checks it in full first and is logged; you can always switch back.").size(11.5).color(p.dim));
+            });
+            if let Some(j) = v.journal.last() {
+                let from = j.from.map(|f| format!("epoch {f} \u{2192} ")).unwrap_or_default();
+                ui.label(RichText::new(format!("Last switch: {from}epoch {}, {} {}", j.to, j.ts.replace('T', " ").trim_end_matches('Z'), if j.reason.is_empty() { String::new() } else { format!("({})", j.reason) })).size(11.5).color(p.dim));
+            }
+            if !note.is_empty() { ui.label(RichText::new(note.as_str()).size(12.0).color(BAD)); }
             egui::ScrollArea::vertical().id_salt("soma-epochs").max_height(170.0).show(ui, |ui| {
-                egui::Grid::new("soma-epochs-grid").striped(true).num_columns(5).spacing([14.0, 4.0]).show(ui, |ui| {
+                egui::Grid::new("soma-epochs-grid").striped(true).num_columns(6).spacing([14.0, 4.0]).show(ui, |ui| {
                     for e in &v.epochs {
                         let live = e.n == b.epoch;
                         ui.label(RichText::new(format!("Epoch {}", e.n)).strong().color(p.text));
                         if !e.problem.is_empty() {
                             ui.label(RichText::new("unreadable").color(BAD)).on_hover_text(&e.problem);
-                            ui.label(""); ui.label(""); ui.label("");
+                            ui.label(""); ui.label(""); ui.label(""); ui.label("");
                             ui.end_row();
                             continue;
                         }
-                        ui.label(RichText::new(if live { "live" } else { "" }).size(11.5).color(GOOD));
-                        ui.label(RichText::new(e.created.replace('T', " ").trim_end_matches('Z')).size(12.0).color(p.dim));
-                        ui.label(RichText::new(&e.reason).size(12.5)).on_hover_text(if e.crafts.is_empty() { "No crafts".to_string() } else { e.crafts.join(", ") });
+                        let tag = if live { ("live", GOOD) } else if b.previous_epoch == Some(e.n) { ("previous", p.dim) } else if !e.chain_ok { ("broken link", BAD) } else { ("", p.dim) };
+                        ui.label(RichText::new(tag.0).size(11.5).color(tag.1)).on_hover_text(if e.chain_ok { "" } else { "Its parent hash doesn't match its parent epoch" });
+                        ui.label(RichText::new(e.created_at.replace('T', " ").trim_end_matches('Z')).size(12.0).color(p.dim));
+                        let crafts: Vec<String> = e.crafts.iter().map(|c| format!("{} {}", c.name, c.version)).collect();
+                        ui.label(RichText::new(&e.reason).size(12.5)).on_hover_text(if crafts.is_empty() { "No crafts".to_string() } else { crafts.join(", ") });
                         let scores: Vec<String> = e.scores.iter().map(|(k, x)| format!("{} {:.1}%", k.replace('_', " "), x * 100.0)).collect();
                         ui.label(RichText::new(scores.join("  \u{00B7}  ")).size(12.0).color(p.dim));
+                        if live {
+                            ui.label("");
+                        } else if confirm == Some(e.n) {
+                            ui.horizontal(|ui| {
+                                if ui.small_button(RichText::new(format!("Make epoch {} live", e.n)).color(WARN)).clicked() { live_now = Some(e.n); confirm = None; }
+                                if ui.small_button("Cancel").clicked() { confirm = None; }
+                            });
+                        } else if ui.add_enabled(e.chain_ok, egui::Button::new(RichText::new("Make Live\u{2026}").size(12.0)).small()).on_hover_text("Switch the bundle back (or forward) to this epoch").clicked() {
+                            confirm = Some(e.n);
+                        }
                         ui.end_row();
                     }
                 });
             });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Try a prompt").strong()).on_hover_text("Which crafts the router would mount for it, and why");
+                let r = ui.add(egui::TextEdit::singleline(&mut probe).hint_text("Fix this panic_handler in my no_std kernel").desired_width(ui.available_width() - 70.0));
+                if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Route").clicked() {
+                    picks = Some(route::route(&b.crafts, &probe, &[], route::MAX_ON_DEMAND));
+                }
+            });
+            if let Some(list) = &picks {
+                if list.is_empty() { ui.label(RichText::new("No craft would be mounted: the spine answers alone.").size(12.0).color(p.dim)); }
+                for k in list {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{}  \u{00D7}{:.2}", k.name, k.scale)).size(12.5).strong());
+                        ui.label(RichText::new(&k.why).size(12.0).color(p.dim));
+                    });
+                }
+                if !list.is_empty() {
+                    if let Some(mounts) = chat.as_deref_mut() {
+                        if ui.small_button("Use These in This Chat").on_hover_text("Replace this chat's crafts with the router's picks").clicked() {
+                            *mounts = list.iter().map(|k| CraftMount { id: k.hash.clone(), scale: k.scale, name: k.name.clone() }).collect();
+                            out.push(Action::CraftsChanged);
+                        }
+                    }
+                }
+            }
             ui.add_space(4.0);
             ui.label(RichText::new("Crafts apply when the chat's server is Zebra and its model is this spine; other servers ignore them.").size(11.5).color(p.dim));
         });
-        if !open { self.open = false; }
+        if !open { self.open = false; confirm = None; }
+        (self.confirm, self.probe) = (confirm, probe);
+        if !self.busy() { self.picks = picks; }
+        if let Some(n) = live_now { self.make_live(n); }
         out
     }
 }
