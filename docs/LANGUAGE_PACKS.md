@@ -3,8 +3,9 @@
 SexOS checks spelling with Hunspell dictionaries. English is built in; every other language is
 a **Language pack** the person grafts or prunes in **Settings › Languages** (tick or untick).
 
-- **Built-in English**: SCOWL 2026.02.25 Hunspell dictionaries (size 60) for US, UK (-ise),
-  Canadian and Australian English, embedded into Assuit and the other Craft apps by `craft-proof`
+- **Built-in English**: the SCOWL 2026.02.25 Hunspell dictionary (size 60) for American
+  English (British, Canadian and Australian English use the built-in Moby list with a US/UK
+  spelling policy until they are packs), embedded into Assuit and the other Craft apps by `craft-proof`
   from `assets/craft-i18n/` (see its README). Licence: SCOWL's MIT/BSD-style notices; the Moby
   hyphenation list is public domain. GPL-3 compatible.
 - **Packs**: WordCraft's Language packs, storytold/craft-i18n release `language-packs-2`

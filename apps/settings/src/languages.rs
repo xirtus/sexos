@@ -92,7 +92,7 @@ fn subtitle(lang: &Language, native: bool, out: &mut [u8; 192]) -> usize {
         *n += k;
     };
     match lang.source {
-        Source::BuiltIn => put(b"Built in: US, UK, Canadian and Australian spelling (SCOWL)", &mut n),
+        Source::BuiltIn => put(b"Built in: American spelling (SCOWL); UK, Canadian and Australian from the core list", &mut n),
         Source::NoSpelling => {
             if native {
                 put(lang.english.as_bytes(), &mut n);
