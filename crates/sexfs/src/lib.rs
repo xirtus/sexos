@@ -1296,6 +1296,41 @@ impl<'a, D: Device> Fs<'a, D> {
             f.add_entry(dst_dir, dst_name, id, kind)
         })
     }
+    /// `rename`, except that a file already at `to` is not freed: it moves to `keep`,
+    /// whole and with its id, in the same commit. This is how a save keeps the version it
+    /// replaces without copying a byte. `keep`'s folder must exist and `keep` must be free;
+    /// both are checked before anything changes. Returns whether a file was kept (false:
+    /// nothing was at `to`, and this was a plain rename).
+    pub fn rename_keeping(&mut self, from: &[u8], to: &[u8], keep: &[u8]) -> Result<bool> {
+        self.guarded(|f| {
+            let (src_dir, src_name) = f.parent(from)?;
+            let (id, _) = f.lookup_in(src_dir, src_name)?.ok_or(Error::NotFound)?;
+            if f.inode(id)?.0 != Kind::File { return Err(Error::IsDir); }
+            let (dst_dir, dst_name) = f.parent(to)?;
+            let other = match f.lookup_in(dst_dir, dst_name)? {
+                None => None,
+                Some((other, _)) if other == id => return Ok(false),
+                Some((other, _)) => {
+                    if f.inode(other)?.0 == Kind::Dir { return Err(Error::IsDir); }
+                    Some(other)
+                }
+            };
+            if let Some(other) = other {
+                let (keep_dir, keep_name) = f.parent(keep)?;
+                if f.inode(keep_dir)?.0 != Kind::Dir { return Err(Error::NotDir); }
+                if f.lookup_in(keep_dir, keep_name)?.is_some() { return Err(Error::Exists); }
+                // Each lookup comes after the edit before it: a COW edit may shift a
+                // collision chain.
+                let (_, off) = f.lookup_in(dst_dir, dst_name)?.ok_or(Error::Corrupt)?;
+                f.drop_entry(dst_dir, off)?;
+                f.add_entry(keep_dir, keep_name, other, Kind::File)?;
+            }
+            let (_, src_off) = f.lookup_in(src_dir, src_name)?.ok_or(Error::Corrupt)?;
+            f.drop_entry(src_dir, src_off)?;
+            f.add_entry(dst_dir, dst_name, id, Kind::File)?;
+            Ok(other.is_some())
+        })
+    }
     /// Move one file only if `from` still names the object the caller inspected.
     /// Unlike `rename`, this never replaces a destination. The caller must commit
     /// on success or roll back on any error before issuing another operation.

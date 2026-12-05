@@ -12,6 +12,7 @@ rustc --edition=2021 --test -O -C overflow-checks=on -A dead_code "$ROOT_DIR/tes
 rustc --edition=2021 --test -O -C overflow-checks=on -A dead_code -A private_interfaces --cfg 'feature="repair"' "$ROOT_DIR/tests/sexfs_scale.rs" -o "$TEST_DIR/scale"
 "$TEST_DIR/scale" --exact hundreds_of_files_to_several_mib_match_a_model_with_verify_after_every_operation --nocapture 2>&1 | grep -E '^\[sexfs\.scale\]'
 "$TEST_DIR/scale" --exact a_power_cut_while_replacing_a_file_leaves_the_old_or_the_new_whole --nocapture 2>&1 | grep -E '^\[sexfs\.replace\]'
+"$TEST_DIR/scale" --exact a_power_cut_while_saving_a_version_leaves_old_or_new_and_never_loses_the_version --nocapture 2>&1 | grep -E '^\[sexfs\.keep\]'
 # Files' advisory lock table (fs::LOCK): shared and exclusive holders, ended runs.
 rustc --edition=2021 --test -O "$ROOT_DIR/servers/sexfiles/src/file_locks.rs" -o "$TEST_DIR/file-locks"
 "$TEST_DIR/file-locks"
