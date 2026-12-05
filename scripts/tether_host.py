@@ -567,6 +567,8 @@ def pull_file(d: Path, remote_path: str, local_path: Path, wait: float):
 SILK_DONE = re.compile(r'^(ok|error) (key|type|point|button|scroll)\b|^silk: ')
 # Spindle runs at most this many bytes of one tether line (CMD_MAX 256).
 TYPE_CHUNK = 160
+# Input sends one key report per 12 ms, two per character (press, release).
+TYPE_SECONDS_PER_CHAR = 0.03
 
 
 def _follow(d: Path, start: int, wait: float, done):
@@ -635,6 +637,10 @@ def type_text(d: Path, text: str, wait: float):
         r = silk_line(d, 'type ' + part, wait)
         if r:
             return r
+        # SexOS types about 40 characters a second; let this part finish before the
+        # next one, so its queue never overflows.
+        if esc:
+            time.sleep(len(part) * TYPE_SECONDS_PER_CHAR)
     return 0
 
 
@@ -644,6 +650,10 @@ def screenshot(d: Path, local_path: Path, wait: float):
         print('tether: SexOS is not connected.', file=sys.stderr)
         return 2
     remote = '/tether-shot.png'
+    # `capture` will not replace a file: remove the last shot first.
+    with (d / 'inbox.txt').open('a') as f:
+        f.write(f'rm {remote}\n')
+    time.sleep(2)
     log = current_log(d)
     start = log.stat().st_size if log else 0
     with (d / 'inbox.txt').open('a') as f:

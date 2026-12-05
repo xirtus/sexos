@@ -27,7 +27,8 @@ A14, and pull screenshots, so app checks run with nobody at the keyboard (Andrea
   keyboard layout, focus and the lock screen apply as for real keys. Pointer moves
   go in steps of at most a fifth of the screen (the Shell drops a single jump into a
   corner as a bad tablet report). Whatever the tether holds is let go when the grant
-  ends. Logs: `[shell.remote_input.*]`, `[sexinput.remote.*]` (text is not logged).
+  ends. Typed keys are paced at one report per 12 ms (about 40 characters a
+  second; a burst dropped characters in Assuit on v330). Logs: `[shell.remote_input.*]`, `[sexinput.remote.*]` (text is not logged).
 - Mac: `scripts/tether_host.py keys ctrl+t f7`, `type TEXT --enter`, `click X Y
   [--button right] [--double]`, `point`, `drag`, `scroll N`, `shot out.png`
   (Spindle's `capture`, then `pull`). Each waits for the answer and exits 0 ok,

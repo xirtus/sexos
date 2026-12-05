@@ -24,6 +24,11 @@ static mut PLAN: Producer = Producer::new();
 static mut KEYS: u64 = 0;
 static mut MODS: u8 = 0;
 static mut EVENTS: u32 = 0;
+/// Typed keys go no faster than one keyboard report per this many ticks (ms), about
+/// 40 characters a second: a burst of edges filled programs' inboxes and Assuit
+/// dropped most of a typed line on the x17 (v330).
+const KEY_GAP_TICKS: u64 = 12;
+static mut NEXT_KEY_AT: u64 = 0;
 
 pub fn pending() -> bool { unsafe { LEN != 0 } }
 
@@ -62,9 +67,15 @@ pub fn drain(keys: &mut KeyboardOutbox, pointer: &mut PointerOutbox, arrival: &m
     unsafe {
         let steps = &*core::ptr::addr_of!(STEPS);
         while LEN > 0 {
+            let now = sex_pdx::get_ticks();
             let ok = match steps[HEAD] {
-                Step::Keys { usages, mods } => keys.available() >= 20
-                    && arrival.usb(keys, usages, mods, &mut *core::ptr::addr_of_mut!(KEYS), &mut *core::ptr::addr_of_mut!(MODS)),
+                Step::Keys { .. } if now < NEXT_KEY_AT => false,
+                Step::Keys { usages, mods } => {
+                    let ok = keys.available() >= 20
+                        && arrival.usb(keys, usages, mods, &mut *core::ptr::addr_of_mut!(KEYS), &mut *core::ptr::addr_of_mut!(MODS));
+                    if ok { NEXT_KEY_AT = now + KEY_GAP_TICKS; }
+                    ok
+                }
                 Step::Abs { x, y } => arrival.pointer(pointer, &[(x as u64, y as u64, EV_ABS)]),
                 Step::Button { button, down } => arrival.pointer(pointer, &[(button as u64, down as u64, EV_BTN)]),
                 Step::Wheel { steps } => match sex_pdx::app_scroll::Scroll::new(steps) {
