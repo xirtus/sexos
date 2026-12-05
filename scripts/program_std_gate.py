@@ -12,6 +12,10 @@
   errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, mmap (private, shared
   with msync/munmap write-back, anonymous), poll and select on stdin/stdout/a file,
   getaddrinfo services and flags, getnameinfo, gethostbyname.
+* `run cxxhello one two`: C++20 `main(argc, argv)`, an unmodified CMake project
+  linked by the SexOS sysroot (scripts/build_sysroot.sh), on libc++ with exceptions (across files, through
+  destructors, between threads, from the library), RTTI, iostreams, fstream,
+  std::filesystem, std::thread, futures and condition variables.
 * `run vellum`: the PDF viewer (hayro) writes welcome.pdf into its folder, reads it back
   through std::fs, renders page 1 with ink on it, turns to page 2 on Right, and closes.
 * `run +net chello net 10.0.2.2 ECHO`: the same C program's sockets (getaddrinfo,
@@ -54,6 +58,7 @@ SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, t
 PROGRAMS=[
  ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',22),
  ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',32),
+ ('cxxhello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[cxxhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',32),
 ]
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--binding',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()

@@ -20,6 +20,9 @@ class WildInstallTests(unittest.TestCase):
             native = root / "scripts/selfbuild/build_wild_sexos.sh"
             native.parent.mkdir()
             shutil.copyfile(ROOT / "scripts/selfbuild/build_wild_sexos.sh", native)
+            # The native build copies its own Rust sources in before Cargo runs.
+            for name in ("wild_native_main.rs", "wild_safe_elf.rs"):
+                shutil.copyfile(ROOT / "scripts/selfbuild" / name, native.parent / name)
             (root / "rust-toolchain.toml").write_text("")
             # Stop immediately before the native Cargo build, after copying its lockfile.
             (root / "scripts/sex_std_source.py").write_text("raise SystemExit(23)\n")

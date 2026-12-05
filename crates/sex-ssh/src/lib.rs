@@ -313,7 +313,8 @@ impl Client {
     fn server_kexinit(&mut self, p: &[u8]) -> Result<(), Error> {
         // A KEXINIT after login is the server renewing keys: answer with ours.
         if self.kex.is_none() { self.send_kexinit(); }
-        let mut r = Reader::new(&p[17..]);
+        // Message number and 16-byte cookie first; a shorter KEXINIT is malformed.
+        let mut r = Reader::new(p.get(17..).ok_or(Error::Protocol)?);
         let kex = core::str::from_utf8(r.string()?).map_err(|_| Error::Protocol)?;
         let hosts = core::str::from_utf8(r.string()?).map_err(|_| Error::Protocol)?;
         let c2s = core::str::from_utf8(r.string()?).map_err(|_| Error::Protocol)?;
