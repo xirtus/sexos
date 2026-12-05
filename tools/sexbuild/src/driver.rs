@@ -702,6 +702,28 @@ fn run_trace_inner(
                 copy_artifact(root, src, dst)?;
                 receipts::finish(root, stage)?;
             }
+            "sysroot_program" => {
+                // C/C++ programs: an ordinary CMake project linked by the SexOS sysroot
+                // (scripts/build_sysroot_program.sh, shared with the shell builder).
+                let field = |k: &str| {
+                    stage
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("[FAIL] sysroot_program missing {k}"))
+                };
+                let (project, program, dst) = (field("project")?, field("program")?, field("dest_artifact")?);
+                let rc = os::run_tool_streaming(
+                    "bash",
+                    &["scripts/build_sysroot_program.sh", project, program, dst],
+                    root,
+                    extra_base_env,
+                    &[],
+                )
+                .map_err(|e| format!("[FAIL] sysroot_program {program}: {e}"))?;
+                if rc != 0 {
+                    return Err(format!("[FAIL] sysroot_program {program} exited {rc}"));
+                }
+            }
             "copy_file" => {
                 let src = stage
                     .get("src")
