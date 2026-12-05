@@ -189,6 +189,75 @@ impl Stack {
     pub fn get(&self, face: Face) -> Option<&Font<'static>> { self.faces[face as usize].as_ref() }
 }
 
+/// The program's one stack, shared by every text drawer in it (toolkits, apps' own
+/// drawers). The runtime (sex_app, Display) names where the pack and the language come
+/// from with [`set_source`]; host builds without one use the bundled assets.
+/// Uninitialised until first used, so it costs programs no image bytes (.bss).
+static mut SYSTEM: core::mem::MaybeUninit<Stack> = core::mem::MaybeUninit::uninit();
+static BUILT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut SOURCE: Option<fn(&mut Stack)> = None;
+/// 0 idle, 1 busy, 2 + set up: a drawer on another thread that finds the stack busy
+/// draws a '?' for that one character rather than wait.
+static STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+static READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Names the function that gives the program's stack its font pack and language. It
+/// runs on the next character a face lacks (again after each call, so a language
+/// change is followed by calling this again).
+pub fn set_source(source: fn(&mut Stack)) {
+    unsafe { *core::ptr::addr_of_mut!(SOURCE) = Some(source); }
+    READY.store(false, core::sync::atomic::Ordering::Release);
+}
+
+fn with_system<R>(f: impl FnOnce(&mut Stack) -> R) -> Option<R> {
+    use core::sync::atomic::Ordering::*;
+    STATE.compare_exchange(0, 1, Acquire, Relaxed).ok()?;
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SYSTEM) };
+    if !BUILT.swap(true, AcqRel) { slot.write(Stack::new()); }
+    let s = unsafe { slot.assume_init_mut() };
+    if !READY.swap(true, AcqRel) {
+        if let Some(src) = unsafe { *core::ptr::addr_of!(SOURCE) } { src(s); }
+    }
+    let r = f(s);
+    STATE.store(0, Release);
+    Some(r)
+}
+
+/// Sets the Han shapes of the program's stack (see [`Han::for_language`]).
+pub fn set_language(tag: &str) { let _ = with_system(|s| s.set_language(tag)); }
+
+/// The face and glyph that draw `ch` when the drawer's own face (`primary`) lacks it.
+/// The number is 0 for `primary`, else the stack face's number plus one: put it in
+/// glyph cache keys, and kern only between glyphs of the same number. Characters no
+/// face has draw as `primary`'s '?'. English text never leaves `primary`, so it costs
+/// nothing.
+pub fn pick<'a, 'f>(primary: &'a Font<'f>, ch: char, bold: bool) -> Option<(&'a Font<'f>, GlyphId, u8)> {
+    if let Some(id) = primary.glyph(ch as u32) { return Some((primary, id, 0)); }
+    if let Some(Some((face, id))) = with_system(|s| s.pick(ch, bold)) {
+        // A face, once parsed, stays where it is for the life of the program.
+        if let Some(font) = system_face(face) { return Some((font, id, face as u8 + 1)); }
+    }
+    primary.glyph('?' as u32).map(|id| (primary, id, 0))
+}
+
+/// The pick number (face + 1) of the stack face that draws `ch`, if one does.
+pub fn pick_face(ch: char, bold: bool) -> Option<u8> {
+    with_system(|s| s.pick(ch, bold)).flatten().map(|(face, _)| face as u8 + 1)
+}
+
+/// The stack face behind a [`pick`] number (0 is the drawer's own face: `None`).
+pub fn picked(n: u8) -> Option<&'static Font<'static>> {
+    system_face(*ALL.get((n as usize).checked_sub(1)?)?)
+}
+
+fn system_face(face: Face) -> Option<&'static Font<'static>> {
+    if !BUILT.load(core::sync::atomic::Ordering::Acquire) { return None; }
+    unsafe { (*core::ptr::addr_of!(SYSTEM)).assume_init_ref().get(face) }
+}
+
+/// Parses every face now (Display does this at start, while its stack is shallow).
+pub fn warm_all() { let _ = with_system(|s| for f in ALL { s.face(f); }); }
+
 #[cfg(all(feature = "bundled-fonts", not(target_os = "none")))]
 fn embedded(face: Face) -> Option<&'static [u8]> {
     Some(match face {
@@ -260,3 +329,4 @@ mod tests {
         assert_eq!(s.pick('ქ', false).map(|p| p.0), Some(Face::Georgian));
     }
 }
+

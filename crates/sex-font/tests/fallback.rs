@@ -24,12 +24,19 @@ fn every_script_reaches_a_font() {
     for &(c, want) in cases {
         let scalar = c as u32;
         assert!(geist.glyph(scalar).is_none() || want != Source::Cjk, "{c} is Geist's");
-        assert_eq!(f.source(scalar), Some(want), "{c}");
+        let got = f.source(scalar);
+        // Han, kana and Hangul go to the shared stack's faces when it has them (here
+        // the bundled assets; on SexOS the font pack), else to the CJK subset.
+        let ok = got == Some(want) || (want == Source::Cjk && matches!(got, Some(Source::Stack(_))));
+        assert!(ok, "{c}: {got:?}");
         for (w, h) in [(12, 18), (24, 36), (48, 72)] {
             let n = ink(&f, scalar, w, h);
             assert!(n * 50 >= w * h, "{c} at {w}x{h}: {n} inked pixels");
         }
     }
+    // Georgian has only the stack.
+    assert!(matches!(f.source('ქ' as u32), Some(Source::Stack(_))));
+    assert!(ink(&f, 'ქ' as u32, 24, 36) > 0);
     assert_eq!(f.source(0x10FFFD), None);
 }
 

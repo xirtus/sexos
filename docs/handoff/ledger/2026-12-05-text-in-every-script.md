@@ -20,6 +20,21 @@ What:
 - Tatami `noir_ui::Glyphs` draws and measures through it, and lays right-to-left runs in
   visual order with mirrored brackets (`sex_shape::bidi`).
 
+- One stack per program lives in `sex_font::stack` (`pick`, `picked`, `set_source`,
+  `warm_all`; lock-free try-lock, faces parsed once, stored in .bss). `sex_app::Window::open`
+  installs its source (pack + `locale.language`); Display installs the pack in
+  `glyphs::warm` and parses every face there, while its 64 KB stack is shallow.
+- `sex_font::fallback::Fallback` asks the stack first for Georgian, kana, Bopomofo, Han and
+  Hangul and last for anything else, so Display, sex-vt (Spindle) and Weft's fallback
+  chain all reach it (outline ids 16+).
+- Converted to `sex_font::stack::pick` (kerning only between Geist glyphs, cache keys
+  carry the face): sex-theme noir_ui + noir_chrome (Ink), weft, sex-app text_field,
+  sex-office, sex-web, batik-core, burlesque-core, and the app drawers of aftercare,
+  brootlite, corset, crossdress, drag, files, hookup, jot, peek, play, shuttle, store,
+  tailor, talk, tether, view.
+- Not yet: Display does not know the language (Han in Simplified shapes there);
+  shuttle's own shaper keeps its own fallback list.
+
 Measured (host, release, 17 pages x 30 rounds, 1280x800, English): 2.80 ms per full
 page render after vs 2.83 ms before (noise). Tatami program 1,590,760 -> 1,648,160 bytes.
 Boot-time cost of loading the 12 MB module still to be measured on the x17.
