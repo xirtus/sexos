@@ -4,7 +4,7 @@ Stage E1 of the editions plan (docs/EDITIONS.md).
 
 ## What changed
 
-- `editions.toml`: three editions (`flagship`, `ultralight`, `server`) with their boot
+- `spec/editions.toml`: three editions (`flagship`, `ultralight`, `server`) with their boot
   services, programs, firmware, menu entries left out, update channel and size budget.
 - `scripts/compose_edition.py`: cuts an edition's `iso_root` out of a finished build,
   rewrites `limine.cfg`, checks budgets and that every kept file is the build's own;

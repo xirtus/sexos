@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Cut one SexOS edition's image out of a finished build (editions.toml, docs/EDITIONS.md).
+"""Cut one SexOS edition's image out of a finished build (spec/editions.toml, docs/EDITIONS.md).
 
   scripts/compose_edition.py EDITION --out DIR [--root iso_root] [--boot-img] [--iso]
   scripts/compose_edition.py --report [--root iso_root]
@@ -17,7 +17,7 @@ import argparse, fnmatch, hashlib, json, shutil, subprocess, sys, tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / 'editions.toml'
+MANIFEST = ROOT / 'spec/editions.toml'
 # iso_root folders an edition chooses from, and the manifest list that chooses.
 CHOSEN = {'servers': 'boot_services', 'apps': 'boot_services', 'programs': 'programs', 'firmware': 'firmware'}
 MIB = 1 << 20
@@ -200,7 +200,7 @@ def main():
         same_files(a.root, dest)
         if a.boot_img or a.iso:
             if not ed['bootable']:
-                raise EditionError(f'{a.edition} does not boot yet (editions.toml bootable = false)')
+                raise EditionError(f'{a.edition} does not boot yet (spec/editions.toml bootable = false)')
             subprocess.run([sys.executable, str(ROOT / 'scripts/make_boot_image.py'), '--root', str(dest),
                             '--out', str(dest / 'boot.img')], check=True)
         if a.iso:

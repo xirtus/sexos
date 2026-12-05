@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""editions.toml and scripts/compose_edition.py: every edition is cut from one build, keeps
+"""spec/editions.toml and scripts/compose_edition.py: every edition is cut from one build, keeps
 the build's own files, and boots the way limine.cfg says (docs/EDITIONS.md)."""
 import importlib.util, re, tempfile, tomllib, unittest
 from pathlib import Path

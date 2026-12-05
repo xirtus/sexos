@@ -1,7 +1,7 @@
 # SexOS editions
 
 SexOS ships as editions cut from **one build and one kernel**. An edition is a list in
-[`editions.toml`](../editions.toml): which boot services start, which programs go in the
+[`spec/editions.toml`](../spec/editions.toml): which boot services start, which programs go in the
 program store, which firmware packs ship, which update channel the machine follows, and
 a size budget. `scripts/compose_edition.py` copies the build's own files into each
 edition's `iso_root`, byte for byte, and rewrites `limine.cfg` to match.
