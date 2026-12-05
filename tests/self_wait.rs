@@ -20,42 +20,42 @@ fn attached()->TaskOwnership{let s=TaskOwnership::new();assert!(s.activate());as
 #[test]fn claimed_old_expiry_does_not_remove_a_later_arm(){let d=Deadline::new();assert_eq!(d.arm(10,1),Some(11));assert_eq!(d.take_due(11),Some(11));assert_eq!(d.arm(12,2),Some(14));assert_eq!(d.take_due(13),None);assert_eq!(d.take_due(14),Some(14));}
 
 #[test]
-fn boot_main_capacity_is_literal_64() {
+fn boot_main_capacity_is_literal_128() {
     // Independent reviewed bound, deliberately not derived from the constant.
-    assert_eq!(wait::BOOT_MAIN_CAPACITY, 64);
+    assert_eq!(wait::BOOT_MAIN_CAPACITY, 128);
     let table=BootInventory::<u64,{wait::BOOT_MAIN_CAPACITY}>::new();
-    let mut tasks=Box::new([0u64;65]);
-    for index in [31,32,63] {
+    let mut tasks=Box::new([0u64;129]);
+    for index in [63,64,127] {
         tasks[index]=10_000+index as u64;
         assert!(table.register(index,&mut tasks[index]));
     }
-    assert!(!table.register(64,&mut tasks[64]));
+    assert!(!table.register(128,&mut tasks[128]));
     assert!(!table.register(0,std::ptr::null_mut()));
-    assert!(!table.register(0,&mut tasks[31]));
-    assert!(!table.register(31,&mut tasks[0]));
+    assert!(!table.register(0,&mut tasks[63]));
+    assert!(!table.register(63,&mut tasks[0]));
     assert!(table.seal());
     assert!(!table.register(0,&mut tasks[0]));
     assert!(!table.seal());
-    for index in [31,32,63] { assert!(table.contains(&mut tasks[index])); }
-    assert!(!table.contains(&mut tasks[64]));
+    for index in [63,64,127] { assert!(table.contains(&mut tasks[index])); }
+    assert!(!table.contains(&mut tasks[128]));
 }
 
 #[test]
-fn all_64_registered_pointers_are_visited_once_in_slot_order() {
+fn all_128_registered_pointers_are_visited_once_in_slot_order() {
     let table=BootInventory::<u64,{wait::BOOT_MAIN_CAPACITY}>::new();
-    let mut tasks=Box::new([0u64;65]);
+    let mut tasks=Box::new([0u64;129]);
     let mut expected=Vec::new();
-    for index in 0..64 {
+    for index in 0..128 {
         tasks[index]=70_000+index as u64*10;
         let pointer=&mut tasks[index] as *mut u64;
         assert!(table.register(index,pointer));expected.push(pointer);
     }
-    assert!(!table.register(64,&mut tasks[64]));
+    assert!(!table.register(128,&mut tasks[128]));
     table.visit(|_|panic!("unsealed inventory published"));
     assert!(table.seal());
     let mut actual=Vec::new();table.visit(|pointer|actual.push(pointer));
-    assert_eq!(actual.len(),64);assert_eq!(actual,expected);
-    assert_eq!(actual.iter().copied().collect::<std::collections::HashSet<_>>().len(),64);
+    assert_eq!(actual.len(),128);assert_eq!(actual,expected);
+    assert_eq!(actual.iter().copied().collect::<std::collections::HashSet<_>>().len(),128);
     for pointer in actual { assert!(table.contains(pointer)); }
 }
 
