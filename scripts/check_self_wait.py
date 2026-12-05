@@ -241,7 +241,7 @@ ACPI_AUX_COHORTS=(
  # backlog image: x17 brightness hotkeys (#853) merged with RTX 3070 wake/park power::CTL_DGPU (#930) (wait loop unchanged), 2026-12-04
  ('63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
  # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
- ('0ae2a316558daa9166fa2eedc1d1dd3bd429b6c0f80e4fd4cebf53e27dfcf86a','62b13e1a85d68550977231b8d4109ca732c7074559c5d46a9a169530d789de83'))
+ ('c968d5bbc65b1a5f6d928c3d25cd395772520f2a10fe746bd943ac0bfca8c127','62b13e1a85d68550977231b8d4109ca732c7074559c5d46a9a169530d789de83'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
