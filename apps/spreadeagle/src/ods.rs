@@ -54,9 +54,11 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
     let mut places: std::collections::HashMap<String, usize> = Default::default();
     let mut percent_style: Option<String> = None;
     let mut cell_percent: std::collections::HashMap<String, usize> = Default::default();
-    // Embedded chart object hrefs encountered per sheet: (sheet_idx, href, width_pt, height_pt).
-    let mut chart_refs: Vec<(usize, String, f32, f32)> = Vec::new();
+    // Embedded chart object hrefs encountered per sheet: (sheet_idx, href, width_pt, height_pt, cell).
+    let mut chart_refs: Vec<(usize, String, f32, f32, (u32, u32))> = Vec::new();
     let mut frame_size: (f32, f32) = (360.0, 216.0);
+    // The cell a chart frame sits in: where its anchor goes.
+    let mut cell_at: (u32, u32) = (0, 0);
     loop {
         let event = reader.read_event().map_err(|e| e.to_string())?;
         match event {
@@ -95,6 +97,7 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
                     }
                     b"table-cell" | b"covered-table-cell" => {
                         let repeat = number(e, b"number-columns-repeated").max(1);
+                        cell_at = (row, col);
                         let cells = || (row..row.saturating_add(row_repeat).min(MAX_ROW)).flat_map(move |r| (col..col.saturating_add(repeat).min(MAX_COL)).map(move |c| (r, c)));
                         if let (Some(s), Some(f)) = (sheet, attr(e, b"formula")) {
                             if let Some(formula) = to_excel(&f) {
@@ -123,9 +126,10 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
                     }
                     b"object" => {
                         if let (Some(s), Some(href)) = (sheet, attr(e, b"href")) {
-                            let clean = href.trim_start_matches("./").trim_end_matches('/').to_string();
+                            // LibreOffice writes `./Object 1`; others escape the space (`./Object%201`).
+                            let clean = percent_decode(href.trim_start_matches("./").trim_end_matches('/'));
                             if !clean.is_empty() {
-                                chart_refs.push((s, clean, frame_size.0, frame_size.1));
+                                chart_refs.push((s, clean, frame_size.0, frame_size.1, cell_at));
                             }
                         }
                     }
@@ -139,8 +143,8 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
             _ => {}
         }
     }
-    for (idx, (s, obj_dir, w_pt, h_pt)) in chart_refs.into_iter().enumerate() {
-        if let Some(chart) = read_chart(&mut zip, &obj_dir, (idx + 1) as u32, w_pt, h_pt) {
+    for (idx, (s, obj_dir, w_pt, h_pt, cell)) in chart_refs.into_iter().enumerate() {
+        if let Some(chart) = read_chart(&mut zip, &obj_dir, (idx + 1) as u32, w_pt, h_pt, cell) {
             out.charts.push((s, chart));
         }
     }
@@ -647,16 +651,32 @@ fn excel_range_to_odf(range: &str, default_sheet: &str) -> String {
     }
 }
 
+/// `%20`-style escapes in an object's href decoded (`Object%201` is `Object 1`).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && s.is_char_boundary(i + 3) {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Converts an ODF cell-range-address like `Sheet1.B2:Sheet1.B4` back to `Sheet1!B2:B4`.
 fn odf_range_to_excel(addr: &str) -> String {
     match addr.split_once(':') {
         Some((a, b)) => {
             let (sa, ca) = a.rsplit_once('.').unwrap_or(("", a));
+            let sa = sa.trim_start_matches('$');
             let (_, cb) = b.rsplit_once('.').unwrap_or(("", b));
             if sa.is_empty() { format!("{ca}:{cb}") } else { format!("{sa}!{ca}:{cb}") }
         }
         None => match addr.rsplit_once('.') {
-            Some((s, c)) if !s.is_empty() => format!("{s}!{c}"),
+            Some((s, c)) if !s.trim_start_matches('$').is_empty() => format!("{}!{c}", s.trim_start_matches('$')),
             _ => addr.to_string(),
         },
     }
@@ -694,7 +714,19 @@ fn chart_content_xml(chart: &gridcraft_engine::model::Chart, sheet_name: &str) -
             format!(" chart:label-cell-address=\"{}\"", escape(&excel_range_to_odf(n, sheet_name)))
         });
         let s_class = s.kind.map(|k| odf_chart_props(k).0).unwrap_or(class);
-        let _ = write!(series_xml, "<chart:series chart:class=\"{s_class}\" chart:values-cell-range-address=\"{vals}\"{label}/>");
+        let odf = |r: &str| escape(&excel_range_to_odf(r, sheet_name));
+        let x = s.categories.as_deref().map(|c| format!("<chart:domain table:cell-range-address=\"{}\"/>", odf(c)));
+        // ODF puts a bubble's sizes in the values and its y and x in domains; a scatter's x
+        // is its domain.
+        match (s.kind.unwrap_or(chart.kind), s.bubble_sizes.as_deref()) {
+            (gridcraft_engine::model::ChartKind::Bubble, Some(sizes)) => {
+                let _ = write!(series_xml, "<chart:series chart:class=\"{s_class}\" chart:values-cell-range-address=\"{}\"{label}><chart:domain table:cell-range-address=\"{vals}\"/>{}</chart:series>", odf(sizes), x.unwrap_or_default());
+            }
+            (gridcraft_engine::model::ChartKind::Scatter | gridcraft_engine::model::ChartKind::ScatterLines, _) if x.is_some() => {
+                let _ = write!(series_xml, "<chart:series chart:class=\"{s_class}\" chart:values-cell-range-address=\"{vals}\"{label}>{}</chart:series>", x.unwrap_or_default());
+            }
+            _ => { let _ = write!(series_xml, "<chart:series chart:class=\"{s_class}\" chart:values-cell-range-address=\"{vals}\"{label}/>"); }
+        }
     }
     let w_in = (chart.anchor.width / 72.0).max(0.5);
     let h_in = (chart.anchor.height / 72.0).max(0.5);
@@ -749,6 +781,7 @@ fn read_chart<R: Read + std::io::Seek>(
     fallback_id: u32,
     w_pt: f32,
     h_pt: f32,
+    cell: (u32, u32),
 ) -> Option<gridcraft_engine::model::Chart> {
     if let Ok(mut f) = zip.by_name(&format!("{obj_dir}/meta.xml")) {
         let mut xml = String::new();
@@ -761,7 +794,7 @@ fn read_chart<R: Read + std::io::Seek>(
     let mut f = zip.by_name(&format!("{obj_dir}/content.xml")).ok()?;
     let mut xml = String::new();
     f.read_to_string(&mut xml).ok()?;
-    parse_chart_content(&xml, fallback_id, w_pt, h_pt)
+    parse_chart_content(&xml, fallback_id, w_pt, h_pt, cell)
 }
 
 fn parse_chart_meta(xml: &str) -> Option<gridcraft_engine::model::Chart> {
@@ -804,7 +837,7 @@ fn parse_chart_meta(xml: &str) -> Option<gridcraft_engine::model::Chart> {
 }
 
 /// Parses a standard ODF 1.3 `Object N/content.xml` into a GridCraft `Chart`.
-fn parse_chart_content(xml: &str, id: u32, w_pt: f32, h_pt: f32) -> Option<gridcraft_engine::model::Chart> {
+fn parse_chart_content(xml: &str, id: u32, w_pt: f32, h_pt: f32, cell: (u32, u32)) -> Option<gridcraft_engine::model::Chart> {
     use gridcraft_engine::core::CellRef;
     use gridcraft_engine::model::{Anchor, Chart, ChartKind, LegendPos, Series};
 
@@ -819,6 +852,8 @@ fn parse_chart_content(xml: &str, id: u32, w_pt: f32, h_pt: f32) -> Option<gridc
     let mut legend = LegendPos::None;
     let mut categories: Option<String> = None;
     let mut series: Vec<Series> = Vec::new();
+    // Each series' `chart:domain` ranges: x for scatter; y then x for bubble.
+    let mut domains: Vec<Vec<String>> = Vec::new();
 
     loop {
         match reader.read_event().ok()? {
@@ -855,6 +890,12 @@ fn parse_chart_content(xml: &str, id: u32, w_pt: f32, h_pt: f32) -> Option<gridc
                             values: odf_range_to_excel(&vals),
                             ..Series::default()
                         });
+                        domains.push(Vec::new());
+                    }
+                }
+                b"domain" => {
+                    if let (Some(addr), Some(d)) = (attr(e, b"cell-range-address"), domains.last_mut()) {
+                        d.push(odf_range_to_excel(&addr));
                     }
                 }
                 _ => {}
@@ -864,6 +905,14 @@ fn parse_chart_content(xml: &str, id: u32, w_pt: f32, h_pt: f32) -> Option<gridc
                 if !s.is_empty() {
                     title.get_or_insert_with(String::new).push_str(&s);
                 }
+            }
+            // quick-xml hands `&amp;` and friends over on their own.
+            Event::GeneralRef(ref r) if in_title => {
+                let ch = match r.resolve_char_ref().ok().flatten() {
+                    Some(ch) => Some(ch),
+                    None => match r.decode().ok()?.as_ref() { "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'), "quot" => Some('"'), "apos" => Some('\''), _ => None },
+                };
+                if let Some(ch) = ch { title.get_or_insert_with(String::new).push(ch); }
             }
             Event::End(ref e) if e.local_name().as_ref() == b"title" => { in_title = false; }
             Event::Eof => break,
@@ -890,13 +939,22 @@ fn parse_chart_content(xml: &str, id: u32, w_pt: f32, h_pt: f32) -> Option<gridc
         "stock" => ChartKind::Stock,
         _ => ChartKind::ColumnClustered,
     };
-    for s in &mut series {
+    for (s, d) in series.iter_mut().zip(domains) {
+        match (kind, d.as_slice()) {
+            // A bubble series' values are the sizes; its domains are y, then x.
+            (ChartKind::Bubble, [y, rest @ ..]) => {
+                s.bubble_sizes = Some(core::mem::replace(&mut s.values, y.clone()));
+                if let Some(x) = rest.first() { s.categories = Some(x.clone()); }
+            }
+            (ChartKind::Scatter | ChartKind::ScatterLines, [x, ..]) => s.categories = Some(x.clone()),
+            _ => {}
+        }
         if s.categories.is_none() { s.categories = categories.clone(); }
     }
     Some(Chart {
         id,
         kind,
-        anchor: Anchor { cell: CellRef::new(1, 3), dx: 0.0, dy: 0.0, width: w_pt, height: h_pt, ..Anchor::default() },
+        anchor: Anchor { cell: CellRef::new(cell.0, cell.1), dx: 0.0, dy: 0.0, width: w_pt, height: h_pt, ..Anchor::default() },
         title,
         series,
         legend,
@@ -1020,7 +1078,7 @@ mod tests {
                  <chart:series chart:values-cell-range-address=\"Sheet1.B2:Sheet1.B4\" chart:label-cell-address=\"Sheet1.B1\"/>\
                  </chart:plot-area></chart:chart></office:chart></office:body></office:document-content>"
             );
-            let chart = parse_chart_content(&xml, 1, 360.0, 216.0).expect("parses");
+            let chart = parse_chart_content(&xml, 1, 360.0, 216.0, (1, 3)).expect("parses");
             assert_eq!(chart.kind, expected, "class={class} props={props}");
             assert_eq!(chart.title.as_deref(), Some("Sales"));
             assert_eq!(chart.legend, LegendPos::Right);
@@ -1029,5 +1087,16 @@ mod tests {
             assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!A2:A4"));
             assert_eq!(chart.series[0].name.as_deref(), Some("Sheet1!B1"));
         }
+    }
+
+    #[test]
+    fn scatter_x_comes_from_its_domain_and_hrefs_are_unescaped() {
+        let xml = "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><office:body><office:chart><chart:chart chart:class=\"chart:scatter\"><chart:plot-area><chart:series chart:values-cell-range-address=\"$'My data'.B1:$'My data'.B3\"><chart:domain table:cell-range-address=\"$'My data'.A1:$'My data'.A3\"/></chart:series></chart:plot-area></chart:chart></office:chart></office:body></office:document-content>";
+        let chart = parse_chart_content(xml, 1, 360.0, 216.0, (4, 2)).expect("parses");
+        assert_eq!(chart.series[0].values, "'My data'!B1:B3");
+        assert_eq!(chart.series[0].categories.as_deref(), Some("'My data'!A1:A3"));
+        assert_eq!((chart.anchor.cell.row, chart.anchor.cell.col), (4, 2));
+        assert_eq!(percent_decode("Object%201"), "Object 1");
+        assert_eq!(percent_decode("100%"), "100%");
     }
 }

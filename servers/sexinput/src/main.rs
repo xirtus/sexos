@@ -3,6 +3,11 @@
 
 use sex_pdx::*;
 mod touchpad;
+// Megawave input modules: host-tested, not on the live input path yet.
+#[allow(dead_code)]
+mod gestures;
+#[allow(dead_code)]
+mod keymap_layers;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
