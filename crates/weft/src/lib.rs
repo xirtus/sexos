@@ -123,7 +123,7 @@ pub use overlays::{
     ShortcutRegistry, ToastEntry, ToastLevel, ToastQueue,
 };
 pub use theme::{Color, Density, Mode, Theme, ThemePreset};
-pub use ui::{DialogId, Ui};
+pub use ui::{DialogId, NativeMenu, NativeRow, Ui};
 pub use virtual_list::{
     CellValue, ColumnType, DataTableModel, HeaderCellRect, SortKey, SortOrder,
     StickyHeaderGeometry, TableColumn, VirtualList, VisibleWindow, DEFAULT_HEADER_HEIGHT,
