@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shell_source
 import re
 import subprocess
 import tempfile
@@ -118,13 +119,12 @@ def run(out, fixture, name, body, catalog, *, enabled=True, expected=None):
 
 
 def check(root, out):
-    main_path = root / 'servers/silk-shell/src/main.rs'
     fixture_path = root / 'tests/browser_launch_main.rs'
     catalog_path = root / 'crates/sex-pdx/src/app_catalog.rs'
-    source = main_path.read_text()
+    source = shell_source.flat(root)
     actual = production(source)
     original_fixture = fixture_path.read_text()
-    dependencies = [main_path, fixture_path, catalog_path, Path(__file__).resolve(), root / 'scripts/launcher_host_gate.sh']
+    dependencies = [*(root / name for name in shell_source.files(root)), fixture_path, catalog_path, Path(__file__).resolve(), root / 'scripts/launcher_host_gate.sh']
 
     def path(match):
         target = (fixture_path.parent / match[1]).resolve()
