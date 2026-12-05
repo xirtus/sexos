@@ -16,3 +16,4 @@ sex-theme = { path = "../../crates/sex-theme" }
 sex-calendar = { path = "../../crates/sex-calendar" }
 sex-dav = { path = "../../crates/sex-dav" }
 sex-fetch = { path = "../../crates/sex-fetch" }
+sex-office = { path = "../../crates/sex-office" }

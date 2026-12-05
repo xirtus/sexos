@@ -3,7 +3,8 @@
 //! (world clock, alarms, timers) and the list of calendars, with the tab row, the
 //! side panel of the chosen day and the bottom line.
 use crate::draw::{clip, Canvas, Face};
-use crate::{when, App, Ask, View};
+use crate::{chrome, when, App, View};
+use sex_office::{form, Pen};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -26,7 +27,10 @@ const DIM: u32 = PAL.text_dim;
 const SELECT: u32 = PAL.selection;
 const LINE: u32 = PAL.hairline;
 
-pub struct Faces { pub small: Face, pub tiny: Face, pub big: Face }
+pub struct Faces { pub small: Face, pub tiny: Face, pub big: Face, pub pen: Pen, pub bold: Pen }
+
+/// The views' room: the window below the menu bar and toolbar.
+pub fn body_size((w, h): (usize, usize)) -> (usize, usize) { (w, h.saturating_sub(chrome::TOP as usize)) }
 
 pub const TABS: [&str; 6] = ["Month", "Week", "Day", "Clock", "Calendars", "Sync"];
 
@@ -81,10 +85,16 @@ pub fn week_start(day: Date) -> Date { day.add_days(-(day.weekday() as i64)) }
 fn color_of(app: &App, e: &Entry) -> u32 { app.cal.calendars.iter().find(|c| c.id == e.calendar).map_or_else(|| app.cal.info(e.calendar).color, |c| c.color) }
 fn dim(color: u32) -> u32 { (color >> 2) & 0x003F_3F3F | 0x0010_1010 }
 
-pub fn render(window: &mut Window, app: &App, f: &mut Faces) {
-    let l = Layout::new(window.size());
+pub fn render(window: &mut Window, app: &mut App, f: &mut Faces) {
+    let (full_w, full_h) = window.size();
+    let l = Layout::new(body_size((full_w, full_h)));
     let (w, h) = (l.w as usize, l.h as usize);
-    let mut c = Canvas { px: window.pixels(), w, h };
+    let top = chrome::TOP as usize;
+    let all = window.pixels();
+    if all.len() < w * (h + top) { return; }
+    {
+    let app: &App = app;
+    let mut c = Canvas { px: &mut all[top * w..(top + h) * w], w, h };
     c.fill(0, 0, l.w, l.h, BACK);
     draw_candy_toolbar(c.px, c.w, c.h, 0, 0, l.side_x, 68, &PAL);
     let title = match app.view {
@@ -115,29 +125,21 @@ pub fn render(window: &mut Window, app: &App, f: &mut Faces) {
         draw_candy_badge(c.px, c.w, c.h, 8, 4, l.side_x - 16, 32, TODAY, &PAL);
         c.text(&mut f.small, 16, 10, b, 0x00FF_FFFF, l.side_x - 32);
     }
-    let bottom = match app.ask {
-        Some(ask) => {
-            let what = match ask {
-                Ask::Event => format!("New event on {} in {}", app.selected, app.cal.info(app.target).name),
-                Ask::Alarm => String::from("New alarm (07:30 label)"),
-                Ask::Timer => String::from("New timer (5m label)"),
-                Ask::Zone => String::from("Add zone (city or Area/City)"),
-                Ask::Home => String::from("Local zone (city or Area/City)"),
-                Ask::NewCalendar => String::from("New calendar's name"),
-            };
-            format!("{what}: {}_", app.input)
-        }
-        None if !app.status.is_empty() => app.status.clone(),
-        None if app.agenda => String::from("Up/Down pick, Delete removes, a accepts, x declines, Esc back"),
-        None => String::from(match app.view {
-            View::Month => "Enter opens a day, n adds, m w d c l views, s syncs, e exports",
-            View::Week | View::Day => "Arrows move, Up/Down hours, n adds, Enter opens the day",
-            View::Clock => "n alarm, r timer, z zone, h local zone, Space on/off, Delete removes",
-            View::Calendars => "Space shows/hides, n adds a calendar; new events go to the picked one",
-        }),
+    // The bottom line: what just happened, or the new event's calendar.
+    let bottom = if !app.status.is_empty() { app.status.clone() } else {
+        format!("New events go to {}. F1 lists the keys.", app.cal.info(app.target).name)
     };
-    c.text(&mut f.small, 12, l.h - 26, &bottom, if app.ask.is_some() { TEXT } else { DIM }, l.side_x - 20);
-    window.show_pixels(w, h);
+    c.text(&mut f.small, 12, l.h - 26, &bottom, DIM, l.side_x - 20);
+    }
+    // The menu bar and toolbar over the top, then an open menu, dialog or card.
+    let mut canvas = sex_office::Canvas::new(&mut all[..w * (h + top)], w, h + top);
+    let colors = chrome::Colors { bar: PAL.panel, tool: PAL.panel, ink: TEXT, dim: DIM, line: LINE, accent: ACCENT, on_accent: 0x00FF_FFFF, hover: PAL.selection, shadow: 0x0005_0508 };
+    app.chrome.draw(&mut canvas, &mut f.pen, colors, l.w, (h + top) as i32, &[], "");
+    app.chrome.draw_menu(&mut canvas, &mut f.pen, colors, false);
+    let card = form::Colors { card: PAL.card, field: PAL.well, ink: TEXT, dim: DIM, line: LINE, accent: ACCENT, on_accent: 0x00FF_FFFF, error: TODAY, shadow: 0x0005_0508 };
+    if let Some((form, _)) = app.form.as_mut() { form.draw(&mut canvas, &mut f.pen, &mut f.bold, card, l.w, (h + top) as i32); }
+    if app.help { let _ = sex_office::dialog::draw(&mut canvas, "Keyboard Shortcuts", chrome::SHORTCUT_TEXT, &["Close"], 0); }
+    window.show_pixels(w, h + top);
 }
 
 fn month(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
