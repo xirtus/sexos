@@ -198,11 +198,15 @@ int main(int argc, char **argv) {
     unlink("chello-io.bin");
     FD_ZERO(&rd); FD_SET(0, &rd);
     struct timeval brief = { 0, 50000 };
-    struct timeval t0, t1;
-    gettimeofday(&t0, NULL);
+    // Time the wait on the monotonic clock: the wall clock steps when the network
+    // sets civil time, which made this check fail now and then (docs/ci/FLAKES.md).
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     int sel = select(1, &rd, NULL, NULL, &brief);
-    gettimeofday(&t1, NULL);
-    long waited = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long waited = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    if (!(sel == 0 && !FD_ISSET(0, &rd) && waited >= 40 && waited < 5000))
+        printf("select: sel=%d stdin=%d waited_ms=%ld\n", sel, FD_ISSET(0, &rd) ? 1 : 0, waited);
     check("select times out", sel == 0 && !FD_ISSET(0, &rd) && waited >= 40 && waited < 5000);
 
     int nums[100];

@@ -118,7 +118,12 @@ def main():
   # A piece each timeslice (1 s) while recording, and the rest at stop (not logged as
   # a piece). Recording starts once the camera opens, so it can run under 5 s here, and a
   # loaded runner can hand the last piece over late.
-  pieces=len(re.findall(r'\[web.recorder.piece\] id=1 ',t()[s:]));assert pieces>=max(1,int(stop[1])//1000-2),('pieces',pieces,stop[0])
+  # A pass held up past a whole slice puts the slices it missed in its one piece and
+  # says so ([web.recorder.piece.late]): count slices, not passes, so a slow runner's
+  # late passes don't fail the gate (docs/ci/FLAKES.md).
+  late=sum(int(n) for n in re.findall(r'\[web.recorder.piece.late\] id=1 slices=(\d+)',t()[s:]))
+  pieces=len(re.findall(r'\[web.recorder.piece\] id=1 ',t()[s:]));assert pieces+late>=max(1,int(stop[1])//1000-2),('pieces',pieces,'late',late,stop[0])
+  report['cam_late_slices']=late
   blob=wait(r'\[web.console\] level=0 recorder cam blob (\d+) (\S+)',s,60)
   assert int(blob[1])>2000 and blob[2]=='video/webm;codecs=vp8,opus',blob[0]
   assert wait(r'\[web.console\] level=0 recorder cam uploaded (\d+)',s,60)[1]=='200'

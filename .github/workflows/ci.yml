@@ -43,6 +43,7 @@ jobs:
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
       llvm: ${{ steps.scope.outputs.llvm }}
+      skip: ${{ steps.scope.outputs.skip }}
     steps:
     - uses: actions/checkout@v4
       with:
@@ -57,6 +58,10 @@ jobs:
         llvm="$(bash scripts/ci_paths.sh llvm-sexos "${{ github.event_name }}")"
         echo "llvm=$llvm" >> "$GITHUB_OUTPUT"
         echo "Native LLVM cross-build: **$llvm**" >> "$GITHUB_STEP_SUMMARY"
+        # System jobs a pull request that changes only apps does not need (",a,b,").
+        skip="$(bash scripts/ci_paths.sh --skips "${{ github.event_name }}")"
+        echo "skip=$skip" >> "$GITHUB_OUTPUT"
+        echo "Skipped as not needed: **${skip}**" >> "$GITHUB_STEP_SUMMARY"
     - name: Enforce root allowlist (documents-only changes)
       if: steps.scope.outputs.scope == 'docs'
       run: bash scripts/dev/check_root_allowlist.sh --strict
@@ -380,7 +385,8 @@ jobs:
   truth:
     name: Host kernel-model regressions (${{ matrix.shard }}/3)
     needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.changes.outputs.scope == 'full' && !contains(needs.changes.outputs.skip, ',truth,')
     # Runs on the self-hosted Mac (x86_64 container under Rosetta, tools/ci/mac-runner)
     # when the repo variable SEXOS_MAC_RUNNER is 'on', never for pull requests from forks.
     runs-on: ${{ (vars.SEXOS_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","sexos-mac"]') || 'ubuntu-latest' }}
@@ -415,6 +421,7 @@ jobs:
     outputs:
       # The jobs that test this image run only when every gate runs.
       full: ${{ needs.changes.outputs.scope == 'full' }}
+      skip: ${{ needs.changes.outputs.skip }}
     steps:
     - uses: actions/checkout@v4
       with:
@@ -747,7 +754,8 @@ jobs:
     name: Disks, power and fuzzing
     runs-on: ubuntu-latest
     needs: image
-    if: needs.image.outputs.full == 'true'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.image.outputs.full == 'true' && !contains(needs.image.outputs.skip, ',devices,')
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@v4
@@ -842,7 +850,8 @@ jobs:
     name: Crossdress Linux in a Drag VM
     runs-on: ubuntu-latest
     needs: image
-    if: needs.image.outputs.full == 'true'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.image.outputs.full == 'true' && !contains(needs.image.outputs.skip, ',crossdress-linux,')
     timeout-minutes: 50
     steps:
     - uses: actions/checkout@v4
@@ -964,7 +973,8 @@ jobs:
   profiles:
     name: Proof builds (${{ matrix.gate }})
     needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.changes.outputs.scope == 'full' && !contains(needs.changes.outputs.skip, ',profiles,')
     runs-on: ubuntu-latest
     # A Cargo.lock change (crates added or removed) misses the exact build cache and
     # rebuilds cold, which takes ~45 minutes here; 40 left such PRs no way to pass.
@@ -1066,7 +1076,8 @@ jobs:
     name: Memory, lazy stacks and a heap twice the RAM (1G and 12G)
     runs-on: ubuntu-latest
     needs: image
-    if: needs.image.outputs.full == 'true'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.image.outputs.full == 'true' && !contains(needs.image.outputs.skip, ',denim-double,')
     # The 12 GiB proof fills ~36 GiB and reads it back: hours, not minutes. It runs
     # only on the daily schedule and by hand, with the job's longest budget.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 355 || 60 }}
@@ -1388,7 +1399,8 @@ jobs:
     name: Desktop latency (key to pixel, launch, resize, file open; KVM)
     runs-on: ubuntu-latest
     needs: image
-    if: needs.image.outputs.full == 'true'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.image.outputs.full == 'true' && !contains(needs.image.outputs.skip, ',latency,')
     timeout-minutes: 50
     steps:
     - uses: actions/checkout@v4
@@ -1565,6 +1577,7 @@ jobs:
         needed = {'full': set(r), 'smoke': {'image'}, 'docs': set()}.get(scope, set(r))
         # Narrowed heavy jobs (scripts/ci_paths.conf) may be skipped when their inputs did not change.
         if '${{ needs.changes.outputs.llvm }}' != 'true': needed.discard('llvm-sexos')
+        needed -= set(filter(None, '${{ needs.changes.outputs.skip }}'.split(',')))
         ok = ok and all(v == 'success' or (v == 'skipped' and k not in needed) for k, v in r.items())
         sys.exit(not ok)"
 
@@ -1572,7 +1585,8 @@ jobs:
     name: Experimental JS JIT and W^X (${{ matrix.cores }} cores)
     runs-on: ubuntu-latest
     needs: image
-    if: needs.image.outputs.full == 'true'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.image.outputs.full == 'true' && !contains(needs.image.outputs.skip, ',js-jit,')
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -1813,7 +1827,8 @@ jobs:
   input-payload-proof:
     name: Diagnostic keyboard payload proof (UNSAFE)
     needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    # Skipped on pull requests that change only apps it does not launch (scripts/ci_paths.conf).
+    if: needs.changes.outputs.scope == 'full' && !contains(needs.changes.outputs.skip, ',input-payload-proof,')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

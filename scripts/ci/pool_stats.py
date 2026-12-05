@@ -69,6 +69,38 @@ def report(repo, since):
     for s, e, q, d, n in allj:
         hours[n] += d / 60
     print('  job-hours: ' + ', '.join(f'{k} {v:.0f}' for k, v in hours.most_common(8)))
+    # Pull request gates (ci.yml): jobs and job-minutes per run, skipped jobs left out, and
+    # job-minutes per merged PR (all PR runs, re-runs and superseded ones included).
+    pr = [r for r in runs if r.get('path') == '.github/workflows/ci.yml' and r['event'] == 'pull_request'
+          and r['conclusion'] in ('success', 'failure')]
+    per = []
+    for r in pr:
+        js = [j for j in jobs[r['id']] if j['started_at'] and j['completed_at'] and j['conclusion'] not in ('skipped', None)]
+        if js:
+            per.append((len(js), sum((t(j['completed_at']) - t(j['started_at'])).total_seconds() for j in js) / 60,
+                        (max(t(j['completed_at']) for j in js) - t(r['created_at'])).total_seconds() / 60))
+    if per:
+        walls = sorted(x[2] for x in per)
+        print(f'  PR gate runs {len(per)}: jobs med {st.median(x[0] for x in per):.0f}, job-minutes med {st.median(x[1] for x in per):.0f}, '
+              f'wall med {st.median(walls):.0f}m p90 {walls[max(0, int(.9 * len(walls)) - 1)]:.0f}m (target: median full run under 45 min)')
+        merged = merged_prs(repo, since)
+        if merged:
+            spent = sum(sum((t(j['completed_at']) - t(j['started_at'])).total_seconds() for j in jobs[r['id']]
+                            if j['started_at'] and j['completed_at']) for r in runs
+                        if r.get('path') == '.github/workflows/ci.yml' and r['event'] == 'pull_request') / 60
+            print(f'  merged PRs {merged}: {spent / merged:.0f} PR-gate job-minutes per merge')
+
+def merged_prs(repo, since):
+    n = 0
+    for page in range(1, 11):
+        try:
+            d = gh(f'repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}')
+        except Exception:
+            return n
+        n += sum(1 for p in d if p.get('merged_at') and t(p['merged_at']) >= since)
+        if len(d) < 100 or (d and t(d[-1]['updated_at']) < since):
+            return n
+    return n
 
 if __name__ == '__main__':
     args = sys.argv[1:]
