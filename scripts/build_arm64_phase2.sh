@@ -10,15 +10,15 @@ cd "$(dirname "$0")/.."
 command -v cargo >/dev/null || { echo "[build_arm64] FATAL: cargo missing"; exit 1; }
 [ -f aarch64-sex.json ] || { echo "[build_arm64] FATAL: aarch64-sex.json missing"; exit 1; }
 [ -f kernel/aarch64-linker.ld ] || { echo "[build_arm64] FATAL: kernel/aarch64-linker.ld missing"; exit 1; }
-[ -f kernel/src/arch/aarch64/main.rs ] || { echo "[build_arm64] FATAL: aarch64 entry missing"; exit 1; }
+[ -f kernel-arm64/src/main.rs ] || { echo "[build_arm64] FATAL: aarch64 entry missing"; exit 1; }
 rustc --version | grep -q nightly || echo "[build_arm64] WARN: non-nightly rustc; build-std may fail"
 
 RUSTFLAGS="-C link-arg=-Tkernel/aarch64-linker.ld" cargo build \
   -Z build-std=core,compiler_builtins,alloc \
   -Z build-std-features=compiler-builtins-mem \
-  --package sex-kernel \
+  --package sex-kernel-arm64 \
   --bin sex-kernel-arm64 \
-  --features sex-kernel/arm64 \
+  --features sex-kernel-arm64/arm64 \
   --target aarch64-sex.json \
   --release
 
