@@ -8395,6 +8395,8 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "linked_list_allocator",
+ "sex-hotplug",
+ "sex-hwdb",
  "sex-i2c-dw",
  "sex-laptop",
  "sex-pdx",

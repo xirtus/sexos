@@ -541,6 +541,8 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/blank-programs.img"
         python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/programs-std"
+    - name: sexgate serves SFTP to the real OpenSSH client, held to the key's caps
+      run: python3 scripts/sexgate_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/sexgate"
     - name: Zebra LLM engine (pull over the network, info, OpenAI API serve)
       run: |
         # Zebra's tiny-llama test model, made by Zebra's own fixture script at the pinned commit.

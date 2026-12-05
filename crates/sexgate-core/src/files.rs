@@ -40,16 +40,60 @@ fn err(e: std::io::Error) -> FsErr {
 
 const PART: &str = ".sexgate-part-";
 
-/// Files under `root` (`/` on SexOS). Paths given to it are already cleaned and
-/// cap-checked; it still refuses to follow a symlink out of `root`.
+/// The few file calls that are not the same on every system. `std::fs` has them on
+/// Linux, macOS and Windows; on SexOS some come from `sex_std::fs` instead, and
+/// there are no symlinks.
+#[derive(Clone, Copy)]
+pub struct Platform {
+    /// The full spelling of a path that exists.
+    pub canonicalize: fn(&Path) -> std::io::Result<PathBuf>,
+    /// Moves a file or folder, replacing a file already there.
+    pub rename: fn(&Path, &Path) -> std::io::Result<()>,
+    /// Puts a finished upload under its name only if nothing has that name.
+    pub place_new: fn(&Path, &Path) -> std::io::Result<()>,
+    /// A folder's entries; an empty folder is an empty list.
+    pub read_dir: fn(&Path) -> std::io::Result<Vec<fs::DirEntry>>,
+    /// Returns when the file's bytes are on the disk.
+    pub sync: fn(&fs::File) -> std::io::Result<()>,
+    /// Whether the system has symlinks that must not be followed out of the root.
+    pub symlinks: bool,
+}
+
+impl Platform {
+    /// What `std::fs` gives on an ordinary system.
+    pub fn host() -> Platform {
+        Platform {
+            canonicalize: |p| fs::canonicalize(p),
+            rename: |a, b| fs::rename(a, b),
+            place_new: |part, target| { fs::hard_link(part, target)?; fs::remove_file(part) },
+            read_dir: |p| fs::read_dir(p)?.collect(),
+            sync: |f| f.sync_all(),
+            symlinks: true,
+        }
+    }
+}
+
+/// Part files are numbered across every connection of the process, so two uploads
+/// into one folder never share a part file.
+static NEXT_PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Files under `root`. Paths given to it are already cleaned and cap-checked; it
+/// still refuses to follow a symlink out of `root`.
 pub struct StdFiles {
+    platform: Platform,
     root: PathBuf,
     uploads: Vec<(u64, PathBuf, PathBuf, fs::File)>,
     next: u64,
 }
 
 impl StdFiles {
-    pub fn new(root: &Path) -> std::io::Result<Self> { Ok(Self { root: fs::canonicalize(root)?, uploads: Vec::new(), next: 1 }) }
+    pub fn new(root: &Path) -> std::io::Result<Self> { Self::on(root, Platform::host()) }
+
+    /// Files under `root` on a system whose file calls are `platform`.
+    pub fn on(root: &Path, platform: Platform) -> std::io::Result<Self> { Ok(Self { platform, root: (platform.canonicalize)(root)?, uploads: Vec::new(), next: 1 }) }
+
+    /// A path's own entry: never the thing a symlink points at.
+    fn entry(&self, p: &Path) -> std::io::Result<fs::Metadata> { if self.platform.symlinks { fs::symlink_metadata(p) } else { fs::metadata(p) } }
 
     fn host(&self, path: &str) -> Result<PathBuf, FsErr> {
         let mut p = self.root.clone();
@@ -59,10 +103,10 @@ impl StdFiles {
         // The parent must resolve inside the root; the last part is never followed if it
         // is a symlink (refused below).
         if let Some(parent) = p.parent().filter(|_| p != self.root) {
-            let canon = fs::canonicalize(parent).map_err(err)?;
+            let canon = (self.platform.canonicalize)(parent).map_err(err)?;
             if !canon.starts_with(&self.root) { return Err(FsErr::Denied); }
             let p = canon.join(p.file_name().unwrap());
-            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) { return Err(FsErr::Denied); }
+            if self.platform.symlinks && fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) { return Err(FsErr::Denied); }
             return Ok(p);
         }
         Ok(p)
@@ -78,8 +122,7 @@ impl Files for StdFiles {
 
     fn list(&self, path: &str) -> Result<Vec<(String, Meta)>, FsErr> {
         let mut out = Vec::new();
-        for e in fs::read_dir(self.host(path)?).map_err(err)? {
-            let Ok(e) = e else { continue };
+        for e in (self.platform.read_dir)(&self.host(path)?).map_err(err)? {
             let Ok(name) = e.file_name().into_string() else { continue };
             if name.starts_with(PART) { continue; }
             let Ok(m) = e.metadata() else { continue };
@@ -106,14 +149,14 @@ impl Files for StdFiles {
     }
     fn remove_dir(&mut self, path: &str) -> Result<(), FsErr> {
         let p = self.host(path)?;
-        if fs::read_dir(&p).map_err(err)?.next().is_some() { return Err(FsErr::NotEmpty); }
+        if !(self.platform.read_dir)(&p).map_err(err)?.is_empty() { return Err(FsErr::NotEmpty); }
         fs::remove_dir(p).map_err(err)
     }
     fn rename(&mut self, from: &str, to: &str, replace: bool) -> Result<(), FsErr> {
         let (a, b) = (self.host(from)?, self.host(to)?);
-        fs::symlink_metadata(&a).map_err(err)?;
-        if !replace && fs::symlink_metadata(&b).is_ok() { return Err(FsErr::Exists); }
-        fs::rename(a, b).map_err(err)
+        self.entry(&a).map_err(err)?;
+        if !replace && self.entry(&b).is_ok() { return Err(FsErr::Exists); }
+        (self.platform.rename)(&a, &b).map_err(err)
     }
 
     fn upload_begin(&mut self, path: &str) -> Result<u64, FsErr> {
@@ -121,7 +164,7 @@ impl Files for StdFiles {
         if target.is_dir() { return Err(FsErr::Exists); }
         let id = self.next;
         self.next += 1;
-        let part = target.with_file_name(format!("{PART}{id}-{}", std::process::id()));
+        let part = target.with_file_name(format!("{PART}{}", NEXT_PART.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let f = fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(err)?;
         self.uploads.push((id, part, target, f));
         Ok(id)
@@ -133,10 +176,11 @@ impl Files for StdFiles {
     fn upload_commit(&mut self, id: u64, replace: bool) -> Result<(), FsErr> {
         let i = self.uploads.iter().position(|u| u.0 == id).ok_or(FsErr::NotFound)?;
         let (_, part, target, f) = self.uploads.remove(i);
+        let platform = self.platform;
         let r = (|| {
-            f.sync_all().map_err(err)?;
+            (platform.sync)(&f).map_err(err)?;
             drop(f);
-            if replace { fs::rename(&part, &target).map_err(err) } else { fs::hard_link(&part, &target).map_err(err)?; fs::remove_file(&part).map_err(err) }
+            if replace { (platform.rename)(&part, &target).map_err(err) } else { (platform.place_new)(&part, &target).map_err(err) }
         })();
         if r.is_err() { let _ = fs::remove_file(&part); }
         r
