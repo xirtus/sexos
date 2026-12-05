@@ -12,7 +12,7 @@ What:
   follow the display language. Faces parse lazily on first use, so English never parses
   one.
 - `scripts/gen_script_fonts.py`: the new Noto cuts (see assets/fonts/noto/README.md).
-- `fonts.pack` (SXFP, ~12 MB, `make_font_pack` example, build stage `font_pack`) is a
+- `fonts.pack` (SXFP, 2.4 MB: no Geist, CJK as UI cuts; `make_font_pack` example, build stage `font_pack`) is a
   Limine module. `kernel/src/boot_memory.rs init_font_pack` maps it read-only (one copy)
   into Display, Shell, Spindle and every program row; `sex_pdx::fonts::pack()` finds it.
   ABI: new region id 0x6200, slot 1100 (spec/abi_inputs.sha256 refreshed).
@@ -37,7 +37,7 @@ What:
 
 Measured (host, release, 17 pages x 30 rounds, 1280x800, English): 2.80 ms per full
 page render after vs 2.83 ms before (noise). Tatami program 1,590,760 -> 1,648,160 bytes.
-Boot-time cost of loading the 12 MB module still to be measured on the x17.
+Boot-time cost of loading the 2.4 MB module still to be measured on the x17.
 
 Test: `cargo test -p settings every_language_draws_its_own_letters` (with
 TATAMI_SNAP_DIR it dumps languages.ppm); `bench_english_pages` (ignored) times pages.
@@ -83,3 +83,19 @@ TATAMI_SNAP_DIR it dumps languages.ppm); `bench_english_pages` (ignored) times p
   tests do); it now waits briefly for the lock.
 - Still English: values such as "Same as the language" and weekday names, the account
   card, Search, and pane bodies outside panes.rs.
+
+## A small boot pack
+
+The first pack was ~12 MB (Geist plus full CJK cuts), which would have taken the x17
+boot image from 33 to 45 MiB and cost every boot. Now:
+
+- Geist is not packed (nothing read it from the pack; every program carries its own).
+- Chinese, Japanese and Korean go in as UI cuts (`Face::pack_file`, `*-UI.otf`, made by
+  scripts/gen_script_fonts.py from the sex-l10n catalogs): every character SexOS's own
+  words use, CJK punctuation, kana and Bopomofo. 0.56 MB for all four.
+- Pack: 2,474,536 bytes, 15 faces. Test `pack_covers_catalogs` fails if a catalog uses a
+  character no packed face draws, or the faces pass 3 MiB.
+- Full coverage of Chinese, Japanese and Korean (documents, the web) is to come from a
+  language pack in /Machine/LanguagePacks, loaded the first time a program meets a
+  character the cuts lack. Until then such characters draw as '?' on the target
+  (Display keeps its own Simplified Chinese cut).

@@ -79,6 +79,22 @@ impl Face {
     }
 }
 
+impl Face {
+    /// The file the boot font pack carries for this face. Chinese, Japanese and Korean
+    /// are cut to the characters SexOS's own words use (`*-UI.otf`, under 1 MB for all
+    /// four), so the boot image stays small and English pays nothing; full coverage of
+    /// those scripts comes from a language pack.
+    pub const fn pack_file(self) -> &'static str {
+        match self {
+            Face::CjkSc => "NotoSansCJK-SC-UI.otf",
+            Face::CjkTc => "NotoSansCJK-TC-UI.otf",
+            Face::CjkJp => "NotoSansCJK-JP-UI.otf",
+            Face::CjkKr => "NotoSansCJK-KR-UI.otf",
+            f => f.file(),
+        }
+    }
+}
+
 /// Which shapes Han characters take: the reader's language decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Han { Simplified, Traditional, Japanese, Korean }
