@@ -128,6 +128,20 @@ impl Ui {
     pub fn field(&mut self, parent: Id, text: &str, placeholder: &str) -> Id {
         self.add(parent, Ui::new_field(text, placeholder))
     }
+    /// A text area: many lines of text, wrapped to its width. Enter starts a new line
+    /// (Ctrl+Enter is left for the program's commands, such as Send), Up and Down move
+    /// between lines, the wheel scrolls it. Read and set it like a field.
+    pub fn text_area(&mut self, parent: Id, text: &str, placeholder: &str) -> Id {
+        let id = self.field(parent, text, placeholder);
+        if let Some(f) = self.field_mut(id) { f.multiline = true; f.edit.multiline = true; }
+        id
+    }
+    /// Puts a field's cursor at byte `at` (a text area's reply goes above the quote).
+    pub fn set_field_cursor(&mut self, id: Id, at: usize) {
+        if let Some(f) = self.field_mut(id) { let at = at.min(f.edit.text.len()); f.edit.set_cursor(at, false); }
+        self.reveal_field_cursor(id);
+        self.damage_node(id);
+    }
     /// A field that shows dots instead of what is typed.
     pub fn password(&mut self, parent: Id, placeholder: &str) -> Id {
         let id = self.field(parent, "", placeholder);

@@ -444,8 +444,18 @@ def sexport(n="sexport"):
     art(n, "shade", P().rrect(40, 40, 6, 3.5, 1.7).rrect(50, 40, 6, 3.5, 1.7))
 
 
+def valentine(n="valentine"):
+    # A love letter: an envelope, its flap shaded, sealed with a red wax heart.
+    art(n, "light", P().rrect(12, 26, 72, 48, 6))
+    art(n, "shade", P().poly([(13, 29), (48, 56), (83, 29), (83, 27), (13, 27)]))
+    art(n, "shade", P().poly([(13, 72), (38, 50), (42, 53), (17, 74)]).poly([(83, 72), (58, 50), (54, 53), (79, 74)]))
+    art(n, "9e1230", P().circle(48, 56, 11))
+    heart = P().M(48, 63).C(41, 58, 39.5, 54.5, 41, 52).C(42.5, 49.5, 46.5, 49.5, 48, 52.5).C(49.5, 49.5, 53.5, 49.5, 55, 52).C(56.5, 54.5, 55, 58, 48, 63).Z()
+    art(n, "f6d4dc", heart)
+
+
 DRAW = [spindle, loom, moan, voyeur, jot, vellum, splicy, tatami, assuit, quil, kaleidoscope, qupid, abacus, bell, flirt,
-        spreadeagle, mesh, gaze, gestalt, sexshop, polyamour, mirror, sexport]
+        spreadeagle, mesh, gaze, gestalt, sexshop, polyamour, mirror, sexport, valentine]
 
 
 def main():

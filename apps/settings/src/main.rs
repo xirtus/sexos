@@ -870,6 +870,31 @@ fn keychain_add(gui: &mut GuiState) {
     load_keychain(gui);
 }
 
+/// `tatami keychain NAME<TAB>SITES<TAB>APPS`: another app (Valentine adding a mail
+/// account) opens the Keychain form filled in, with the key field focused. The person
+/// types the key here, in Settings; the app that asked never sees it.
+fn keychain_from_args(window: &mut Window, m: &mut Model, gui: &mut GuiState) {
+    let mut buf = [0u8; sex_pdx::fs::ARGS_MAX];
+    let args = sex_app::files::args(window, &mut buf);
+    let Some(rest) = args.strip_prefix(b"keychain\t") else { return };
+    let mut f = rest.split(|c| *c == b'\t');
+    let (name, sites, apps) = (f.next().unwrap_or(b""), f.next().unwrap_or(b""), f.next().unwrap_or(b""));
+    if !leeloo_keychain::valid_name(name) { return; }
+    gui.view = SidebarView::Accounts;
+    sync_page_for_view(m, gui.view);
+    load_keychain(gui);
+    let k = &mut gui.keychain;
+    k.name.set(name);
+    k.sites.set(sites);
+    k.apps.set(apps);
+    k.value.wipe();
+    k.kind = candy_gui::KEY_KINDS.iter().position(|(w, _)| *w == "password").unwrap_or(0);
+    k.focus = Some(candy_gui::KeyField::Value);
+    k.note = b"Type the password, then Add. Only the apps listed may use it, and only with those servers.";
+    k.note_bad = false;
+    sex_pdx::serial_record!("[settings.keychain] prefill name_len={}", name.len());
+}
+
 fn keychain_prune(gui: &mut GuiState, row: usize) {
     if row >= gui.keychain.count { return; }
     let name = gui.keychain.rows[row].name;
@@ -1120,6 +1145,7 @@ pub extern "C" fn _start() -> ! {
     load_account(gui);
     let mut rows = [grants::Row::EMPTY; grants::ROWS_MAX];
     let mut hashing = false;
+    keychain_from_args(&mut window, &mut m, gui);
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
     show(&mut window, &m, gui);
     // Pointer motion only marks the window stale; it is drawn once the queued

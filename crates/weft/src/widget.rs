@@ -194,6 +194,9 @@ pub(crate) struct FieldState {
     pub placeholder: String,
     pub password: bool,
     pub scroll: f32,
+    /// A text area: many lines, wrapped, scrolled up and down (`vscroll`).
+    pub multiline: bool,
+    pub vscroll: f32,
 }
 
 pub(crate) struct MenuRowState {

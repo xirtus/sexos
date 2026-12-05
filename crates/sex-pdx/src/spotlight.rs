@@ -231,6 +231,8 @@ const PROGRAM_ALIASES: &[(&str, &str)] = &[
     ("llm", "vegavis"),
     ("games", "sexport"),
     ("steam", "sexport"),
+    ("mail", "valentine"),
+    ("email", "valentine"),
     ("claude", "tailor"),
     ("codex", "tailor"),
     ("bridge", "tether"),
@@ -286,7 +288,7 @@ pub struct SpotlightApp {
 /// Curated SexOS Spotlight catalog — every tile launches a real shipped SexOS program.
 /// First 20 entries populate the default 5x4 "All" grid; all entries are searchable and
 /// browsable via category pills.
-pub const CATALOG: [SpotlightApp; 60] = [
+pub const CATALOG: [SpotlightApp; 61] = [
     SpotlightApp {
         id: "tailor",
         name: "Tailor AI",
@@ -566,6 +568,16 @@ pub const CATALOG: [SpotlightApp; 60] = [
         badge_rgb: 0x004F_46D8,
         keywords: "sexport games game launcher steam library recomp port play controller",
         target: LaunchTarget::Program("sexport"),
+    },
+    SpotlightApp {
+        id: "valentine",
+        name: "Valentine",
+        icon: "valentine",
+        monogram: "VA",
+        category: Category::Apps,
+        badge_rgb: 0x00C2_185B,
+        keywords: "valentine mail email inbox imap smtp gmail fastmail outlook message letter compose",
+        target: LaunchTarget::Program("valentine"),
     },
     SpotlightApp {
         id: "gestalt",

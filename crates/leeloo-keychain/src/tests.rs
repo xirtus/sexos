@@ -43,6 +43,22 @@ fn fill_replaces_only_this_entry() {
 }
 
 #[test]
+fn fill_mail_sign_ins() {
+    // AUTHENTICATE PLAIN: base64 of NUL user NUL password (RFC 4616).
+    let line = b"v1 AUTHENTICATE PLAIN {{secret mail.example plain me@example.org}}\r\n";
+    let out = fill(line, b"mail.example", b"hunter2", 1024).unwrap();
+    assert_eq!(out, b"v1 AUTHENTICATE PLAIN AG1lQGV4YW1wbGUub3JnAGh1bnRlcjI=\r\n".to_vec());
+    // XOAUTH2: user=..^Aauth=Bearer token^A^A.
+    let out = fill(b"AUTH XOAUTH2 {{secret gmail xoauth2 a@b.c}}", b"gmail", b"tok", 1024).unwrap();
+    assert_eq!(out, b"AUTH XOAUTH2 dXNlcj1hQGIuYwFhdXRoPUJlYXJlciB0b2sBAQ==".to_vec());
+    // A user name with a space or a brace, or none, is not a placeholder of this entry.
+    assert_eq!(fill(b"{{secret gmail plain }}", b"gmail", b"x", 64), Err(FillError::Other));
+    assert_eq!(fill(b"{{secret gmail plain a b}}", b"gmail", b"x", 64), Err(FillError::Other));
+    assert_eq!(fill(b"{{secret gmailx plain a}}", b"gmail", b"x", 64), Err(FillError::Other));
+    assert!(valid_user(b"me@example.org") && !valid_user(b"a}b") && !valid_user(b""));
+}
+
+#[test]
 fn entries_refuse_line_breaks_and_bad_names() {
     assert_eq!(entry("ok", &["a.com"], &["sexport"], "v").check(), Ok(()));
     assert_eq!(entry("bad name", &["a.com"], &[], "v").check(), Err(Invalid::Name));

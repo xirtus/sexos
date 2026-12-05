@@ -15,6 +15,8 @@ pub struct LineEdit {
     /// Whether the last change was typing, so a run of typed characters undoes at once.
     typing: bool,
     pub max_len: Option<usize>,
+    /// Keeps line breaks typed or pasted (a text area); a field drops them.
+    pub multiline: bool,
 }
 
 fn prev(s: &str, at: usize) -> usize { s[..at].char_indices().next_back().map_or(0, |(i, _)| i) }
@@ -64,7 +66,7 @@ impl LineEdit {
 
     /// Types `s` over the selection.
     pub fn insert(&mut self, s: &str) -> bool {
-        let s: String = s.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        let s: String = if self.multiline { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.chars().filter(|c| *c != '\n' && *c != '\r').collect() };
         if s.is_empty() && !self.has_selection() { return false; }
         if let Some(max) = self.max_len {
             let room = max.saturating_sub(self.text.chars().count() - self.selected().chars().count());

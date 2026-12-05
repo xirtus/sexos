@@ -38,7 +38,11 @@ struct Draw<'a> {
 struct ListBits { header: Rect, rows: Rect, row_h: f32 }
 
 #[derive(Clone)]
-struct FieldBits { shown: String, sel: (f32, f32), cursor: f32 }
+struct FieldBits { shown: String, sel: (f32, f32), cursor: f32, area: Option<AreaBits> }
+
+/// A text area's lines as drawn: text, top (from the text's top), selected span.
+#[derive(Clone)]
+struct AreaBits { lines: Vec<(String, f32, Option<(f32, f32)>)>, cursor: (f32, f32), line_h: f32 }
 
 impl Ui {
     /// Paints what changed into `pixels` (`width * height` words of the window, as
@@ -74,9 +78,31 @@ impl Ui {
                 Kind::Tabs(_) => { if let (_, Some(nb)) = self.tab_geom(id) { tab_new.push((id, nb)); } }
                 Kind::Split { .. } => dividers.push((id, self.split_divider(id))),
                 Kind::MenuBar { .. } => titles.push((id, self.bar_titles(id))),
+                Kind::Field(f) if f.multiline => {
+                    let (a, b) = f.edit.selection();
+                    let lh = self.area_line_h();
+                    let size = self.theme.font_size;
+                    let text = &f.edit.text;
+                    let ranges = self.area_lines(id);
+                    let first = (f.vscroll / lh) as usize;
+                    let shown = ((n.rect.h / lh) as usize + 2).min(ranges.len().saturating_sub(first));
+                    let w = |x: usize, y: usize| self.text_width(Face::Sans, size, &text[x..y]);
+                    let lines = ranges.iter().enumerate().skip(first).take(shown).map(|(i, &(s, e))| {
+                        let sel = (a < b && a <= e && b >= s && !(b == s && s != e)).then(|| {
+                            let (x0, x1) = (a.clamp(s, e), b.clamp(s, e));
+                            let extra = if b > e { 6.0 } else { 0.0 };
+                            (w(s, x0), w(s, x1) + extra)
+                        });
+                        (String::from(&text[s..e]), i as f32 * lh, sel)
+                    }).collect();
+                    let li = Ui::area_line_of(&ranges, f.edit.cursor);
+                    let cx = ranges.get(li).map_or(0.0, |&(s, e)| w(s, f.edit.cursor.clamp(s, e)));
+                    let area = AreaBits { lines, cursor: (cx, li as f32 * lh), line_h: lh };
+                    fields.push((id, FieldBits { shown: String::new(), sel: (0.0, 0.0), cursor: 0.0, area: Some(area) }));
+                }
                 Kind::Field(f) => {
                     let (a, b) = f.edit.selection();
-                    fields.push((id, FieldBits { shown: Ui::field_shown(f), sel: (self.field_x(f, a), self.field_x(f, b)), cursor: self.field_x(f, f.edit.cursor) }));
+                    fields.push((id, FieldBits { shown: Ui::field_shown(f), sel: (self.field_x(f, a), self.field_x(f, b)), cursor: self.field_x(f, f.edit.cursor), area: None }));
                 }
                 _ => {}
             }
@@ -227,6 +253,21 @@ impl<'a> Draw<'a> {
                 let inner = Rect::new(r.x + pad, r.y, (r.w - pad * 2.0).max(0.0), r.h);
                 p.push_clip(inner.inset_xy(-1.0, 2.0));
                 let bits = self.fields.iter().find(|x| x.0 == id).map(|x| x.1.clone());
+                if let Some(area) = bits.as_ref().and_then(|b| b.area.clone()) {
+                    let top = r.y + pad / 2.0 - f.vscroll;
+                    let lh = area.line_h;
+                    if f.edit.text.is_empty() && !f.placeholder.is_empty() { self.text(p, Face::Sans, body, inner.x, top, lh, &f.placeholder, pal.text_dim); }
+                    for (text, y, sel) in &area.lines {
+                        if let (true, Some((x0, x1))) = (focused, sel) { p.fill_rect(Rect::new(inner.x + x0, top + y, (x1 - x0).max(0.0), lh), pal.selection); }
+                        if !text.is_empty() { self.text(p, Face::Sans, body, inner.x, top + y, lh, text, fg); }
+                    }
+                    if focused && n.enabled {
+                        let cx = libm::roundf((inner.x + area.cursor.0) * t.scale) / t.scale;
+                        p.fill_rect(Rect::new(cx, top + area.cursor.1 + 2.0, 1.5, lh - 4.0), pal.text);
+                    }
+                    p.pop_clip();
+                    return;
+                }
                 if let Some(b) = bits {
                     let x0 = inner.x - f.scroll;
                     if focused && b.sel.1 > b.sel.0 {

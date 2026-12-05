@@ -265,6 +265,17 @@ impl Ui {
     /// Editing keys for a field; `false` if the key isn't one it uses.
     pub(crate) fn field_key(&mut self, id: Id, k: Key) -> bool {
         let clip = self.clipboard.clone();
+        let multiline = matches!(&self.node(id).kind, Kind::Field(f) if f.multiline);
+        // Ctrl+Enter is a command chord (Send, Run), never typing.
+        if k.control && k.nav() == Some(Nav::Enter) { return false; }
+        if multiline {
+            match k.nav() {
+                Some(Nav::Tab) => return false,
+                Some(Nav::Up | Nav::Down | Nav::PageUp | Nav::PageDown) => { self.area_move(id, k); return true; }
+                Some(Nav::Home | Nav::End) if !k.control => { self.area_move(id, k); return true; }
+                _ => {}
+            }
+        }
         let Some(f) = self.field_mut(id) else { return false };
         let before = f.edit.text.clone();
         let e = &mut f.edit;
@@ -286,6 +297,7 @@ impl Ui {
                 Some(Nav::End) => e.end(k.shift),
                 Some(Nav::Backspace) => { e.backspace(k.control); }
                 Some(Nav::Delete) => { e.delete(k.control); }
+                Some(Nav::Enter) if multiline => { e.insert("\n"); }
                 Some(Nav::Enter) => submit = true,
                 Some(Nav::Space) if !k.control => { e.insert(" "); }
                 Some(_) => return false,
@@ -480,9 +492,81 @@ impl Ui {
         best.0
     }
 
+    /// A text area's line height in layout units.
+    pub(crate) fn area_line_h(&self) -> f32 {
+        let s = self.theme.scale;
+        self.fonts.line_height(Face::Sans, self.theme.font_size * s) / s
+    }
+
+    /// A text area's lines as laid out at its width: byte ranges of its text.
+    pub(crate) fn area_lines(&self, id: Id) -> Vec<(usize, usize)> {
+        let r = self.node(id).rect;
+        let pad = self.theme.padding();
+        let Kind::Field(f) = &self.node(id).kind else { return Vec::new() };
+        let s = self.theme.scale;
+        let w = (r.w - pad * 2.0 - 4.0).max(16.0);
+        self.fonts.wrap(Face::Sans, self.theme.font_size * s, &f.edit.text, w * s)
+    }
+
+    /// The line holding byte `at`.
+    pub(crate) fn area_line_of(lines: &[(usize, usize)], at: usize) -> usize {
+        lines.iter().rposition(|l| l.0 <= at).unwrap_or(0)
+    }
+
+    /// The byte in `line` nearest `x` (from the line's start).
+    fn area_at(&self, text: &str, line: (usize, usize), x: f32) -> usize {
+        let size = self.theme.font_size;
+        let mut best = (line.0, f32::MAX);
+        let part = &text[line.0..line.1];
+        for i in part.char_indices().map(|(i, _)| i).chain(core::iter::once(part.len())) {
+            let d = (self.text_width(Face::Sans, size, &part[..i]) - x).abs();
+            if d < best.1 { best = (line.0 + i, d); } else { break; }
+        }
+        best.0
+    }
+
+    /// Up, Down, Page Up, Page Down, Home and End in a text area: by laid-out lines.
+    fn area_move(&mut self, id: Id, k: Key) {
+        let lines = self.area_lines(id);
+        if lines.is_empty() { return; }
+        let r = self.node(id).rect;
+        let page = ((r.h / self.area_line_h()) as usize).saturating_sub(1).max(1);
+        let Kind::Field(f) = &self.node(id).kind else { return };
+        let text = f.edit.text.clone();
+        let cur = f.edit.cursor;
+        let li = Ui::area_line_of(&lines, cur);
+        let x = self.text_width(Face::Sans, self.theme.font_size, &text[lines[li].0..cur.max(lines[li].0).min(lines[li].1)]);
+        let to = match k.nav() {
+            Some(Nav::Home) => lines[li].0,
+            Some(Nav::End) => lines[li].1,
+            Some(n) => {
+                let target = match n { Nav::Up => li.checked_sub(1), Nav::Down => (li + 1 < lines.len()).then_some(li + 1), Nav::PageUp => Some(li.saturating_sub(page)), _ => Some((li + page).min(lines.len() - 1)) };
+                match target { Some(t) => self.area_at(&text, lines[t], x), None if matches!(n, Nav::Up) => 0, None => text.len() }
+            }
+            None => return,
+        };
+        if let Some(f) = self.field_mut(id) { f.edit.set_cursor(to, k.shift); }
+        self.reveal_field_cursor(id);
+        self.damage_node(id);
+    }
+
     pub(crate) fn reveal_field_cursor(&mut self, id: Id) {
         let r = self.node(id).rect;
         let pad = self.theme.padding();
+        if matches!(&self.node(id).kind, Kind::Field(f) if f.multiline) {
+            let lines = self.area_lines(id);
+            let lh = self.area_line_h();
+            let Kind::Field(f) = &self.node(id).kind else { return };
+            let li = Ui::area_line_of(&lines, f.edit.cursor) as f32;
+            let room = (r.h - pad).max(lh);
+            let total = lines.len() as f32 * lh;
+            let mut v = f.vscroll;
+            if li * lh < v { v = li * lh; }
+            if (li + 1.0) * lh > v + room { v = (li + 1.0) * lh - room; }
+            v = v.min((total - room).max(0.0)).max(0.0);
+            if let Some(f) = self.field_mut(id) { f.vscroll = v; f.scroll = 0.0; }
+            return;
+        }
         let Kind::Field(f) = &self.node(id).kind else { return };
         let x = self.field_x(f, f.edit.cursor);
         let room = (r.w - pad * 2.0).max(1.0);
@@ -498,7 +582,13 @@ impl Ui {
         let r = self.node(id).rect;
         let pad = self.theme.padding();
         let Kind::Field(f) = &self.node(id).kind else { return };
-        let at = self.field_at(f, p.x - r.x - pad + f.scroll);
+        let at = if f.multiline {
+            let lines = self.area_lines(id);
+            if lines.is_empty() { 0 } else {
+                let li = (((p.y - r.y - pad / 2.0 + f.vscroll) / self.area_line_h()).max(0.0) as usize).min(lines.len() - 1);
+                self.area_at(&f.edit.text, lines[li], p.x - r.x - pad)
+            }
+        } else { self.field_at(f, p.x - r.x - pad + f.scroll) };
         let f = self.field_mut(id).unwrap();
         match clicks { 2 => f.edit.select_word(at), 3.. => f.edit.select_all(), _ => f.edit.set_cursor(at, extend) }
         self.reveal_field_cursor(id);
@@ -820,6 +910,13 @@ impl Ui {
         let mut cur = hit;
         while let Some(id) = cur {
             match &self.node(id).kind {
+                Kind::Field(f) if f.multiline => {
+                    let total = self.area_lines(id).len() as f32 * self.area_line_h();
+                    let room = (self.node(id).rect.h - self.theme.padding()).max(0.0);
+                    let v0 = f.vscroll;
+                    let v = (v0 + delta).clamp(0.0, (total - room).max(0.0));
+                    if v != v0 { if let Some(f) = self.field_mut(id) { f.vscroll = v; } self.damage_node(id); return; }
+                }
                 Kind::List(l) => { let y = l.scroll + delta; let before = l.scroll; self.list_scroll_to(id, y); if self.list_scroll(id) != before { return; } }
                 Kind::Scroll { y, content } => {
                     let (y0, max) = (*y, (*content - self.node(id).rect.h).max(0.0));

@@ -63,6 +63,7 @@ members = [
     "crates/sex-l10n",
     "apps/abacus",
     "apps/sexport",
+    "apps/valentine",
     "apps/velvet",
     "apps/leather-samples",
     "apps/chastity",
