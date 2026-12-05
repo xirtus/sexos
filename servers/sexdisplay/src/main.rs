@@ -1289,18 +1289,11 @@ fn bar_pill_bg(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) 
     //    followed by macOS/KDE-style top-bar menu triggers (File, Edit, View, Window).
     let ws0 = &bar.layout[ModuleSlot::Workspace0 as usize];
     if bar.layout[ModuleSlot::Workspace1 as usize].w > 0 && ws0.w > 0 {
-        let notice = unsafe { &*core::ptr::addr_of!(PANEL_NOTICE) };
-        let title_opt = if notice.len > 0 {
-            Some((notice.as_bytes(), true))
-        } else {
-            surface_title(scene.focus).map(|t| (t, false))
-        };
+        let title_opt = panel_title_text(scene);
         let mut app_pill_right = 110 * scale;
-        if let Some((text, is_notice)) = title_opt {
-            let max_end = ws0.x.saturating_sub(10 * scale).min(128 * scale);
+        if let Some((_, is_notice)) = title_opt {
             let bx = 34 * scale;
-            let text_w = glyphs::ui_width(text, scale as u32).unwrap_or(text.len() * 7 * scale);
-            let right = (52 * scale + text_w + 8 * scale).min(max_end);
+            let right = app_pill_right_for(bar, scene);
             app_pill_right = right;
             if right > bx + 8 * scale && in_rect(x, y, bx, ws0.y, right - bx, ws0.h) {
                 return chrome_candy::candy_pill_pixel_tinted(
@@ -1508,12 +1501,69 @@ const PANEL_TITLE_END: usize = silkbar_model::WS_X0 - 16;
 fn panel_title_fg_at(x:usize,y:usize,bar:&SilkBar,scene: &scene::SceneSnapshot,background:u32)->Option<u32>{
     let scale=scene.metrics.scale()as usize;
     if bar.layout[ModuleSlot::Workspace1 as usize].w==0{return None;}
-    let left=52*scale;let end=bar.layout[ModuleSlot::Workspace0 as usize].x.saturating_sub(12*scale);
+    let left=52*scale;
+    // The title stays inside its pill: past it are the File/Edit/View/Window menus.
+    let end=app_pill_right_for(bar,scene).saturating_sub(8*scale);
     let line_h=glyphs::UI_H*scale;let top=(scene.metrics.bar()as usize).saturating_sub(line_h)/2;
     if x<left||x>=end||y<top||y>=top+line_h{return None;}
+    let (text,_)=panel_title_text(scene)?;
+    let (keep,cut)=panel_title_fit(text,end-left,scene.metrics.scale());
+    if cut{
+        let ell_w=glyphs::ui_width(PANEL_ELLIPSIS,scene.metrics.scale()).unwrap_or(0);
+        let ell_x=end.saturating_sub(ell_w);
+        if x>=ell_x{return ui_label_at_scaled(PANEL_ELLIPSIS,x-ell_x,y-top,background,scene.metrics.scale());}
+    }
+    ui_label_at_scaled(&text[..keep],x-left,y-top,background,scene.metrics.scale())
+}
+
+const PANEL_ELLIPSIS:&[u8]="\u{2026}".as_bytes();
+
+/// What the panel pill shows: a new notification's first line, else the focused
+/// window's title; true when it is a notification.
+fn panel_title_text(scene:&scene::SceneSnapshot)->Option<(&'static [u8],bool)>{
     let notice=unsafe{&*core::ptr::addr_of!(PANEL_NOTICE)};
-    let text=if notice.len>0{notice.as_bytes()}else{surface_title(scene.focus)?};
-    ui_label_at_scaled(text,x-left,y-top,background,scene.metrics.scale())
+    if notice.len>0{return Some((notice.summary(),true));}
+    surface_title(scene.focus).map(|t|(t,false))
+}
+
+/// Right edge of the panel title pill, shared by its glass, its text and the menu
+/// pills that follow it, so a long title can never run under File/Edit/View.
+fn app_pill_right_for(bar:&SilkBar,scene:&scene::SceneSnapshot)->usize{
+    let scale=scene.metrics.scale()as usize;
+    let ws0=&bar.layout[ModuleSlot::Workspace0 as usize];
+    match panel_title_text(scene){
+        Some((text,_))=>{
+            let max_end=ws0.x.saturating_sub(10*scale).min(128*scale);
+            let text_w=glyphs::ui_width(text,scale as u32).unwrap_or(text.len()*7*scale);
+            (52*scale+text_w+8*scale).min(max_end)
+        }
+        None=>110*scale,
+    }
+}
+
+/// How many bytes of `text` fit in `avail` pixels, and whether it had to be cut
+/// (then room is left for an ellipsis). Cut at a character boundary, remembered
+/// for the last title since the panel is drawn a pixel at a time.
+fn panel_title_fit(text:&[u8],avail:usize,scale:u32)->(usize,bool){
+    static mut LAST:([u8;64],usize,usize,u32,usize,bool)=([0;64],usize::MAX,0,0,0,false);
+    let last=unsafe{&mut *core::ptr::addr_of_mut!(LAST)};
+    let n=text.len().min(64);
+    if last.1==text.len()&&last.2==avail&&last.3==scale&&last.0[..n]==text[..n]{return(last.4,last.5);}
+    let fits=|t:&[u8]|glyphs::ui_width(t,scale).map_or(t.len()*7*scale as usize,|w|w)<=avail;
+    let r=if fits(text){(text.len(),false)}else{
+        let ell_w=glyphs::ui_width(PANEL_ELLIPSIS,scale).unwrap_or(0);
+        let room=avail.saturating_sub(ell_w+scale as usize);
+        let mut keep=0;
+        for i in 1..=text.len(){
+            if i<text.len()&&(text[i]&0xC0)==0x80{continue;}
+            if glyphs::ui_width(&text[..i],scale).map_or(i*7*scale as usize,|w|w)>room{break;}
+            keep=i;
+        }
+        while keep>0&&text[keep-1]==b' '{keep-=1;}
+        (keep,true)
+    };
+    last.0[..n].copy_from_slice(&text[..n]);last.1=text.len();last.2=avail;last.3=scale;last.4=r.0;last.5=r.1;
+    r
 }
 
 /// Battery in the panel, left of the status chips: "87%  2:05 left", "64%  charging",
@@ -1569,19 +1619,7 @@ fn top_bar_menu_fg_at(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSna
     if bar.layout[ModuleSlot::Workspace1 as usize].w == 0 || ws0.w == 0 {
         return None;
     }
-    let notice = unsafe { &*core::ptr::addr_of!(PANEL_NOTICE) };
-    let title_opt = if notice.len > 0 {
-        Some(notice.as_bytes())
-    } else {
-        surface_title(scene.focus)
-    };
-    let app_pill_right = if let Some(text) = title_opt {
-        let max_end = ws0.x.saturating_sub(10 * scale).min(128 * scale);
-        let text_w = glyphs::ui_width(text, scale as u32).unwrap_or(text.len() * 7 * scale);
-        (52 * scale + text_w + 8 * scale).min(max_end)
-    } else {
-        110 * scale
-    };
+    let app_pill_right = app_pill_right_for(bar, scene);
     let bar_h = scene.metrics.bar() as usize;
     let line_h = glyphs::UI_H * scale;
     for (trig, r) in sex_pdx::silkbar_menus::top_bar_menu_rects(bar_h, scale as u32, app_pill_right, ws0.x) {
@@ -1592,7 +1630,10 @@ fn top_bar_menu_fg_at(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSna
         let tw = glyphs::ui_width(lbl, scale as u32).unwrap_or(lbl.len() * 6 * scale);
         let lx = r.0 + r.2.saturating_sub(tw) / 2;
         let ly = r.1 + r.3.saturating_sub(line_h) / 2;
-        if x >= lx && x < lx + tw && y >= ly && y < ly + line_h {
+        // Bound by the last glyph's ink, not its advance, so a final "w" that
+        // overhangs its advance keeps its edge; the pill rect still clips.
+        let ink_w = glyphs::ui_ink_end(lbl, scale as u32).map_or(tw, |e| tw.max(e.max(0) as usize));
+        if x >= lx && x < lx + ink_w && y >= ly && y < ly + line_h {
             return ui_label_at_scaled(lbl, x - lx, y - ly, background, scene.metrics.scale());
         }
     }
