@@ -124,6 +124,13 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
     serial_println!("DevMgr: Hardware discovery complete.");
 }
 
+/// The lease a service holds for `dev`: its identity, the register view, the command
+/// bits BOOT allows (if any) and the class word the command path reads the kind from.
+fn cap(dev: &crate::hal::pci::PciDevice, bar0_view: Option<sex_pdx::memory_region::RegionGrant>, command: Option<sex_pdx::pci_command::Grant>,
+    virtio: Option<sex_pdx::virtio::Layout>, class: u32, window: (u32, u32)) -> CapabilityData {
+    CapabilityData::Pci(PciCapData { bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id, bar0_view, command, virtio, class, window })
+}
+
 fn id(dev: &crate::hal::pci::PciDevice) -> sex_hwdb::Id {
     sex_hwdb::Id { vendor: dev.vendor_id, device: dev.device_id, class: dev.class_id, subclass: dev.subclass_id, prog_if: dev.prog_if }
 }
@@ -153,12 +160,7 @@ impl Services {
 fn nvme_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDomain, slot: u64) -> bool {
     serial_println!("[kernel.pci.nvme.found] {:02x}:{:02x}.{} vendor={:04x} device={:04x} behind_vmd={}", dev.bus, dev.dev, dev.func, dev.vendor_id, dev.device_id, (dev.ecam != 0) as u8);
     dev.write_u32(0x04, (dev.read_u32(0x04) & 0xFFFF) | 0x0006);
-    pd.grant_capability(slot, CapabilityData::Pci(PciCapData {
-        bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
-        bar0_view: Some(crate::boot_memory::pci_bar0(pd, dev, slot)),
-        command: None,
-        virtio: None, class: 0, window: (0, 0),
-    }));
+    pd.grant_capability(slot, cap(dev, Some(crate::boot_memory::pci_bar0(pd, dev, slot)), None, None, 0, (0, 0)));
     serial_println!("[kernel.cap.nvme_bar.grant] pd={} slot={}", pd.id, slot);
     true
 }
@@ -178,12 +180,7 @@ fn xhci_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDomain, slot: u64
     serial_println!("DevMgr: Discovered USB XHCI ({:02x}:{:02x}.{}) vendor={:04x} device={:04x} bar0={:#x} irq_line={:#x}",
         dev.bus, dev.dev, dev.func, dev.vendor_id, dev.device_id, dev.get_bar(0), irq_line);
     // Strict lease boundary: one xHCI PCI capability per driver slot.
-    pd.grant_capability(slot, CapabilityData::Pci(PciCapData {
-        bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
-        bar0_view: Some(crate::boot_memory::pci_bar0(pd, dev, slot)),
-        command: None,
-        virtio: None, class: 0, window: (0, 0),
-    }));
+    pd.grant_capability(slot, cap(dev, Some(crate::boot_memory::pci_bar0(pd, dev, slot)), None, None, 0, (0, 0)));
     pd.grant(CapabilityData::Interrupt(InterruptCapData { irq: irq_line }));
     XHCI_LEASES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     serial_println!("DevMgr: Leased XHCI to pd={} slot={}", pd.id, slot);
@@ -197,12 +194,7 @@ fn nic_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDomain, slot: u64)
         serial_println!("[kernel.cap.nic.skip] reason=unsupported_or_invalid_bar vendor={:04x} device={:04x}", dev.vendor_id, dev.device_id);
         return false;
     };
-    pd.grant_capability(slot, CapabilityData::Pci(PciCapData {
-        bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
-        bar0_view: Some(view),
-        command: Some(crate::boot_memory::nic_command(pd, dev, slot, view)),
-        virtio: None, class: 0, window,
-    }));
+    pd.grant_capability(slot, cap(dev, Some(view), Some(crate::boot_memory::nic_command(pd, dev, slot, view)), None, 0, window));
     serial_println!("[kernel.cap.nic.grant] pd={} slot={} vendor={:04x} device={:04x} model={:?}", pd.id, slot,
         dev.vendor_id, dev.device_id, crate::nic_boot::model(dev.vendor_id, dev.device_id));
     true
@@ -211,12 +203,7 @@ fn nic_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDomain, slot: u64)
 /// Display controllers: identity only; the picture still comes from firmware.
 fn display_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDomain) -> bool {
     serial_println!("DevMgr: Assigning GPU ({:02x}:{:02x}.{}) to sexdisplay", dev.bus, dev.dev, dev.func);
-    pd.grant(CapabilityData::Pci(PciCapData {
-        bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
-        bar0_view: None,
-        command: None,
-        virtio: None, class: 0, window: (0, 0),
-    }));
+    pd.grant(cap(dev, None, None, None, 0, (0, 0)));
     true
 }
 
@@ -227,10 +214,7 @@ fn display_registers_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDoma
     let Some(view) = crate::boot_memory::display_register_bar(pd, dev, slot, bar, length) else {
         serial_println!("[kernel.cap.display.skip] vendor={:04x} device={:04x} reason=bar{}", dev.vendor_id, dev.device_id, bar); return false;
     };
-    pd.grant_capability(slot, CapabilityData::Pci(PciCapData {
-        bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
-        bar0_view: Some(view), command: None, virtio: None, class: 0x03_00_00 | dev.prog_if as u32, window: (0, view.length as u32),
-    }));
+    pd.grant_capability(slot, cap(dev, Some(view), None, None, 0x03_00_00 | dev.prog_if as u32, (0, view.length as u32)));
     serial_println!("[kernel.cap.display.grant] pd={} slot={} vendor={:04x} device={:04x} bar={} bytes={}", pd.id, slot, dev.vendor_id, dev.device_id, bar, view.length);
     if dev.vendor_id == 0x8086 { crate::boot_memory::intel_scanout(pd, dev); }
     if dev.vendor_id == 0x1002 { crate::boot_memory::amd_scanout(pd, dev); crate::boot_memory::amd_vbios(pd, dev); }
@@ -240,7 +224,7 @@ fn display_registers_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDoma
 /// One line per device naming it, the service that owns its kind, and how far that
 /// support goes, so a first boot on new hardware says what works. Description only:
 /// leases are decided below, never by the table.
-pub(crate) fn census_line(census: &mut sex_hwdb::Census, dev: &crate::hal::pci::PciDevice) {
+fn census_line(census: &mut sex_hwdb::Census, dev: &crate::hal::pci::PciDevice) {
     let id = sex_hwdb::Id { vendor: dev.vendor_id, device: dev.device_id, class: dev.class_id, subclass: dev.subclass_id, prog_if: dev.prog_if };
     let d = census.add(id);
     let model = if d.model.is_empty() { sex_hwdb::class_name(id.class, id.subclass, id.prog_if) } else { d.model };
@@ -261,11 +245,9 @@ fn virtio(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDomain, slot: u64, fi
     let Some(view) = crate::boot_memory::virtio_bar(pd, dev, slot, bar, &layout) else {
         serial_println!("[kernel.cap.virtio.skip] product={:#06x} reason=invalid_bar bar={}", dev.device_id, bar); return false;
     };
-    let command = crate::boot_memory::virtio_command(pd, dev, slot, view, &layout);
-    pd.grant_capability(slot, CapabilityData::Pci(PciCapData {
-        bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
-        bar0_view: Some(view), command: Some(command), virtio: Some(layout), class: 0, window: (0, 0),
-    }));
+    let command = crate::boot_memory::lease_command(pd, dev, slot, view, crate::virtio_boot::supported(dev.vendor_id, dev.device_id) && layout.valid(view.length),
+        sex_pdx::pci_command::NIC_BITS, "virtio", sex_pdx::virtio::DMA_REGION_ID);
+    pd.grant_capability(slot, cap(dev, Some(view), Some(command), Some(layout), 0, (0, 0)));
     // One DMA pool per service: a second device shares the first one's.
     // sexnet already holds its 256 KiB DMA pool from `boot_memory::init`.
     if first && dev.device_id != sex_pdx::virtio::NET { crate::boot_memory::virtio_dma(pd.id); }
@@ -281,14 +263,7 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
     serial_println!("[kernel.pci.class.found] {:02x}:{:02x}.{} kind={:?} vendor={:04x} device={:04x}",
         dev.bus, dev.dev, dev.func, kind, dev.vendor_id, dev.device_id);
     // Firmware may leave a part it does not use in D3hot (its BARs or registers read invalid/all ones).
-    if matches!(
-        kind,
-        crate::device_lease::Kind::SerialIo
-            | crate::device_lease::Kind::Wifi
-            | crate::device_lease::Kind::NvidiaGpu
-            | crate::device_lease::Kind::Hda
-    ) && crate::device_lease::wake_d0(dev)
-    {
+    if kind.wakes() && crate::device_lease::wake_d0(dev) {
         crate::hal::acpi::stall_us(10_000);
         serial_println!("[kernel.pci.class.d0] {:02x}:{:02x}.{} kind={:?}", dev.bus, dev.dev, dev.func, kind);
     }
@@ -312,11 +287,9 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
         let ready = crate::device_lease::force_power(dev);
         serial_println!("[kernel.pci.tb.force_power] {:02x}:{:02x}.{} fw_ready={}", dev.bus, dev.dev, dev.func, ready >> 31);
     }
-    let command = crate::boot_memory::class_command(pd, dev, slot, view, kind);
-    pd.grant_capability(slot, CapabilityData::Pci(PciCapData {
-        bus: dev.bus, dev: dev.dev, func: dev.func, vendor_id: dev.vendor_id, device_id: dev.device_id,
-        bar0_view: Some(view), command: Some(command), virtio: None, class: kind.class(dev), window,
-    }));
+    let command = crate::boot_memory::lease_command(pd, dev, slot, view, view.length >= kind.registers_end() && view.length <= kind.view_max(),
+        kind.command_bits(), "class", kind.dma().0);
+    pd.grant_capability(slot, cap(dev, Some(view), Some(command), None, kind.class((dev.class_id as u32)<<16|(dev.subclass_id as u32)<<8|dev.prog_if as u32), window));
     if first { crate::boot_memory::class_dma(pd.id, kind); }
     if first && kind == crate::device_lease::Kind::Hda { crate::boot_memory::hda_dsp(pd, dev, view.length); }
     serial_println!("[kernel.cap.class.grant] pd={} slot={} kind={:?} bytes={}", pd.id, slot, kind, view.length);

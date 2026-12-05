@@ -32,6 +32,7 @@ mod session;
 mod config_watch;
 mod idle_media;
 mod lock;
+mod lock_wink;
 mod keyboard_layout;
 mod key_repeat;
 mod access;
@@ -1323,6 +1324,7 @@ pub extern "C" fn _start() -> ! {
             if reader_glue::receive(&msg) { continue; }
             if tray_items_glue::receive(&msg) { continue; }
             if weather_glue::receive(&msg) { continue; }
+            if lock_wink::receive(&msg) { continue; }
             if layout_plugin_glue::receive(&msg) { continue; }
             if silk_ctl_glue::receive(&msg) { continue; }
             if shell_program_message(&msg) { continue; }

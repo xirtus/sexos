@@ -52,7 +52,7 @@ def compiled_case(name,text,test,passes):
   assert result.returncode!=0 and f'{test} ... FAILED' in log,name+': mutation survived or failed outside selected assertion'
  print('[app.catalog.control] PASS name='+name+' scope=compiled_actual_module_host_doubles')
 
-source=(root/'kernel/src/app_catalog_state.rs').read_text()
+source=(root/'crates/sex-program-rules/src/app_catalog_state.rs').read_text()
 unequal='unequal_registered_browser_tasks_validate_original_and_both_successors'
 state_controls=[
  ('wrong-route','    if actual.close_target != row.target { return Err(Error::CloseTarget); }','', 'domain_routes_cannot_target_another_incarnation'),
@@ -66,7 +66,7 @@ state_controls=[
 for name,old,new,test in state_controls:
  assert source.count(old)==1,name+': mutation anchor missing/ambiguous'
  changed=out/(name+'-module.rs');changed.write_text(source.replace(old,new,1))
- compiled_case(name,fixture(Path('tests/boot_app_catalog.rs'),(root/'kernel/src/app_catalog_state.rs',changed)),test,False)
+ compiled_case(name,fixture(Path('tests/boot_app_catalog.rs'),(root/'crates/sex-program-rules/src/app_catalog_state.rs',changed)),test,False)
 
 capture_test='actual_boot_capture_joins_independent_registered_predecessor_tasks'
 compiled_case('actual-capture',fixture(Path('tests/app_resources_runtime.rs')),capture_test,True)
