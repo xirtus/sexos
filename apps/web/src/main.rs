@@ -164,6 +164,19 @@ static URGENT_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64:
 /// The window (target, task) and the height of its bar, for `script_stop`.
 static WINDOW_IS: [core::sync::atomic::AtomicU32; 3] = [const { core::sync::atomic::AtomicU32::new(0) }; 3];
 
+/// The browser whose page script is being evaluated right now, for `script_stop` to
+/// keep its address bar alive (`Browser::serve_bar`); null otherwise.
+static SERVING: core::sync::atomic::AtomicPtr<Browser> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Lends the browser to `script_stop` for the length of one script evaluation.
+struct Serving;
+impl Serving {
+    fn arm(browser: &mut Browser) -> Self { SERVING.store(browser, core::sync::atomic::Ordering::Relaxed); Serving }
+}
+impl Drop for Serving {
+    fn drop(&mut self) { SERVING.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed); }
+}
+
 /// The script engine asks this each time it reads its clock, so also in the middle of
 /// one long script: Escape, a Control or Alt shortcut, a click in the bar or tabs, or
 /// closing the window ends the page's loading scripts. What was pressed stays queued
@@ -174,6 +187,13 @@ fn script_stop() -> bool {
     let now = sex_pdx::get_ticks();
     if now < URGENT_AT.load(Relaxed) + 16 { return false; }
     URGENT_AT.store(now, Relaxed);
+    let browser = SERVING.load(Relaxed);
+    if !browser.is_null() {
+        // Armed by `Serving::arm` around one script evaluation: the browser is not
+        // otherwise touched until that evaluation returns.
+        if unsafe { (*browser).serve_bar() } { SCRIPT_STOP.store(true, Relaxed); return true; }
+        return false;
+    }
     let seen = sex_app::urgent(WINDOW_IS[0].load(Relaxed), WINDOW_IS[1].load(Relaxed));
     let press = seen.press.is_some_and(|(_, y)| y < WINDOW_IS[2].load(Relaxed) as i32);
     if !(seen.escape || seen.shortcut || seen.close || press) { return false; }
@@ -1431,6 +1451,43 @@ impl Browser {
         matches!(sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy), Some(sex_web::ToolbarHit::Reload))
     }
 
+    /// The window's turn in the middle of a page script (from `script_stop`, at most
+    /// every 16 ms): typing in the address bar and a click into it work and are drawn
+    /// while the script goes on. True ends the script: Escape, the Stop button, Enter
+    /// in the bar, a shortcut, a click on the toolbar or tabs, closing the window.
+    /// Whatever is not handled here waits in `backlog` for the main loop, in order.
+    fn serve_bar(&mut self) -> bool {
+        let mut stop = false;
+        while let Some(event) = self.window.poll() {
+            let plain = self.in_frame.is_none() && !self.finding && self.naming.is_none() && self.context_menu.is_none();
+            let keep = match &event {
+                Event::Close => { stop = true; true }
+                Event::Key(k) if k.code == 0x01 && self.editing.is_none() => { stop = true; false }
+                Event::Key(k) if plain && self.editing.is_some() && !k.control && !k.alt && k.code != 0x1C => { self.key(*k); false }
+                Event::Key(k) => { stop |= k.control || k.alt || self.editing.is_some(); true }
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Down { button: 0 }) && self.in_frame.is_none() => {
+                    let (wx, wy) = (p.x as i32, p.y as i32);
+                    let shields_w = sex_web::shields_pill_width(Some((self.shields.up(&self.url), self.blocked)));
+                    match sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy) {
+                        Some(sex_web::ToolbarHit::Reload) => { stop = true; false }
+                        Some(sex_web::ToolbarHit::Omnibox) if plain => {
+                            if self.editing.is_none() { self.editing = Some(self.url.clone()); self.suggestions.clear(); self.chosen = None; self.draw(); }
+                            false
+                        }
+                        Some(_) => { stop = true; true }
+                        None => { stop |= self.tab_hit(shields_w, wx, wy).is_some(); true }
+                    }
+                }
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Move) => false,
+                _ => true,
+            };
+            if keep && self.backlog.len() < 64 { self.backlog.push(event); }
+            if stop { break; }
+        }
+        if stop { sex_pdx::serial_record!("[web.stop] script=1 kept={}", self.backlog.len()); }
+        stop
+    }
+
     fn stop_asked(&mut self) -> bool {
         if self.stop || SCRIPT_STOP.load(core::sync::atomic::Ordering::Relaxed) { self.stop = true; return true; }
         let now = sex_pdx::get_ticks();
@@ -2120,16 +2177,17 @@ impl Browser {
                 // A content script: its extension's isolated world, made (with the key
                 // for its `chrome`) the first time.
                 let key = ext_key.clone();
-                let r = script.in_world(s.world, |p| p.ext_key = key, |sc, _| sc.eval(source, name)).and_then(|r| r);
+                let r = { let _serving = Serving::arm(self); script.in_world(s.world, |p| p.ext_key = key, |sc, _| sc.eval(source, name)).and_then(|r| r) };
                 // Only the new world's own start may take the key.
                 script.page_mut().ext_key.clear();
                 r
             } else if s.module {
                 self.load_modules(&mut script, source, name);
+                let _serving = Serving::arm(self);
                 script.eval_module(source, name)
             } else {
                 if let Some(n) = s.node { let _ = script.dispatch(&alloc::format!("script\t{}", n)); }
-                let r = script.eval(source, name);
+                let r = { let _serving = Serving::arm(self); script.eval(source, name) };
                 if let Some(n) = s.node {
                     let _ = script.dispatch("script\t");
                     // A fetched resource loads even when executing it throws.

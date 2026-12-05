@@ -52,3 +52,14 @@ closing the window ends the running script as one that ran out of time, skips th
 remaining loading scripts and `ready`, and the queued click or key then does its own
 work (a click on Stop does not become a Reload). Log: `[web.stop] script=1`.
 Test: `stop_hook_ends_a_running_script_and_the_page_lives_on` (sex-js, both tiers).
+
+## Address bar stays alive during a page's scripts (same day)
+
+`run_scripts` lends the browser to `script_stop` for each script evaluation
+(`Serving::arm`, a raw pointer that is only used while that frame does not touch the
+browser). `Browser::serve_bar` then takes window events every 16 ms in the middle of
+the script: a click into the address field starts editing, typed keys edit and are
+drawn at once, and the script goes on. Enter, Escape (when not editing), Stop, a
+shortcut, a toolbar or tab click, or closing the window end the script; unhandled
+events wait in `backlog`. The page's display list is not changed by a running script,
+so drawing it meanwhile is safe; the document is not read (only its owner id).
