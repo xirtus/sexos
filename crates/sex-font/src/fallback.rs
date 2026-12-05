@@ -120,7 +120,8 @@ impl<'a> ColorEmoji<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source { Mono, Symbols, Cjk, Emoji, Script(usize) }
+pub enum Source { Mono, Symbols, Cjk, Emoji, Script(usize), /// A face of the program's shared stack (`crate::stack`), by its pick number.
+    Stack(u8) }
 
 /// Emoji coverage: "SXE1", u16 size, u16 count, sorted u32 scalars, then
 /// size*size/2 bytes per emoji (two 4-bit levels a byte, high nibble first).
@@ -289,12 +290,17 @@ impl<'a> Fallback<'a> {
     /// Which fallback draws `scalar`, if any does. Emoji come before the symbol
     /// font so a smiley is a face, not a dingbat.
     pub fn source(&self, scalar: u32) -> Option<Source> {
+        // Scripts the stack draws better (Georgian, every Hangul syllable, Han in the
+        // reader's own shapes) or only it has: the stack first, when it has a pack.
+        if prefer_stack(scalar) {
+            if let Some(n) = stack_has(scalar) { return Some(Source::Stack(n)); }
+        }
         if self.mono.glyph(scalar).is_some() { Some(Source::Mono) }
         else if self.emoji.has(scalar) { Some(Source::Emoji) }
         else if let Some(i) = self.scripts.iter().position(|f| f.glyph(scalar).is_some()) { Some(Source::Script(i)) }
         else if self.symbols.glyph(scalar).is_some() { Some(Source::Symbols) }
         else if self.cjk.glyph(scalar).is_some() { Some(Source::Cjk) }
-        else { None }
+        else { stack_has(scalar).map(Source::Stack) }
     }
 
     /// For proportional text: the outline font (by a small id, 1 and up) that has
@@ -305,12 +311,18 @@ impl<'a> Fallback<'a> {
             Source::Symbols => Some((2, &self.symbols)),
             Source::Cjk => Some((3, &self.cjk)),
             Source::Script(i) => Some((4 + i as u8, &self.scripts[i])),
+            Source::Stack(n) => Some((STACK_IDS + n, crate::stack::picked(n)?)),
             Source::Emoji => None,
         }
     }
     /// The outline font with this id (see [`Self::outline`]).
     pub fn font(&self, id: u8) -> Option<&Font<'a>> {
-        match id { 1 => Some(&self.mono), 2 => Some(&self.symbols), 3 => Some(&self.cjk), 4.. => self.scripts.get(id as usize - 4), _ => None }
+        match id {
+            1 => Some(&self.mono), 2 => Some(&self.symbols), 3 => Some(&self.cjk),
+            STACK_IDS.. => crate::stack::picked(id - STACK_IDS),
+            4.. => self.scripts.get(id as usize - 4),
+            _ => None,
+        }
     }
     pub fn emoji(&self) -> &Emoji<'a> { &self.emoji }
 
@@ -322,9 +334,24 @@ impl<'a> Fallback<'a> {
             Some(Source::Symbols) => fitted(&self.symbols, scalar, w, h, acc, out),
             Some(Source::Cjk) => fitted(&self.cjk, scalar, w, h, acc, out),
             Some(Source::Script(i)) => fitted(&self.scripts[i], scalar, w, h, acc, out),
+            Some(Source::Stack(n)) => crate::stack::picked(n).is_some_and(|f| fitted(f, scalar, w, h, acc, out)),
             None => false,
         }
     }
+}
+
+/// Outline ids from here up are stack faces (id - STACK_IDS is the pick number).
+pub const STACK_IDS: u8 = 16;
+
+fn prefer_stack(scalar: u32) -> bool {
+    matches!(scalar, 0x10A0..=0x10FF | 0x1C90..=0x1CBF | 0x2D00..=0x2D2F | 0x1100..=0x11FF | 0x3040..=0x30FF | 0x3100..=0x318F | 0x31A0..=0x31BF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF)
+}
+
+/// The stack's pick number for `scalar`, if a stack face has it. No pack and no
+/// bundled assets (Display on SexOS before the pack is set): `None`.
+fn stack_has(scalar: u32) -> Option<u8> {
+    let ch = char::from_u32(scalar)?;
+    crate::stack::pick_face(ch, false)
 }
 
 /// A glyph whose em square is drawn as large as fits the cell, centred.

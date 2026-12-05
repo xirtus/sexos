@@ -100,6 +100,9 @@ pub const ZONES: &[Zone] = &[
     fixed("Australia/Perth", 480, "AWST"),
     z("Australia/Adelaide", 570, Dst::AuSouth, "ACST", "ACDT"),
     z("Pacific/Auckland", 720, Dst::Nz, "NZST", "NZDT"),
+    z("Europe/Belgrade", 60, Dst::Eu, "CET", "CEST"),
+    fixed("Asia/Tbilisi", 240, "+04"),
+    fixed("Asia/Ho_Chi_Minh", 420, "+07"),
 ];
 
 /// The zone stored as index `i`, UTC for an index this system does not know.

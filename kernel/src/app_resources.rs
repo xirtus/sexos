@@ -430,43 +430,19 @@ fn load_program(app:&mut App,elf:&[u8],task:u32)->Result<(),u64>{
     // Arena page index -> frame, for writing the file's bytes and relocations.
     let mut frames=alloc::vec![0u64;image_pages];
     for page in &app.pages[stack..count]{frames[((page.va-app.arena)/4096) as usize]=page.expected&PHYSICAL_MASK;}
-    let write=|mut at:u64,mut bytes:&[u8]|->bool{
-        while !bytes.is_empty(){
-            let Some(&frame)=frames.get((at/4096) as usize)else{return false};
-            if frame==0{return false}
-            let n=bytes.len().min(4096-(at as usize&4095));
-            crate::boot_memory::write_frames(frame+(at&4095),&bytes[..n]);
-            at+=n as u64;bytes=&bytes[n..];
-        }
-        true
-    };
-    let arena=app.arena;
-    for segment in &parsed.segments[..parsed.count]{
-        let from=segment.offset as usize;
-        if !write(segment.window,&elf[from..from+segment.file as usize]){fail(app,count,"segment");return Err(DENIED)}
-    }
-    for index in 0..parsed.rela_count{
-        let Some((at,value))=image::relocation(elf,&parsed,index,arena)else{fail(app,count,"relocation");return Err(DENIED)};
-        if !write(at,&value.to_le_bytes()){fail(app,count,"relocation");return Err(DENIED)}
-    }
+    let frame=|page:u64|frames.get(page as usize).copied().filter(|&f|f!=0);
+    if let Err(step)=image::fill(elf,&parsed,app.arena,|page,inside,bytes|frame(page).map(|f|crate::boot_memory::write_frames(f+inside as u64,bytes)).is_some()){
+        fail(app,count,if step==image::Fill::Segment{"segment"}else{"relocation"});return Err(DENIED)}
     // A program's own code may not hold an instruction that rewrites its protection
     // keys, or it could reach every other program's memory. Checked on the final
     // bytes, after relocations, across every run of executable pages in address order,
     // so neither a relocation nor a page boundary can assemble one. Code the program
     // makes later is checked the same way when sealed (`code`).
-    let mut executable=alloc::vec![false;image_pages];
-    for segment in parsed.segments[..parsed.count].iter().filter(|s|s.executable){
-        for index in segment.window/4096..=(segment.window+segment.memory-1)/4096{executable[index as usize]=true;}
-    }
-    let mut scan=sex_pdx::program_code::Scan::new();
-    for index in 0..image_pages{
-        if !executable[index]||frames[index]==0{scan=sex_pdx::program_code::Scan::new();continue}
-        let hhdm=crate::HHDM_REQUEST.response().ok_or(DENIED)?.offset;
-        let page=unsafe{core::slice::from_raw_parts((frames[index]+hhdm) as *const u8,4096)};
-        if let Some(at)=scan.feed(page,false){
-            crate::serial_println!("[app.program.rejected] target={} bytes={} reason=key_instruction page={} offset={:#x}",app.target,len,index,at);
-            fail(app,count,"key_instruction");return Err(DENIED);
-        }
+    let hhdm=crate::HHDM_REQUEST.response().ok_or(DENIED)?.offset;
+    let code=|page:u64|frame(page).filter(|_|parsed.executable(page)).map(|f|unsafe{core::slice::from_raw_parts((f+hhdm) as *const u8,4096)});
+    if let Some((index,at))=sex_pdx::program_code::scan_pages(image_pages as u64,code){
+        crate::serial_println!("[app.program.rejected] target={} bytes={} reason=key_instruction page={} offset={:#x}",app.target,len,index,at);
+        fail(app,count,"key_instruction");return Err(DENIED);
     }
     // The stack: at the arena's top, sized by the file (`-z stack-size`) or 1 MiB, with
     // an unmapped guard page below it, so an overflow faults instead of reaching the heap.
