@@ -10,9 +10,9 @@ pub mod program_store;
 pub mod denim;
 #[path = "../crates/sex-pdx/src/app_catalog.rs"]
 pub mod app_catalog;
-#[path = "../kernel/src/app_resource_state.rs"]
+#[path = "../crates/sex-program-rules/src/app_resource_state.rs"]
 pub mod app_resource_state;
-#[path = "../kernel/src/app_catalog_state.rs"]
+#[path = "../crates/sex-program-rules/src/app_catalog_state.rs"]
 mod production;
 use app_catalog::{App, Incarnation, INCARNATIONS};
 use app_resource_state::{ActivationGrant, LifecycleGrant, ACK, QUERY, RETIRE};

@@ -124,15 +124,15 @@ d37be13730d592b0f5f97d7b3d59e0098bf77b0c303592cfe6eb7541e7ee996c  crates/sex-pdx
 
 8306dfdb3d2413bd996ebfa0601ffdb35b8036da5907191794b605924e1ce4cf  crates/sex-pdx/src/web.rs
 
+a947e57a405316312fe334d17fdfdb2d3e6b59e708b4d61f416a4db6275ee4cb  crates/sex-program-rules/src/app_catalog_state.rs
+
+f9bf5f1c92e000b7ed9072fe3e6343e3738ca61ce544f649ec02829e35b1142a  crates/sex-program-rules/src/app_resource_state.rs
+
 2963fba2a249fd38b22040c7ff1f3bac51c4231ae57ee259a17ce4b54f1c61e2  crates/sex-trust-config/src/lib.rs
 
 4e9dc65ce2f88f6aeb4949ae1c86e9f10742c6f73c21e44eaf4d6952d857a184  crates/silkbar-model/src/civil_clock.rs
 
 13e9e86a96f16c8a89efc1d264ff1c6e70e0261f3bc50a3b114b629924798052  crates/silkbar-model/src/lib.rs
-
-a947e57a405316312fe334d17fdfdb2d3e6b59e708b4d61f416a4db6275ee4cb  kernel/src/app_catalog_state.rs
-
-99e2089130ccb63dec906a478946d6c18939b21c2554895e49fb6789033c1ada  kernel/src/app_resource_state.rs
 
 a8fdc7c153a9acdc64de30d5f3e4f3e2f21f662b121a89beceae057dd6b045ad  kernel/src/app_resources.rs
 
