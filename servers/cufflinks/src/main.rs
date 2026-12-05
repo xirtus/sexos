@@ -39,6 +39,7 @@ extern crate alloc;
 
 mod audio;
 mod pairing;
+#[allow(dead_code)]
 mod reconnect;
 mod remote;
 mod store;
