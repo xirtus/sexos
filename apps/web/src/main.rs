@@ -108,6 +108,8 @@ const MEDIA_LOAD_BUDGET_MS: u64 = 4;
 const FETCH_BUDGET_MS: u64 = 4;
 /// How often a running CSS animation is drawn (about 30 a second).
 const ANIMATION_FRAME_MS: u64 = 33;
+/// What a load the person stopped ends with.
+const STOPPED: &[u8] = b"Stopped.";
 
 /// Frames put on screen, counted for the `[web.pace]` line.
 static FRAMES_SHOWN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -379,6 +381,12 @@ struct Browser {
     layout_ms: u64,
     /// A layout put off by that; done on a later tick.
     layout_owed: bool,
+    /// The person asked to stop the load under way (see `stop_asked`); cleared when
+    /// the main loop takes its next event.
+    stop: bool,
+    stop_looked: u64,
+    /// Events read while a load was waiting on the network, for the main loop.
+    backlog: Vec<Event>,
     /// Inside `tick` (timers, landed requests), where layouts may wait.
     in_tick: bool,
     /// Every page's WebSockets (each knows its page).
@@ -1227,7 +1235,7 @@ impl Browser {
         }
         let asked = waiting.len();
         let mut going: Vec<(Pending, net::Exchange)> = Vec::new();
-        while (!waiting.is_empty() || !going.is_empty()) && sex_pdx::get_ticks() < deadline {
+        while (!waiting.is_empty() || !going.is_empty()) && sex_pdx::get_ticks() < deadline && !self.stop_asked() {
             while going.len() < PARALLEL && !waiting.is_empty() {
                 let mut p = waiting.remove(0);
                 if p.hops == 0 && self.caching() {
@@ -1282,10 +1290,51 @@ impl Browser {
         self.http_pending(Pending::new(0, method, url, headers, body, max, script))
     }
 
+    /// While a load waits on the network the window still listens: Escape, the Stop
+    /// button, a click on the tabs or toolbar, a Control or Alt shortcut, or closing the
+    /// window ends the wait. Everything read meanwhile (but Escape and Stop themselves)
+    /// is kept for the main loop, so a new address typed during a slow load is not lost.
+    fn stop_asked(&mut self) -> bool {
+        if self.stop { return true; }
+        let now = sex_pdx::get_ticks();
+        if now < self.stop_looked + 10 { return false; }
+        self.stop_looked = now;
+        while let Some(event) = self.window.poll() {
+            let (stop, keep) = match &event {
+                Event::Close => (true, true),
+                // Escape stops a page load; with none under way it is the page's own key.
+                Event::Key(k) if k.code == 0x01 => (self.status.is_some(), self.status.is_none()),
+                Event::Key(k) => (k.control || k.alt, true),
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Down { button: 0 }) && self.in_frame.is_none() => {
+                    let (wx, wy) = (p.x as i32, p.y as i32);
+                    let shields_w = sex_web::shields_pill_width(Some((self.shields.up(&self.url), self.blocked)));
+                    match sex_web::toolbar_hit_at(self.surface.w, shields_w, self.side() > 0, wx, wy) {
+                        Some(sex_web::ToolbarHit::Reload) => (true, false),
+                        Some(_) => (true, true),
+                        None => (self.tab_hit(shields_w, wx, wy).is_some(), true),
+                    }
+                }
+                Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Move) => (false, false),
+                _ => (false, true),
+            };
+            if keep && self.backlog.len() < 64 { self.backlog.push(event); }
+            if stop {
+                self.stop = true;
+                web_record!("[web.stop] kept={}", self.backlog.len());
+                return true;
+            }
+        }
+        false
+    }
+
     fn http_pending(&mut self, mut p: Pending) -> Result<Loaded, &'static [u8]> {
         loop {
+            if self.stop_asked() { return Err(STOPPED); }
             let mut ex = self.send(&mut p, true)?;
-            while !ex.poll(&mut self.window).map_err(net::message)? { if ex.idle() > 64 { pause() } else if ex.idle() > 0 { sex_pdx::sys_yield() } }
+            while !ex.poll(&mut self.window).map_err(net::message)? {
+                if self.stop_asked() { return Err(STOPPED); }
+                if ex.idle() > 64 { pause() } else if ex.idle() > 0 { sex_pdx::sys_yield() }
+            }
             let r = ex.finish().map_err(net::message)?;
             if let Some(done) = self.landed(&mut p, r) { return done; }
         }
@@ -3396,7 +3445,7 @@ pub extern "C" fn _start() -> ! {
     let mut b = Browser { fullscreen_video: None, fullscreen_pending: None, fullscreen_gesture: false, fullscreen_active: false,
         fullscreen_clicks: Default::default(), fullscreen_f_down: false, #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures_asked: Vec::new(), pictures_waiting: Vec::new(), pictures_going: Vec::new(), pictures_scan: false, pictures_tried: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, reader_pending: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
-        find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_at: 0, layout_ms: 0, layout_owed: false, in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_resumes: Vec::new(), download_failures: Vec::new(), download_events: Vec::new(), download_status: None, web_fonts: Vec::new(),
+        find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_at: 0, layout_ms: 0, layout_owed: false, stop: false, stop_looked: 0, backlog: Vec::new(), in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_resumes: Vec::new(), download_failures: Vec::new(), download_events: Vec::new(), download_status: None, web_fonts: Vec::new(),
         shields: shields::Shields::empty(), site_scripts: Default::default(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new(), agent: Default::default() };
     b.profile = profile::Profile::load(&mut b.window, wall());
     b.vertical = profile::vertical_tabs(&mut b.window);
@@ -3452,6 +3501,7 @@ pub extern "C" fn _start() -> ! {
     let mut queued: Option<Event> = None;
     let mut pace = Pace::default();
     loop {
+        b.stop = false;
         b.settle();
         // Blocking resource calls can fill the bounded held-event queue. Window
         // still tracks the latest authenticated size even when a resize event
@@ -3462,7 +3512,7 @@ pub extern "C" fn _start() -> ! {
         b.agent_tick();
         // With agent control on the window wakes often for its requests.
         let look = if b.agent.on() { agent::POLL_MS } else { SEARCH_LOOK_MS };
-        let event = if let Some(e) = queued.take().or_else(|| if b.download_events.is_empty() { None } else { Some(b.download_events.remove(0)) }) { e } else { match b.next_due() {
+        let event = if let Some(e) = queued.take().or_else(|| if b.download_events.is_empty() { None } else { Some(b.download_events.remove(0)) }) { e } else if !b.backlog.is_empty() { b.backlog.remove(0) } else { match b.next_due() {
             Some(due) => {
                 let now = sex_pdx::get_ticks();
                 // Agent control caps the wait so its requests are read; without it the
