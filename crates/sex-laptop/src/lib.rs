@@ -15,6 +15,7 @@ pub mod battery;
 pub mod battery_health;
 pub mod dell_smbios;
 pub mod dell_wmi;
+pub mod dgpu_policy;
 pub mod ec;
 pub mod intel_gpio;
 pub mod profile;

@@ -1,0 +1,16 @@
+# 2026-12-05 RTX 3070 hybrid graphics: power broker, `_ON` fix, firmware dump
+
+Plan: https://claude.ai/artifact/24vBb3sHXASRYTQouWyEyc (stages 0-5; thread "Switch the RTX 3070 on and off live").
+- x17 probe on v325: boot park works, `gpu nvidia on` failed (`no_answer`). `PG00._STA` still reads 1 after
+  `PG00._OFF`, and power-on only ran `_ON` for resources whose `_STA` read off, so `_ON` never ran. sexacpi now
+  remembers every resource it ran `_OFF` on (`Parked.cut`) and runs `_ON` for those whatever `_STA` says, as
+  Linux does. Steps log as `[sexacpi.gpu.on] ... pm= lnkctl= lnksta= steps:`.
+- If the GPU still does not answer and the root port's Link Disable bit is set, sexacpi clears it, retrains and
+  asks the kernel to restore once more (`[sexacpi.gpu.on.retry]`).
+- `gpu nvidia aml` logs the bytecode of the port's and GPU's `_PS0/_PS3/_PR0/_PR3` and each power resource's
+  `_ON/_OFF/_STA` (`[sexacpi.aml] name= at= hex=`).
+- Broker: `sex_laptop::dgpu_policy` (host tests: `cargo test -p sex-laptop --lib dgpu_policy`), run by sexacpi
+  every pass. Modes auto (default) / on / off. ABI: `CTL_DGPU` value = mode | index << 2 (index moved from bit 1;
+  only index 0 was ever sent), new `CTL_DGPU_USE` (9) = use kind | count << 2. Kernel: two match arms widened.
+- Spindle `gpu nvidia auto|on|off|status|aml`. Start/Release/Revoke are logged only until the driver (stage 3)
+  and the kernel lease release (stage 1) exist.
