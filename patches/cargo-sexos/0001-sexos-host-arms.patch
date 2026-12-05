@@ -2,8 +2,9 @@
 # SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b (src/tools/cargo).
 # SexOS arms beside the unix and windows ones: terminal width, child output pumps,
 # process replacement, path bytes, file-lock errors, job setup; and the sex-std link.
---- a/src/tools/cargo/Cargo.toml	2026-12-05 20:45:58.487635024 +0000
-+++ b/src/tools/cargo/Cargo.toml	2026-12-05 20:45:58.559439487 +0000
+# Also: program names resolve as they are (no PATH), and children share cargo's folder.
+--- a/src/tools/cargo/Cargo.toml	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/Cargo.toml	2026-12-05 20:58:57.563024128 +0000
 @@ -238,6 +238,9 @@
  [target.'cfg(unix)'.dependencies]
  libc.workspace = true
@@ -15,9 +16,22 @@
  cargo-credential-libsecret.workspace = true
  
 diff -ruN a/src/tools/cargo/crates/cargo-util/src/paths.rs b/src/tools/cargo/crates/cargo-util/src/paths.rs
---- a/src/tools/cargo/crates/cargo-util/src/paths.rs	2026-12-05 20:45:58.490871876 +0000
-+++ b/src/tools/cargo/crates/cargo-util/src/paths.rs	2026-12-05 20:45:58.560860629 +0000
-@@ -396,7 +396,7 @@
+--- a/src/tools/cargo/crates/cargo-util/src/paths.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/paths.rs	2026-12-05 20:58:57.571957660 +0000
+@@ -120,6 +120,12 @@
+ ///
+ /// Returns an error if it cannot be found.
+ pub fn resolve_executable(exec: &Path) -> Result<PathBuf> {
++    // SexOS finds a program by its bare name (`/bin`, then the system's program store);
++    // neither is a folder this program can search, so the name stands as it is.
++    #[cfg(target_os = "hermit")]
++    if exec.components().count() == 1 && env::var_os("PATH").is_none() {
++        return Ok(exec.into());
++    }
+     if exec.components().count() == 1 {
+         let paths = env::var_os("PATH").ok_or_else(|| anyhow::format_err!("no PATH"))?;
+         let candidates = env::split_paths(&paths).flat_map(|path| {
+@@ -396,7 +402,7 @@
          use std::os::unix::prelude::*;
          Ok(path.as_os_str().as_bytes())
      }
@@ -26,7 +40,7 @@ diff -ruN a/src/tools/cargo/crates/cargo-util/src/paths.rs b/src/tools/cargo/cra
      {
          match path.as_os_str().to_str() {
              Some(s) => Ok(s.as_bytes()),
-@@ -415,7 +415,7 @@
+@@ -415,7 +421,7 @@
          use std::os::unix::prelude::*;
          Ok(PathBuf::from(OsStr::from_bytes(bytes)))
      }
@@ -35,7 +49,7 @@ diff -ruN a/src/tools/cargo/crates/cargo-util/src/paths.rs b/src/tools/cargo/cra
      {
          use std::str;
          match str::from_utf8(bytes) {
-@@ -630,6 +630,11 @@
+@@ -630,6 +636,11 @@
          // is only used for .dSYM directories on macos, but this shouldn't be
          // accidentally relied upon.
          use std::os::windows::fs::symlink_dir as symlink;
@@ -48,9 +62,20 @@ diff -ruN a/src/tools/cargo/crates/cargo-util/src/paths.rs b/src/tools/cargo/cra
          let dst_dir = dst.parent().unwrap();
          let src = if src.starts_with(dst_dir) {
 diff -ruN a/src/tools/cargo/crates/cargo-util/src/process_builder.rs b/src/tools/cargo/crates/cargo-util/src/process_builder.rs
---- a/src/tools/cargo/crates/cargo-util/src/process_builder.rs	2026-12-05 20:45:58.490712915 +0000
-+++ b/src/tools/cargo/crates/cargo-util/src/process_builder.rs	2026-12-05 20:45:58.560683329 +0000
-@@ -620,6 +620,24 @@
+--- a/src/tools/cargo/crates/cargo-util/src/process_builder.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/process_builder.rs	2026-12-05 20:58:57.571792438 +0000
+@@ -505,6 +505,10 @@
+         if let Some(cwd) = self.get_cwd() {
+             command.current_dir(cwd);
+         }
++        // SexOS: every program has its own folder as `/`. Children of a build (rustc, the
++        // linker, build scripts) must name the same files as cargo, so they share its folder.
++        #[cfg(target_os = "hermit")]
++        command.env("SEXOS_SHARE_FOLDER", "1");
+         for (k, v) in &self.env {
+             match *v {
+                 Some(ref v) => {
+@@ -620,6 +624,24 @@
      }
  }
  
@@ -76,8 +101,8 @@ diff -ruN a/src/tools/cargo/crates/cargo-util/src/process_builder.rs b/src/tools
  mod imp {
      use super::{ProcessBuilder, ProcessError};
 diff -ruN a/src/tools/cargo/crates/cargo-util/src/process_error.rs b/src/tools/cargo/crates/cargo-util/src/process_error.rs
---- a/src/tools/cargo/crates/cargo-util/src/process_error.rs	2026-12-05 20:45:58.490787004 +0000
-+++ b/src/tools/cargo/crates/cargo-util/src/process_error.rs	2026-12-05 20:45:58.560779092 +0000
+--- a/src/tools/cargo/crates/cargo-util/src/process_error.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/process_error.rs	2026-12-05 20:58:57.571699173 +0000
 @@ -138,6 +138,11 @@
          }
      }
@@ -91,8 +116,8 @@ diff -ruN a/src/tools/cargo/crates/cargo-util/src/process_error.rs b/src/tools/c
      fn status_to_string(status: ExitStatus) -> String {
          use windows_sys::Win32::Foundation::*;
 diff -ruN a/src/tools/cargo/crates/cargo-util/src/read2.rs b/src/tools/cargo/crates/cargo-util/src/read2.rs
---- a/src/tools/cargo/crates/cargo-util/src/read2.rs	2026-12-05 20:45:58.490559941 +0000
-+++ b/src/tools/cargo/crates/cargo-util/src/read2.rs	2026-12-05 20:45:58.560545083 +0000
+--- a/src/tools/cargo/crates/cargo-util/src/read2.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/read2.rs	2026-12-05 20:58:57.571758405 +0000
 @@ -81,6 +81,56 @@
      }
  }
@@ -151,8 +176,8 @@ diff -ruN a/src/tools/cargo/crates/cargo-util/src/read2.rs b/src/tools/cargo/cra
  mod imp {
      use std::io;
 diff -ruN a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs b/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs
---- a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs	2026-12-05 20:45:58.491430085 +0000
-+++ b/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs	2026-12-05 20:45:58.561367635 +0000
+--- a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs	2026-12-05 20:58:57.573925255 +0000
 @@ -645,6 +645,23 @@
      }
  }
@@ -178,8 +203,8 @@ diff -ruN a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs b/src/tools/
  mod imp {
      use std::{cmp, mem, ptr};
 diff -ruN a/src/tools/cargo/credential/cargo-credential/src/stdio.rs b/src/tools/cargo/credential/cargo-credential/src/stdio.rs
---- a/src/tools/cargo/credential/cargo-credential/src/stdio.rs	2026-12-05 20:45:58.493766989 +0000
-+++ b/src/tools/cargo/credential/cargo-credential/src/stdio.rs	2026-12-05 20:45:58.563966487 +0000
+--- a/src/tools/cargo/credential/cargo-credential/src/stdio.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/credential/cargo-credential/src/stdio.rs	2026-12-05 20:58:57.584079452 +0000
 @@ -79,6 +79,25 @@
      }
  }
@@ -206,8 +231,8 @@ diff -ruN a/src/tools/cargo/credential/cargo-credential/src/stdio.rs b/src/tools
  #[cfg(unix)]
  mod imp {
      use super::Stdio;
---- a/src/tools/cargo/src/bin/cargo/main.rs	2026-12-05 20:45:58.499881553 +0000
-+++ b/src/tools/cargo/src/bin/cargo/main.rs	2026-12-05 20:45:58.569506681 +0000
+--- a/src/tools/cargo/src/bin/cargo/main.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/src/bin/cargo/main.rs	2026-12-05 20:58:57.611517338 +0000
 @@ -1,3 +1,5 @@
 +#[cfg(target_os = "hermit")]
 +use sex_std as _;
@@ -223,8 +248,8 @@ diff -ruN a/src/tools/cargo/credential/cargo-credential/src/stdio.rs b/src/tools
  fn is_executable<P: AsRef<Path>>(path: P) -> bool {
      path.as_ref().is_file()
  }
---- a/src/tools/cargo/src/util/job.rs	2026-12-05 20:45:58.503626769 +0000
-+++ b/src/tools/cargo/src/util/job.rs	2026-12-05 20:45:58.573436356 +0000
+--- a/src/tools/cargo/src/util/job.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/src/util/job.rs	2026-12-05 20:58:57.629513810 +0000
 @@ -21,6 +21,16 @@
      unsafe { imp::setup() }
  }
@@ -242,8 +267,8 @@ diff -ruN a/src/tools/cargo/credential/cargo-credential/src/stdio.rs b/src/tools
  #[cfg(unix)]
  mod imp {
      use std::env;
---- a/src/tools/cargo/src/util/flock.rs	2026-12-05 20:45:58.504020521 +0000
-+++ b/src/tools/cargo/src/util/flock.rs	2026-12-05 20:45:58.573701373 +0000
+--- a/src/tools/cargo/src/util/flock.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/src/util/flock.rs	2026-12-05 20:58:57.627954178 +0000
 @@ -477,6 +477,11 @@
      }
  }

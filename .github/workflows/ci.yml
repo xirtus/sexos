@@ -457,13 +457,13 @@ jobs:
         if-no-files-found: ignore
 
   native-rustc:
-    name: Native rustc and no_std object (Path B3)
+    name: Native rustc, no_std object, and a cargo build (Path B3, B6)
     runs-on: ubuntu-latest
     needs: [changes, image]
     # About two hours: pull requests run it only when one of its inputs changed
     # (scripts/ci_paths.conf); the nightly full run is the backstop.
     if: needs.image.outputs.full == 'true' && needs.changes.outputs.rustc == 'true'
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
@@ -504,6 +504,23 @@ jobs:
             --rustc "$RUNNER_TEMP/b3-rustc/rustc" \
             --sysroot "$sysroot" \
             --out "$RUNNER_TEMP/b3-rustc-no-std"
+    - name: Cross-build native cargo beside it
+      run: |
+        set -o pipefail
+        timeout --signal=TERM --kill-after=2m 30m \
+          bash scripts/selfbuild/build_cargo.sh --work-dir "$RUNNER_TEMP/b3-rustc" \
+          2>&1 | tail -n 40
+    - name: Native cargo drives native rustc (offline build of a small crate)
+      run: |
+        host="$(rustc -vV | sed -n 's/^host: //p')"
+        sysroot="$RUNNER_TEMP/b3-rustc/rustc-nightly-src/build/$host/stage1"
+        timeout --signal=TERM --kill-after=1m 45m \
+          python3 scripts/selfbuild/cargo_build_gate.py \
+            --iso sexos-v1.0.0.iso \
+            --rustc "$RUNNER_TEMP/b3-rustc/rustc" \
+            --cargo "$RUNNER_TEMP/b3-rustc/cargo" \
+            --sysroot "$sysroot" \
+            --out "$RUNNER_TEMP/b6-cargo-build"
     - name: Preserve compiler and guest evidence
       if: always()
       uses: actions/upload-artifact@v4
@@ -519,6 +536,9 @@ jobs:
           ${{ runner.temp }}/b3-rustc-no-std/result.json
           ${{ runner.temp }}/b3-rustc-no-std/rustc-no-std-serial.log
           ${{ runner.temp }}/b3-rustc-no-std/hello.o
+          ${{ runner.temp }}/b6-cargo-build/result.json
+          ${{ runner.temp }}/b6-cargo-build/cargo-build-serial.log
+          ${{ runner.temp }}/b6-cargo-build/libhello.rlib
 
   native-cargo:
     name: Native cargo (Path B6)
