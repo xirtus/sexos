@@ -439,7 +439,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             Mapping { va: page(index as u64),
                 aperture: Aperture::CoherentSystem,
                 backing: bus..bus + 4096, page: bus,
-                access: if matches!(index, 3 | 4 | 6 | 7) {
+                access: if matches!(index, 2 | 3 | 4 | 6 | 7) {
                     Access::ReadWrite } else { Access::ReadOnly },
             }
         });
@@ -802,7 +802,7 @@ fn command_base(owned: &Dma<'_>, command: &[MappedExtent; 8]) -> Result<u64, Err
             span.gpu_va != command_base + index as u64 * 4096
                 || span.backing != (physical..physical + 4096)
                 || span.aperture != Aperture::CoherentSystem
-                || span.access != if matches!(index, 3 | 4 | 6 | 7) {
+                || span.access != if matches!(index, 2 | 3 | 4 | 6 | 7) {
                     Access::ReadWrite } else { Access::ReadOnly }
                 || span.backing.end > owned_end
         }) {

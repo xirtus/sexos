@@ -50,7 +50,7 @@ pub(super) fn command_spans(dma: &Dma<'_>) -> Result<[MappedExtent; 8], Error> {
         let bus = dma.bus + (index * 4096) as u64;
         MappedExtent { gpu_va: COMMAND_VA + (index * 4096) as u64,
             backing: bus..bus + 4096, aperture: Aperture::CoherentSystem,
-            access: if matches!(index, 3 | 4 | 6 | 7) {
+            access: if matches!(index, 2 | 3 | 4 | 6 | 7) {
                 Access::ReadWrite } else { Access::ReadOnly }, privileged: false }
     }))
 }

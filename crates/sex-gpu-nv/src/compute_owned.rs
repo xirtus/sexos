@@ -153,7 +153,7 @@ impl<'a> ComputePages<'a> {
                 gpu_va: page(index),
                 backing: physical..physical + PAGE as u64,
                 aperture: Aperture::CoherentSystem,
-                access: if matches!(index, 3 | 4 | 6 | 7) {
+                access: if matches!(index, 2 | 3 | 4 | 6 | 7) {
                     Access::ReadWrite
                 } else {
                     Access::ReadOnly
@@ -1007,6 +1007,8 @@ mod tests {
         assert_eq!(plan.ring(), &(0x0060_7000..0x0060_8000));
         assert_eq!(plan.spans()[4].backing, 0x5100_4000..0x5100_5000);
         assert_eq!(plan.spans()[6].access, Access::ReadWrite);
+        // The scheduler writes the QMD HW_ONLY words; Nouveau maps every page writable.
+        assert_eq!(plan.spans()[2].access, Access::ReadWrite);
         assert_eq!(plan.spans()[1].access, Access::ReadOnly);
         assert!(owner.prepare(8, 43).is_err());
         let dma = owner.into_dma().unwrap();

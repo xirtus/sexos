@@ -543,7 +543,7 @@ mod tests {
         let mut bytes = std::vec![0xff; TABLE_PAGES * PAGE as usize];
         let image = mappings.stage(&mut bytes, &tables).unwrap();
         for (gpu_va, aperture, physical, access) in [
-            (0x0060_2000, Aperture::CoherentSystem, 0x5100_2000, Access::ReadOnly),
+            (0x0060_2000, Aperture::CoherentSystem, 0x5100_2000, Access::ReadWrite),
             (0x0060_4000, Aperture::CoherentSystem, 0x5100_4000, Access::ReadWrite),
             (0x0080_0000, Aperture::CoherentSystem, 0x5100_8000, Access::ReadWrite),
             (0x00c0_0000, Aperture::CoherentSystem, 0x0500_1000, Access::ReadOnly),

@@ -111,7 +111,7 @@ fn admit(session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
         Mapping { va: WINDOW + (index * PAGE) as u64,
             aperture: Aperture::CoherentSystem,
             backing: addr..addr + PAGE as u64, page: addr,
-            access: if matches!(index, 3 | 4 | 6 | 7) { Access::ReadWrite } else { Access::ReadOnly } }
+            access: if matches!(index, 2 | 3 | 4 | 6 | 7) { Access::ReadWrite } else { Access::ReadOnly } }
     });
     let mut table_dma = Dma::new(tables, table_bus);
     // SAFETY: the entire BOOT DMA slot is an exclusive, identity-mapped VT-d
