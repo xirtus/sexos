@@ -61,6 +61,8 @@ impl App {
 }
 const RUN_TASK_END:u32=0x8000_0000; // Above this are BOOT trampolines and program records.
 static NEXT_RUN_TASK:AtomicU32=AtomicU32::new(0x4000_0000);
+/// Pages lent to runs right now, over all rows (`lend`, `end_loans`).
+static LENT:AtomicU32=AtomicU32::new(0);
 // Reserve an id once; exhaustion remains permanent and never wraps to a boot id.
 fn next_run_task()->Result<u32,u64>{
     NEXT_RUN_TASK.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|id|id.checked_add(1).filter(|next|id>=0x4000_0000&&*next<=RUN_TASK_END)).map_err(|_|DENIED)
@@ -805,7 +807,10 @@ pub fn lend(pd:&ProtectionDomain,caller:u64,page:u64,write:bool)->[u64;2]{
         let main=app.main as *const crate::scheduler::Task;
         if app.arena==0||app.retired||app.rebirthing||app.forced||main.is_null()||!app.watch.iter().any(|w|w.holder==pd.id&&w.task==app.task){return Err(DENIED)}
         if unsafe{(*main).id}!=app.task||unsafe{(*main).state.snapshot().exited}{return Err(DENIED)}
-        let frame=crate::service_memory::frame(pd.id,page).ok_or(INVALID)?;
+        // Counted before the lender's page is read (`service_memory::hole` clears its
+        // leaf, then looks at the count): a page cannot be given back and lent at once.
+        LENT.fetch_add(1,Ordering::SeqCst);
+        let done=(||{let frame=crate::service_memory::frame(pd.id,page).ok_or(INVALID)?;
         let at=app.loans.iter().position(|l|l.lender==0).ok_or(DENIED)?;
         let va=loan_va(app,at);
         let leaf=crate::boot_memory::arena_leaf(va,app.pkey).ok_or(DENIED)?;
@@ -815,6 +820,8 @@ pub fn lend(pd:&ProtectionDomain,caller:u64,page:u64,write:bool)->[u64;2]{
         unsafe{core::ptr::write_volatile(leaf as *mut u64,frame|5|((write as u64)<<1)|((app.pkey as u64)<<59)|(1<<63));}
         app.loans[at]=Lent{lender:pd.id,restarts:crate::service_restart::restarts_of(pd.id)};
         Ok(va)})();
+        if done.is_err(){LENT.fetch_sub(1,Ordering::SeqCst);}
+        done})();
     result.map_or_else(|e|[e,0],|va|[0,va])
 }
 /// The lender takes back the page the run sees at `va`. When this returns no core can
@@ -830,6 +837,9 @@ pub fn take_back(pd:&ProtectionDomain,caller:u64,va:u64)->u64{
 }
 /// Whether `pd` has lent out the page of its service memory whose frame is `frame`.
 pub fn lent(pd:u32,frame:u64)->Option<bool>{
+    // Nothing is lent on most machines most of the time: a service giving a page back
+    // then takes no lock here. A loan cannot begin meanwhile, only its lender makes one.
+    if LENT.load(Ordering::SeqCst)==0{return Some(false)}
     let apps=apps_lock!()?;
     Some(apps.iter().any(|a|a.arena!=0&&(0..LOANS).any(|i|a.loans[i].lender==pd
         &&crate::boot_memory::existing_leaf_address(loan_va(a,i)).is_some_and(|leaf|unsafe{core::ptr::read_volatile(leaf as *const u64)}&PHYSICAL_MASK==frame))))
@@ -841,7 +851,7 @@ fn end_loans(app:&mut App,which:impl Fn(&Lent,usize)->bool){
         if app.loans[at].lender==0||!which(&app.loans[at],at){continue}
         let va=loan_va(app,at);
         if let Some(leaf)=crate::boot_memory::existing_leaf_address(va){unsafe{core::ptr::write_volatile(leaf as *mut u64,0);}}
-        app.loans[at]=Lent::NONE;ended[count]=va;count+=1;
+        app.loans[at]=Lent::NONE;LENT.fetch_sub(1,Ordering::SeqCst);ended[count]=va;count+=1;
     }
     if count!=0{crate::smp::tlb::flush_pages(count,ended[..count].iter().copied());}
 }

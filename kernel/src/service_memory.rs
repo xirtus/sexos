@@ -81,14 +81,19 @@ pub fn hole(pd_id: u32, va: u64, fill: bool) -> u64 {
     let Some(leaf) = crate::boot_memory::existing_leaf_address(va) else { return m::INVALID };
     let old = unsafe { core::ptr::read_volatile(leaf as *const u64) };
     if fill != (old == 0) { return m::DENIED; }
-    // A page a program still sees keeps its frame: the service takes it back first.
-    if !fill && crate::app_resources::lent(pd_id, old & crate::app_resource_state::PHYSICAL_MASK) != Some(false) { return m::DENIED; }
     if fill {
         let Some(frame) = crate::program_frames::take() else { return m::FULL };
         unsafe { core::ptr::write_volatile(leaf as *mut u64, frame | 7 | ((a.key as u64) << 59) | (1 << 63)); }
         x86_64::instructions::tlb::flush(VirtAddr::new(va));
     } else {
-        unsafe { core::ptr::write_volatile(leaf as *mut u64, 0); }
+        // A page a program still sees keeps its frame: the service takes it back first.
+        // The leaf is cleared before the check and `lend` counts before it reads the
+        // leaf, so one of the two always sees the other.
+        unsafe { (*(leaf as *const core::sync::atomic::AtomicU64)).store(0, core::sync::atomic::Ordering::SeqCst); }
+        if crate::app_resources::lent(pd_id, old & crate::app_resource_state::PHYSICAL_MASK) != Some(false) {
+            unsafe { core::ptr::write_volatile(leaf as *mut u64, old); }
+            return m::DENIED;
+        }
         crate::smp::tlb::flush(va);
         crate::program_frames::give(old & crate::app_resource_state::PHYSICAL_MASK);
     }
