@@ -728,6 +728,10 @@ pub enum ContextAction {
     ToggleShields,
     /// Agent control on or off: "Let Vegavis Use This Window".
     ToggleAgent,
+    /// The downloads page (Ctrl+J).
+    Downloads,
+    /// This site's settings: Shields, JavaScript, cookies and storage (Ctrl+Shift+E).
+    SiteSettings,
 }
 
 /// One row in the floating frosted lavender context menu.
