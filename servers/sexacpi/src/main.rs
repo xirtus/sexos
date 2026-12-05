@@ -465,9 +465,17 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
         if resource_on(aml, r) == Some(false) { let _ = write!(log, " {}=already_off", r); off += 1; continue; }
         let res = eval_result(aml, r, "_OFF", Vec::new());
         let sta = resource_on(aml, r);
-        let _ = write!(log, " {}._OFF sta={} ok={}", r, match sta { Some(true) => "1", Some(false) => "0", None => "none" }, res.is_ok() as u8);
-        if let Err(e) = &res { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " err=\"{}\"", m); }
-        if res.is_ok() { off += 1; cut.push(r.clone()); }
+        let sta = match sta { Some(true) => "1", Some(false) => "0", None => "none" };
+        let _ = write!(log, " {}._OFF sta={} ok={}", r, sta, res.is_ok() as u8);
+        // Its own line too: the x17's log viewer cuts a long steps line short, and v331
+        // lost exactly this error that way.
+        let err = res.as_ref().err().map(|e| { let mut m = alloc::format!("{:?}", e); m.truncate(160); m });
+        serial_println!("[sexacpi.gpu.step] {}._OFF sta={} ok={} err=\"{}\"", r, sta, res.is_ok() as u8, err.as_deref().unwrap_or(""));
+        if let Some(m) = &err { let _ = write!(log, " err=\"{}\"", m); }
+        if res.is_ok() { off += 1; }
+        // Even a failed `_OFF` may have cut the power half way (the x17's PGOF drives its
+        // GPIOs first), so power-on runs `_ON` for every resource `_OFF` ran on.
+        cut.push(r.clone());
     }
     off
 }
@@ -481,12 +489,39 @@ fn acpi_on(aml: &Aml, dev: &AmlName, cut: &[AmlName], log: &mut String) {
         if !cut.contains(&r) && resource_on(aml, &r) == Some(true) { let _ = write!(log, " {}=on", r); continue; }
         let res = eval_result(aml, &r, "_ON", Vec::new());
         let _ = write!(log, " {}._ON ok={} sta={}>{}", r, res.is_ok() as u8, before, sta(&r));
-        if let Err(e) = &res { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " err=\"{}\"", m); }
+        let err = res.as_ref().err().map(|e| { let mut m = alloc::format!("{:?}", e); m.truncate(160); m });
+        serial_println!("[sexacpi.gpu.step] {}._ON ok={} sta={}>{} err=\"{}\"", r, res.is_ok() as u8, before, sta(&r), err.as_deref().unwrap_or(""));
+        if let Some(m) = &err { let _ = write!(log, " err=\"{}\"", m); }
     }
     match eval_result(aml, dev, "_PS0", Vec::new()) {
         Ok(_) => { let _ = write!(log, " {}._PS0=ok", dev); }
         Err(e) => { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " {}._PS0=err \"{}\"", dev, m); }
     }
+}
+
+/// The firmware state the x17's dGPU power methods (`PG00._ON/_OFF` -> `PGON/PGOF`) branch
+/// on, and the levels of the power and reset GPIOs they drive. Read only; logged around
+/// every power step so a failed step shows what the firmware saw.
+const FW_NAMES: [&str; 22] = ["TDGC", "DGCX", "OSYS", "SGGP", "P1GP", "OPCE", "DGPS", "GPRF", "CTXT", "S1B1", "SCB1",
+    "P1L0", "P1VI", "IVD1", "PWE1", "PWG1", "PWA1", "HRE1", "HRG1", "HRA1", "VEID", "PG00._STA"];
+fn fw_state(aml: &Aml, dev: &AmlName, phase: &str) {
+    use core::fmt::Write;
+    let mut line = String::new();
+    for n in FW_NAMES {
+        match aml.read_value(n, dev) {
+            Some(v) => { let _ = write!(line, " {}={:#x}", n, v); }
+            None => { let _ = write!(line, " {}=none", n); }
+        }
+    }
+    // \_SB.GGOV (pad) = the output level of a GPIO pad: power enable and reset.
+    for (what, pad) in [("power", "PWG1"), ("reset", "HRG1")] {
+        let level = aml.read_value(pad, dev).and_then(|p| {
+            let ggov = AmlName::from_str("\\_SB.GGOV").ok()?;
+            aml.evaluate_if_present(ggov, alloc::vec![WrappedObject::new(Object::Integer(p))]).ok().flatten()
+        }).and_then(|o| int_of(&o));
+        let _ = write!(line, " {}_gpio={}", what, level.map_or(String::from("none"), |v| alloc::format!("{}", v)));
+    }
+    serial_println!("[sexacpi.gpu.fw] phase={}{}", phase, line);
 }
 
 struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool }
@@ -503,11 +538,13 @@ fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool, Vec<A
         let port_node = found.get(found.len().wrapping_sub(2)).cloned();
         let ours: Vec<AmlName> = [Some(gpu_node.clone()), if g.port_alone { port_node.clone() } else { None }].into_iter().flatten().collect();
         let (mut log, mut cut) = (String::new(), Vec::new());
+        fw_state(aml, &gpu_node, "before_off");
         let mut off = acpi_off(aml, &all, &ours, &gpu_node, &mut log, &mut cut);
         if g.port_alone {
             let _ = dgpu(w::DGPU_PORT_D3, g.index, 0, 0);
             if let Some(p) = &port_node { off += acpi_off(aml, &all, &ours, p, &mut log, &mut cut); }
         }
+        fw_state(aml, &gpu_node, "after_off");
         let gate = eval_int(aml, &gpu_node, GATE_NAME).unwrap_or(0) != 0;
         Some((gpu_node, port_node.filter(|_| g.port_alone), off, log, gate, cut))
     });
@@ -574,8 +611,10 @@ fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
     let port = *p.g.chain.last().expect("DGPU_CHAIN");
     let mut log = String::new();
     bounded(|| {
+        if let Some(n) = &p.gpu_node { fw_state(aml, n, "before_on"); }
         if let Some(n) = &p.port_node { acpi_on(aml, n, &p.cut, &mut log); }
         if let Some(n) = &p.gpu_node { acpi_on(aml, n, &p.cut, &mut log); }
+        if let Some(n) = &p.gpu_node { fw_state(aml, n, "after_on"); }
     });
     let (pm, ctl, sta) = port_link(port);
     serial_println!("[sexacpi.gpu.on] at={} port={} pm={:#x} lnkctl={:#x} lnksta={:#x} steps:{}", p.g.gpu, port, pm, ctl, sta, log);

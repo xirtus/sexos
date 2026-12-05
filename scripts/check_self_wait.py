@@ -243,7 +243,7 @@ ACPI_AUX_COHORTS=(
  # A14 batch: ASUS WMI controls merged with x17 hotkeys + RTX 3070 wake/park (wait loop unchanged), 2026-12-05
  ('1f3075ce80d961df883ad356392134131982b46aef4f4afa5bda716dd383f701','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
  # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
- ('3012144cb51ae3f6c5ea42d05d68a40b2e9997ca5e75554852f5ffa8d03b8e92','b7ff58990308f9e5acf17191429ad4c683101632058244034d9ceac0351a62c2'))
+ ('2d2c7e2564de60eeba95957ac56dfbb413582e01ea77a373a489b76bce32f37a','b7ff58990308f9e5acf17191429ad4c683101632058244034d9ceac0351a62c2'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')

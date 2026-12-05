@@ -30,3 +30,14 @@ failed (boot `_OFF` had already failed, resources_off=0), so the next method to 
 stale caller. Fixed in vendor/acpi-6.1.1 (SEXOS_CHANGES.md); host test
 crates/sex-laptop/tests/dgpu_aml.rs reproduces it (fails before, passes after). The first-hand
 error in the boot `_OFF` / runtime `_ON` path will show in the next x17 log.
+
+## v331: firmware methods run, GPU still silent
+
+v331 proved the stack fix (PG00 power-on steps ran without AML errors) but the GPU never answered.
+The log showed why the on-path skipped PG00._ON: boot `PG00._OFF` had returned an error (resources_off=0),
+so PG00 was not in `cut`, `_STA` read 1, and `_ON` was skipped ("PG00=on"). The error text itself was lost
+because the x17's log viewer cuts long lines. Now: every `_OFF`/`_ON` step gets its own
+`[sexacpi.gpu.step]` line, a failed `_OFF` still puts the resource in `cut` (PGOF drives its GPIOs first,
+so a failure can leave the power half cut), and `[sexacpi.gpu.fw] phase=before_off|after_off|before_on|after_on`
+logs what PGON/PGOF branch on (TDGC, OSYS, P1GP, OPCE, DGPS, S1B1, P1VI/IVD1, GPIO pads, PG00._STA)
+and the power/reset GPIO output levels via `\_SB.GGOV`.
