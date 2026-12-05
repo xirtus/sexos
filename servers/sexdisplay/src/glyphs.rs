@@ -96,7 +96,19 @@ fn fallback() -> Option<&'static sex_font::fallback::Fallback<'static>> {
 }
 /// Parse every font now, while the stack is shallow, rather than on the first
 /// character that needs one, deep inside drawing.
-pub fn warm() { let _ = fonts(); let _ = fallback(); }
+pub fn warm() {
+    let _ = fonts();
+    let _ = fallback();
+    // The script faces of the shared font pack (Georgian, Greek, Hebrew bold, Hangul,
+    // Han in each reader's shapes), parsed now for the same reason.
+    sex_font::stack::set_source(pack_source);
+    sex_font::stack::warm_all();
+}
+fn pack_source(s: &mut sex_font::stack::Stack) {
+    #[cfg(target_os = "none")]
+    if let Some(pack) = sex_pdx::fonts::pack() { s.set_pack(pack); }
+    let _ = s;
+}
 #[cold]
 #[inline(never)]
 unsafe fn load_fallback() {

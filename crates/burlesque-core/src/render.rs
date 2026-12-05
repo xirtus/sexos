@@ -592,7 +592,7 @@ pub(crate) fn draw_text_run(
 
     for ch in text.chars() {
         let scalar = ch as u32;
-        let glyph = match font.glyph(scalar) {
+        let (gf, glyph, gn) = match sex_font::stack::pick(&font, ch, false) {
             Some(g) => g,
             None => {
                 cur_x += font_size_px * 0.5;
@@ -600,15 +600,15 @@ pub(crate) fn draw_text_run(
             }
         };
 
-        if let Some(prev) = prev_glyph {
-            let kern = font.kerning(prev, glyph, size_arg);
+        if let (Some(prev), 0) = (prev_glyph, gn) {
+            let kern = gf.kerning(prev, glyph, size_arg);
             cur_x += kern as f32 / 256.0;
         }
-        prev_glyph = Some(glyph);
+        prev_glyph = (gn == 0).then_some(glyph);
 
         out.fill(0);
         let baseline_local = asc_256;
-        if font.draw(glyph, size_arg, 0, baseline_local, glyph_box_w, glyph_box_h, &mut acc, &mut out) {
+        if gf.draw(glyph, size_arg, 0, baseline_local, glyph_box_w, glyph_box_h, &mut acc, &mut out) {
             let dst_origin_x = cur_x as i32;
             let dst_origin_y = (baseline_y - (asc_256 as f32 / 256.0)) as i32;
 
@@ -633,7 +633,7 @@ pub(crate) fn draw_text_run(
             }
         }
 
-        let adv = font.advance(glyph, size_arg);
+        let adv = gf.advance(glyph, size_arg);
         cur_x += adv as f32 / 256.0;
     }
 

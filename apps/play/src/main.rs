@@ -303,15 +303,15 @@ fn draw_noir_text(
         if pen / FX >= limit - 6 {
             break;
         }
-        let Some(id) = font.glyph(ch as u32) else {
+        let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
             pen += (px_h / 2) * FX;
             prev = None;
             continue;
         };
         if let Some(p) = prev {
-            pen += font.kerning(p, id, size);
+            pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
         }
-        let adv = font.advance(id, size);
+        let adv = gf.advance(id, size);
         let gx0 = (pen / FX) - pad as i32;
         let gw = ((adv / FX).max(0) as usize + 2 * pad + 2).min(64);
         if gw > 0 && line_h > 0 && line_h <= 64 {
@@ -326,7 +326,7 @@ fn draw_noir_text(
                 *b = 0;
             }
             let sub = pen - (pen / FX) * FX + pad as i32 * FX;
-            font.draw(id, size, sub, asc + FX, gw, line_h, &mut acc[..slen], &mut glyph[..gw * line_h]);
+            gf.draw(id, size, sub, asc + FX, gw, line_h, &mut acc[..slen], &mut glyph[..gw * line_h]);
             for row in 0..line_h {
                 let py = y + row as i32;
                 if py < 0 || py >= bh as i32 {
@@ -354,7 +354,7 @@ fn draw_noir_text(
             }
         }
         pen += adv;
-        prev = Some(id);
+        prev = (gn == 0).then_some(id);
     }
 }
 
