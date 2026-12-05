@@ -547,7 +547,6 @@ fn collect_truth_source_manifest(
         "apps/spindle/src",
         "servers/sexbell/src",
         "servers/silk-shell/src",
-        "servers/linen/src",
         "servers/sexdisplay/src",
     ] {
         let d = root.join(directory);
