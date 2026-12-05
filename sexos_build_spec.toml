@@ -651,6 +651,16 @@ manifest = "apps/chello/Cargo.toml"
 source_artifact = "target/x86_64-sex-std/release/chello"
 dest_artifact = "iso_root/programs/chello"
 
+# Ordinary C++ programs: an unmodified CMake project built with the SexOS sysroot
+# (scripts/build_sysroot.sh, sdk/cmake/sexos-toolchain.cmake): clang links a finished
+# program on libc++ (exceptions, RTTI, libunwind) over sex-libc.
+[[stage]]
+id = "build_cxxhello"
+action = "sysroot_program"
+project = "apps/cxxhello"
+program = "cxxhello"
+dest_artifact = "iso_root/programs/cxxhello"
+
 # Lua 5.4: the official interpreter (vendor/lua-5.4.7) on sex-libc, like chello.
 [[stage]]
 id = "build_lua"

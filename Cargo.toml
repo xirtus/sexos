@@ -155,6 +155,7 @@ members = [
     "crates/sex-image",
     "crates/batik-core",
     "crates/sex-libc",
+    "crates/sex-crt",
     "crates/sex-speech",
     "crates/sex-media",
     "crates/sex-splice",

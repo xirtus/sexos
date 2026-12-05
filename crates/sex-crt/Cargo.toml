@@ -1,0 +1,14 @@
+[package]
+name = "sex-crt"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "The C runtime of the SexOS sysroot: start code, sex-libc and Rust std as one archive"
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+sex-std = { path = "../sex-std" }
+sex-libc = { path = "../sex-libc" }
