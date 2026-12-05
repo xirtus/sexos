@@ -59,3 +59,13 @@ TATAMI_SNAP_DIR it dumps languages.ppm); `bench_english_pages` (ignored) times p
   samples; menus show languages by their own names and layouts by title.
 - Graft: Storage shows "The Grafted System Starts With" (language, keyboard, zone); the
   installer writes those into the new store's /system/settings.toml.
+
+## Input methods and layouts
+
+- sex-ime: `hangul::Hangul` (2-set, full syllable automaton, double finals/vowels,
+  Backspace by jamo) and `telex::Telex` (word replayed from its keys; traditional tone
+  placement; qu/gi glides). Both commit and pass on any other key (`Outcome::CommitAndPass`).
+- sex-keymap: ua, pl (programmers), tr (Q), gr (dead tonos), il (SI-1452), ge, ko-2set,
+  vi-telex; appended to `sex_config::LAYOUTS`. Shell `keyboard_layout::compose` runs the
+  Korean/Vietnamese methods for ko-2set/vi-telex; `preedit_cleared` tells the panel.
+- Still to do: Japanese (kana + kanji dictionary), Zhuyin, br/hr-rs/jp layouts.
