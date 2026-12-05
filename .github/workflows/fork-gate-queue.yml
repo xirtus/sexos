@@ -41,5 +41,6 @@ jobs:
         XAEBIA_TOKEN: ${{ secrets.XAEBIA_TOKEN }}
         FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
         FORK_GATE_PARALLEL: ${{ vars.FORK_GATE_PARALLEL || '2' }}
+        FORK_GATE_BATCH: ${{ vars.FORK_GATE_BATCH || '4' }}
         DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
       run: bash scripts/ci/fork_gate_queue.sh

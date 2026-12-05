@@ -12,10 +12,15 @@ SexOS CI has two pools of GitHub-hosted runners:
 1. **Merge gate.** A PR merges on a green `build` for its exact head, from either pool. Being up to date
    with master is not required (the ruleset does not ask for it; the nightly full run catches two green
    PRs that break each other). With auto-merge on, a green Xaebia `build` merges by itself.
-2. **Overflow.** When the main pool is full, start the PR's gate on the fork:
-   `bash /mnt/project-files/ci/fork_gate.sh start <PR>`, then `fork_gate.sh merge <PR>` when green.
-   With the fork's `XAEBIA_TOKEN` and `FORK_TOKEN` secrets set, `.github/workflows/fork-gate-queue.yml`
-   does this automatically (two fork runs at a time; it skips PRs whose Xaebia `build` is running).
+2. **One pool per PR, overflow batched.** Never run the same head in both pools. A PR whose Xaebia run
+   has started real jobs stays on Xaebia; never cancel a run that has runners. With the fork's
+   `XAEBIA_TOKEN` (needs Actions write, to cancel waiting runs) and `FORK_TOKEN` secrets set,
+   `.github/workflows/fork-gate-queue.yml` moves waiting PRs to the fork: it cancels their Xaebia run
+   that is still waiting for runners and merges up to `FORK_GATE_BATCH` (default 4) of them together
+   onto master as `gate/batch-N1-N2-...`, one fork CI run for all. Green: every member merges at the
+   sha the batch held. Red: each member is told and runs alone next. At most `FORK_GATE_PARALLEL`
+   (default 2) fork runs at once. By hand: `bash /mnt/project-files/ci/fork_gate.sh start <PR>`
+   (refuses when the Xaebia run has runners), `fork_gate.sh merge <PR>` when green.
 3. **x17 test images.** The OTA thread is the only one that builds them. It pushes `test/x17-N` to the
    pool `scripts/ci/pick_pool.sh` names (the one with more free slots); `x17-image.yml` builds there and
    uploads `sexos-image`. Never cancel the OTA thread's current x17 image run.

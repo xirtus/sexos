@@ -1,35 +1,39 @@
 #!/usr/bin/env bash
 # fork_gate_queue.sh — one tick of the fork merge gate queue.
 #
-# While Xaebia/sexos's Actions pool is held (2026-12-04: ~5 concurrent jobs), a
-# green full Rust CI run on the fork xirtus/sexos-surculus is the merge gate.
-# Runs from .github/workflows/fork-gate-queue.yml on the fork, every few
-# minutes and whenever a fork CI run finishes. Each tick:
+# Two pools (docs/ci/RUNNER_POOLS.md): Xaebia/sexos runs every PR's own CI and
+# merges natively on green; the fork xirtus/sexos-surculus takes the overflow.
+# Runs from .github/workflows/fork-gate-queue.yml on the fork, every 10 minutes
+# and whenever a fork CI run finishes. A PR runs in ONE pool at a time. Each tick:
 #
 #   1. takes the open, non-draft Xaebia PRs that have auto-merge turned on
 #      (or the `fork-gate` label), oldest first;
 #   2. merges each PR whose EXACT head sha is green, either on the fork
-#      (Rust CI on fork PR gate/pr-N -> master, i.e. the same pull_request scope
-#      Xaebia runs; not workflow_dispatch, which adds nightly-only jobs) or on
-#      Xaebia's own `build` check (same rule as the ruleset: being up to date
-#      with master is not required; the fork PR run tests the head merged into
-#      master as of the run, and the nightly full run catches two green PRs
-#      that break each other);
+#      (Rust CI on fork PR gate/pr-N -> master, the same pull_request scope
+#      Xaebia runs; not workflow_dispatch, which adds nightly-only jobs), on
+#      Xaebia's own `build` check, or in a green BATCH run (below). Being up to
+#      date with master is not required, as in the ruleset;
 #   3. comments once on a PR whose fork run failed (the thread fixes it);
-#   4. starts new fork runs while fewer than FORK_GATE_PARALLEL are active,
-#      skipping PRs whose Xaebia `build` is already running (the Xaebia lane
-#      has them): the head is pushed to gate/pr-N and a fork PR
-#      gate/pr-N -> master opened (fork master is kept equal to Xaebia master).
+#   4. leaves a PR whose Xaebia run has started real jobs to the Xaebia lane;
+#      the others (no Xaebia run, or one still waiting for runners) are moved
+#      to the fork: their waiting Xaebia run is cancelled so no PR runs twice;
+#   5. BATCHES: up to FORK_GATE_BATCH (default 4) movable PRs are merged
+#      together onto master (PRs that conflict are left out) and pushed as
+#      gate/batch-N1-N2-...; one fork CI run tests them all. Green: each member
+#      is merged at the sha the batch held. Red: each member is told and runs
+#      alone next. A lone PR runs as gate/pr-N as before. At most
+#      FORK_GATE_PARALLEL (default 2) fork runs, single or batch, at once.
 #
-# Env: XAEBIA_TOKEN (fine-grained PAT, Xaebia/sexos: contents + pull requests
-#      read/write; an admin, so the ruleset's pull-request bypass applies),
+# Env: XAEBIA_TOKEN (fine-grained PAT, Xaebia/sexos: contents, pull requests and
+#      actions read/write; an admin, so the ruleset's pull-request bypass applies),
 #      FORK_TOKEN (fine-grained PAT, xirtus/sexos-surculus: contents, actions,
-#      workflows read/write), FORK_GATE_PARALLEL (default 2).
+#      workflows, pull requests read/write), FORK_GATE_PARALLEL, FORK_GATE_BATCH.
 #      DRY_RUN=1 prints what it would do.
 set -euo pipefail
 R=Xaebia/sexos
 F=xirtus/sexos-surculus
 PAR="${FORK_GATE_PARALLEL:-2}"
+BATCH="${FORK_GATE_BATCH:-4}"
 DRY="${DRY_RUN:-0}"
 if [ "$DRY" != 1 ] && { [ -z "${XAEBIA_TOKEN:-}" ] || [ -z "${FORK_TOKEN:-}" ]; }; then
   echo "[fork-gate] XAEBIA_TOKEN / FORK_TOKEN secrets not set on the fork: queue idle"; exit 0
@@ -56,11 +60,92 @@ for page in 1 2 3 4 5; do
   prs+=("${got[@]}")
   [ "$(X "repos/$R/pulls?state=open&per_page=100&page=$page" --jq length)" = 100 ] || break
 done
+declare -A head=()
+for line in "${prs[@]}"; do read -r n sha repo <<<"$line"; [ -n "${n:-}" ] && head[$n]=$sha; done
 
-active=0; starts=()
+merge_pr() { # merge_pr N SHA WHY
+  local n=$1 sha=$2 why=$3
+  act "merge #$n at $sha ($why)" && return 0
+  if ! X -X PUT repos/$R/pulls/$n/merge -f merge_method=squash -f sha="$sha" --jq '"merged \(.sha)"'; then
+    echo "[fork-gate] #$n not mergeable (conflict?), left for its thread"; return 1
+  fi
+  X repos/$R/issues/$n/comments -f body="Fork gate: merged \`$sha\`; $why.$FOOT" >/dev/null || true
+  local fpr
+  fpr=$(FK "repos/$F/pulls?head=xirtus:gate/pr-$n&state=open" --jq '.[0].number // empty')
+  [ -z "$fpr" ] || FK -X PATCH repos/$F/pulls/$fpr -f state=closed >/dev/null
+}
+
+# Xaebia's own Rust CI run for a head: "none", "waiting" (only the scope job
+# ran; the rest wait for runners), "running" or "done".
+xaebia_run() { # xaebia_run SHA -> "state run_id"
+  local sha=$1 id st started
+  read -r id st < <(X "repos/$R/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request&per_page=5" \
+    --jq '(.workflow_runs[0] // {}) | "\(.id // "-") \(.status // "none")"')
+  case "$st" in
+    none) echo "none -" ;;
+    completed) echo "done $id" ;;
+    *) started=$(X "repos/$R/actions/runs/$id/jobs?per_page=100" \
+         --jq '[.jobs[]|select(.name!="What this change needs")|select(.status!="queued")]|length')
+       if [ "$started" = 0 ]; then echo "waiting $id"; else echo "running $id"; fi ;;
+  esac
+}
+# Move a PR to the fork: cancel its Xaebia runs that are still waiting for
+# runners. A run that has started real jobs is never cancelled.
+move_off_xaebia() { # move_off_xaebia SHA
+  local id started
+  for id in $(X "repos/$R/actions/runs?head_sha=$1&event=pull_request&per_page=20" \
+      --jq '.workflow_runs[]|select(.status!="completed")|.id'); do
+    started=$(X "repos/$R/actions/runs/$id/jobs?per_page=100" \
+      --jq '[.jobs[]|select(.name!="What this change needs")|select(.status!="queued")]|length')
+    [ "$started" = 0 ] || { echo "[fork-gate] Xaebia run $id already has runners, left running"; continue; }
+    act "cancel Xaebia run $id ($1 runs on the fork)" || X -X POST repos/$R/actions/runs/$id/cancel >/dev/null || true
+  done
+}
+
+active=0
+declare -A inbatch=() batchred=()
+# Batch gates: fork PRs gate/batch-*, body lines "pr N SHA".
+mapfile -t bprs < <(FK "repos/$F/pulls?state=open&per_page=100" \
+  --jq '.[] | select(.head.ref|startswith("gate/batch-")) | "\(.number) \(.head.ref) \(.head.sha)"')
+for line in "${bprs[@]}"; do
+  [ -n "$line" ] || continue
+  read -r fpr bref bsha <<<"$line"
+  mapfile -t members < <(FK repos/$F/pulls/$fpr --jq '.body' | sed -n 's/^pr \([0-9]*\) \([0-9a-f]\{40\}\)$/\1 \2/p')
+  read -r st concl url < <(FK "repos/$F/actions/workflows/ci.yml/runs?branch=$bref&event=pull_request&per_page=20" \
+    --jq "[.workflow_runs[]|select(.head_sha==\"$bsha\")][0] // {} | \"\(.status // \"none\") \(.conclusion // \"-\") \(.html_url // \"-\")\"")
+  echo "[fork-gate] batch $bref (${#members[@]} PRs) fork=$st/$concl"
+  case "$st" in
+    queued|in_progress|waiting|requested|pending|none)
+      active=$((active+1))
+      for m in "${members[@]}"; do read -r n sha <<<"$m"; inbatch[$n]=$sha; done
+      continue ;;
+  esac
+  if [ "$concl" = success ]; then
+    for m in "${members[@]}"; do
+      read -r n sha <<<"$m"
+      if [ "${head[$n]:-}" != "$sha" ]; then echo "[fork-gate] #$n moved on since the batch, not merged"; continue; fi
+      merge_pr "$n" "$sha" "full Rust CI passed on the fork for this head merged with master together with the other PRs of batch $bref: $url" || true
+      unset "head[$n]"
+    done
+  else
+    for m in "${members[@]}"; do
+      read -r n sha <<<"$m"
+      [ "${head[$n]:-}" = "$sha" ] || continue
+      act "batch red: #$n runs alone next" || X repos/$R/issues/$n/comments \
+        -f body="Fork batch red on \`$sha\` ($bref: $url); this PR runs alone next.$FOOT" >/dev/null || true
+      batchred[$n]=$sha
+    done
+  fi
+  act "close batch fork PR #$fpr" || FK -X PATCH repos/$F/pulls/$fpr -f state=closed >/dev/null || true
+done
+
+starts=()
 for line in "${prs[@]}"; do
+  [ -n "$line" ] || continue
   read -r n sha repo <<<"$line"
+  [ -n "${head[$n]:-}" ] || continue   # merged above
   [ "$repo" = "$R" ] || { echo "[fork-gate] #$n: head on $repo, skipped"; continue; }
+  [ "${inbatch[$n]:-}" = "$sha" ] && { echo "[fork-gate] #$n in a running batch"; continue; }
   behind=$(X repos/$R/compare/$master...$sha --jq .behind_by)
   run=$(FK "repos/$F/actions/workflows/ci.yml/runs?branch=gate/pr-$n&event=pull_request&per_page=20" \
     --jq "[.workflow_runs[]|select(.head_sha==\"$sha\")][0] // {} | \"\(.status // \"none\") \(.conclusion // \"-\") \(.html_url // \"-\")\"")
@@ -70,13 +155,7 @@ for line in "${prs[@]}"; do
 
   if [ "$concl" = success ] || [ "$own" = success ]; then
     if [ "$concl" = success ]; then why="full Rust CI passed on the fork: $url"; else why="Xaebia's own \`build\` check passed"; fi
-    act "merge #$n at $sha ($why)" && continue
-    if ! X -X PUT repos/$R/pulls/$n/merge -f merge_method=squash -f sha="$sha" --jq '"merged \(.sha)"'; then
-      echo "[fork-gate] #$n not mergeable (conflict?), left for its thread"; continue
-    fi
-    X repos/$R/issues/$n/comments -f body="Fork gate: merged \`$sha\`; $why.$FOOT" >/dev/null || true
-    fpr=$(FK "repos/$F/pulls?head=xirtus:gate/pr-$n&state=open" --jq '.[0].number // empty')
-    [ -z "$fpr" ] || FK -X PATCH repos/$F/pulls/$fpr -f state=closed >/dev/null
+    merge_pr "$n" "$sha" "$why" || true
     continue
   fi
   case "$st" in
@@ -89,25 +168,86 @@ for line in "${prs[@]}"; do
     fi
     continue
   fi
-  ownst=$(X "repos/$R/commits/$sha/check-runs?check_name=build" --jq '[.check_runs[]|select(.app.slug=="github-actions")][0].status // "-"')
-  [ "$ownst" = in_progress ] && { echo "[fork-gate] #$n: Xaebia build running, left to the Xaebia lane"; continue; }
-  starts+=("$n $sha $behind")
+  [ "$own" = failure ] && { echo "[fork-gate] #$n: red on Xaebia, left for its thread"; continue; }
+  read -r xs xid < <(xaebia_run "$sha")
+  [ "$xs" = running ] && { echo "[fork-gate] #$n: Xaebia run $xid has runners, left to the Xaebia lane"; continue; }
+  [ "$xs" = done ] && { echo "[fork-gate] #$n: Xaebia run finished ($own), left for its thread"; continue; }
+  # Batch members that went red run alone; everything else may be batched.
+  if [ "${batchred[$n]:-}" = "$sha" ] || \
+     [ "$(X "repos/$R/issues/$n/comments?per_page=100" --jq "[.[]|select(.body|contains(\"Fork batch red\") and contains(\"$sha\"))]|length")" != 0 ]; then
+    starts+=("$n $sha $behind alone")
+  else
+    starts+=("$n $sha $behind batch")
+  fi
 done
 
-# Up-to-date heads first (no update needed), then the least behind.
-mapfile -t starts < <(printf '%s\n' "${starts[@]}" | grep . | sort -k3,3n -k1,1n)
-for s in "${starts[@]}"; do
-  [ "$active" -lt "$PAR" ] || break
-  read -r n sha behind <<<"$s"
-  act "start fork CI for #$n at $sha" && { active=$((active+1)); continue; }
+start_single() { # start_single N SHA
+  local n=$1 sha=$2
+  act "start fork CI for #$n at $sha" && return 0
   git fetch -q "https://x-access-token:$XAEBIA_TOKEN@github.com/$R" "pull/$n/head"
-  [ "$(git rev-parse FETCH_HEAD)" = "$sha" ] || { echo "[fork-gate] #$n head moved, next tick"; continue; }
+  [ "$(git rev-parse FETCH_HEAD)" = "$sha" ] || { echo "[fork-gate] #$n head moved, next tick"; return 1; }
   git -c push.negotiate=true push -q -f "$FORK_URL" "$sha:refs/heads/gate/pr-$n"
   if [ -z "$(FK "repos/$F/pulls?head=xirtus:gate/pr-$n&state=open" --jq '.[0].number // empty')" ]; then
     FK repos/$F/pulls -f head="gate/pr-$n" -f base=master -f title="gate: $R#$n" \
       -f body="CI gate for https://github.com/$R/pull/$n (do not merge here)." >/dev/null
   fi
+  move_off_xaebia "$sha"
   echo "[fork-gate] #$n fork CI started"
+}
+
+start_batch() { # start_batch "N SHA" ... (2 or more)
+  # Built with the fork's merge API (no local history needed): each head is
+  # pushed to the fork as gate/head-N, then merged into the batch branch.
+  local m n sha names=() lines=() shas=()
+  if [ "$DRY" = 1 ]; then echo "[fork-gate] start batch of: $*"; return 0; fi
+  local tmp="gate/batch-wip-${GITHUB_RUN_ID:-$$}"
+  FK -X POST repos/$F/git/refs -f ref="refs/heads/$tmp" -f sha="$master" >/dev/null
+  for m in "$@"; do
+    read -r n sha <<<"$m"
+    git fetch -q "https://x-access-token:$XAEBIA_TOKEN@github.com/$R" "pull/$n/head" || continue
+    [ "$(git rev-parse FETCH_HEAD)" = "$sha" ] || { echo "[fork-gate] #$n head moved, next tick"; continue; }
+    git -c push.negotiate=true push -q -f "$FORK_URL" "$sha:refs/heads/gate/head-$n"
+    # 201 merged, 204 already in; a conflict (409) fails the call.
+    if FK -X POST repos/$F/merges -f base="$tmp" -f head="$sha" -f commit_message="batch: $R#$n" >/dev/null 2>&1; then
+      names+=("$n"); lines+=("pr $n $sha"); shas+=("$sha")
+    else
+      echo "[fork-gate] #$n does not merge cleanly with the batch, left for a later run"
+    fi
+  done
+  local bsha
+  bsha=$(FK repos/$F/git/refs/heads/$tmp --jq .object.sha)
+  FK -X DELETE repos/$F/git/refs/heads/$tmp >/dev/null || true
+  if [ "${#names[@]}" -lt 2 ]; then
+    [ "${#names[@]}" = 1 ] && start_single "${names[0]}" "${shas[0]}"
+    return 0
+  fi
+  local bref
+  bref="gate/batch-$(IFS=-; echo "${names[*]}")"
+  FK -X POST repos/$F/git/refs -f ref="refs/heads/$bref" -f sha="$bsha" >/dev/null \
+    || FK -X PATCH repos/$F/git/refs/heads/$bref -f sha="$bsha" -F force=true >/dev/null
+  FK repos/$F/pulls -f head="$bref" -f base=master -f title="gate batch: $(printf "$R#%s " "${names[@]}")" \
+    -f body="$(printf 'Batch CI gate: these Xaebia PRs merged together onto master (do not merge here).\n\n'; printf '%s\n' "${lines[@]}")" >/dev/null
+  for sha in "${shas[@]}"; do move_off_xaebia "$sha"; done
+  echo "[fork-gate] batch $bref started at $bsha"
+}
+
+# Up-to-date heads first (no update needed), then the least behind.
+mapfile -t starts < <(printf '%s\n' "${starts[@]}" | grep . | sort -k3,3n -k1,1n)
+while [ "$active" -lt "$PAR" ] && [ "${#starts[@]}" -gt 0 ]; do
+  read -r n sha behind mode <<<"${starts[0]}"
+  if [ "$mode" = alone ] || [ "$BATCH" -le 1 ]; then
+    start_single "$n" "$sha" || true
+    starts=("${starts[@]:1}")
+  else
+    group=(); rest=()
+    for s in "${starts[@]}"; do
+      read -r n sha behind mode <<<"$s"
+      if [ "$mode" = batch ] && [ "${#group[@]}" -lt "$BATCH" ]; then group+=("$n $sha"); else rest+=("$s"); fi
+    done
+    if [ "${#group[@]}" -ge 2 ]; then start_batch "${group[@]}" || true
+    else read -r n sha <<<"${group[0]}"; start_single "$n" "$sha" || true; fi
+    starts=("${rest[@]}")
+  fi
   active=$((active+1))
 done
 echo "[fork-gate] active $active"
