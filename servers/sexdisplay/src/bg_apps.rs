@@ -521,9 +521,11 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, bar: &SilkBar, scale
                 round_pill(fb, w, h, total, dot, 3 * s, if win.focused { c.rose } else { c.subtext }, c.subtext, 0);
                 text(fb, w, h, total, win.title_bytes(), focus_r.0 + 18 * s, focus_r.1 + focus_r.3.saturating_sub(lh) / 2, c.ink, sc, focus_r.2.saturating_sub(24 * s));
 
-                let close_hov = st.hover == HoverTarget::SwitcherOpenClose(i as u8);
-                round_pill(fb, w, h, total, close_r, 4 * s, if close_hov { c.danger_bg } else { c.btn_bg }, if close_hov { c.danger } else { c.rim }, s);
-                text_center(fb, w, h, total, b"x", close_r, if close_hov { c.danger } else { c.subtext }, sc);
+                if !win.is_loom_shortcut() {
+                    let close_hov = st.hover == HoverTarget::SwitcherOpenClose(i as u8);
+                    round_pill(fb, w, h, total, close_r, 4 * s, if close_hov { c.danger_bg } else { c.btn_bg }, if close_hov { c.danger } else { c.rim }, s);
+                    text_center(fb, w, h, total, b"x", close_r, if close_hov { c.danger } else { c.subtext }, sc);
+                }
             }
 
             // Section 2: Active in Background (Window Closed)

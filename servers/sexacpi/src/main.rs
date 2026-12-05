@@ -38,7 +38,15 @@ use sex_laptop::dgpu_policy::{Action, Mode, Policy};
 use sex_pdx::serial_println;
 
 mod fadt_check;
+#[allow(dead_code)]
+mod fan_curve;
 mod laptop;
+#[allow(dead_code)]
+mod power_governor;
+#[allow(dead_code)]
+mod power_profile;
+#[allow(dead_code)]
+mod sleep_state;
 mod touchpad;
 mod wmi;
 

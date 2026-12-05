@@ -64,7 +64,10 @@ def main():
   s=len(t());spindle(f'run +net hookup 10.0.2.2:{peer.udp_port} @note.txt',r'\[shell.program.launch\]')
   ready=g['wait'](r'\[hookup.ready\] target=(\d+) task=(\d+) device=(\w+) offers=1\n',s,600)
   launch=g['wait'](rf'\[shell.program.launch\] target={ready[1]} task={ready[2]} surface=(\d+)',s,60)
-  g['wait'](rf'\[hookup.announced\] to=10\.0\.2\.2:{peer.udp_port} ok=1\n',s,120)
+  try:g['wait'](rf'\[hookup.announced\] to=10\.0\.2\.2:{peer.udp_port} ok=1\n',s,120)
+  except TimeoutError:
+   # Name why: every Hookup receipt and UDP send since this launch (the tail above is mostly noise).
+   print('--- hookup: announce and UDP lines since launch ---',*[l for l in t()[s:].splitlines() if re.search(r'\[(hookup\.|sexnet\.udp\.)',l)][-80:],sep='\n',file=sys.stderr);raise
   return ready[1],ready[2],int(launch[1]),s,th
  def close(target,task,sid):
   g['focus'](sid);time.sleep(.5);s=len(t());q.key('f11');g['wait'](r'\[hookup.closed\]\n',s,60);g['wait'](rf'\[app.private.retired\] target={target} task={task} ',s,180)

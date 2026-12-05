@@ -3,6 +3,7 @@ resolver = "2"
 exclude = ["vendor/vst3-0.3.0", "vendor/com-scrape-types-0.1.1", "vendor/clap-sys-0.5.0", "vendor/keepass-0.17.0", "vendor/rust-argon2-3.0.0", "vendor/embedded-tls-0.19.0", "vendor/pp-rs-0.2.1", "vendor/image-webp-0.2.4", "vendor/virtio-drivers-0.13.0", "vendor/smoltcp-0.14.0", "vendor/acpi-6.1.1"]
 members = [
     "kernel",
+    "kernel-arm64",
     "crates/denim",
     "crates/sex-ntp",
     "crates/sex-collar",
@@ -59,6 +60,7 @@ members = [
     "apps/voice",
     "crates/sex-egui",
     "crates/weft",
+    "crates/sex-l10n",
     "apps/abacus",
     "apps/sexport",
     "apps/velvet",
@@ -461,13 +463,6 @@ opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
 # naga's GLSL front end runs in programs: its preprocessor, made no_std (vendor/pp-rs-0.2.1).
-# Sexport (github.com/xirtus/sexport, apps/sexport) uses these SexOS crates by git
-# address; inside this tree they are always this tree's own.
-[patch."https://github.com/Xaebia/sexos"]
-weft = { path = "crates/weft" }
-sex-archive = { path = "crates/sex-archive" }
-sex-fetch = { path = "crates/sex-fetch" }
-
 [patch.crates-io]
 # Independent bounded ARP/IPv6 discovery clocks (see vendored provenance).
 smoltcp = { path = "vendor/smoltcp-0.14.0" }

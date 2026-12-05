@@ -67,3 +67,11 @@ reproduced the x17 error exactly and then found two more behind it: a String cou
 (MDBG's 256-bit debug line), and `LNot` was started with two operands (`If (!IBSY || ...)` in IPCS). With the
 fixes the test cycles off/on four times and checks the power and reset GPIO pads, PG00._STA, the EC flag, the
 subsystem ID write-back and MDBG's debug line. tests/aml_ops.rs covers the operator families generally.
+
+## v338: proven on the x17
+
+test/x17-338 (7a7cf2a4) with all eight commits: boot `PG00._OFF sta=0 ok=1` (power GPIO 1->0, reset 1->0);
+`gpu nvidia on`: `_ON ok=1 sta=0>1`, GPIOs back to 1, `[gpu.power] action=on ok=1 cold=1 waited_ms=0`,
+`[sexacpi.gpu] ok=1 restored=1 answers=1`; `gpu nvidia off`: `_OFF ok=1` again. Battery, AC, lid and
+brightness readouts unchanged by the `LNot` fix; touchpad `mode=poll reason=no_line` as before (v330 had it).
+Log: /mnt/project-files/gpu-probe-v338.txt.

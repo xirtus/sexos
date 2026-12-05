@@ -21,7 +21,9 @@ pub fn get_ticks()->u64{unsafe{NOW}}
 static mut LAUNCHER_FOCUS:Option<LauncherFocus>=None;
 static mut DISPLAY_FOCUS:FocusDelivery=FocusDelivery::new();
 static mut ACTUAL_DESKTOP:Option<AdmissionStates>=None;
-#[derive(Clone,Copy)]enum Command{FocusQuil,FocusSpindle,FocusBrowser,Other}
+#[derive(Clone,Copy)]enum Command{FocusQuil,FocusSpindle,FocusBrowser,FocusLinen,Other}
+/// The host fixture is the VM reference desktop.
+pub mod display_boot{pub fn quiet_desktop()->bool{false}}
 struct Activation{state:u8,successor:u32}
 static mut ACTIVATION_STATE:u8=0;
 fn quil_activation_info(_:bool)->Result<Activation,u64>{unsafe{Ok(Activation{state:ACTIVATION_STATE,successor:16})}}

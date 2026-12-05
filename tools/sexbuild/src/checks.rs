@@ -1456,13 +1456,6 @@ fn build_reviewed_workspace_patches() -> (TomlValue, TomlValue) {
     let mut crates_io_with_smoltcp = crates_io.clone();
     crates_io_with_smoltcp.insert("smoltcp".to_string(), path_dep("vendor/smoltcp-0.14.0"));
 
-    // Sexport (github.com/xirtus/sexport) names these SexOS crates by git address;
-    // inside this tree they are this tree's own. No TLS provider changes.
-    let mut sexos = Table::new();
-    for (k, p) in [("weft", "crates/weft"), ("sex-archive", "crates/sex-archive"), ("sex-fetch", "crates/sex-fetch")] {
-        sexos.insert(k.to_string(), path_dep(p));
-    }
-
     let mut p1 = Table::new();
     p1.insert("crates-io".to_string(), TomlValue::Table(crates_io));
     let mut p2 = Table::new();
@@ -1470,9 +1463,6 @@ fn build_reviewed_workspace_patches() -> (TomlValue, TomlValue) {
         "crates-io".to_string(),
         TomlValue::Table(crates_io_with_smoltcp),
     );
-    for p in [&mut p1, &mut p2] {
-        p.insert("https://github.com/Xaebia/sexos".to_string(), TomlValue::Table(sexos.clone()));
-    }
     (TomlValue::Table(p1), TomlValue::Table(p2))
 }
 

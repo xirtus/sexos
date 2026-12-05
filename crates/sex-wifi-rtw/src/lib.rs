@@ -6,7 +6,11 @@
 //! the firmware file format, the power-on sequence, the PCIe host interface
 //! and DMA rings, the firmware-command channel, the firmware download, and
 //! the efuse (MAC address, RF front-end type, crystal and TSSI/gain
-//! calibration, factory trims; read once the firmware is up). It is `no_std`, never allocates, and every piece
+//! calibration, factory trims; read once the firmware is up), and the
+//! baseband/RF parameter tables picked for the board and written to the chip
+//! (`phy`, `tables_8852c`), then the MAC init after firmware ready (`init`:
+//! BB/RF enable, DMAC/CMAC enables, normal-mode packet memory, flow control,
+//! CMAC0 and the error interrupt masks). It is `no_std`, never allocates, and every piece
 //! is driven one bounded step at a time against a register trait, so the host
 //! tests run it against a simulated chip (`tests/sim`). The 802.11 frames,
 //! CCMP, SAE, EAPOL and RSN handshakes are chip-neutral and come from
@@ -22,12 +26,16 @@ pub mod devices;
 pub mod efuse;
 pub mod fw;
 pub mod h2c;
+pub mod init;
+pub mod init_regs;
 pub mod mac;
 pub mod boot;
 pub mod pcie;
+pub mod phy;
 pub mod power;
 pub mod regs;
 pub mod seq;
+pub mod tables_8852c;
 
 /// Register access to the chip's BAR. The service maps BAR2 (the MMIO BAR of
 /// rtw89-class PCIe chips); the host tests implement this on a model.
