@@ -361,7 +361,7 @@ impl Default for Store {
 /// Returns the packet length (`out` needs 8 + 4 * words bytes).
 pub fn rf_reg_h2c_packet(path: RfPath, page: u8, words: &[u32], seq: u8, out: &mut [u8]) -> usize {
     let class = if path == RfPath::A { H2C_CLASS_RF_REG_A } else { H2C_CLASS_RF_REG_B };
-    let h = crate::h2c::Header { cat: H2C_CAT_OUTSRC, class, func: page, seq, rec_ack: seq % 4 == 0, done_ack: false };
+    let h = crate::h2c::Header::command(H2C_CAT_OUTSRC, class, page, seq, false, false);
     let n = words.len() * 4;
     out[..crate::h2c::HEADER_BYTES].copy_from_slice(&h.encode(n));
     for (i, w) in words.iter().enumerate() {

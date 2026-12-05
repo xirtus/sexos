@@ -249,7 +249,11 @@ ACPI_AUX_COHORTS=(
  # #1092 on master: A14 ASUS WMI + megawave sexacpi helper mod lines (#1069) + x17 hotkeys/RTX wake (wait loop unchanged), 2026-12-05
  ('cab9ae75fa4d241e872cc65fff63450ad616f813b4d8fd62167a2cc6b4289d66','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
  # PCIe hot-plug looks run from the service loop, FW_HOTPLUG added to power.rs (64-tick wait unchanged), 2026-12-05
- ('fe8b04b29a140c484d591a797ea83c732b327a8d982b238fc9777042a2c8dd59','6b42bc196926dd3d97bd2319d3673b0aebf899b145877b38b349289a28fd28fd'))
+ ('fe8b04b29a140c484d591a797ea83c732b327a8d982b238fc9777042a2c8dd59','6b42bc196926dd3d97bd2319d3673b0aebf899b145877b38b349289a28fd28fd'),
+ # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
+ ('eada3168fcf014c15a6f49579489afd19588e72dbe016fc694408b383dc4966d','b7ff58990308f9e5acf17191429ad4c683101632058244034d9ceac0351a62c2'),
+ # hybrid graphics broker (#1095) and hot-plug looks together (64-tick wait unchanged), 2026-12-05
+ ('bcc77f2bfae18a86fe82939b226457a18ac78d42056b1ff8e83108034e8336d0','c015bdcf4c2c007a3f232c30d344f1d750cb94299dcb8c05b0cabcbe43f07d24'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')

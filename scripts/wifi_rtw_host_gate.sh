@@ -8,7 +8,10 @@
 # the BB/RF parameter tables (generated from pinned Linux rtw89, checked against
 # their source when it can be fetched) walked and written to the simulated chip,
 # and the MAC init after firmware ready (BB/RF enable, DMAC/CMAC, normal-mode
-# packet memory, flow control, CMAC0, error masks; tests/init.rs).
+# packet memory, flow control, CMAC0, error masks; tests/init.rs), and the
+# start sequence over all of it in Linux's order (PCIe post-init, BB/RF reset,
+# tables, PPDU status, RTS threshold, interrupt masks, and the host commands
+# byte for byte; the PHY dm init is a marked gap; tests/start.rs).
 # No radio here: the chip itself is only proven on the ASUS TUF A14.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
