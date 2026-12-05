@@ -1,0 +1,41 @@
+# SexOS editions
+
+SexOS ships as editions cut from **one build and one kernel**. An edition is a list in
+[`editions.toml`](../editions.toml): which boot services start, which programs go in the
+program store, which firmware packs ship, which update channel the machine follows, and
+a size budget. `scripts/compose_edition.py` copies the build's own files into each
+edition's `iso_root`, byte for byte, and rewrites `limine.cfg` to match.
+
+| Id | Shown as | What it is |
+|---|---|---|
+| `flagship` | Deluxe (name pending) | The full desktop with every app |
+| `ultralight` | Ultralight (name pending) | The same desktop with a small app set, for old and low-memory machines |
+| `server` | Server (name pending) | Headless: storage, network, remote admin, VMs, model serving, X9 services |
+
+Ids never change; names do (Andreas picks them).
+
+## Why not build profiles
+
+`sexos_build_spec.toml` forbids `SEXOS_BUILD_PROFILE` and `CARGO_FEATURE_*` so a build
+always means one thing, and per-edition kernel features would mean three kernels to prove
+on hardware. Composing after the build keeps one kernel and costs seconds, not a rebuild.
+
+## Use
+
+```sh
+scripts/compose_edition.py --report                      # sizes of every edition
+scripts/compose_edition.py ultralight --out out/ultralight --iso
+```
+
+`--boot-img` remakes `boot.img` for the edition, `--iso` also packs
+`out/<edition>/sexos-<edition>.iso`. A bootable edition may not drop a boot service its
+menu entries start; `server` is `bootable = false` until BOOT starts without the desktop
+modules (stage E3).
+
+## Stages
+
+E1 manifest and composer (this) · E2 Ultralight image + CI `editions` job · E3 BOOT
+without desktop modules · E4 Server image · E5 sshd and remote admin over X9 · E6 update
+channels per edition · E7 Patchwork collections move a machine between editions · E8
+tuning and benchmarks. Plan with sizes, server design and the Rust server app order:
+https://claude.ai/artifact/TDReyK94C4JqEWxHeCqspX
