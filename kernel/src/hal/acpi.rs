@@ -210,7 +210,7 @@ static SENSOR_WORDS: spin::Mutex<Option<[u64; 3]>> = spin::Mutex::new(None);
 
 /// Limine memory map types the window never touches: usable RAM, bootloader-reclaimable,
 /// kernel and modules, framebuffer. ACPI-reclaimable (the tables) is read only.
-fn memory_refused(address: u64, length: u64, write: bool) -> bool {
+pub(crate) fn memory_refused(address: u64, length: u64, write: bool) -> bool {
     let Some(map) = crate::MEMMAP_REQUEST.response() else { return true };
     let end = match address.checked_add(length) { Some(e) => e, None => return true };
     map.entries().iter().any(|e| {
