@@ -299,10 +299,14 @@ pub extern "C" fn _start() -> ! {
         // B1: Initialize scene metadata array from FRAMES state.
         scene_init_all();
 
-        // J1/J3: seed workspace objects and Quil buffers for the old demo panels.
-        linen_object_table_init();
+        // J1/J3: Quil buffers for the old demo panels. The seed workspace objects
+        // (the retired Linen list's) only feed VM reference-desktop proofs; a real
+        // desktop has none. They go with the BOOT Quil panel.
         quil_buffer_table_init();
-        linen_quil_seed_coherence_init();
+        if !sex_pdx::display_boot::quiet_desktop() {
+            linen_object_table_init();
+            linen_quil_seed_coherence_init();
+        }
 
         // C2: Initialize Collar auto-grants for seed objects.
         collar_init_grants();
