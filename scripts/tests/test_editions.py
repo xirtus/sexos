@@ -74,14 +74,19 @@ class Editions(unittest.TestCase):
         for kept in ('loom', 'jot', 'kaleidoscope', 'tatami', 'sexshop'):
             self.assertTrue((dest / 'programs' / kept).exists(), kept)
 
-    def test_server_has_no_desktop(self):
+    def test_server_boots_to_a_console_without_desktop_apps_or_firmware(self):
         _, dest = self.compose('server')
         cfg = (dest / 'limine.cfg').read_text()
-        for gone in ('sexdisplay', 'silk-shell', 'silkbar', 'kaleidoscope', 'sexbell'):
-            self.assertNotIn(f'/{gone}\n', cfg, gone)
-            self.assertFalse((dest / 'servers' / gone).exists() or (dest / 'apps' / gone).exists(), gone)
-        self.assertTrue((dest / 'servers/sexnet').exists())
-        self.assertTrue((dest / 'programs/ssh').exists())
+        self.assertTrue(self.editions['server']['bootable'])
+        self.assertIn('boot:///servers/silk-shell', cfg)
+        self.assertIn('boot:///apps/spindle', cfg)
+        for gone in ('firmware/wifi.pack', 'firmware/sof.pack', 'NVGSP.PAK', 'sexgpu-nv'):
+            self.assertNotIn(gone, cfg, gone)
+        self.assertEqual([f.name for f in (dest / 'firmware').iterdir()], [])
+        for gone in ('loom', 'jot', 'kaleidoscope', 'gestalt', 'tatami', 'qupid'):
+            self.assertFalse((dest / 'programs' / gone).exists(), gone)
+        for kept in ('ssh', 'zebra', 'drag', 'python'):
+            self.assertTrue((dest / 'programs' / kept).exists(), kept)
 
     def test_bootable_edition_may_not_drop_a_boot_service_its_menu_starts(self):
         ed = dict(self.editions['ultralight'], boot_services=['*', '-silk-shell'])

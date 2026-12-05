@@ -47,19 +47,19 @@ budget_mib = 128
 
 [edition.server]
 name = "Server"
-summary = "Headless: storage, network, remote admin, VMs and model serving"
+summary = "Storage, network, remote admin, VMs and model serving; boots to a console"
 channel = "server"
-# Not bootable until BOOT starts without the desktop modules (editions stage E3); until
-# then compose builds it only to keep its size and contents honest.
-bootable = false
-boot_services = [
-  "sexdrive", "sexinput", "sexusb", "sexstore", "sexacpi", "denim", "saddle",
-  "sexfiles", "sexnet", "sext",
-]
+# Server v1 is a console server: the desktop's boot services with no desktop apps, so
+# the machine comes up in Spindle. Programs are started and tracked through the Shell
+# today; the display, Shell and sound services leave this list once the pod supervisor
+# starts programs instead (docs/EDITIONS.md, Server v2).
+bootable = true
+boot_services = ["*", "-sexgpu-nv"]
 programs = [
   "ssh", "tether", "zebra", "drag", "rg", "fd", "bat", "python", "lua", "stdnet",
-  "swatch",
+  "swatch", "moanplug",
 ]
+# Wired and virtio networks first: no Wi-Fi, sound DSP or NVIDIA firmware.
 firmware = []
-menu_drop = ["SexOS with NVIDIA GPU", "SexOS compact 1024x768", "SexOS 1280x800 (if the native mode fails)"]
+menu_drop = ["SexOS with NVIDIA GPU"]
 budget_mib = 60

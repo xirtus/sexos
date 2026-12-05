@@ -3,7 +3,8 @@
 //! behaviours the driver depends on (power-ready bits, the self-clearing
 //! MAC-on request, the XTAL SI side channel, the self-clearing CAM resets and
 //! init-done bits of the MAC init, the RF registers behind the serial
-//! interface: masked writes and reads). Grows with each driver stage.
+//! interface: masked writes and reads, the RF calibrations' "done" bits and
+//! result registers). Grows with each driver stage.
 #![allow(dead_code)]
 use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::init_regs as ir;
@@ -77,6 +78,21 @@ pub struct SimChip {
     /// Status reads before a SWSI read reports its data; None = never.
     pub swsi_read_reads: Option<u32>,
     swsi_read: Option<(u32, u32)>,
+    /// The RC calibration: the code each path reports (RF 0x1b bits 14:10)
+    /// once triggered (0x00240 written to RF 0x1b), with "done" (RF 0x1c
+    /// bit 3). None: the calibration never answers.
+    pub rck_code: Option<[u8; 2]>,
+    /// The RX DC calibration reports done (RF 0x93 bit 5) while its
+    /// trigger (RF 0x92 bit 0) is high.
+    pub rx_dck_ok: bool,
+    /// RX DCK table entries: (path, gain entry in RF 0x00 bits 14:10) ->
+    /// the (I, Q) values RF 0x92 / 0x93 show in bits 15:9.
+    pub rx_dck_tia: BTreeMap<(u8, u8), (u8, u8)>,
+    /// The DAC calibration's MSBK values per path, I/Q, entry: read in
+    /// bits 31:24 of BB 0xc05c / 0xc080 (path A) and 0xc15c / 0xc180
+    /// (path B), for the entry selected in bits 4:1 of BB 0xc000 / 0xc020 /
+    /// 0xc100 / 0xc120.
+    pub dack_msbk: Option<[[[u8; 16]; 2]; 2]>,
     /// Public flow-control pages the chip's accounting comes up short by
     /// (0 = group 0 used + group 1 used + available adds up to the public max).
     pub hfc_lost_pages: u32,
@@ -147,8 +163,40 @@ impl SimChip {
             busy: BTreeMap::new(), ch12_budget: None,
             cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new(),
             swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, rf: [[0; 256]; 2], rf_log: Vec::new(),
-            swsi_read_reads: Some(0), swsi_read: None, hfc_lost_pages: 0 }
+            swsi_read_reads: Some(0), swsi_read: None, rck_code: None, rx_dck_ok: false, rx_dck_tia: BTreeMap::new(),
+            dack_msbk: None, hfc_lost_pages: 0 }
     }
+
+    /// A chip whose RF calibrations answer: DRCK done with code 0x15, the
+    /// ADC DC calibrations done with results, the DAC calibrations done
+    /// with bias/DC values and a recognisable MSBK pattern
+    /// (`SimChip::msbk`), the RC calibration with codes 0x15 / 0x0a, the
+    /// RX DCK done.
+    pub fn rfk_ready(&mut self) {
+        let bb = 0x1_0000;
+        self.regs.insert(bb + 0xc0c8, 1 << 3 | 0x15 << 15);
+        self.regs.insert(bb + 0xc0fc, 0x155 << 10 | 0x0ab);
+        self.regs.insert(bb + 0xc1fc, 0x2aa << 10 | 0x155);
+        for (i, base) in [0xc000u32, 0xc100].into_iter().enumerate() {
+            let i = i as u32;
+            self.regs.insert(bb + base + 0x40, 1 << 31);
+            self.regs.insert(bb + base + 0x64, 1 << 31);
+            self.regs.insert(bb + base + 0x5c, 1 << 2);
+            self.regs.insert(bb + base + 0x80, 1 << 2);
+            self.regs.insert(bb + base + 0x48, (0x101 + i) << 2);
+            self.regs.insert(bb + base + 0x6c, (0x111 + i) << 2);
+            self.regs.insert(bb + base + 0x60, (0x61 + i) << 24);
+            self.regs.insert(bb + base + 0x84, (0x71 + i) << 24);
+        }
+        let mut msbk = [[[0u8; 16]; 2]; 2];
+        for p in 0..2 { for iq in 0..2 { for i in 0..16 { msbk[p][iq][i] = Self::msbk(p, iq, i); } } }
+        self.dack_msbk = Some(msbk);
+        self.rck_code = Some([0x15, 0x0a]);
+        self.rx_dck_ok = true;
+    }
+
+    /// The MSBK pattern of `rfk_ready`.
+    pub fn msbk(path: usize, iq: usize, entry: usize) -> u8 { (0x10 * (2 * path + iq + 1) + entry) as u8 }
 
     pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
 
@@ -404,6 +452,17 @@ impl SimChip {
                 self.rf_log.push((false, path, addr, mask, data));
                 if let Some(regs) = self.rf.get_mut(path as usize) {
                     regs[addr as usize] = (regs[addr as usize] & !mask) | (data & mask);
+                    // RC calibration: the trigger word brings the code and "done".
+                    if addr == 0x1b && mask == 0xfffff && data == 0x240 {
+                        if let Some(code) = self.rck_code {
+                            regs[0x1b] = (regs[0x1b] & !(0x1f << 10)) | (code[path as usize] as u32 & 0x1f) << 10;
+                            regs[0x1c] |= 1 << 3;
+                        }
+                    }
+                    // RX DCK: "done" follows the trigger level.
+                    if addr == 0x92 && mask & 1 != 0 {
+                        if data & 1 != 0 && self.rx_dck_ok { regs[0x93] |= 1 << 5; } else if data & 1 == 0 { regs[0x93] &= !(1 << 5); }
+                    }
                 }
                 self.swsi_left = self.swsi_busy_reads;
                 self.regs.insert(off, value);
@@ -412,7 +471,13 @@ impl SimChip {
             // The value shows up in the status word with "read data done".
             0x1_0378 => {
                 let (path, addr) = (((value >> 8) & 7) as u8, value as u8);
-                let v = self.rf.get(path as usize).map(|regs| regs[addr as usize]).unwrap_or(0);
+                let mut v = self.rf.get(path as usize).map(|regs| regs[addr as usize]).unwrap_or(0);
+                if addr == 0x92 || addr == 0x93 {
+                    let gain = self.rf.get(path as usize).map(|regs| (regs[0] >> 10) & 0x1f).unwrap_or(0) as u8;
+                    if let Some(&(i, q)) = self.rx_dck_tia.get(&(path, gain)) {
+                        v = (v & !(0x7f << 9)) | ((if addr == 0x92 { i } else { q }) as u32 & 0x7f) << 9;
+                    }
+                }
                 self.rf_log.push((true, path, addr, 0xfffff, v));
                 self.swsi_read = Some((v, self.swsi_read_reads.unwrap_or(u32::MAX)));
                 self.regs.insert(off, value);
@@ -464,6 +529,17 @@ impl Mmio for SimChip {
                 None => self.reg(off),
             },
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
+            // DAC calibration read-back: the MSBK entry selected for this path and I/Q.
+            0x1_c05c | 0x1_c080 | 0x1_c15c | 0x1_c180 if self.dack_msbk.is_some() => {
+                let (p, iq, sel) = match off {
+                    0x1_c05c => (0, 0, 0x1_c000),
+                    0x1_c080 => (0, 1, 0x1_c020),
+                    0x1_c15c => (1, 0, 0x1_c100),
+                    _ => (1, 1, 0x1_c120),
+                };
+                let entry = ((self.reg(sel) >> 1) & 0xf) as usize;
+                (self.reg(off) & 0x00ff_ffff) | (self.dack_msbk.unwrap()[p][iq][entry] as u32) << 24
+            }
             r::EFUSE_CTRL => {
                 if let Some((addr, left)) = self.efuse.ddv_pending {
                     if left == 0 {

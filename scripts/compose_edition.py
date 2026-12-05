@@ -67,11 +67,15 @@ def plan(ed, root):
 
 
 def entries(cfg):
-    """limine.cfg as (head lines, [(title, lines)])."""
+    """limine.cfg as (head lines, [(title, lines)]); joined in order it is the file."""
     head, out = [], []
     for line in cfg.splitlines(True):
         if line.startswith(':'):
-            out.append((line[1:].strip(), [line]))
+            # The comment lines right above a title describe that entry and go with it.
+            prev, lead = (out[-1][1] if out else head), []
+            while prev and prev[-1].startswith('#'):
+                lead.insert(0, prev.pop())
+            out.append((line[1:].strip(), lead + [line]))
         elif out:
             out[-1][1].append(line)
         else:
