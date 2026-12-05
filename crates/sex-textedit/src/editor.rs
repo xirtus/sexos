@@ -331,28 +331,28 @@ impl RichEditor {
 
         items.push(ContextItem {
             label: "Cut".to_string(),
-            shortcut: "⌘X",
+            shortcut: "Ctrl+X",
             enabled: !self.read_only && allow_copy && has_selection,
             prominent: false,
             action: ContextAction::Cut,
         });
         items.push(ContextItem {
             label: "Copy".to_string(),
-            shortcut: "⌘C",
+            shortcut: "Ctrl+C",
             enabled: allow_copy && has_selection,
             prominent: false,
             action: ContextAction::Copy,
         });
         items.push(ContextItem {
             label: "Paste".to_string(),
-            shortcut: "⌘V",
+            shortcut: "Ctrl+V",
             enabled: !self.read_only && has_clipboard,
             prominent: false,
             action: ContextAction::Paste,
         });
         items.push(ContextItem {
             label: "Select All".to_string(),
-            shortcut: "⌘A",
+            shortcut: "Ctrl+A",
             enabled: !self.doc.is_empty(),
             prominent: false,
             action: ContextAction::SelectAll,
