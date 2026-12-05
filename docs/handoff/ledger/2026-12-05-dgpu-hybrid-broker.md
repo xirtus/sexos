@@ -50,3 +50,9 @@ after `_OFF`, so RTDS (L2/L3 entry) ran and the error came later (PGSC->SPCO, GP
 live in other tables and the first dump stopped two calls deep. Now the interpreter records where a failed
 evaluation stopped (`take_last_error_site`: method + byte offset) and every failed step logs `at=`;
 `gpu nvidia aml 32..` dumps SGPO/SGPI/SPCO/RTDS/DIWK/SAVR/RTEN three calls deep.
+
+## v333: the failure is `\MDBG+78` = `If (Local0 == Zero)` after `Local0 = Acquire (MMUT, 1000)`
+
+Decoded from the v333 dump: MDBG (the firmware's debug print, called from PGON/PGOF's helpers) stores
+`Acquire (MMUT, 0x3E8)` in Local0 and compares it at byte 78. The interpreter's Acquire produced no result.
+Fixed; test `acquire_answers_whether_it_timed_out` in crates/sex-laptop/tests/dgpu_aml.rs (fails before).

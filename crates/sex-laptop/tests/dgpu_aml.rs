@@ -99,3 +99,12 @@ fn a_method_called_twice_from_another_keeps_its_own_names() {
     assert!(matches!(*eval(&aml, "\\_SB.TWCE", vec![]).unwrap(), Object::Integer(7)));
     assert!(matches!(*eval(&aml, "\\_SB.TWCE", vec![]).unwrap(), Object::Integer(7)));
 }
+
+#[test]
+fn acquire_answers_whether_it_timed_out() {
+    let aml = interpreter();
+    assert!(matches!(*eval(&aml, "\\_SB.MDBG", vec![int(7)]).unwrap(), Object::Integer(0)), "Acquire got the mutex: False");
+    assert_eq!(value(&aml, "\\_SB.PRNT"), 7);
+    assert!(matches!(*eval(&aml, "\\_SB.PGOF", vec![]).unwrap(), Object::Integer(0x0b)));
+    assert_eq!(value(&aml, "\\_SB.PRNT"), 0x55);
+}
