@@ -13,6 +13,11 @@ shapes its readers expect (docs/LOCALIZATION.md):
                                         Japanese kanji shapes
   NotoSansCJK-KR-Hangul.otf             Noto Sans CJK KR, all 11,172 Hangul syllables
                                         and jamo (the SC cut has only 2,350)
+  NotoSansCJK-{SC,TC,JP,KR}-UI.otf      the boot font pack's cuts: only the characters
+                                        of SexOS's own words (crates/sex-l10n catalogs
+                                        and language names), with CJK punctuation, kana
+                                        (JP) and Bopomofo (TC); under 1 MB together.
+                                        Re-run after changing a catalog.
 
 All SIL Open Font License 1.1. Inputs as Debian/Ubuntu ship them:
   apt install fonts-noto-core fonts-noto-cjk python3-fonttools
@@ -68,6 +73,17 @@ def main():
         jis = charset('euc_jp', range(0xA1, 0xF5), hi)
         cut('Noto Sans CJK JP', jis, punct + ['U+3040-30FF', 'U+31F0-31FF'], 'NotoSansCJK-JP-Subset.otf')
         cut('Noto Sans CJK KR', set(), punct + ['U+AC00-D7A3', 'U+1100-11FF', 'U+3130-318F', 'U+A960-A97F', 'U+D7B0-D7FF'], 'NotoSansCJK-KR-Hangul.otf')
+        words = set()
+        for f in sorted((ROOT / 'crates/sex-l10n').glob('catalogs/*.ftl')) + sorted((ROOT / 'crates/sex-l10n').glob('src/*.rs')):
+            words |= set(f.read_text(encoding='utf-8'))
+        is_han = lambda c: 0x2E80 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF or 0x20000 <= ord(c)
+        is_kana = lambda c: 0x3040 <= ord(c) <= 0x30FF or 0x31F0 <= ord(c) <= 0x31FF
+        is_hangul = lambda c: 0xAC00 <= ord(c) <= 0xD7A3 or 0x1100 <= ord(c) <= 0x11FF or 0x3130 <= ord(c) <= 0x318F
+        han = {c for c in words if is_han(c)}
+        cut('Noto Sans CJK SC', han, punct, 'NotoSansCJK-SC-UI.otf')
+        cut('Noto Sans CJK TC', han, punct + ['U+3100-312F'], 'NotoSansCJK-TC-UI.otf')
+        cut('Noto Sans CJK JP', han | {c for c in words if is_kana(c)}, punct + ['U+3040-30FF'], 'NotoSansCJK-JP-UI.otf')
+        cut('Noto Sans CJK KR', {c for c in words if is_hangul(c)}, punct + ['U+1100-11FF', 'U+3130-318F'], 'NotoSansCJK-KR-UI.otf')
     for p in sorted(OUT.glob('*')):
         print(f'{p.stat().st_size:>9}  {p.name}')
 

@@ -18,7 +18,9 @@ packages by `scripts/gen_fallback_fonts.py`:
 
 Script faces for the shared font pack (`crates/sex-font/src/stack.rs`, packed into
 `fonts.pack` by `crates/sex-font/examples/make_font_pack.rs`), built by
-`scripts/gen_script_fonts.py` from the same packages:
+`scripts/gen_script_fonts.py` from the same packages. The pack carries the
+`*-UI.otf` cuts of Chinese, Japanese and Korean (only the characters of SexOS's own
+words); the larger cuts below serve host builds and the coming language packs:
 
 - `NotoSansGreek-UI-Regular.ttf`, `NotoSansGreek-UI-Bold.ttf`: Noto Sans cut to Greek and
   Coptic plus Greek Extended, for Greek interface text.
