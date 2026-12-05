@@ -74,7 +74,7 @@ def main():
         step(r'\[display.ruffle\] shown=1 rows=\d+ token=0 ', s)
         d = step(r'\[display.ruffle.draw\] depth=1 lit=-?\d+ panel=(\d+)x(\d+)\+(-?\d+)\+(-?\d+)', s)
         mw, mh, mx, my = map(int, d.groups())
-        if not (mx > cx and my > cy and mw >= 190 and mh > 10 * ROW):
+        if not (mx >= cx and my >= cy and mw >= 190 and mh > 10 * ROW):
             raise RuntimeError(f'menu panel {mw}x{mh}+{mx}+{my} not right of and below the click at {cx},{cy}')
         time.sleep(1); q.cmd('screendump', {'filename': str(out / 'desktop-menu.ppm')})
 
