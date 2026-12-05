@@ -260,7 +260,7 @@ ACPI_AUX_COHORTS=(
  # PCIe hot-plug looks run from the service loop, FW_HOTPLUG added to power.rs (64-tick wait unchanged), 2026-12-05
  ('fe8b04b29a140c484d591a797ea83c732b327a8d982b238fc9777042a2c8dd59','6b42bc196926dd3d97bd2319d3673b0aebf899b145877b38b349289a28fd28fd'),
  # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
- ('eada3168fcf014c15a6f49579489afd19588e72dbe016fc694408b383dc4966d','b7ff58990308f9e5acf17191429ad4c683101632058244034d9ceac0351a62c2'),
+ ('8f846ae8af830a680f6134d961be167240561a1343a1bddc3eda6d136ac49cb9','250978502d1d4e27c22caa60a2f2dce9c7e173208dfff18f137ef0691c4d005d'),
  # hybrid graphics broker (#1095) and hot-plug looks together (64-tick wait unchanged), 2026-12-05
  ('bcc77f2bfae18a86fe82939b226457a18ac78d42056b1ff8e83108034e8336d0','c015bdcf4c2c007a3f232c30d344f1d750cb94299dcb8c05b0cabcbe43f07d24'))
 
@@ -417,7 +417,7 @@ PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d65
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
  'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/app_resources.rs': 'a8fdc7c153a9acdc64de30d5f3e4f3e2f21f662b121a89beceae057dd6b045ad',  # exit watch and lent pages (no observer change), 2026-12-04  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/service_restart.rs': '69c35dfa3100fad1ac8a27fd5909b99462a539a08041b8e538f0db421dab21ab',  # MAX_PAGES 2048 -> 4096, a whole 16 MiB slot (no observer change), 2026-12-05  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/service_restart.rs': '34f8b441c146f0681223a1d10d2eff766ee9509cbfcbc87d7cddb0f7caf1d7b9',  # a dead holder's hand-over leases park (lease_handover::holder_died; no observer change), 2026-12-05  # MAX_PAGES 2048 -> 4096, a whole 16 MiB slot (no observer change), 2026-12-05  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
 

@@ -442,6 +442,7 @@ fn poll_one(index: usize) -> bool {
         if v2_woken != 0 { crate::serial_println!("[service.restart.ipc_v2] pd={} woken={}", s.pd, v2_woken); }
         crate::pci_command::quiesce(pd);
         crate::iommu::revoke(s.pd);
+        crate::lease_handover::holder_died(pd);
         let flr = resets_devices(s.pd) && crate::device_irq::reset_begin(s.pd);
         RESET_AT[index].store(now + if flr { 100 } else { 1 }, Ordering::Relaxed);
         return true;

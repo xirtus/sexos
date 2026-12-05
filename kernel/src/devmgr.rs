@@ -291,6 +291,7 @@ fn class_lease(dev: &crate::hal::pci::PciDevice, kind: crate::device_lease::Kind
         kind.command_bits(), "class", kind.dma().0);
     pd.grant_capability(slot, cap(dev, Some(view), Some(command), None, kind.class((dev.class_id as u32)<<16|(dev.subclass_id as u32)<<8|dev.prog_if as u32), window));
     if first { crate::boot_memory::class_dma(pd.id, kind); }
+    crate::lease_handover::enroll(pd, slot, dev, &view);
     if first && kind == crate::device_lease::Kind::Hda { crate::boot_memory::hda_dsp(pd, dev, view.length); }
     serial_println!("[kernel.cap.class.grant] pd={} slot={} kind={:?} bytes={}", pd.id, slot, kind, view.length);
     true

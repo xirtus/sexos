@@ -911,6 +911,19 @@ pub fn end_client(pd: u32) {
     }
 }
 
+/// A parked lease's function reaches no memory: its requester id points at nothing
+/// until the lease is claimed again, when it points at its owner's domain as BOOT set it.
+pub fn requester(pd: u32, at: (u8, u8, u8), attached: bool) -> bool {
+    let mut guard = STATE.lock();
+    let Some(s) = guard.as_mut() else { return true };
+    let bdf = Bdf::new(at.0, at.1, at.2);
+    let Some(unit) = s.devices.iter().find(|d| d.bdf == bdf && d.pd == pd).map(|d| d.unit) else { return true };
+    let entry = s.domains.iter().find(|d| d.pd == pd).map(|d| (d.table.root, d.did)).filter(|_| attached);
+    if attached && entry.is_none() { return false; }
+    let levels = s.levels;
+    s.units[unit].attach(&mut s.frames, bdf, entry, levels)
+}
+
 /// A restarted service's old loans end with its old run (after its devices are quiesced).
 pub fn revoke(pd_id: u32) {
     // Loans it made for its clients (Files restarting) end too.

@@ -108,6 +108,80 @@ impl Lease {
     }
 }
 
+impl Refused {
+    /// The status a refused claim or release answers (`sex_pdx::pci_command::LEASE_*`).
+    pub const fn code(self) -> u64 {
+        match self { Refused::Held => 1, Refused::Unpowered => 2, Refused::Stale { .. } => 3, Refused::NotHeld => 4 }
+    }
+}
+
+/// One enrolled lease: its owner's domain and slot, the power group it sits in, and
+/// whether the power broker was refused because of its holder (who should release soon).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row { pub owner: u32, pub slot: u32, pub group: u8, pub lease: Lease, pub wanted: bool }
+
+/// Every lease that changes hands, for the kernel: a fixed table BOOT fills. A lease not
+/// in it is an ordinary one, held from BOOT for good. Methods that return an index name the
+/// row whose hardware the caller must now park (or arm, after a claim).
+pub struct Table<const N: usize> { rows: [Option<Row>; N] }
+
+impl<const N: usize> Table<N> {
+    pub const fn new() -> Self { Table { rows: [None; N] } }
+
+    /// BOOT: held when the driver boots the function, parked (`powered` or not) otherwise.
+    pub fn enroll(&mut self, owner: u32, slot: u32, group: u8, held: bool, powered: bool) -> Option<usize> {
+        let at = self.rows.iter().position(|r| r.is_none())?;
+        let lease = if held { Lease::held_from_boot() } else { Lease::prepared(powered) };
+        self.rows[at] = Some(Row { owner, slot, group, lease, wanted: false });
+        Some(at)
+    }
+    pub fn find(&self, owner: u32, slot: u32) -> Option<(usize, Row)> {
+        self.rows.iter().enumerate().find_map(|(i, r)| r.filter(|r| r.owner == owner && r.slot == slot).map(|r| (i, r)))
+    }
+    /// May `owner` drive `slot` now? True for a lease that is not enrolled.
+    pub fn held(&self, owner: u32, slot: u32) -> bool { self.find(owner, slot).map_or(true, |(_, r)| r.lease.state() == State::Held) }
+
+    fn change(&mut self, owner: u32, slot: u32, f: impl FnOnce(&mut Lease) -> Result<(), Refused>) -> Result<(usize, u32), (u64, u32)> {
+        let Some((i, _)) = self.find(owner, slot) else { return Err((u64::MAX, 0)) };
+        let row = self.rows[i].as_mut().unwrap();
+        match f(&mut row.lease) {
+            Ok(()) => { row.wanted = false; Ok((i, row.lease.generation())) }
+            Err(r) => Err((r.code(), row.lease.generation())),
+        }
+    }
+    /// Ok((row to arm, generation)), or Err((status, current generation)).
+    pub fn claim(&mut self, owner: u32, slot: u32, seen: u32) -> Result<(usize, u32), (u64, u32)> {
+        self.change(owner, slot, |l| l.claim(seen).map(|_| ()))
+    }
+    /// Ok((row to park, generation)), or Err((status, current generation)).
+    pub fn release(&mut self, owner: u32, slot: u32) -> Result<(usize, u32), (u64, u32)> { self.change(owner, slot, |l| l.release()) }
+
+    /// The owner's run ended: bit i set = row i was held and must be parked.
+    pub fn holder_died(&mut self, owner: u32) -> u32 {
+        let mut park = 0;
+        for (i, r) in self.rows.iter_mut().enumerate() {
+            if let Some(r) = r { if r.owner == owner && r.lease.holder_died() { r.wanted = false; park |= 1 << i; } }
+        }
+        park
+    }
+    /// The broker asks to cut a group's power. Refused while any lease in it is held (each
+    /// such holder is marked wanted); otherwise every lease in it moves to a new generation.
+    pub fn power_cut(&mut self, group: u8) -> bool {
+        let mut held = false;
+        for r in self.rows.iter_mut().flatten().filter(|r| r.group == group && !r.lease.may_cut_power()) { (r.wanted, held) = (true, true); }
+        if held { return false; }
+        for r in self.rows.iter_mut().flatten().filter(|r| r.group == group) { let _ = r.lease.power_cut(); }
+        true
+    }
+    pub fn power_restored(&mut self, group: u8) {
+        for r in self.rows.iter_mut().flatten().filter(|r| r.group == group) { r.lease.power_restored(); }
+    }
+    /// (a lease is enrolled in the group, one of them is held).
+    pub fn group_state(&self, group: u8) -> (bool, bool) {
+        self.rows.iter().flatten().filter(|r| r.group == group).fold((false, false), |s, r| (true, s.1 || r.lease.state() == State::Held))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +251,50 @@ mod tests {
         for _ in 0..3 { l.power_cut().unwrap(); }
         l.generation = u32::MAX;
         assert_eq!(l.power_cut(), Ok(1));
+    }
+
+    #[test]
+    fn a_power_cut_waits_for_the_holder_and_tells_it() {
+        let mut t: Table<4> = Table::new();
+        assert_eq!(t.enroll(54, 28, 0, false, false), Some(0));
+        assert!(!t.held(54, 28), "parked from BOOT");
+        assert!(t.held(54, 29), "a lease that is not enrolled is always held");
+        assert_eq!(t.claim(54, 28, 1), Err((Refused::Unpowered.code(), 1)));
+        t.power_restored(0);
+        assert_eq!(t.claim(54, 28, 1), Ok((0, 1)));
+        assert_eq!(t.group_state(0), (true, true));
+        assert!(!t.power_cut(0), "never under a driver");
+        assert!(t.find(54, 28).unwrap().1.wanted);
+        assert_eq!(t.release(54, 28), Ok((0, 1)));
+        assert!(!t.find(54, 28).unwrap().1.wanted);
+        assert!(t.power_cut(0));
+        assert_eq!(t.claim(54, 28, 1), Err((Refused::Unpowered.code(), 2)));
+        t.power_restored(0);
+        assert_eq!(t.claim(54, 28, 1), Err((Refused::Stale { current: 2 }.code(), 2)));
+        assert_eq!(t.claim(54, 28, 2), Ok((0, 2)));
+    }
+
+    #[test]
+    fn a_dead_holder_parks_only_its_own_held_leases() {
+        let mut t: Table<4> = Table::new();
+        t.enroll(53, 20, 0, true, true);
+        t.enroll(12, 21, 0, true, true);
+        t.enroll(53, 22, 1, false, true);
+        assert_eq!(t.holder_died(53), 0b001);
+        assert!(!t.held(53, 20) && t.held(12, 21));
+        assert_eq!(t.find(53, 20).unwrap().1.lease.generation(), 2, "what it programmed is not trusted");
+        assert!(!t.power_cut(0), "the other function behind the port is still driven");
+        assert_eq!(t.holder_died(12), 0b010);
+        assert!(t.power_cut(0));
+        assert_eq!(t.group_state(1), (true, false));
+        assert_eq!(t.release(53, 22), Err((Refused::NotHeld.code(), 1)));
+        assert_eq!(t.claim(9, 9, 1), Err((u64::MAX, 0)), "not enrolled");
+    }
+
+    #[test]
+    fn a_full_table_enrolls_nothing_more() {
+        let mut t: Table<1> = Table::new();
+        assert_eq!(t.enroll(1, 1, 0, true, true), Some(0));
+        assert_eq!(t.enroll(1, 2, 0, true, true), None);
     }
 }
