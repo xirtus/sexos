@@ -936,6 +936,27 @@ pub fn open_ga104_route() -> Result<u64, &'static str> {
     }
 }
 
+/// A television that just became a ready sink takes the sound, the way a
+/// plugged headphone does, but only while the outputs are on automatic. A
+/// choice the person made by hand stays as it is.
+pub fn follow_ga104_route() {
+    let Some(p) = player() else { return };
+    let primary = p.card.outputs();
+    let auto = primary & mixer::OUTPUTS_AUTO != 0;
+    let followed = auto && p.primary_on
+        && p.select_outputs(1u64 << mixer::outputs_count(primary));
+    sex_pdx::serial_record!("[bell.hdmi.route] state=follow auto={} selected={}", auto as u8, followed as u8);
+}
+
+/// The television went away: sound that played only there returns to the card.
+fn unfollow_ga104_route() {
+    let Some(p) = player() else { return };
+    if p.primary_on { return; }
+    p.primary_on = true;
+    let restored = p.card.select(mixer::AUTO);
+    sex_pdx::serial_record!("[bell.hdmi.route] state=unfollow restored={}", restored as u8);
+}
+
 fn close_ga104_device(slot: u64, view: m::RegionView) -> bool {
     let irq = sex_pdx::device::at_slot(slot).is_none_or(|l| l.vectors == 0)
         || sex_pdx::device::irq_mask(slot, 0).is_ok();
@@ -964,6 +985,7 @@ pub fn close_ga104_route(reason: &'static str) -> bool {
     if closed {
         unsafe { *core::ptr::addr_of_mut!(GA104_ROUTE) = None; }
         unsafe { *core::ptr::addr_of_mut!(GA104_ELD_VERIFIED) = false; }
+        unfollow_ga104_route();
     }
     sex_pdx::serial_record!("[bell.hdmi.route] state={} reason={} slot={} stopped={} device_off={} gpu_epoch={}",
         if closed { "closed" } else { "quarantine" }, reason, slot, stopped as u8, device as u8, epoch);
