@@ -206,9 +206,28 @@ fn main() {
     let pt = std::time::Instant::now();
     for sh in &sheets { let _ = sex_html::css::parse_sheet(sh, w); }
     eprintln!("parsing the {} sheets alone: {} ms ({} bytes)", sheets.len(), pt.elapsed().as_millis(), sheets.iter().map(|s| s.len()).sum::<usize>());
+    // SITE_RELAYOUT=N: lay out N more times (for profiling).
+    for _ in 0..std::env::var("SITE_RELAYOUT").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) {
+        let t = std::time::Instant::now();
+        let _ = sex_html::layout::layout_in(&script.page().dom, &styles, w, h, &mut fonts);
+        eprintln!("relayout {} ms", t.elapsed().as_millis());
+    }
     let page = sex_html::layout::layout_in(&script.page().dom, &styles, w, h, &mut fonts);
     eprintln!("styles {} ms, styles+layout {} ms, nodes {}", styled, lt.elapsed().as_millis(), script.page().dom.nodes.len());
     eprintln!("{} items, {} links, height {}, {} sheets", page.items.len(), page.links.len(), page.height, sheets.len());
+    // SITE_SCROLL=N: paint N frames while scrolling down (what a held Page Down costs).
+    if let Some(n) = std::env::var("SITE_SCROLL").ok().and_then(|v| v.parse::<i32>().ok()) {
+        let mut buf = vec![0u32; (w * h) as usize];
+        let (mut worst, mut sum) = (0u128, 0u128);
+        for i in 0..n {
+            let scroll = (i * 120).min((page.height - h).max(0));
+            let t = std::time::Instant::now();
+            sex_web::paint(&page, &mut fonts, &mut sex_web::Target { pixels: &mut buf, width: w, height: h, scroll, top: 0, premul: false, clip: None, stride: w }, None);
+            let us = t.elapsed().as_micros();
+            worst = worst.max(us); sum += us;
+        }
+        eprintln!("scroll paint: {} frames, mean {:.1} ms, worst {:.1} ms at {}x{}", n, sum as f64 / n as f64 / 1000.0, worst as f64 / 1000.0, w, h);
+    }
     if let Some(out) = args.get(2) {
         let mut buf = vec![0u32; (w * h) as usize];
         sex_web::paint(&page, &mut fonts, &mut sex_web::Target { pixels: &mut buf, width: w, height: h, scroll: 0, top: 0, premul: false, clip: None, stride: w }, None);

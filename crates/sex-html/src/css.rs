@@ -561,6 +561,10 @@ pub fn matches_scoped(dom: &Dom, node: NodeId, sel: &Selector, scope: NodeId) ->
 fn matches_from(dom: &Dom, node: NodeId, sel: &Selector, at: usize, anchor: Option<(Combinator, NodeId)>) -> bool {
     if !matches_compound(dom, node, &sel.parts[at]) { return false; }
     if at == 0 { return anchor.is_none_or(|(c, a)| related(dom, a, c, node)); }
+    if matches!(sel.links[at - 1], Combinator::Child | Combinator::Descendant) {
+        let up = &sel.parts[at - 1];
+        if up.never || dom.no_ancestor_has(node, up.tag.as_deref(), up.id.as_deref(), &up.classes) { return false; }
+    }
     match sel.links[at - 1] {
         Combinator::Child => parent_element(dom, node).map_or(false, |p| matches_from(dom, p, sel, at - 1, anchor)),
         Combinator::Descendant => {
