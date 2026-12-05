@@ -5,8 +5,15 @@
 //! and the TX/RX path setup) and reaches `Running` without any skip, leaves
 //! the registers at Linux's values, sends the host commands byte for byte as
 //! the Linux structs lay them out, refuses out-of-order use, and names the
-//! step a stuck chip stopped at.
+//! step a stuck chip stopped at. With a firmware that answers, the acks of
+//! its host commands are consumed on the way (a rejected command is counted,
+//! not fatal), the firmware's capability report sets the RX path, and the
+//! station interface is added on the started chip.
 mod sim;
+use sex_wifi_rtw::c2h::{self, Acked, Event};
+use sex_wifi_rtw::link::Rx;
+use sex_wifi_rtw::phycap::{self, Hal, Phycap};
+use sex_wifi_rtw::vif::{self, AddInterface, Vif};
 use sex_wifi_rtw::boot::Boot;
 use sex_wifi_rtw::dm::{self, Part};
 use sex_wifi_rtw::dm_regs as d;
@@ -364,7 +371,7 @@ fn refuses_out_of_order_use() {
     };
     // No firmware yet: no start.
     let cold = Boot::new(&img, 2020, l, BUS_BASE, 1);
-    assert_eq!(Start::new(&cold, Some(&info), Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Boot)));
+    assert_eq!(Start::new(&cold, Some(&info), None, Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Boot)));
     // Firmware up but no efuse: no start either.
     let mut chip = SimChip::new();
     chip.regs.insert(r::SYS_CFG1, 1 << 12);
@@ -374,9 +381,99 @@ fn refuses_out_of_order_use() {
     let mut b = Boot::new(&img, 2020, l, BUS_BASE, 1);
     let mut now = 0u64;
     while let Progress::More { wait_us } = b.advance(&mut chip, &mut mem, now).unwrap() { now += wait_us.max(1) as u64; }
-    assert_eq!(Start::new(&b, None, Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Efuse)));
-    let fresh = Start::new(&b, Some(&info), Tables::builtin_8852c(), 1, CFG).unwrap();
+    assert_eq!(Start::new(&b, None, None, Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Efuse)));
+    let fresh = Start::new(&b, Some(&info), None, Tables::builtin_8852c(), 1, CFG).unwrap();
     assert_eq!(fresh.stage(), Stage::MacInit);
+    // Without a capability report the RX setting is the chip default, and the report says so.
+    assert_eq!((fresh.dm().inputs().rx, fresh.report.rx_from_phycap), (dm::RxConfig::CHIP_DEFAULT, false));
+
+    // With the firmware's capability report (asked for over the H2C/C2H registers once the
+    // firmware is up): a card it reports with one RX antenna and one stream receives on path B.
+    chip.phycap = Some([3 | 4 << 8 | 1 << 16, 1 | 3 << 8, 0, 1 << 8 | 1 << 16]);
+    let mut cap = Phycap::new(false);
+    while let Progress::More { wait_us } = cap.advance(&mut chip, now).unwrap() { now += wait_us.max(1) as u64; }
+    let hal = cap.hal().unwrap();
+    assert_eq!(hal, Hal { tx_nss: 1, rx_nss: 1, antenna_tx: phycap::RF_B, antenna_rx: phycap::RF_B, tx_path_diversity: false,
+        no_eht: true });
+    let with = Start::new(&b, Some(&info), Some(&hal), Tables::builtin_8852c(), 1, CFG).unwrap();
+    assert_eq!(with.dm().inputs().rx, dm::RxConfig { antenna: dm::RxAntenna::B, nss: 1 });
+    assert!(with.report.rx_from_phycap);
+}
+
+/// The whole start against a firmware that acknowledges its host commands:
+/// RXQ is read after every step, every ack finds its command, a command the
+/// firmware rejects is counted and named and stops nothing; then the
+/// station interface is added over the same channel.
+#[test]
+fn start_consumes_acks_and_adds_the_interface() {
+    let mut rig = booted();
+    rig.chip.fw_acks = true;
+    // The firmware refuses the offload configuration with code 2.
+    rig.chip.h2c_reject.insert((h2c::CLASS_MAC_FW_OFLD, h2c::FUNC_OFLD_CFG), 2);
+    assert!(rig.chip.deliver_log(b"fw up"));
+    let mut buf = vec![0u8; pcie::RX_BUF_BYTES as usize];
+    let (mut logs, mut acks, mut other) = (Vec::new(), 0u32, 0u32);
+    let mut most_outstanding = 0;
+    loop {
+        let step = rig.start.advance(&mut rig.chip, &mut rig.mem, &mut rig.store, rig.now).unwrap();
+        most_outstanding = most_outstanding.max(rig.start.acks().outstanding());
+        while rig.start.poll_rx(&mut rig.chip, &mut rig.mem, &mut buf, 64, |rx| match rx {
+            Rx::C2h(Event::Log(t)) => logs.push(t.to_vec()),
+            Rx::C2h(Event::RecAck(_) | Event::DoneAck { .. }) => acks += 1,
+            _ => other += 1,
+        }) > 0 {}
+        match step {
+            Step::More { wait_us } => rig.now += wait_us.max(1) as u64,
+            Step::Done => break,
+        }
+    }
+    // The rejection did not stop the start.
+    assert!(rig.start.running());
+    assert_eq!(logs, [b"fw up".to_vec()]);
+    assert_eq!(other, 0);
+    let cmds = rig.cmds();
+    let a = *rig.start.acks();
+    // Every command that asked for an ack got it: the receive acks of every fourth sequence
+    // number, the done acks of the offload config and the eight BA CAM entries.
+    let rec = cmds.iter().filter(|(h, _)| h.rec_ack).count() as u32;
+    let done = cmds.iter().filter(|(h, _)| h.done_ack).count() as u32;
+    assert_eq!(rec, (cmds.len() as u32).div_ceil(4));
+    assert_eq!(done, 9);
+    assert_eq!((a.rec_wanted, a.rec_acks, a.done_wanted, a.done_acks), (rec, rec, done, done));
+    assert_eq!(acks, rec + done);
+    assert_eq!((a.outstanding(), a.unmatched, a.lost), (0, 0, 0));
+    assert_eq!((rig.chip.c2h_sent, rig.chip.c2h_dropped), (1 + rec + done, 0));
+    assert!(most_outstanding > 0 && most_outstanding <= c2h::PENDING, "{most_outstanding} commands waited for acks at once");
+    // The rejected command, by name.
+    assert_eq!(a.rejected, 1);
+    assert_eq!(a.last_rejected, Some(c2h::Rejected { cmd: Acked { cat: 1, class: 0x9, func: 0x14, seq: 0 }, ret: 2 }));
+
+    // rtw89_ops_add_interface on the started chip: CMAC is on, the port is off.
+    let n = cmds.len();
+    let mut add = AddInterface::new(Vif::station([0x00, 0xe0, 0x4c, 0x88, 0x52, 0xc1]), false).unwrap();
+    loop {
+        let step = add.advance(&mut rig.chip, &mut rig.mem, rig.start.link(), rig.now).unwrap();
+        while rig.start.poll_rx(&mut rig.chip, &mut rig.mem, &mut buf, 64, |_| {}) > 0 {}
+        match step {
+            Progress::More { wait_us } => rig.now += wait_us.max(1) as u64,
+            Progress::Done => break,
+        }
+    }
+    assert!(!add.port_was_on);
+    let cmds = rig.cmds();
+    let ids: Vec<(u8, u8, u8, u8)> = cmds[n..].iter().map(|(h, _)| (h.cat, h.class, h.func, h.seq)).collect();
+    let seq = |k: usize| (n + k) as u8;
+    // MAC id unpause, role maintain, join info, address CAM, CMAC table defaults: the sequence
+    // numbers run on from the start's.
+    assert_eq!(ids, [(1, 0x9, 0x8, seq(0)), (1, 0x8, 0x4, seq(1)), (1, 0x8, 0x0, seq(2)), (1, 0x6, 0x0, seq(3)), (1, 0x5, 0xa, seq(4))]);
+    assert_eq!(cmds[n + 3].1, vif::addr_cam_payload(&add.vif));
+    assert_eq!(rig.start.h2c_seq(), seq(5));
+    // The port is on, with the beacon interval default.
+    assert_eq!(rig.chip.reg(0xc400) & 0x4, 0x4);
+    assert_eq!(rig.chip.reg(0xc414) & 0xffff, 100);
+    let a = rig.start.acks();
+    assert_eq!((a.outstanding(), a.unmatched, a.lost, a.rejected), (0, 0, 0, 1));
+    assert_eq!(a.done_acks, done + 4);
 }
 
 #[test]

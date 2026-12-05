@@ -717,11 +717,18 @@ pub struct Inputs {
     pub pa_bias_trim: Option<[u8; 2]>,
     /// The RX antenna setting (`hal->antenna_rx`, `hal->rx_nss`). Not from
     /// the efuse: Linux takes it from the firmware's capability report at
-    /// probe, which is not read here; `from_efuse` puts the chip's default.
+    /// probe (`phycap::Phycap`, then `with_rx(hal.rx_config())`).
+    /// `from_efuse` alone puts the chip's default, which is only right for
+    /// a card whose firmware reports two antennas: a fallback for a caller
+    /// that has no report.
     pub rx: RxConfig,
 }
 
 impl Inputs {
+    /// The same inputs with the RX setting of the firmware's capability
+    /// report (`phycap::Hal::rx_config`).
+    pub fn with_rx(mut self, rx: RxConfig) -> Self { self.rx = rx; self }
+
     pub fn from_efuse(e: &efuse::Efuse) -> Self {
         Self {
             xtal_cap: e.info.xtal_cap,
@@ -796,6 +803,9 @@ enum Sub {
 }
 
 impl Dm {
+    /// What the dm init was given (efuse values, the RX setting).
+    pub fn inputs(&self) -> &Inputs { &self.inputs }
+
     pub fn new(inputs: Inputs) -> Self {
         Self {
             part: Part::StatInit, seq: Sequence::new(&BB_SETHW), sub: 0, path: 0, rf: RfIo::new(), rfk: Rfk::new([0; 2]),
