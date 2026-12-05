@@ -110,6 +110,8 @@ const BAR_HOLD_MAX_MS: u64 = 1000;
 
 /// Frames put on screen, counted for the `[web.pace]` line.
 static FRAMES_SHOWN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Why the page polls (see `Pace::report`), packed by `tick_inner`.
+static PACE_WHY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// How smoothly the window ran: once a second with any work in it, one `[web.pace]`
 /// line says how many frames were shown, how long the loop was busy, and the longest
@@ -127,7 +129,11 @@ impl Pace {
         if now - self.since < 1000 { return; }
         let frames = FRAMES_SHOWN.swap(0, core::sync::atomic::Ordering::Relaxed);
         if frames > 0 || self.busy > 0 {
-            sex_pdx::serial_record!("[web.pace] ms={} frames={} busy_ms={} events={} worst_event_ms={} ticks={} worst_tick_ms={}", now - self.since, frames, self.busy, self.events, self.worst_event, self.ticks, self.worst_tick);
+            // What kept the page's timer short at the last tick: media loads, script fetches
+            // (going+waiting), late pictures (going+waiting), media waiting or asked.
+            let why = PACE_WHY.load(core::sync::atomic::Ordering::Relaxed);
+            sex_pdx::serial_record!("[web.pace] ms={} frames={} busy_ms={} events={} worst_event_ms={} ticks={} worst_tick_ms={} poll=m{}/f{}+{}/p{}+{}/w{}", now - self.since, frames, self.busy, self.events, self.worst_event, self.ticks, self.worst_tick,
+                why >> 24 & 15, why >> 20 & 15, why >> 16 & 15, why >> 12 & 15, why >> 4 & 255, why & 15);
         }
         *self = Pace { since: now, ..Default::default() };
     }
@@ -2263,6 +2269,10 @@ impl Browser {
         let loading = self.media_loads.iter().any(|l| !l.idle || l.body.borrow().want.is_some())
             || !self.fetch_going.is_empty() || !self.fetch_waiting.is_empty()
             || !self.pictures.going.is_empty() || !self.pictures.waiting.is_empty();
+        PACE_WHY.store((self.media_loads.iter().filter(|l| !l.idle || l.body.borrow().want.is_some()).count().min(15) as u32) << 24
+            | (self.fetch_going.len().min(15) as u32) << 20 | (self.fetch_waiting.len().min(15) as u32) << 16
+            | (self.pictures.going.len().min(15) as u32) << 12 | (self.pictures.waiting.len().min(255) as u32) << 4
+            | (waiting as u32) | (asked as u32) << 1, core::sync::atomic::Ordering::Relaxed);
         if let Some(ms) = if waiting || asked { Some(0) } else if loading { Some(media_next.map_or(2, |n| n.min(2))) } else { media_next } {
             let due = sex_pdx::get_ticks() + ms;
             self.timer = Some(self.timer.map_or(due, |t| t.min(due)));
