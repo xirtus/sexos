@@ -10845,6 +10845,10 @@ unsafe fn key_repeat_poll() {
     if !delivered{KEY_REPEAT.cancel();}
 }
 unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
+    // Shift, Ctrl and Alt are tracked on every edge, before anything below can take the
+    // key: a Ctrl press that a workspace slide or a panel took left the Shell thinking Ctrl
+    // was up, so the next Ctrl+N reached the program as a plain N (Tether, x17 v332).
+    {let m=if CAPS_AS_CTRL && code==0x3a {0x1d} else {code};if matches!(m,0x2a|0x36|0x1d|0x61|0x38){APP_MODIFIERS.observe(m,value);}}
     if fullscreen::escape(code,value) {return true;}
     // Accessibility first: magnifier/filter chords, sticky, slow and bounce keys.
     if access_glue::key(code,value){return true;}
