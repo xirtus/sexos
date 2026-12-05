@@ -84,7 +84,7 @@ type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 fn step(fs: &mut Fs<'_, &mut CutDisk>, model: &mut Model, k: u64, rng: &mut Rng) -> Result<()> {
     let name = |i: u64| format!("/d/f{}", i % 9).into_bytes();
     let path = name(rng.below(9));
-    match rng.below(6) {
+    match rng.below(7) {
         0 | 1 | 2 => {
             // Write a few blocks' worth at an offset, into a new or existing file.
             let id = match fs.open(&path) { Ok(st) => st.id, Err(Error::NotFound) => fs.create(&path, k)?, Err(e) => return Err(e) };
@@ -109,7 +109,19 @@ fn step(fs: &mut Fs<'_, &mut CutDisk>, model: &mut Model, k: u64, rng: &mut Rng)
                 model.insert(to, v);
             }
         },
-        _ => if model.contains_key(&path) { fs.remove_path(&path)?; model.remove(&path); },
+        5 => if model.contains_key(&path) { fs.remove_path(&path)?; model.remove(&path); },
+        // A copy that shares its blocks with the original (format 2's shared blocks).
+        _ => if let Some(data) = model.get(&path).cloned() {
+            let to = name(rng.below(9));
+            if to != path && !model.contains_key(&to) {
+                let src = fs.open(&path)?.id;
+                let id = fs.create(&to, k)?;
+                fs.write(id, 0, &data, k)?;
+                let mut buf = [0u8; 2 * BLOCK];
+                fs.share_unchanged(id, src, &mut buf)?;
+                model.insert(to, data);
+            }
+        },
     }
     fs.commit()
 }
