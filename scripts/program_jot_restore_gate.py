@@ -82,9 +82,16 @@ def main():
  g,t,q,keys,chord,spindle,start,close=session('jotrestore2')
  try:
   target,task,s=start('edit list.md')
-  g['wait'](rf'\[jot\.loaded\] bytes={len(MD)} fnv={fnv(MD):016x}\n',s,60)
-  m=g['wait'](r'\[jot\.restored\] path=(\S*) bytes=(\d+) fnv=([0-9a-f]+)\n',s,60)
-  assert m[1].endswith('list.md') and (int(m[2]),int(m[3],16))==(len(restored),fnv(restored)),m[0]
+  # Autosave (revision history) may have saved some of the typing before the kill: the
+  # file holds the original, the typed text, or all of it. Whatever it lacks comes back
+  # from the session.
+  m=g['wait'](r'\[jot\.loaded\] bytes=(\d+) fnv=([0-9a-f]+)\n',s,60)
+  on_disk=(int(m[1]),int(m[2],16))
+  typed=MD+TYPED.encode()
+  assert on_disk in [(len(b),fnv(b)) for b in (MD,typed,restored)],m[0]
+  if on_disk!=(len(restored),fnv(restored)):
+   m=g['wait'](r'\[jot\.restored\] path=(\S*) bytes=(\d+) fnv=([0-9a-f]+)\n',s,60)
+   assert m[1].endswith('list.md') and (int(m[2]),int(m[3],16))==(len(restored),fnv(restored)),m[0]
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'jot-restored.ppm')});time.sleep(.3)
   s=len(t());chord('ctrl','s');m=g['wait'](r'\[jot\.saved\] bytes=(\d+) fnv=([0-9a-f]+)\n',s,60)
   assert (int(m[1]),int(m[2],16))==(len(restored),fnv(restored)),m[0]
