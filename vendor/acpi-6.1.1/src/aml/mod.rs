@@ -175,8 +175,33 @@ where
         match &*object {
             Object::Method { .. } => {
                 self.namespace.lock().add_level(path.clone(), NamespaceLevelKind::MethodLocals)?;
-                let context = MethodContext::new_from_method(object, args, path)?;
-                self.do_execute_method(context)
+                let context = match MethodContext::new_from_method(object, args, path.clone()) {
+                    Ok(context) => context,
+                    Err(err) => {
+                        let _ = self.namespace.lock().remove_level(path);
+                        return Err(err);
+                    }
+                };
+                /*
+                 * SexOS: each evaluation runs on its own method stack. Upstream shared one stack
+                 * between evaluations and never emptied it when a method failed, so the callers
+                 * of a failed nested method stayed on it and the next method to finish resumed
+                 * one of them. On the Alienware x17 R1 that turned the RTX 3070 power-on
+                 * (`PG00._ON`, then the two-line `PEG1._PS0`) into "LogicalOp on
+                 * Uninitialized" failures. A nested evaluation (a region handler calling back
+                 * into AML) keeps the outer stack aside and gets it back afterwards.
+                 */
+                let outer = mem::take(&mut *self.context_stack.lock());
+                let result = self.do_execute_method(context);
+                let abandoned = mem::replace(&mut *self.context_stack.lock(), outer);
+                let mut namespace = self.namespace.lock();
+                for frame in abandoned.iter().rev() {
+                    if let Some(scope) = frame.method_scope() {
+                        let _ = namespace.remove_level(scope);
+                    }
+                }
+                let _ = namespace.remove_level(path);
+                result
             }
             Object::NativeMethod { f, .. } => f(&args),
             _ => Ok(object),
@@ -931,6 +956,10 @@ where
                         let object = object.clone().unwrap_transparent_reference();
 
                         if let Some(last) = self.context_stack.lock().pop() {
+                            // SexOS: a nested method's locals go when it returns, as when it runs off its end.
+                            if let Some(scope) = context.method_scope() {
+                                self.namespace.lock().remove_level(scope)?;
+                            }
                             context = last;
                             context.contribute_arg(Argument::Object(object.clone()));
                             context.retire_op(op);
@@ -1035,7 +1064,14 @@ where
                             self.namespace.lock().remove_level(method_scope)?;
 
                             if let Some(prev_context) = self.context_stack.lock().pop() {
+                                /*
+                                 * SexOS: a method that ends without `Return` still answers its
+                                 * caller (ACPI 6.5 §19.6.120: the result is undefined). Upstream
+                                 * gave nothing, so a caller that used the result kept waiting
+                                 * for an operand and took the next term of its own stream.
+                                 */
                                 context = prev_context;
+                                context.contribute_arg(Argument::Object(Object::Uninitialized.wrap()));
                                 continue;
                             } else {
                                 /*
@@ -2968,6 +3004,14 @@ impl MethodContext {
             Some(op) => Ok(op),
             None => Err(AmlError::NoCurrentOp),
         }
+    }
+
+    /// The namespace level of the method this context runs, if it runs one.
+    fn method_scope(&self) -> Option<AmlName> {
+        core::iter::once(&self.current_block).chain(self.block_stack.iter()).find_map(|block| match &block.kind {
+            BlockKind::Method { method_scope } => Some(method_scope.clone()),
+            _ => None,
+        })
     }
 
     fn contribute_arg(&mut self, arg: Argument) {
