@@ -478,6 +478,33 @@ jobs:
         path: ${{ runner.temp }}/sexbuild-runtime
         if-no-files-found: ignore
 
+  editions:
+    # docs/EDITIONS.md: every edition is cut from the image job's build, same kernel.
+    name: Editions (Ultralight boots at 2 GiB, every edition within budget)
+    runs-on: ubuntu-latest
+    needs: image
+    if: needs.image.outputs.full == 'true'
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Every edition composes within its budget
+      run: python3 scripts/compose_edition.py --report
+    - name: Compose the Ultralight image
+      run: python3 scripts/compose_edition.py ultralight --out "$RUNNER_TEMP/editions/ultralight" --iso
+    - name: Ultralight boots to the desktop with 2 GiB of RAM
+      run: python3 scripts/ram_sizes_gate.py --iso "$RUNNER_TEMP/editions/ultralight/sexos-ultralight.iso" --sizes 2G --panels '' --out "$RUNNER_TEMP/editions/ram"
+    - uses: actions/upload-artifact@v4
+      if: ${{ !cancelled() }}
+      with:
+        name: sexos-ultralight
+        path: |
+          ${{ runner.temp }}/editions/ultralight/sexos-ultralight.iso
+          ${{ runner.temp }}/editions/ram
+        if-no-files-found: ignore
+        retention-days: 2
+
   boot:
     name: Boot and runtime gates
     runs-on: ubuntu-latest
@@ -1514,7 +1541,7 @@ jobs:
 
   build:
     if: ${{ !cancelled() }}
-    needs: [changes, host, truth, image, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
+    needs: [changes, host, truth, image, editions, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
