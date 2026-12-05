@@ -194,6 +194,35 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 }
 
 /// Sleep for good and keep answering read-only status queries.
+/// Dormant start: answer nothing but WAKE until a WAKE names the current
+/// generation of a powered lease. Returns that lease state for the claim; the
+/// reply goes after the claim, so a refused claim reaches the broker at once.
+fn await_wake() -> c::LeaseState {
+    log!("[nvidia.lease] dormant=1 waiting=wake");
+    loop {
+        let m = sex_pdx::pdx_listen_raw(0);
+        if m.type_id != n::WAKE_OP {
+            if m.type_id != 1 { sex_pdx::pdx_reply(m.caller_pd, u64::MAX); }
+            continue;
+        }
+        let state = match c::lease(n::SLOT) {
+            Ok(s) if m.arg0 == n::WAKE_VERSION && m.arg2 == 0
+                && u64::from(s.generation) == m.arg1 && s.powered && !s.held => s,
+            Ok(s) => {
+                log!("[nvidia.lease] wake=refused generation={} asked={} powered={} held={}",
+                    s.generation, m.arg1, s.powered as u8, s.held as u8);
+                sex_pdx::pdx_reply(m.caller_pd, if s.powered { c::LEASE_STALE } else { c::LEASE_UNPOWERED });
+                continue;
+            }
+            Err(status) => { sex_pdx::pdx_reply(m.caller_pd, status); continue; }
+        };
+        let claimed = c::lease_claim(n::SLOT, state.generation, false);
+        sex_pdx::pdx_reply(m.caller_pd, match claimed { Ok(_) => n::WAKE_STARTED, Err((status, _)) => status });
+        log!("[nvidia.lease] wake=1 caller={} generation={} claimed={:?}", m.caller_pd, state.generation, claimed);
+        if claimed.is_ok() { return c::LeaseState { held: true, ..state }; }
+    }
+}
+
 fn park() -> ! {
     loop {
         reject_unimplemented_requests();
@@ -599,7 +628,14 @@ pub extern "C" fn _start() -> ! {
     // command or register access. This driver runs firmware on the card and never
     // resets it itself, so a lease a dead run left dirty stays refused until the
     // power broker has cut the power (new generation).
-    match c::lease(n::SLOT) {
+    // Hybrid graphics: with the card parked and unpowered, stay dormant (no device
+    // call at all) until the power broker reports it powered with WAKE.
+    let state = c::lease(n::SLOT);
+    let state = match state {
+        Ok(s) if !s.held && !s.powered => Ok(await_wake()),
+        other => other,
+    };
+    match state {
         Ok(state) if !state.held => match c::lease_claim(n::SLOT, state.generation, false) {
             Ok(generation) => log!("[nvidia.lease] claimed=1 generation={} powered={} dirty={}",
                 generation, state.powered as u8, state.dirty as u8),

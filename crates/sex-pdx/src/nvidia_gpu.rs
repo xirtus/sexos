@@ -79,6 +79,13 @@ pub const HDA_ROUTE_OPEN_OP: u64 = 0x4e56_4852;
 pub const HDA_ROUTE_CLOSE_OP: u64 = 0x4e56_4843;
 pub const HDA_ROUTE_READY: u64 = 0x4844_5200_0000_0000;
 pub const HDA_ROUTE_CLOSED: u64 = 0x4844_4300_0000_0000;
+/// Power broker -> PD53 (hybrid graphics): the GPU is powered, take the lease.
+/// arg0 = WAKE_VERSION, arg1 = the generation the broker read from `lease(SLOT)`,
+/// arg2 = 0. PD53 answers one word after its `lease_claim`: WAKE_STARTED, or the
+/// `pci_command::LEASE_*` refusal status. A dormant PD53 makes no device call before it.
+pub const WAKE_OP: u64 = 0x4e56_574b;
+pub const WAKE_VERSION: u64 = 1;
+pub const WAKE_STARTED: u64 = 0;
 /// A sequence occupies 47 bits of a status receipt, below the reply tag.
 pub const SWEEP_MAX_SEQUENCE: u64 = (1 << 47) - 1;
 const SWEEP_STATUS_TAG: u64 = 1 << 63;
