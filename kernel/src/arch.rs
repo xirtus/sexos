@@ -14,8 +14,5 @@ pub mod x86_64;
 #[cfg(target_arch = "x86_64")]
 pub use x86_64 as current;
 
-#[cfg(target_arch = "aarch64")]
-pub mod aarch64;
-
-#[cfg(target_arch = "aarch64")]
-pub use aarch64 as current;
+// The AArch64 bring-up image is its own crate (`kernel-arm64/`), so none of
+// it counts as, or is compiled into, this kernel.

@@ -17,16 +17,16 @@ note "toolchain: $(rustc -Vv | head -1) / $(cargo -V)"
 
 # ── STATIC ────────────────────────────────────────────────────────────────
 note "static: no std/libc/POSIX in arch/aarch64"
-grep -rEn 'std::|libc|posix|pthread' kernel/src/arch/aarch64/ && fail "std/libc/posix reference found" || true
+grep -rEn 'std::|libc|posix|pthread' kernel-arm64/src/ && fail "std/libc/posix reference found" || true
 
 note "static: no POE/S1PIE/TCR2/POR/E0POE implementation (docs may defer)"
-grep -rEin 's1poe|s1pie|tcr2|por_el|e0poe' kernel/src/arch/aarch64/ \
+grep -rEin 's1poe|s1pie|tcr2|por_el|e0poe' kernel-arm64/src/ \
   | grep -vE ':[0-9]+:[[:space:]]*//' \
   | grep -vE ':[0-9]+:.*//!' \
   && fail "POE/TCR2/POR code present in Phase 3" || true
 
 note "static: no CPACR_EL1 write with any bit set (E0POE-adjacent safety)"
-grep -rn 'CPACR_EL1' kernel/src/arch/aarch64/ | grep -vE ':[0-9]+:[[:space:]]*//' \
+grep -rn 'CPACR_EL1' kernel-arm64/src/ | grep -vE ':[0-9]+:[[:space:]]*//' \
   | grep -v 'xzr' | grep -v 'CPACR_EL1=0' \
   && fail "unexpected CPACR_EL1 manipulation" || true
 
@@ -53,7 +53,7 @@ B3=$(ls -t /Users/xmacbookm5/Projects/Sex_ArmV9/backups/sex_pre_phase4_*.tar.xz 
 if [ -z "$B3" ]; then fail "pre-phase3 backup not found"; else
   TMPD=$(mktemp -d)
   for f in kernel/src/lib.rs kernel/src/main.rs kernel/src/arch.rs kernel/Cargo.toml \
-           kernel/src/arch/aarch64/serial.rs kernel/src/arch/aarch64/early.rs \
+           kernel-arm64/src/serial.rs kernel-arm64/src/early.rs \
            kernel/aarch64-linker.ld aarch64-sex.json; do
     mkdir -p "$TMPD/$(dirname $f)"
     tar -xOf "$B3" "Sex/$f" > "$TMPD/$f" 2>/dev/null || { fail "phase3 backup lacks $f"; continue; }

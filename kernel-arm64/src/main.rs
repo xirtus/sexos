@@ -16,6 +16,24 @@
 #[cfg(not(target_arch = "aarch64"))]
 compile_error!("sex-kernel-arm64 is an AArch64-only image");
 
+// The backend's modules (this image is its own crate; nothing here is
+// compiled into the x86 kernel).
+mod context;
+mod early;
+mod el0_smoke;
+mod exceptions;
+mod gicv3;
+mod mmu;
+mod phase4;
+mod phase5;
+mod phase6;
+mod poe;
+mod registers;
+mod sched;
+mod serial;
+mod smp;
+mod timer;
+
 // ── Reset entry ─────────────────────────────────────────────────────────────
 // Kept as ONE bounded global_asm block (global_asm cannot reference Rust
 // constants/symbols except by name — documented limitation; the SCTLR/SPSR
@@ -112,7 +130,7 @@ _start:
 #[cfg(target_arch = "aarch64")]
 #[panic_handler]
 fn arm64_panic(_info: &core::panic::PanicInfo) -> ! {
-    sex_kernel::arch::aarch64::serial::write_str("[sex.arm.panic]\n");
+    crate::serial::write_str("[sex.arm.panic]\n");
     loop {
         // SAFETY: WFE is a hint instruction; safe at EL1 with no setup.
         unsafe { core::arch::asm!("wfe", options(nomem, nostack)) }
