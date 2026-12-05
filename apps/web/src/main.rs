@@ -3743,7 +3743,7 @@ impl Browser {
             if key.code == 0x01 || fresh_f {
                 if let Some(video) = self.fullscreen_video { self.request_video_fullscreen(video, false, 0); }
             }
-            else if !self.page_key(key) && !key.control && !key.alt {
+            else if !self.page_key(key, "keydown") && !key.control && !key.alt {
                 self.media_key(key.code);
             }
             return;
