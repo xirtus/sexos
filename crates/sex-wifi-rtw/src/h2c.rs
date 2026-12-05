@@ -70,7 +70,7 @@ impl Header {
     }
 }
 
-fn packet<const P: usize, const N: usize>(h: Header, payload: [u8; P]) -> [u8; N] {
+pub(crate) fn packet<const P: usize, const N: usize>(h: Header, payload: [u8; P]) -> [u8; N] {
     let mut out = [0u8; N];
     out[..HEADER_BYTES].copy_from_slice(&h.encode(P));
     out[HEADER_BYTES..].copy_from_slice(&payload);
