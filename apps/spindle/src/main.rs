@@ -1082,6 +1082,12 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             unsafe{fs_commands::FS.submit_program_granted(b"kaleidoscope",args,sex_pdx::program_store::RUN_NETWORK,0,b"",sb);}
             true
         }
+        // Tatami, Settings: allowed the network, as every Shell path opens it (update
+        // checks, dotfiles sync, spelling dictionary grafts).
+        b"tatami" | b"settings" => {
+            unsafe{fs_commands::FS.submit_program_granted(b"tatami",args,sex_pdx::program_store::RUN_NETWORK,0,b"",sb);}
+            true
+        }
         // Patchwork (program `sexshop`, formerly Store): the package catalog in a window,
         // allowed the network and packages. `patchwork` is its name; `sexshop`, `store` stay.
         b"patchwork" | b"sexshop" | b"store" => {

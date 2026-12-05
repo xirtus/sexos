@@ -40,7 +40,7 @@ pub fn graft(window: &mut Window, pack: &Pack) -> Result<(), String> {
     let url = core::str::from_utf8(&url[..n]).unwrap_or("");
     sex_pdx::serial_record!("[settings.languages.download] locale={} bytes={}", pack.locale, pack.bytes);
     let (status, body) = crate::http_get_bounded(window, url, None, sex_langpacks::MAX_DOWNLOAD)
-        .map_err(|e| format!("Could not download {}: {e}.", pack.english))?;
+        .map_err(|e| download_failed(pack, e))?;
     if status != 200 {
         return Err(format!("The download server answered {status} for {}.", pack.english));
     }
@@ -67,6 +67,19 @@ pub fn graft(window: &mut Window, pack: &Pack) -> Result<(), String> {
     let _ = sex_app::files::sync(window);
     sex_pdx::serial_record!("[settings.languages.grafted] locale={} files={} bytes={}", pack.locale, members.len(), wrote);
     Ok(())
+}
+
+/// The pane's line for a download that never reached the server.
+fn download_failed(pack: &Pack, why: &str) -> String {
+    if why.contains("+net") {
+        // Only a Settings run started without the network gets here (every Shell path
+        // and Spindle's `settings` give it); say how to get one that has it.
+        return format!(
+            "Could not download {}: this Settings window has no network. Close it and open Settings from the menu bar.",
+            pack.english
+        );
+    }
+    format!("Could not download {}: {why}.", pack.english)
 }
 
 /// Removes one grafted pack.
@@ -103,22 +116,31 @@ fn shown(e: sex_app::files::Error) -> &'static str {
 
 /// The Languages page's checkbox on the `n`th language: graft when it is not grafted,
 /// prune when it is. Says what happened on the page's status line.
-pub fn toggle(window: &mut Window, state: &mut LanguagesState, n: usize) {
-    let Some(lang) = sex_langpacks::language(n) else { return };
-    let Source::Pack(pack) = lang.source else { return };
+/// Grafts or prunes language `n`. The status-bar line for the outcome, or None when
+/// nothing was tried; the pane's own line already says what happened.
+pub fn toggle(window: &mut Window, state: &mut LanguagesState, n: usize) -> Option<&'static str> {
+    let Some(lang) = sex_langpacks::language(n) else { return None };
+    let Source::Pack(pack) = lang.source else { return None };
     let grafted = state.grafted.get(n).copied().unwrap_or(false);
     let result = if grafted { prune(window, pack) } else { graft(window, pack) };
     state.busy = None;
     refresh(window, state);
     match result {
-        Ok(()) if grafted => state.set_status(format!("{} pruned.", lang.english).as_bytes(), false),
-        Ok(()) => state.set_status(
-            format!("{} grafted. Apps check it from the next document you open.", lang.english).as_bytes(),
-            false,
-        ),
+        Ok(()) if grafted => {
+            state.set_status(format!("{} pruned.", lang.english).as_bytes(), false);
+            Some("Language pack pruned.")
+        }
+        Ok(()) => {
+            state.set_status(
+                format!("{} grafted. Apps check it from the next document you open.", lang.english).as_bytes(),
+                false,
+            );
+            Some("Language pack grafted.")
+        }
         Err(e) => {
             sex_pdx::serial_record!("[settings.languages.failed] locale={} why={}", pack.locale, e.as_str());
-            state.set_status(e.as_bytes(), true)
+            state.set_status(e.as_bytes(), true);
+            Some(if grafted { "Language pack was not pruned." } else { "Language pack was not grafted." })
         }
     }
 }
