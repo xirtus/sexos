@@ -12,6 +12,9 @@ fn ids() -> Vec<String> {
     c.ids().filter(|i| !i.starts_with('-')).map(String::from).collect()
 }
 
+/// An app's search words (`app-<id>-search`): a comma list, not a sentence.
+fn app_search(id: &str) -> bool { id.starts_with("app-") && id.ends_with("-search") }
+
 /// Columns a string takes: wide East Asian characters count two, combining marks none.
 pub fn width(s: &str) -> usize {
     s.chars().map(|c| match c as u32 {
@@ -57,7 +60,7 @@ fn the_same_english_gets_the_same_translation() {
     let en = Strings::system("en");
     let mut same: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for id in ids() {
-        if id.ends_with("-search") { continue; }
+        if app_search(&id) { continue; }
         same.entry(en.get(&id).to_lowercase()).or_default().push(id);
     }
     let mut findings = Vec::new();
@@ -117,7 +120,7 @@ fn punctuation_follows_each_language() {
             if t.trim() != t || t.contains("  ") { bad("stray spaces"); }
             if t.contains("...") { bad("three dots instead of …"); }
             if t.contains('\'') || t.contains('"') { bad("typewriter quote or apostrophe"); }
-            if id.ends_with("-search") { continue; }
+            if app_search(&id) { continue; }
             match base {
                 // French sets a narrow no-break space before two-part punctuation.
                 "fr" => {
