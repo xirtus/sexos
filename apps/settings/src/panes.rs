@@ -310,7 +310,7 @@ pub fn render_groups(
     let start = y;
     for grp in groups {
         if !grp.title.is_empty() {
-            draw_sans_bold(buf, w, h, g, x + 4, y, cw, 13, grp.title.as_bytes(), pal.text);
+            draw_sans_bold(buf, w, h, g, x + 4, y, cw, 13, crate::l10n::ui(grp.title).as_bytes(), pal.text);
             y += 24;
         }
         let card_h: i32 = grp.rows.iter().map(row_height).sum::<i32>().max(ROW_H);
@@ -324,7 +324,7 @@ pub fn render_groups(
         }
         y += card_h;
         if !grp.note.is_empty() {
-            draw_sans_sm(buf, w, h, g, x + 6, y + 8, cw - 12, grp.note.as_bytes(), pal.text_dim);
+            draw_sans_sm(buf, w, h, g, x + 6, y + 8, cw - 12, crate::l10n::ui(grp.note).as_bytes(), pal.text_dim);
             y += 26;
         }
         y += 22;
@@ -340,13 +340,13 @@ fn render_row(
     let Some(k) = sex_config::key(r.key) else { return };
     let rh = row_height(r);
     if divider { fill_solid(buf, w, h, x + 16, y, cw - 32, 1, pal.hairline); }
-    let title = if r.title.is_empty() { k.label } else { r.title };
+    let title = crate::l10n::ui(if r.title.is_empty() { k.label } else { r.title });
     if !matches!(r.ctl, Ctl::Set) {
         if r.sub.is_empty() {
             draw_sans(buf, w, h, g, x + 16, y + (rh - 16) / 2, (cw / 2).max(120), title.as_bytes(), pal.text);
         } else {
             draw_sans(buf, w, h, g, x + 16, y + 10, (cw / 2).max(120), title.as_bytes(), pal.text);
-            draw_sans_sm(buf, w, h, g, x + 16, y + 29, (cw / 2 + 40).max(140), r.sub.as_bytes(), pal.text_dim);
+            draw_sans_sm(buf, w, h, g, x + 16, y + 29, (cw / 2 + 40).max(140), crate::l10n::ui(r.sub).as_bytes(), pal.text_dim);
         }
     }
     let v = shown(gui, m, r.key);

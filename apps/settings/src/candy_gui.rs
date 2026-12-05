@@ -1798,7 +1798,7 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
             fill_rounded_rect(buf, w, h, sbx, sy, sbw, row_h, 7, pal.control);
         }
         draw_sidebar_badge(buf, w, h, g, sbx + 6, sy + (row_h - 20) / 2, item.badge_color, item.icon);
-        draw_sans(buf, w, h, g, sbx + 34, sy + (row_h - 16) / 2, sbw - 40, item.label.as_bytes(), if active { pal.text } else { pal.text_dim });
+        draw_sans(buf, w, h, g, sbx + 34, sy + (row_h - 16) / 2, sbw - 40, crate::l10n::ui(item.label).as_bytes(), if active { pal.text } else { pal.text_dim });
         gui.push_hit(sbx, sy - (pitch - row_h) / 2, sbw, pitch, act);
         sy += pitch;
     }
@@ -1818,6 +1818,8 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
             v => SIDEBAR_ITEMS.iter().find(|it| it.view == v).map_or(&b"Settings"[..], |it| it.label.as_bytes()),
         }
     };
+    let title_words = core::str::from_utf8(title).ok().and_then(|t| SIDEBAR_ITEMS.iter().find(|it| it.label == t)).map(|it| crate::l10n::ui(it.label));
+    let title: &[u8] = title_words.as_deref().map_or(title, |t| t.as_bytes());
     let header_buttons = gui.view == SidebarView::Appearance && !m.searching();
     let reset_w = 64;
     let undo_w = 58;
@@ -4022,15 +4024,15 @@ fn render_language(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mu
     let date = sex_l10n::format::date(c, 2026, 12, 5);
     let time = sex_l10n::format::time(c, 14, 5);
     let number = sex_l10n::format::number(c, 1_234_567.89, 2);
-    let rows: [(&str, alloc::string::String); 4] = [
-        ("Date", date),
-        ("Time", time),
-        ("Number", number),
-        ("Week starts on", alloc::string::String::from(weekday_name(c.first_weekday))),
+    let rows: [(alloc::borrow::Cow<'static, str>, alloc::string::String); 4] = [
+        (crate::l10n::ui("Date"), date),
+        (crate::l10n::ui("Time"), time),
+        (crate::l10n::ui("Number"), number),
+        (crate::l10n::ui("Week starts on"), alloc::string::String::from(weekday_name(c.first_weekday))),
     ];
     let card_y = y + used + 4;
     let title_h = 26;
-    draw_sans_bold(buf, w, h, g, x + 4, card_y, cw, 13, b"Samples", pal.text_dim);
+    draw_sans_bold(buf, w, h, g, x + 4, card_y, cw, 13, crate::l10n::ui("Samples").as_bytes(), pal.text_dim);
     let ch = rows.len() as i32 * 40;
     draw_noir_card(buf, w, h, x, card_y + title_h, cw, ch, 12, pal);
     for (i, (k, v)) in rows.iter().enumerate() {
@@ -4076,6 +4078,7 @@ fn follow_language(value: i32) {
         SHOWN = value;
     }
     if let Some(tag) = sex_config::LANGUAGES.get(value.max(0) as usize) { sex_app::fonts::set_language(tag); }
+    crate::l10n::set_ui(value.max(0) as usize);
 }
 
 /// A keyboard layout's name (`sex_keymap`), for lists.
@@ -4739,6 +4742,30 @@ mod snapshots {
             assert!(width != qs, "{}: drawn as question marks", l.tag);
         }
         dump("languages", &buf, w, h);
+    }
+
+    #[test]
+    fn tatami_speaks_the_chosen_language() {
+        let (w, h) = (1280usize, 900usize);
+        let mut g = Glyphs::new();
+        for tag in ["de", "ja", "ko", "ru"] {
+            let mut m = Model::new(Config::new());
+            let i = sex_l10n::LANGUAGES.iter().position(|l| l.tag == tag).unwrap();
+            m.values.set(id::LANGUAGE, i as i32).unwrap();
+            let mut gui = GuiState::new();
+            gui.view = SidebarView::Language;
+            let mut buf = vec![0u32; w * h];
+            render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+            for label in ["Language & Region", "Samples", "Date"] {
+                let id = crate::l10n::ui_id(label);
+                if sex_l10n::Strings::system(tag).has_local(&id) {
+                    assert_ne!(crate::l10n::ui(label), label, "{tag}: {label} stayed English");
+                }
+            }
+            assert_ne!(crate::l10n::ui("Language & Region"), "Language & Region", "{tag}");
+            dump(&format!("tatami-language-{tag}"), &buf, w, h);
+        }
+        crate::l10n::set_ui(crate::l10n::ENGLISH);
     }
 
     #[test]
