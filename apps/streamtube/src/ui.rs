@@ -664,8 +664,12 @@ impl Ui {
     }
 
     fn results(&mut self, canvas: &mut Canvas, app: &App, bounds: Rect) {
-        let thumb_width = (bounds.w * 2 / 5).clamp(0, 282);
-        let height = (thumb_width * 9 / 16 + 6).max(65);
+        // Size rows so at least four results show at once, even in a short window;
+        // larger windows keep the full-size thumbnails.
+        let widest = (bounds.w * 2 / 5).clamp(0, 282);
+        let fit = ((bounds.h + 8) / 4 - 8).max(65);
+        let height = (widest * 9 / 16 + 6).min(fit).max(65);
+        let thumb_width = ((height - 6) * 16 / 9).min(widest);
         for (slot, (index, video)) in app.videos.iter().enumerate().skip(app.offset).enumerate() {
             let y = bounds.y + slot as i32 * (height + 8);
             if y + height > bounds.bottom() {

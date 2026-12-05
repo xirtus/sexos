@@ -8,54 +8,6 @@ use serde_json::Value;
 
 pub const MAX_WATCH_DATA: usize = 4 * 1024 * 1024;
 
-fn page_data<'a>(html: &'a str, variable: &'a str) -> impl Iterator<Item = Value> + 'a {
-    let assignments = [
-        format!("var {variable}"),
-        format!("window[\"{variable}\"]"),
-        format!("window['{variable}']"),
-    ];
-    let json_id = match variable {
-        "ytInitialData" => "yt-initial-data",
-        "ytInitialPlayerResponse" => "yt-initial-player-response",
-        _ => "",
-    };
-    let ids = [format!("id=\"{json_id}\""), format!("id='{json_id}'")];
-    html.match_indices("<script")
-        .filter_map(move |(offset, prefix)| {
-            let script = &html[offset + prefix.len()..];
-            if !script.starts_with(|c: char| c == '>' || c.is_ascii_whitespace()) {
-                return None;
-            }
-            let (attrs, body) = script.split_once('>')?;
-            let (body, _) = body.split_once("</script>")?;
-            let mut attributes = attrs.split_ascii_whitespace();
-            let typed_json = attributes
-                .clone()
-                .any(|attr| ids.iter().any(|id| id == attr))
-                && attributes.any(|attr| {
-                    matches!(
-                        attr,
-                        "type=\"application/json\"" | "type='application/json'"
-                    )
-                });
-            let data = if typed_json {
-                body
-            } else {
-                assignments.iter().find_map(|name| {
-                    body.trim_start()
-                        .strip_prefix(name.as_str())?
-                        .trim_start()
-                        .strip_prefix('=')
-                })?
-            };
-            let end = data.floor_char_boundary(data.len().min(MAX_WATCH_DATA));
-            serde_json::Deserializer::from_str(&data[..end])
-                .into_iter::<Value>()
-                .next()?
-                .ok()
-        })
-}
-
 pub const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 // The Android public player URLs currently stop serving large GVS ranges
 // without a Proof of Origin token. IOS_PRODUCER returns ordinary signed MP4
@@ -139,37 +91,222 @@ pub fn source(json: &str, id: &str, limit: u16, audio_only: bool) -> Result<Medi
     })
 }
 
-pub fn search(html: &str) -> Vec<(String, String, String)> {
-    let mut rows = Vec::new();
-    if let Some(data) = page_data(html, "ytInitialData").next() {
-        fn visit(node: &Value, rows: &mut Vec<(String, String, String)>) {
-            if rows.len() >= 48 {
-                return;
+pub const SEARCH_URL: &str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
+// The public WEB client answers search with compact JSON (about a fifth of the
+// results page once compressed) and pages further with continuation tokens.
+pub const WEB_CLIENT_NAME: &str = "1";
+pub const WEB_CLIENT_VERSION: &str = "2.20261203.03.00";
+pub const MAX_SEARCH_DATA: usize = 2 * 1024 * 1024;
+pub const MAX_RESULTS: usize = 400;
+pub const MAX_THUMBNAIL: usize = 96 * 1024;
+
+pub fn search_body(query: &str, continuation: Option<&str>) -> String {
+    let context = serde_json::json!({"client":{"clientName":"WEB","clientVersion":WEB_CLIENT_VERSION,"hl":"en","gl":"US"}});
+    match continuation {
+        Some(token) => serde_json::json!({"context":context,"continuation":token}),
+        None => serde_json::json!({"context":context,"query":query}),
+    }
+    .to_string()
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub title: String,
+    pub channel: String,
+    pub channel_id: String,
+    pub seconds: u32,
+    pub live: bool,
+    pub short: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct SearchPage {
+    pub rows: Vec<Found>,
+    pub more: Option<String>,
+}
+
+fn text(node: &Value) -> Option<&str> {
+    node["simpleText"]
+        .as_str()
+        .or_else(|| node.pointer("/runs/0/text").and_then(Value::as_str))
+        .or_else(|| node["content"].as_str())
+}
+
+/// "1:02:03" -> 3723 seconds.
+pub fn clock_seconds(clock: &str) -> u32 {
+    let mut total = 0u32;
+    for part in clock.trim().split(':') {
+        let Ok(value) = part.parse::<u32>() else {
+            return 0;
+        };
+        total = total.saturating_mul(60).saturating_add(value);
+    }
+    total
+}
+
+fn video_renderer(video: &Value) -> Option<Found> {
+    let id = video["videoId"].as_str()?;
+    let title = text(&video["title"])?;
+    let owner = video["ownerText"]
+        .pointer("/runs/0")
+        .or_else(|| video["longBylineText"].pointer("/runs/0"));
+    let overlays = video["thumbnailOverlays"].as_array().into_iter().flatten();
+    let live = video["badges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|b| b.pointer("/metadataBadgeRenderer/style").and_then(Value::as_str) == Some("BADGE_STYLE_TYPE_LIVE_NOW"))
+        || overlays.clone().any(|o| {
+            o.pointer("/thumbnailOverlayTimeStatusRenderer/style").and_then(Value::as_str) == Some("LIVE")
+        });
+    let short = overlays.clone().any(|o| {
+        o.pointer("/thumbnailOverlayTimeStatusRenderer/style").and_then(Value::as_str) == Some("SHORTS")
+    }) || video
+        .pointer("/navigationEndpoint/reelWatchEndpoint")
+        .is_some();
+    Some(Found {
+        id: id.into(),
+        title: title.into(),
+        channel: owner
+            .and_then(|o| o["text"].as_str())
+            .unwrap_or("")
+            .into(),
+        channel_id: owner
+            .and_then(|o| o.pointer("/navigationEndpoint/browseEndpoint/browseId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .into(),
+        seconds: text(&video["lengthText"]).map_or(0, clock_seconds),
+        live,
+        short,
+    })
+}
+
+fn shorts_lockup(item: &Value) -> Option<Found> {
+    let id = item
+        .pointer("/onTap/innertubeCommand/reelWatchEndpoint/videoId")
+        .and_then(Value::as_str)?;
+    let title = item
+        .pointer("/overlayMetadata/primaryText/content")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            item["accessibilityText"]
+                .as_str()
+                .map(|a| a.rsplit_once(", ").map_or(a, |(t, _)| t))
+        })?;
+    Some(Found { id: id.into(), title: title.into(), short: true, ..Found::default() })
+}
+
+fn reel_item(item: &Value) -> Option<Found> {
+    Some(Found {
+        id: item["videoId"].as_str()?.into(),
+        title: text(&item["headline"])?.into(),
+        short: true,
+        ..Found::default()
+    })
+}
+
+fn video_lockup(item: &Value) -> Option<Found> {
+    if item["contentType"].as_str()? != "LOCKUP_CONTENT_TYPE_VIDEO" {
+        return None;
+    }
+    let meta = item.pointer("/metadata/lockupMetadataViewModel")?;
+    let rows = meta
+        .pointer("/metadata/contentMetadataViewModel/metadataRows")
+        .and_then(Value::as_array);
+    let channel = rows
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.pointer("/metadataParts/0/text/content"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let badge = item
+        .pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.pointer("/thumbnailBottomOverlayViewModel/badges/0/thumbnailBadgeViewModel")
+            .or_else(|| o.pointer("/thumbnailOverlayBadgeViewModel/thumbnailBadges/0/thumbnailBadgeViewModel")))
+        .next();
+    let badge_text = badge.and_then(|b| b["text"].as_str()).unwrap_or("");
+    Some(Found {
+        id: item["contentId"].as_str()?.into(),
+        title: meta.pointer("/title/content").and_then(Value::as_str)?.into(),
+        channel: channel.into(),
+        seconds: clock_seconds(badge_text),
+        live: badge
+            .and_then(|b| b["badgeStyle"].as_str())
+            .is_some_and(|s| s.contains("LIVE")),
+        ..Found::default()
+    })
+}
+
+/// Videos and Shorts from a youtubei search answer, first page or continuation,
+/// and the token for the next page.
+pub fn search_page(json: &str) -> SearchPage {
+    let mut page = SearchPage::default();
+    let Ok(data) = serde_json::from_str::<Value>(json) else {
+        return page;
+    };
+    fn visit(node: &Value, page: &mut SearchPage) {
+        let found = if let Some(v) = node.get("videoRenderer") {
+            video_renderer(v)
+        } else if let Some(v) = node.get("shortsLockupViewModel") {
+            shorts_lockup(v)
+        } else if let Some(v) = node.get("reelItemRenderer") {
+            reel_item(v)
+        } else if let Some(v) = node.get("lockupViewModel") {
+            video_lockup(v)
+        } else {
+            if let Some(token) = node
+                .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
+                .and_then(Value::as_str)
+            {
+                page.more = Some(token.into());
             }
-            if let Some(video) = node.get("videoRenderer") {
-                if let (Some(id), Some(title)) = (
-                    video["videoId"].as_str(),
-                    video.pointer("/title/runs/0/text").and_then(Value::as_str),
-                ) && super::valid_id(id)
-                    && !rows.iter().any(|row| row.0 == id)
-                {
-                    let channel = video
-                        .pointer("/ownerText/runs/0/text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    rows.push((id.into(), title.into(), channel.into()));
-                }
-            } else if let Some(object) = node.as_object() {
+            if let Some(object) = node.as_object() {
                 for value in object.values() {
-                    visit(value, rows);
+                    visit(value, page);
                 }
             } else if let Some(array) = node.as_array() {
                 for value in array {
-                    visit(value, rows);
+                    visit(value, page);
                 }
             }
+            return;
+        };
+        if let Some(found) = found
+            && super::valid_id(&found.id)
+            && !page.rows.iter().any(|row| row.id == found.id)
+        {
+            page.rows.push(found);
         }
-        visit(&data, &mut rows);
     }
-    rows
+    visit(&data, &mut page);
+    page
+}
+
+/// Search suggestions from YouTube's public completion service. It answers either
+/// plain JSON (`["q",["a","b"]]`) or the same array wrapped in a JavaScript call.
+pub const SUGGEST_URL: &str = "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&ds=yt&hl=en&q=";
+
+pub fn suggestions(body: &str) -> Vec<String> {
+    let start = body.find('[').unwrap_or(0);
+    let end = body.rfind(']').map_or(body.len(), |e| e + 1);
+    let Ok(data) = serde_json::from_str::<Value>(body.get(start..end).unwrap_or("")) else {
+        return Vec::new();
+    };
+    data[1]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.as_str().or_else(|| row[0].as_str()))
+        .filter(|s| !s.is_empty())
+        .take(5)
+        .map(String::from)
+        .collect()
+}
+
+pub fn thumbnail_url(id: &str) -> String {
+    format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")
 }

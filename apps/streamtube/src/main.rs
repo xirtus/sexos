@@ -188,8 +188,18 @@ struct NativeRequest {
     exchange: net::Exchange,
     video: Option<Video>,
     url: String,
-    post: bool,
+    body: Option<String>,
     redirects: u8,
+    /// A further page of search results: append instead of replacing.
+    append: bool,
+    started: u64,
+}
+
+/// A small public fetch that runs beside playback and search: a thumbnail or the
+/// search suggestions for one query.
+struct SideRequest {
+    key: String,
+    exchange: net::Exchange,
 }
 
 struct App {
@@ -228,6 +238,10 @@ struct App {
     bridge: String,
     response: Vec<u8>,
     native_request: Option<NativeRequest>,
+    /// The token for the next page of the current native search.
+    search_more: Option<String>,
+    thumb_request: Option<SideRequest>,
+    suggest_request: Option<SideRequest>,
     pending: Option<PendingMedia>,
     transfer: Option<Transfer>,
     engine: Option<player::Playback>,
@@ -313,6 +327,9 @@ impl App {
             bridge,
             response: vec![0; 42_000],
             native_request: None,
+            search_more: None,
+            thumb_request: None,
+            suggest_request: None,
             pending: None,
             transfer: None,
             engine: None,
@@ -407,11 +424,9 @@ impl App {
         self.videos.clear();
         if self.bridge.is_empty() {
             if let Some(query) = route.strip_prefix("/search?q=") {
-                self.start_native(
-                    window,
-                    &format!("https://www.youtube.com/results?search_query={query}"),
-                    None,
-                );
+                self.search_more = None;
+                let query = unescape(query);
+                self.start_search(window, &query, None);
             } else {
                 self.status = "Native discovery supports video search.".into();
             }
@@ -484,6 +499,13 @@ impl App {
     }
 
     fn apply_search_filter(&mut self) {
+        self.filter_results(false);
+    }
+
+    /// Rebuild the visible list from the search results, carrying over the
+    /// thumbnails already decoded. `keep` holds the selection, for a further page.
+    fn filter_results(&mut self, keep: bool) {
+        let mut old = core::mem::take(&mut self.videos);
         self.videos = self
             .search_results
             .iter()
@@ -496,8 +518,19 @@ impl App {
                     SearchFilter::Live => video.live,
                 }
             })
-            .map(Video::copy_metadata)
+            .map(|video| {
+                let mut copy = video.copy_metadata();
+                if let Some(seen) = old.iter_mut().find(|seen| seen.id == video.id) {
+                    copy.image = seen.image.take();
+                    copy.thumb_attempted = seen.thumb_attempted;
+                }
+                copy
+            })
             .collect();
+        if keep {
+            self.selected = self.selected.min(self.videos.len().saturating_sub(1));
+            return;
+        }
         self.selected = 0;
         self.offset = 0;
         self.status = if self.videos.is_empty() {
@@ -741,8 +774,35 @@ impl App {
         if let Some(mut request) = self.native_request.take() {
             request.exchange.cancel(window);
         }
-        let post = video.is_some();
-        self.request_native(window, url, video, post, 0);
+        let body = video.as_ref().map(|v| native::player_body(&v.id));
+        self.request_native(window, url, video, body, 0, false);
+    }
+
+    /// Native search through YouTube's compact JSON search service; with a
+    /// continuation token, the next page of the same search.
+    fn start_search(&mut self, window: &mut Window, query: &str, more: Option<&str>) {
+        if let Some(mut request) = self.native_request.take() {
+            request.exchange.cancel(window);
+        }
+        let body = native::search_body(query, more);
+        self.request_native(window, native::SEARCH_URL, None, Some(body), 0, more.is_some());
+    }
+
+    /// Fetch the next page when the selection nears the end of the results.
+    fn more_results(&mut self, window: &mut Window) -> bool {
+        if !self.bridge.is_empty()
+            || self.native_request.is_some()
+            || self.search_results.len() >= native::MAX_RESULTS
+            || !matches!(self.page, Page::Search | Page::Home | Page::Shorts)
+            || self.selected + 12 < self.videos.len()
+        {
+            return false;
+        }
+        let Some(token) = self.search_more.take() else {
+            return false;
+        };
+        self.start_search(window, "", Some(&token));
+        false
     }
 
     fn request_native(
@@ -750,38 +810,48 @@ impl App {
         window: &mut Window,
         url: &str,
         video: Option<Video>,
-        post: bool,
+        body: Option<String>,
         redirects: u8,
+        append: bool,
     ) {
-        let body = video
-            .as_ref()
-            .filter(|_| post)
-            .map(|v| native::player_body(&v.id));
         let player_headers = [
             ("Content-Type", "application/json"),
             ("User-Agent", native::CLIENT_USER_AGENT),
             ("X-Youtube-Client-Name", native::CLIENT_NAME),
             ("X-Youtube-Client-Version", native::CLIENT_VERSION),
         ];
+        let search_headers = [
+            ("Content-Type", "application/json"),
+            ("Accept-Language", "en-US"),
+            ("X-Youtube-Client-Name", native::WEB_CLIENT_NAME),
+            ("X-Youtube-Client-Version", native::WEB_CLIENT_VERSION),
+        ];
         let request = sex_fetch::Request {
             method: if body.is_some() { "POST" } else { "GET" },
             url,
-            headers: if body.is_some() {
-                &player_headers
-            } else {
-                &[("Accept-Language", "en-US")]
+            headers: match (&body, &video) {
+                (Some(_), Some(_)) => &player_headers,
+                (Some(_), None) => &search_headers,
+                _ => &[("Accept-Language", "en-US")],
             },
             body: body.as_deref().unwrap_or("").as_bytes(),
             trusted_origin: false,
             referrer: None,
         };
-        match net::Exchange::start(window, &request, None, native::MAX_WATCH_DATA) {
+        let max = if video.is_some() {
+            native::MAX_WATCH_DATA
+        } else {
+            native::MAX_SEARCH_DATA
+        };
+        match net::Exchange::start(window, &request, None, max) {
             Ok(exchange) => self.native_request = Some(NativeRequest {
                 exchange,
                 video,
                 url: url.into(),
-                post,
+                body,
                 redirects,
+                append,
+                started: sex_pdx::get_ticks(),
             }),
             Err(e) => self.status = String::from_utf8_lossy(net::message(e)).into_owned(),
         }
@@ -807,8 +877,17 @@ impl App {
                         reply.head.status,
                         request.redirects + 1
                     );
-                    let post = request.post && redirect::keeps_post(reply.head.status);
-                    self.request_native(window, &url, request.video, post, request.redirects + 1);
+                    let body = request
+                        .body
+                        .filter(|_| redirect::keeps_post(reply.head.status));
+                    self.request_native(
+                        window,
+                        &url,
+                        request.video,
+                        body,
+                        request.redirects + 1,
+                        request.append,
+                    );
                     return false;
                 }
                 Err(error) => {
@@ -846,20 +925,47 @@ impl App {
                         Err(e) => self.status = e.into(),
                     }
                 } else {
-                    self.videos = native::search(&html)
+                    let mut page = native::search_page(&html);
+                    // Regular videos first, then Shorts, as YouTube's own shelf order
+                    // would otherwise bury videos under a Shorts row.
+                    page.rows.sort_by_key(|row| row.short);
+                    let fresh: Vec<Video> = page
+                        .rows
                         .into_iter()
-                        .map(|(id, title, channel)| {
-                            let mut video = Video::direct(&id);
-                            video.title = title;
-                            video.channel = channel;
-                            video
+                        .filter(|row| !self.search_results.iter().any(|v| v.id == row.id))
+                        .map(|row| Video {
+                            id: row.id,
+                            title: row.title,
+                            channel: row.channel,
+                            duration: row.seconds,
+                            channel_id: row.channel_id,
+                            live: row.live,
+                            short: row.short,
+                            image: None,
+                            thumb_attempted: false,
                         })
                         .collect();
-                    if self.page == Page::Search {
-                        self.search_results = self.videos.clone();
-                        self.apply_search_filter();
+                    sex_pdx::serial_record!(
+                        "[streamtube.native.search] count={} append={} bytes={} ms={}",
+                        fresh.len(),
+                        request.append,
+                        reply.body.len(),
+                        sex_pdx::get_ticks() - request.started
+                    );
+                    self.search_more = page.more;
+                    if !request.append {
+                        self.search_results.clear();
+                        self.videos.clear();
+                        if self.page == Page::Home
+                            && self.topic == 0
+                            && !fresh.iter().any(|v| v.id == DEMO)
+                        {
+                            self.search_results.push(Video::direct(DEMO));
+                        }
                     }
-                    self.status = if self.videos.is_empty() {
+                    self.search_results.extend(fresh);
+                    self.filter_results(request.append);
+                    self.status = if self.videos.is_empty() && self.search_more.is_none() {
                         "YouTube returned no video results.".into()
                     } else {
                         String::new()
@@ -875,6 +981,12 @@ impl App {
     fn stop(&mut self, window: &mut Window) {
         if let Some(mut request) = self.native_request.take() {
             request.exchange.cancel(window);
+        }
+        if let Some(mut request) = self.thumb_request.take() {
+            request.exchange.cancel(window);
+            if let Some(video) = self.videos.iter_mut().find(|v| v.id == request.key) {
+                video.thumb_attempted = false;
+            }
         }
         if let Some(mut request) = self.auxiliary.take() {
             request.exchange.cancel(window);
@@ -1573,7 +1685,10 @@ impl App {
     }
 
     fn thumbnail(&mut self, window: &mut Window, ui: &Ui) -> bool {
-        if self.pending.is_some() || self.engine.is_some() || self.bridge.is_empty() {
+        if self.bridge.is_empty() {
+            return self.native_thumbnail(window, ui);
+        }
+        if self.pending.is_some() || self.engine.is_some() {
             return false;
         }
         let Some(index) = ui
@@ -1597,6 +1712,64 @@ impl App {
         if let Ok((200, body)) = self.request(window, &route) {
             self.videos[index].image = sex_image::decode(body, &limits).ok();
             return self.videos[index].image.is_some();
+        }
+        false
+    }
+
+    /// Thumbnails straight from YouTube's image host, one at a time beside
+    /// whatever else runs, for the cards on screen first and then the next few.
+    fn native_thumbnail(&mut self, window: &mut Window, ui: &Ui) -> bool {
+        if let Some(mut request) = self.thumb_request.take() {
+            let reply = match request.exchange.poll(window) {
+                Ok(false) => {
+                    self.thumb_request = Some(request);
+                    return false;
+                }
+                Ok(true) => request.exchange.finish(),
+                Err(e) => Err(e),
+            };
+            let limits = sex_image::Limits {
+                max_width: 480,
+                max_height: 360,
+                max_pixels: 480 * 360,
+                max_input_bytes: native::MAX_THUMBNAIL,
+            };
+            let image = match reply {
+                Ok(reply) if reply.head.status == 200 => sex_image::decode(&reply.body, &limits).ok(),
+                _ => None,
+            };
+            let Some(image) = image else {
+                return false;
+            };
+            if let Some(video) = self.videos.iter_mut().find(|v| v.id == request.key) {
+                video.image = Some(image);
+                return ui.visible().any(|i| self.videos.get(i).is_some_and(|v| v.id == request.key));
+            }
+            return false;
+        }
+        // Keep decoded pictures near the view only, so long result lists stay small.
+        let first = ui.visible().next().unwrap_or(self.offset);
+        let keep = first.saturating_sub(24)..first + 60;
+        for (index, video) in self.videos.iter_mut().enumerate() {
+            if !keep.contains(&index) && video.thumb_attempted {
+                video.image = None;
+                video.thumb_attempted = false;
+            }
+        }
+        if self.page == Page::Detail || self.engine.is_some() {
+            return false;
+        }
+        let next = ui.visible().chain(ui.visible().max().map_or(0, |i| i + 1)..first + 24)
+            .find(|i| self.videos.get(*i).is_some_and(|v| !v.thumb_attempted));
+        let Some(index) = next else {
+            return false;
+        };
+        self.videos[index].thumb_attempted = true;
+        let id = self.videos[index].id.clone();
+        let url = native::thumbnail_url(&id);
+        let request = sex_fetch::Request::get(&url);
+        if let Ok(exchange) = net::Exchange::start(window, &request, None, native::MAX_THUMBNAIL) {
+            self.thumb_request = Some(SideRequest { key: id, exchange });
         }
         false
     }
@@ -1662,6 +1835,30 @@ impl App {
         }
     }
 
+    fn poll_suggestions(&mut self, window: &mut Window) -> bool {
+        let Some(mut request) = self.suggest_request.take() else {
+            return false;
+        };
+        let reply = match request.exchange.poll(window) {
+            Ok(false) => {
+                self.suggest_request = Some(request);
+                return false;
+            }
+            Ok(true) => request.exchange.finish(),
+            Err(e) => Err(e),
+        };
+        if !self.editing || self.query.trim() != request.key {
+            return false;
+        }
+        match reply {
+            Ok(reply) if reply.head.status == 200 => {
+                self.suggestions = native::suggestions(&String::from_utf8_lossy(&reply.body));
+                !self.suggestions.is_empty()
+            }
+            _ => false,
+        }
+    }
+
     fn maybe_suggest(&mut self, window: &mut Window) -> bool {
         let query = self.query.trim();
         if !self.editing
@@ -1673,6 +1870,18 @@ impl App {
             return false;
         }
         self.suggested_query = query.into();
+        if self.bridge.is_empty() {
+            let url = format!("{}{}", native::SUGGEST_URL, escape(query));
+            if let Some(mut request) = self.suggest_request.take() {
+                request.exchange.cancel(window);
+            }
+            if let Ok(exchange) =
+                net::Exchange::start(window, &sex_fetch::Request::get(&url), None, 64 * 1024)
+            {
+                self.suggest_request = Some(SideRequest { key: query.into(), exchange });
+            }
+            return false;
+        }
         let path = format!("/suggest?q={}", escape(query));
         if let Ok((200, body)) = self.request(window, &path) {
             self.suggestions = String::from_utf8_lossy(body)
@@ -2043,6 +2252,27 @@ fn playlist_id(query: &str) -> Option<&str> {
     .then_some(id)
 }
 
+/// Undo [`escape`]: the query a native search route carries.
+fn unescape(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let hex = |b: u8| char::from(b).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn escape(input: &str) -> String {
     let mut result = String::new();
     for byte in input.bytes() {
@@ -2085,7 +2315,11 @@ extern "C" fn run() -> ! {
     loop {
         let delay = if app.engine.is_some() && !app.playback_ended {
             5
-        } else if app.transfer.is_some() || app.auxiliary.is_some() || app.native_request.is_some()
+        } else if app.transfer.is_some()
+            || app.auxiliary.is_some()
+            || app.native_request.is_some()
+            || app.thumb_request.is_some()
+            || app.suggest_request.is_some()
         {
             10
         } else {
@@ -2127,7 +2361,9 @@ extern "C" fn run() -> ! {
                     }
                     true
                 } else {
+                    app.more_results(&mut window);
                     app.poll_native(&mut window)
+                        || app.poll_suggestions(&mut window)
                         || app.check_playback(&mut window)
                         || app.download(&mut window)
                         || app.maybe_suggest(&mut window)
