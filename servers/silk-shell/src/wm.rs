@@ -279,6 +279,23 @@ impl Rect {
     }
 }
 
+/// Automatic arranging: the tiled window under the point (`px`, `py`) that a
+/// dragged window `skip` would trade places with when let go there.
+pub fn drop_target(rects: &[Rect], skip: usize, px: i32, py: i32) -> Option<usize> {
+    let (px, py) = (px as i64, py as i64);
+    rects.iter().enumerate().find(|(i, r)| {
+        *i != skip && px >= r.x as i64 && px < r.right() && py >= r.y as i64 && py < r.bottom()
+    }).map(|(i, _)| i)
+}
+
+/// Master-stack: the master width, in percent, that puts the border between
+/// the master and the stack at screen x `at`.
+pub fn master_pct_at(area: Rect, gap_outer: u32, at: i32) -> u8 {
+    let work = area.inset(gap_outer);
+    if work.w == 0 { return Tiling::DEFAULT.master_pct; }
+    ((at - work.x).max(0) as i64 * 100 / work.w as i64).clamp(MASTER_MIN as i64, MASTER_MAX as i64) as u8
+}
+
 /// Per-workspace tiling settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tiling {
@@ -298,6 +315,12 @@ pub const MASTER_STEP: u8 = 5;
 
 impl Tiling {
     pub const DEFAULT: Self = Self { layout: Layout::MasterStack, before_monocle: Layout::MasterStack, master_pct: 55, gap_inner: 6, gap_outer: 8 };
+    /// How a workspace starts: Hyprland's dwindle, unless Tatami names another layout.
+    pub const STARTING: Self = Self { layout: Layout::Dwindle, before_monocle: Layout::Dwindle, ..Self::DEFAULT };
+    /// The layout Tatami's "Layout for new windows" names (`windows.layout`).
+    pub fn chosen(index: i32) -> Layout {
+        match index { 1 => Layout::MasterStack, 2 => Layout::Grid, _ => Layout::Dwindle }
+    }
     pub fn grow_master(&mut self, by: i8) -> bool {
         let next = (self.master_pct as i16 + by as i16).clamp(MASTER_MIN as i16, MASTER_MAX as i16) as u8;
         core::mem::replace(&mut self.master_pct, next) != next

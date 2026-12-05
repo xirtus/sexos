@@ -191,3 +191,17 @@ ui-date = תאריך
 ui-time = שעה
 ui-number = מספר
 ui-week-starts-on = השבוע מתחיל ב־
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = חלונות
+setup-windows-sub = איך החלונות צריכים להתנהג? אפשר להחליף בכל זמן ב־{ -tatami } או במרכז הבקרה של משגר Super.
+setup-windows-tiling = פריסה אוטומטית
+setup-windows-tiling-about = החלונות חולקים את המסך זה לצד זה, כמו ב־Hyprland. גררו חלון אחד על אחר כדי להחליף ביניהם.
+setup-windows-freely = חופשי
+setup-windows-freely-about = הזיזו ושנו גודל חלונות בעצמכם, חופפים, כמו ב־Mac או ב־KDE Plasma.
+ui-windows = חלונות
+ui-arrange-windows = סידור חלונות
+ui-tiling-layout = פריסת אריחים
+ui-also-in-the-super-launcher-s-control-hub = גם במרכז הבקרה של משגר Super
+ui-how-the-screen-is-shared-between-windows = איך המסך מתחלק בין החלונות
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = לחצו לחיצה ימנית על שורת כותרת ובחרו „ללא פריסה” כדי שחלון יישאר צף.

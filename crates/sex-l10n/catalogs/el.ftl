@@ -190,3 +190,17 @@ ui-date = Ημερομηνία
 ui-time = Ώρα
 ui-number = Αριθμός
 ui-week-starts-on = Η εβδομάδα ξεκινά
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Παράθυρα
+setup-windows-sub = Πώς θέλετε να συμπεριφέρονται τα παράθυρα; Μπορείτε να το αλλάξετε οποιαδήποτε στιγμή στο { -tatami } ή στο Κέντρο ελέγχου του εκκινητή Super.
+setup-windows-tiling = Παράθεση
+setup-windows-tiling-about = Τα παράθυρα μοιράζονται την οθόνη δίπλα-δίπλα, όπως στο Hyprland. Σύρετε ένα πάνω σε άλλο για να ανταλλάξουν θέση.
+setup-windows-freely = Ελεύθερα
+setup-windows-freely-about = Μετακινήστε και αλλάξτε μέγεθος στα παράθυρα μόνοι σας, επικαλυπτόμενα, όπως σε Mac ή KDE Plasma.
+ui-windows = Παράθυρα
+ui-arrange-windows = Διάταξη παραθύρων
+ui-tiling-layout = Διάταξη παράθεσης
+ui-also-in-the-super-launcher-s-control-hub = Επίσης στο Κέντρο ελέγχου του εκκινητή Super
+ui-how-the-screen-is-shared-between-windows = Πώς μοιράζεται η οθόνη ανάμεσα στα παράθυρα
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Κάντε δεξί κλικ σε μια γραμμή τίτλου και επιλέξτε Χωρίς παράθεση για να μείνει ένα παράθυρο αιωρούμενο.

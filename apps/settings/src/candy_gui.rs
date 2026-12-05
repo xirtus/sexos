@@ -4168,6 +4168,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
         Step::Layout => ("setup-keyboard-title", "setup-keyboard-sub"),
         Step::Zone => ("setup-zone-title", "setup-zone-sub"),
         Step::Account => ("setup-account-title", "setup-account-sub"),
+        Step::Windows => ("setup-step-windows", "setup-windows-sub"),
         Step::Idle => ("setup-step-idle", "setup-idle-sub"),
         Step::Done => ("setup-done-title", "setup-done-sub"),
     };
@@ -4371,6 +4372,33 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let lw = g.measure(1, 11, lbl.as_bytes()).min(bw - 8);
                 draw_sans_bold(buf, w, h, g, bx + bw / 2 - lw / 2, byy + 8, bw - 8, 11, lbl.as_bytes(), pal.text_on_accent);
                 gui.push_hit(bx, byy, bw, 28, act);
+            }
+        }
+        Step::Windows => {
+            for (i, (title, about)) in setup::ARRANGE.iter().enumerate() {
+                let sel = i == s.arrange;
+                let act = UiAction::SetupPick(i);
+                let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
+                let card_h = 76;
+                fill_rounded_rect(buf, w, h, px, ry, pw, card_h, 10, fill);
+                // A small picture of the arrangement: tiles, or overlapping windows.
+                let (ix, iy, iw, ih) = (px + 14, ry + 14, 72, 48);
+                fill_rounded_rect(buf, w, h, ix, iy, iw, ih, 6, pal.control);
+                let ink = if sel { pal.accent } else { pal.text_dim };
+                if i == 0 {
+                    fill_rounded_rect(buf, w, h, ix + 4, iy + 4, 32, ih - 8, 3, ink);
+                    fill_rounded_rect(buf, w, h, ix + 40, iy + 4, 28, (ih - 12) / 2, 3, ink);
+                    fill_rounded_rect(buf, w, h, ix + 40, iy + 8 + (ih - 12) / 2, 28, (ih - 12) / 2, 3, ink);
+                } else {
+                    fill_rounded_rect(buf, w, h, ix + 6, iy + 6, 38, 26, 3, pal.text_dim);
+                    fill_rounded_rect(buf, w, h, ix + 26, iy + 16, 40, 26, 3, ink);
+                }
+                let tx = ix + iw + 16;
+                draw_sans_bold(buf, w, h, g, tx, ry + 18, pw - (tx - px) - 40, 14, tr(title).as_bytes(), pal.text);
+                draw_sans_sm(buf, w, h, g, tx, ry + 44, pw - (tx - px) - 40, tr(about).as_bytes(), if sel { pal.text } else { pal.text_dim });
+                if sel { check(buf, w, h, px + pw - 28, ry + 18, pal.accent); }
+                gui.push_hit(px, ry, pw, card_h, act);
+                ry += card_h + 10;
             }
         }
         Step::Idle => {

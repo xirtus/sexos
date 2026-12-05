@@ -192,3 +192,17 @@ ui-date = Data
 ui-time = Godzina
 ui-number = Liczba
 ui-week-starts-on = Tydzień zaczyna się w
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Okna
+setup-windows-sub = Jak mają się zachowywać okna? Możesz to zmienić w każdej chwili w { -tatami } lub w Centrum sterowania programu uruchamiającego Super.
+setup-windows-tiling = Kafelki
+setup-windows-tiling-about = Okna dzielą ekran obok siebie, jak w Hyprland. Przeciągnij jedno na drugie, aby je zamienić.
+setup-windows-freely = Swobodnie
+setup-windows-freely-about = Przesuwaj okna i zmieniaj ich rozmiar samodzielnie, nakładając je, jak na Macu lub w KDE Plasma.
+ui-windows = Okna
+ui-arrange-windows = Układanie okien
+ui-tiling-layout = Układ kafelków
+ui-also-in-the-super-launcher-s-control-hub = Także w Centrum sterowania programu uruchamiającego Super
+ui-how-the-screen-is-shared-between-windows = Jak ekran jest dzielony między okna
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Kliknij prawym przyciskiem pasek tytułu i wybierz Nie układaj, aby okno pozostało pływające.

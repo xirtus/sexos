@@ -190,3 +190,17 @@ ui-date = Fecha
 ui-time = Hora
 ui-number = Número
 ui-week-starts-on = La semana empieza el
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Ventanas
+setup-windows-sub = ¿Cómo deben comportarse las ventanas? Puedes cambiarlo cuando quieras en { -tatami } o en el Centro de control del lanzador Super.
+setup-windows-tiling = Mosaico
+setup-windows-tiling-about = Las ventanas se reparten la pantalla una junto a otra, como en Hyprland. Arrastra una sobre otra para intercambiarlas.
+setup-windows-freely = Libre
+setup-windows-freely-about = Mueve y ajusta las ventanas tú mismo, superpuestas, como en un Mac o en KDE Plasma.
+ui-windows = Ventanas
+ui-arrange-windows = Organizar ventanas
+ui-tiling-layout = Diseño de mosaico
+ui-also-in-the-super-launcher-s-control-hub = También en el Centro de control del lanzador Super
+ui-how-the-screen-is-shared-between-windows = Cómo se reparte la pantalla entre las ventanas
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Haz clic derecho en una barra de título y elige No usar mosaico para dejar una ventana flotando.

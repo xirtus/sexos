@@ -188,3 +188,17 @@ ui-date = 日期
 ui-time = 時間
 ui-number = 數字
 ui-week-starts-on = 每週開始於
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = 視窗
+setup-windows-sub = 視窗應如何排列？你可以隨時在 { -tatami } 或 Super 啟動器的控制中心切換。
+setup-windows-tiling = 並排
+setup-windows-tiling-about = 視窗像 Hyprland 一樣並排分享螢幕。將一個視窗拖到另一個上即可互換位置。
+setup-windows-freely = 自由
+setup-windows-freely-about = 像 Mac 或 KDE Plasma 一樣，自己移動和調整視窗大小，可以重疊。
+ui-windows = 視窗
+ui-arrange-windows = 排列視窗
+ui-tiling-layout = 並排佈局
+ui-also-in-the-super-launcher-s-control-hub = 也在 Super 啟動器的控制中心
+ui-how-the-screen-is-shared-between-windows = 螢幕如何在視窗之間分配
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = 在標題列上按右鍵並選擇「不要並排」，可讓視窗保持浮動。

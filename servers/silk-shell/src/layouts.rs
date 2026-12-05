@@ -43,9 +43,14 @@ struct Node {
     a: u8,
     b: u8,
     parent: u8,
+    /// For a split: the first half's share of the tile, in percent.
+    pct: u8,
 }
 
-const FREE: Node = Node { used: false, leaf: 0, a: NONE, b: NONE, parent: NONE };
+const FREE: Node = Node { used: false, leaf: 0, a: NONE, b: NONE, parent: NONE, pct: 50 };
+
+/// A split's first half never gets less than this share, or more than 100 minus it.
+pub const SPLIT_MIN: u8 = 10;
 
 /// Where a window of the tree goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,45 +165,78 @@ impl Dwindle {
         changed
     }
 
-    /// The splits from the root down to window `id`: (depth, bits), where
-    /// bit d is set when the path takes the second half at depth d.
-    fn path(&self, id: u32) -> Option<(u8, u32)> {
+    /// The nodes from the root down to window `id`, root first, with how
+    /// many there are (the leaf included).
+    fn chain(&self, id: u32) -> Option<([u8; MAX_LEAVES + 1], usize)> {
         let mut n = self.find(id)?;
-        let mut rev = [false; MAX_LEAVES];
-        let mut depth = 0usize;
+        let mut rev = [NONE; MAX_LEAVES + 1];
+        let mut len = 0usize;
         loop {
+            if len > MAX_LEAVES { return None; }
+            rev[len] = n;
+            len += 1;
             let parent = self.nodes[n as usize].parent;
             if parent == NONE { break; }
-            if depth >= MAX_LEAVES { return None; }
-            rev[depth] = self.nodes[parent as usize].b == n;
-            depth += 1;
             n = parent;
         }
-        let mut bits = 0u32;
-        for d in 0..depth { if rev[depth - 1 - d] { bits |= 1 << d; } }
-        Some((depth as u8, bits))
+        let mut out = [NONE; MAX_LEAVES + 1];
+        for i in 0..len { out[i] = rev[len - 1 - i]; }
+        Some((out, len))
+    }
+
+    /// The two halves split node `node` makes of tile `r`.
+    fn halves(&self, node: u8, depth: usize, r: Rect) -> (Rect, Rect) {
+        let pct = self.nodes[node as usize].pct.clamp(SPLIT_MIN, 100 - SPLIT_MIN) as u64;
+        match Split::at_depth(depth as u8) {
+            Split::Side => {
+                let first = (r.w as u64 * pct / 100) as u32;
+                (Rect::new(r.x, r.y, first, r.h), Rect::new(r.x + first as i32, r.y, r.w - first, r.h))
+            }
+            Split::Stack => {
+                let first = (r.h as u64 * pct / 100) as u32;
+                (Rect::new(r.x, r.y, r.w, first), Rect::new(r.x, r.y + first as i32, r.w, r.h - first))
+            }
+        }
     }
 
     /// Window `id`'s tile in `area`, with `gap_outer` around the edge and
     /// `gap_inner` between neighbours, as `wm::tile` keeps them.
     pub fn place(&self, area: Rect, gap_inner: u32, gap_outer: u32, id: u32) -> Option<Placed> {
-        let (depth, bits) = self.path(id)?;
+        let (chain, len) = self.chain(id)?;
         let work = area.inset(gap_outer);
         let mut r = work;
-        for d in 0..depth {
-            let second = bits & (1 << d) != 0;
-            r = match Split::at_depth(d) {
-                Split::Side => {
-                    let first = r.w / 2;
-                    if second { Rect::new(r.x + first as i32, r.y, r.w - first, r.h) } else { Rect::new(r.x, r.y, first, r.h) }
-                }
-                Split::Stack => {
-                    let first = r.h / 2;
-                    if second { Rect::new(r.x, r.y + first as i32, r.w, r.h - first) } else { Rect::new(r.x, r.y, r.w, first) }
-                }
-            };
+        for d in 0..len - 1 {
+            let (a, b) = self.halves(chain[d], d, r);
+            r = if self.nodes[chain[d] as usize].b == chain[d + 1] { b } else { a };
         }
+        let depth = (len - 1) as u8;
         Some(Placed { rect: gap(work, r, gap_inner), depth, split: if depth == 0 { None } else { Some(Split::at_depth(depth - 1)) } })
+    }
+
+    /// Moves the border on one side of window `id` (Hyprland's resize of a
+    /// tiled window): the nearest split above `id` that has that border
+    /// takes `at` (a screen x for left/right, y for up/down) as its new
+    /// dividing line. False when that side of `id` is the screen edge.
+    pub fn resize(&mut self, area: Rect, gap_outer: u32, id: u32, side: crate::wm::Dir, at: i32) -> bool {
+        use crate::wm::Dir;
+        let Some((chain, len)) = self.chain(id) else { return false };
+        let want = match side { Dir::Left | Dir::Right => Split::Side, Dir::Up | Dir::Down => Split::Stack };
+        // The border is on the far side of `id` when it sits in a split's first half.
+        let first_half = matches!(side, Dir::Right | Dir::Down);
+        let mut r = area.inset(gap_outer);
+        let mut best: Option<(u8, Rect)> = None;
+        for d in 0..len - 1 {
+            let node = chain[d];
+            let in_first = self.nodes[node as usize].a == chain[d + 1];
+            if Split::at_depth(d as u8) == want && in_first == first_half { best = Some((node, r)); }
+            let (a, b) = self.halves(node, d, r);
+            r = if in_first { a } else { b };
+        }
+        let Some((node, tile)) = best else { return false };
+        let (start, size) = match want { Split::Side => (tile.x, tile.w), Split::Stack => (tile.y, tile.h) };
+        if size == 0 { return false; }
+        let pct = ((at - start).max(0) as u64 * 100 / size as u64).clamp(SPLIT_MIN as u64, 100 - SPLIT_MIN as u64) as u8;
+        core::mem::replace(&mut self.nodes[node as usize].pct, pct) != pct
     }
 }
 

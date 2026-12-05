@@ -9,7 +9,7 @@ mod wm;
 mod layouts;
 
 use layouts::*;
-use wm::{binding, code, Chord, Chords, Layout, Mods, Rect, WmAction};
+use wm::{binding, code, Chord, Chords, Dir, Layout, Mods, Rect, WmAction};
 
 const AREA: Rect = Rect::new(0, 48, 1280, 752);
 
@@ -245,4 +245,65 @@ fn background_tabs_are_only_a_groups_unshown_tabs() {
     assert_eq!(behind(ids, 3, active, 8), Some(1));
     active = cycle(active, 3, 1);
     assert_eq!(behind(ids, 3, active, 7), None);
+}
+
+// ── Automatic arranging: dragging a tiled window's edge moves its split ──
+
+#[test]
+fn dragging_a_dwindle_edge_moves_the_split_both_neighbours_share() {
+    let mut t = Dwindle::new();
+    assert!(t.sync(&[1, 2, 3], None));
+    // 1 | (2 over 3): the root splits side by side at 50%.
+    let before = rects(&t, &[1, 2, 3], 6, 8);
+    let work = AREA.inset(8);
+    let border = work.x + (work.w as i32) * 70 / 100;
+    assert!(t.resize(AREA, 8, 1, Dir::Right, border));
+    let after = rects(&t, &[1, 2, 3], 6, 8);
+    assert!(after[0].rect.w > before[0].rect.w, "window 1 grew: {:?} -> {:?}", before[0], after[0]);
+    assert!(after[1].rect.w < before[1].rect.w && after[2].rect.w == after[1].rect.w);
+    for i in 0..3 { assert!(inside(&after[i].rect)); for j in 0..i { assert!(apart(&after[i].rect, &after[j].rect)); } }
+    // Window 2's left edge is the same border, seen from the other side.
+    assert!(t.resize(AREA, 8, 2, Dir::Left, work.x + (work.w as i32) * 40 / 100));
+    let back = rects(&t, &[1, 2, 3], 6, 8);
+    assert!(back[0].rect.w < before[0].rect.w);
+    // 2 over 3: moving 2's bottom edge moves the stack split only.
+    let w0 = back[0].rect;
+    assert!(t.resize(AREA, 8, 2, Dir::Down, back[1].rect.y + 100));
+    let stacked = rects(&t, &[1, 2, 3], 6, 8);
+    assert_eq!(stacked[0].rect, w0);
+    assert!(stacked[1].rect.h < back[1].rect.h && stacked[2].rect.h > back[2].rect.h);
+}
+
+#[test]
+fn a_screen_edge_does_not_resize_and_splits_stay_usable() {
+    let mut t = Dwindle::new();
+    assert!(t.sync(&[1, 2], None));
+    // Window 1's left side is the screen edge: nothing to move.
+    assert!(!t.resize(AREA, 8, 1, Dir::Left, 400));
+    assert!(!t.resize(AREA, 8, 1, Dir::Up, 400));
+    // Far past the screen: clamped, both windows keep real room.
+    assert!(t.resize(AREA, 8, 1, Dir::Right, 100_000));
+    let p = rects(&t, &[1, 2], 6, 8);
+    assert!(p[1].rect.w >= AREA.w * SPLIT_MIN as u32 / 100 - 16, "{:?}", p);
+    // Swapping keeps the split where it was.
+    let w = p[0].rect.w;
+    assert!(t.swap(1, 2));
+    assert_eq!(t.place(AREA, 6, 8, 2).unwrap().rect.w, w);
+}
+
+#[test]
+fn a_dropped_window_trades_places_with_the_tile_under_the_pointer() {
+    let tiles = [Rect::new(0, 48, 640, 752), Rect::new(640, 48, 640, 376), Rect::new(640, 424, 640, 376)];
+    // Dragged window 0 hovers over itself: no target; over tile 2: tile 2.
+    assert_eq!(wm::drop_target(&tiles, 0, 100, 100), None);
+    assert_eq!(wm::drop_target(&tiles, 0, 900, 600), Some(2));
+    assert_eq!(wm::drop_target(&tiles, 0, 900, 100), Some(1));
+    assert_eq!(wm::drop_target(&tiles, 0, 900, 10), None);
+    // The master border follows the pointer, inside its limits.
+    let work = AREA.inset(8);
+    assert!((69..=70).contains(&wm::master_pct_at(AREA, 8, work.x + work.w as i32 * 70 / 100)));
+    assert_eq!(wm::master_pct_at(AREA, 8, 0), wm::MASTER_MIN);
+    assert_eq!(wm::master_pct_at(AREA, 8, 99_999), wm::MASTER_MAX);
+    assert_eq!(wm::Tiling::STARTING.layout, Layout::Dwindle);
+    assert_eq!(wm::Tiling::chosen(1), Layout::MasterStack);
 }

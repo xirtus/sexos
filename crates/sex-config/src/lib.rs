@@ -179,6 +179,10 @@ pub mod id {
     /// How dates, times and numbers are written: "same" as the language, or another
     /// language's conventions (English menus with German dates).
     pub const FORMATS: u16 = 63;
+    /// How windows are arranged: tiled automatically (Hyprland-style) or placed freely.
+    pub const ARRANGE: u16 = 64;
+    /// The tiling layout a workspace uses for its windows.
+    pub const TILE_LAYOUT: u16 = 65;
 }
 
 /// Programs (program store names) the Shell may start at login and whose
@@ -202,6 +206,10 @@ pub const SHORTCUT_KEYS: &[&str] = &[
 pub const CORNER_ACTIONS: &[&str] = &["none", "overview", "launcher", "notifications", "lock"];
 
 /// Themes, in `sex_theme::Mode` setting order. Append-only.
+/// `desktop.arrange`: tile every window, or leave windows where they are put.
+pub const ARRANGE: &[&str] = &["automatic", "free"];
+/// `desktop.tile_layout`, in `wm::Tiling::chosen` order. Append only.
+pub const TILE_LAYOUTS: &[&str] = &["dwindle", "master", "grid"];
 pub const THEMES: &[&str] = &["Light", "Dark", "High contrast"];
 
 /// The answer a program's first-run question gets without asking (`sex_pdx::package`
@@ -275,6 +283,8 @@ pub const KEYS: &[Key] = &[
     Key { id: id::CORNER_BOTTOM_RIGHT, name: "desktop.corner_bottom_right", label: "Bottom-right corner", kind: Kind::Choice(CORNER_ACTIONS), default: 0 },
     Key { id: id::WIDGETS, name: "desktop.widgets", label: "Clock, weather and system widgets on the desktop", kind: Kind::Bool, default: 0 },
     Key { id: id::WEATHER, name: "desktop.weather", label: "Weather widget (asks Open-Meteo about your clock's city)", kind: Kind::Bool, default: 1 },
+    Key { id: id::ARRANGE, name: "desktop.arrange", label: "Arrange windows", kind: Kind::Choice(ARRANGE), default: 0 },
+    Key { id: id::TILE_LAYOUT, name: "desktop.tile_layout", label: "Tiling layout", kind: Kind::Choice(TILE_LAYOUTS), default: 0 },
     Key { id: id::SCALE, name: "display.scale", label: "Scale (0 automatic)", kind: int(0, 3), default: 0 },
     Key { id: id::LAYOUT, name: "keyboard.layout", label: "Keyboard layout", kind: Kind::Choice(LAYOUTS), default: 0 },
     Key { id: id::REPEAT_DELAY, name: "keyboard.repeat_delay_ms", label: "Repeat delay (ms)", kind: int(150, 1000), default: 400 },

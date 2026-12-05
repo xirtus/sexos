@@ -190,3 +190,17 @@ ui-date = თარიღი
 ui-time = დრო
 ui-number = რიცხვი
 ui-week-starts-on = კვირა იწყება
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = ფანჯრები
+setup-windows-sub = როგორ უნდა მოიქცნენ ფანჯრები? ნებისმიერ დროს შეგიძლიათ შეცვალოთ { -tatami }-ში ან Super გამშვების მართვის ცენტრში.
+setup-windows-tiling = ფილებად
+setup-windows-tiling-about = ფანჯრები ეკრანს გვერდიგვერდ იყოფენ, როგორც Hyprland-ში. ადგილების გასაცვლელად ერთი მეორეზე გადაათრიეთ.
+setup-windows-freely = თავისუფლად
+setup-windows-freely-about = ფანჯრები თავად გადაადგილეთ და შეცვალეთ ზომა, ერთმანეთზე გადაფარვით, როგორც Mac-ზე ან KDE Plasma-ში.
+ui-windows = ფანჯრები
+ui-arrange-windows = ფანჯრების განლაგება
+ui-tiling-layout = ფილების განლაგება
+ui-also-in-the-super-launcher-s-control-hub = ასევე Super გამშვების მართვის ცენტრში
+ui-how-the-screen-is-shared-between-windows = როგორ იყოფა ეკრანი ფანჯრებს შორის
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = ფანჯრის მცურავად დასატოვებლად სათაურის ზოლზე მარჯვენა ღილაკით დააწკაპუნეთ და აირჩიეთ „ფილებად არა“.

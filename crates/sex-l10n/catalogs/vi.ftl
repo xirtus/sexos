@@ -187,3 +187,17 @@ ui-date = Ngày
 ui-time = Giờ
 ui-number = Số
 ui-week-starts-on = Tuần bắt đầu vào
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Cửa sổ
+setup-windows-sub = Cửa sổ nên hoạt động thế nào? Bạn có thể đổi bất cứ lúc nào trong { -tatami } hoặc Trung tâm điều khiển của trình khởi chạy Super.
+setup-windows-tiling = Xếp ô
+setup-windows-tiling-about = Các cửa sổ chia màn hình cạnh nhau, giống Hyprland. Kéo cửa sổ này lên cửa sổ khác để đổi chỗ.
+setup-windows-freely = Tự do
+setup-windows-freely-about = Tự di chuyển và đổi kích thước cửa sổ, chồng lên nhau, giống Mac hoặc KDE Plasma.
+ui-windows = Cửa sổ
+ui-arrange-windows = Sắp xếp cửa sổ
+ui-tiling-layout = Bố cục xếp ô
+ui-also-in-the-super-launcher-s-control-hub = Cũng có trong Trung tâm điều khiển của trình khởi chạy Super
+ui-how-the-screen-is-shared-between-windows = Cách màn hình được chia giữa các cửa sổ
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Nhấp chuột phải vào thanh tiêu đề và chọn Không xếp ô để giữ cửa sổ nổi.

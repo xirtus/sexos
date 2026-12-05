@@ -187,3 +187,17 @@ ui-date = 날짜
 ui-time = 시간
 ui-number = 숫자
 ui-week-starts-on = 주 시작 요일
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = 창
+setup-windows-sub = 창을 어떻게 배치할까요? { -tatami } 또는 Super 실행기의 제어 센터에서 언제든지 바꿀 수 있습니다.
+setup-windows-tiling = 타일
+setup-windows-tiling-about = Hyprland처럼 창들이 화면을 나란히 나눠 씁니다. 창을 다른 창 위로 끌어 놓으면 서로 바뀝니다.
+setup-windows-freely = 자유 배치
+setup-windows-freely-about = Mac이나 KDE Plasma처럼 창을 겹쳐 두고 직접 옮기고 크기를 바꿉니다.
+ui-windows = 창
+ui-arrange-windows = 창 배치
+ui-tiling-layout = 타일 레이아웃
+ui-also-in-the-super-launcher-s-control-hub = Super 실행기의 제어 센터에도 있습니다
+ui-how-the-screen-is-shared-between-windows = 화면을 창들 사이에 나누는 방식
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = 제목 표시줄을 오른쪽 클릭하고 타일 안 함을 선택하면 창이 떠 있는 상태로 유지됩니다.

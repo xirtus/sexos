@@ -190,3 +190,17 @@ ui-date = Datum
 ui-time = Uhrzeit
 ui-number = Zahl
 ui-week-starts-on = Woche beginnt am
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Fenster
+setup-windows-sub = Wie sollen sich Fenster verhalten? Du kannst jederzeit in { -tatami } oder im Control Hub des Super-Starters wechseln.
+setup-windows-tiling = Kacheln
+setup-windows-tiling-about = Fenster teilen sich den Bildschirm nebeneinander, wie bei Hyprland. Zieh eins auf ein anderes, um sie zu tauschen.
+setup-windows-freely = Frei
+setup-windows-freely-about = Fenster selbst verschieben und skalieren, überlappend, wie auf einem Mac oder in KDE Plasma.
+ui-windows = Fenster
+ui-arrange-windows = Fenster anordnen
+ui-tiling-layout = Kachel-Layout
+ui-also-in-the-super-launcher-s-control-hub = Auch im Control Hub des Super-Starters
+ui-how-the-screen-is-shared-between-windows = Wie sich die Fenster den Bildschirm teilen
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Rechtsklick auf eine Titelleiste und „Nicht kacheln“ wählen, damit ein Fenster frei schwebt.

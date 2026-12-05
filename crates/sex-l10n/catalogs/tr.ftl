@@ -190,3 +190,17 @@ ui-date = Tarih
 ui-time = Saat
 ui-number = Sayı
 ui-week-starts-on = Hafta başlangıcı
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Pencereler
+setup-windows-sub = Pencereler nasıl davransın? İstediğin zaman { -tatami } içinden veya Super başlatıcısının Denetim Merkezi’nden değiştirebilirsin.
+setup-windows-tiling = Döşeme
+setup-windows-tiling-about = Pencereler ekranı yan yana paylaşır, Hyprland gibi. Yer değiştirmek için birini diğerinin üzerine sürükle.
+setup-windows-freely = Serbest
+setup-windows-freely-about = Pencereleri kendin taşı ve boyutlandır, üst üste, Mac veya KDE Plasma gibi.
+ui-windows = Pencereler
+ui-arrange-windows = Pencereleri düzenle
+ui-tiling-layout = Döşeme düzeni
+ui-also-in-the-super-launcher-s-control-hub = Super başlatıcısının Denetim Merkezi’nde de
+ui-how-the-screen-is-shared-between-windows = Ekranın pencereler arasında nasıl paylaşıldığı
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Bir pencereyi serbest bırakmak için başlık çubuğuna sağ tıklayıp Döşeme yapma’yı seç.

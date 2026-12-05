@@ -187,3 +187,17 @@ ui-date = 日付
 ui-time = 時刻
 ui-number = 数値
 ui-week-starts-on = 週の始まり
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = ウインドウ
+setup-windows-sub = ウインドウの動作を選んでください。{ -tatami } または Super ランチャーのコントロールハブでいつでも切り替えられます。
+setup-windows-tiling = タイル
+setup-windows-tiling-about = Hyprland のように、ウインドウが画面を並べて分け合います。入れ替えるには一方をもう一方へドラッグします。
+setup-windows-freely = 自由配置
+setup-windows-freely-about = Mac や KDE Plasma のように、ウインドウを重ねて自分で移動・サイズ変更します。
+ui-windows = ウインドウ
+ui-arrange-windows = ウインドウの配置
+ui-tiling-layout = タイルのレイアウト
+ui-also-in-the-super-launcher-s-control-hub = Super ランチャーのコントロールハブにもあります
+ui-how-the-screen-is-shared-between-windows = 画面をウインドウ間でどう分けるか
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = タイトルバーを右クリックして「タイルしない」を選ぶと、そのウインドウはフローティングのままになります。

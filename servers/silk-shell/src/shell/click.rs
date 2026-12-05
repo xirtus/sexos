@@ -348,6 +348,7 @@ pub(crate) unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8)
                     // ── Rim drag (no light hovered) ──
                     if let Some(surface_id) = active_surface_for_frame(frame_id) {
                         if surface_is_alive(surface_id) {
+                            let _ = tile_drag::drag_begin(frame_id);
                             try_transition(InteractionState::Dragging { surface_id, current_x: px, current_y: py });
                             silk_drag_begin_mark(surface_id, px, py);
                             unsafe {
@@ -384,7 +385,7 @@ pub(crate) unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8)
                             let edge = compute_resize_edge(px, py, bx, by, bw, bh);
                             serial_println!("[silk.resize.hit] frame={} surface={} edge={:?} x={} y={}", frame_id, surface_id, edge, px, py);
                             // A window sized by hand stays that size: the tiling leaves it be.
-                            if !frame_is_zoomed(frame_id) { set_frame_floating(frame_id, true); }
+                            if !frame_is_zoomed(frame_id) && !tile_drag::resize_begin(frame_id) { set_frame_floating(frame_id, true); }
                             try_transition(InteractionState::Resizing {
                                 surface_id,
                                 edge,
@@ -504,6 +505,7 @@ pub(crate) unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8)
     if !silkbar_handled && is_content_hit && allow_drag_begin
         && point_in_surface(px, py, FOCUSED_SURFACE_ID)
     {
+        if let Some(fid) = frame_for_surface(FOCUSED_SURFACE_ID) { let _ = tile_drag::drag_begin(fid); }
         try_transition(InteractionState::Dragging { surface_id: FOCUSED_SURFACE_ID, current_x: px, current_y: py });
         silk_drag_begin_mark(FOCUSED_SURFACE_ID, px, py);
         serial_println!("[shell.interact.drag.begin] sid={} x={} y={}", FOCUSED_SURFACE_ID, px, py);

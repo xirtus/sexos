@@ -950,6 +950,34 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
         );
     }
 
+    // Windows row: "Windows", then Tiling | Freely (`desktop.arrange`).
+    {
+        let row = l.windows_row;
+        let rad = row.3 / 2;
+        fill_rounded(fb, w, h, total, row, rad, p.tile_bg);
+        stroke_rounded(fb, w, h, total, row, rad, s, p.divider);
+        let ty = row.1 + row.3.saturating_sub(ui_h) / 2;
+        let lx = row.0 + 10 * s;
+        draw_text_ui(fb, w, h, total, b"Windows", lx, ty, p.ink, sc, l.btn_tiling.0.saturating_sub(lx + 4 * s), true);
+        for &(br, label, on, target) in &[
+            (l.btn_tiling, &b"Tiling"[..], st.tiling, HitTarget::BtnTiling),
+            (l.btn_freely, &b"Freely"[..], !st.tiling, HitTarget::BtnFreely),
+        ] {
+            let bhov = hov == target.hover_code();
+            let brad = br.3 / 2;
+            if on {
+                fill_rounded(fb, w, h, total, br, brad, p.accent_fill);
+            } else if bhov {
+                fill_rounded(fb, w, h, total, br, brad, p.tile_hover);
+            }
+            if bhov { stroke_rounded(fb, w, h, total, br, brad, s, p.accent); }
+            let ink = if on { p.on_accent } else { p.ink };
+            let tw = super::glyphs::ui_width(label, sc).unwrap_or(0).min(br.2);
+            let tx = br.0 + br.2.saturating_sub(tw) / 2;
+            draw_text_ui(fb, w, h, total, label, tx, br.1 + br.3.saturating_sub(ui_h) / 2, ink, sc, br.2, true);
+        }
+    }
+
     // 4. Display Brightness Pill Slider.
     let sb = l.slider_brightness;
     let sb_rad = sb.3 / 2;

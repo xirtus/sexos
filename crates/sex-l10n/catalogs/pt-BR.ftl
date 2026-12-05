@@ -190,3 +190,17 @@ ui-date = Data
 ui-time = Hora
 ui-number = Número
 ui-week-starts-on = A semana começa em
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Janelas
+setup-windows-sub = Como as janelas devem se comportar? Você pode trocar quando quiser no { -tatami } ou na Central de Controle do iniciador Super.
+setup-windows-tiling = Lado a lado
+setup-windows-tiling-about = As janelas dividem a tela lado a lado, como no Hyprland. Arraste uma sobre outra para trocá-las.
+setup-windows-freely = Livre
+setup-windows-freely-about = Mova e redimensione as janelas você mesmo, sobrepostas, como no Mac ou no KDE Plasma.
+ui-windows = Janelas
+ui-arrange-windows = Organizar janelas
+ui-tiling-layout = Layout lado a lado
+ui-also-in-the-super-launcher-s-control-hub = Também na Central de Controle do iniciador Super
+ui-how-the-screen-is-shared-between-windows = Como a tela é dividida entre as janelas
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Clique com o botão direito em uma barra de título e escolha Não organizar para deixar uma janela flutuando.

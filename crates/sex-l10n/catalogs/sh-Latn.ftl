@@ -193,3 +193,17 @@ ui-date = Datum
 ui-time = Vrijeme
 ui-number = Broj
 ui-week-starts-on = Tjedan počinje
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Prozori
+setup-windows-sub = Kako se prozori trebaju ponašati? Možeš promijeniti bilo kada u { -tatami } ili u Kontrolnom centru pokretača Super.
+setup-windows-tiling = Popločano
+setup-windows-tiling-about = Prozori dijele ekran jedan uz drugi, kao u Hyprlandu. Prevuci jedan na drugi da ih zamijeniš.
+setup-windows-freely = Slobodno
+setup-windows-freely-about = Sam pomjeraj i mijenjaj veličinu prozora, preklopljeno, kao na Macu ili u KDE Plasmi.
+ui-windows = Prozori
+ui-arrange-windows = Raspored prozora
+ui-tiling-layout = Raspored pločica
+ui-also-in-the-super-launcher-s-control-hub = Takođe u Kontrolnom centru pokretača Super
+ui-how-the-screen-is-shared-between-windows = Kako se ekran dijeli između prozora
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Desni klik na naslovnu traku i izaberi Ne popločavaj da prozor ostane plutajući.

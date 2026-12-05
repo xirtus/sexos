@@ -208,3 +208,17 @@ ui-date = Date
 ui-time = Time
 ui-number = Number
 ui-week-starts-on = Week starts on
+
+## Window arranging (setup Windows step, Tatami Desktop › Windows)
+setup-step-windows = Windows
+setup-windows-sub = How should windows behave? You can switch any time in { -tatami } or the Super launcher’s Control Hub.
+setup-windows-tiling = Tiling
+setup-windows-tiling-about = Windows share the screen side by side, like Hyprland. Drag one onto another to swap.
+setup-windows-freely = Freely
+setup-windows-freely-about = Move and size windows yourself, overlapping, like a Mac or KDE Plasma.
+ui-windows = Windows
+ui-arrange-windows = Arrange windows
+ui-tiling-layout = Tiling layout
+ui-also-in-the-super-launcher-s-control-hub = Also in the Super launcher’s Control Hub
+ui-how-the-screen-is-shared-between-windows = How the screen is shared between windows
+ui-right-click-a-title-bar-and-choose-don-t-tile-to-keep-a-window-floating = Right-click a title bar and choose Don’t Tile to keep a window floating.
