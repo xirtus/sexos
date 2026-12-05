@@ -22,13 +22,15 @@ note "static: linker script present"
 note "static: arch.rs selects exactly one current arch"
 X=$(grep -c 'cfg(target_arch = "x86_64")' kernel/src/arch.rs)
 A=$(grep -c 'cfg(target_arch = "aarch64")' kernel/src/arch.rs)
-[ "$X" -eq 2 ] && [ "$A" -eq 2 ] || fail "arch.rs cfg arms wrong (x86=$X aarch64=$A, want 2/2)"
+# The AArch64 image is its own crate (kernel-arm64/), so the x86 kernel's seam has no aarch64 arm.
+[ "$X" -eq 2 ] && [ "$A" -eq 0 ] || fail "arch.rs cfg arms wrong (x86=$X aarch64=$A, want 2/0)"
+[ -f kernel-arm64/Cargo.toml ] || fail "kernel-arm64 crate missing"
 
 note "static: no std/libc/POSIX in arch/aarch64"
-grep -rEn 'std::|libc|posix|pthread' kernel/src/arch/aarch64/ && fail "std/libc/posix reference found" || true
+grep -rEn 'std::|libc|posix|pthread' kernel-arm64/src/ && fail "std/libc/posix reference found" || true
 
 note "static: no POR/TCR2 register WRITES (Phase 6+ detection reads allowed)"
-grep -rEin 'msr[[:space:]]+(tcr2_el1|por_el0|por_el1)' kernel/src/arch/aarch64/ | grep -vE ':[0-9]+:[[:space:]]*//' && fail "POR/TCR2 write present" || true
+grep -rEin 'msr[[:space:]]+(tcr2_el1|por_el0|por_el1)' kernel-arm64/src/ | grep -vE ':[0-9]+:[[:space:]]*//' && fail "POR/TCR2 write present" || true
 
 note "static: protection.rs remains unused"
 grep -rn 'protection::' kernel/src | grep -v 'src/protection.rs' && fail "protection.rs gained users" || true
