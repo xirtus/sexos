@@ -16,7 +16,7 @@ EXPECTED_BOOT_MAIN_CAPACITY=64
 # deadline reference; USB quiet only narrows (also requires no Bluetooth HID traffic).
 # Reviewed causal implementations, one pin per line in self_wait_pins.py (merged
 # with merge=union so parallel re-pins do not conflict).
-def _pins(kind):
+def _pin_rows():
     try:
         import self_wait_pins as module  # a plain import, so source freezers see it
         if Path(module.__file__).resolve()!=Path(__file__).with_name('self_wait_pins.py').resolve():raise ImportError
@@ -24,10 +24,15 @@ def _pins(kind):
         import importlib.util
         spec=importlib.util.spec_from_file_location('self_wait_pins',Path(__file__).with_name('self_wait_pins.py'))
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module.PINS
+def _pins(kind):
     out={}
-    for k,path,digest in module.PINS:
+    for k,path,digest in _pin_rows():
         if k==kind and digest not in out.setdefault(path,()):out[path]+=(digest,)
     return out
+def _repin_hint(kind,name):
+    # After reviewing the change, this one command adds the new pin as one line.
+    return f' (after review: python3 scripts/self_wait_pin.py add {kind} {name or "-"} "why it is safe")'
 APPROVED_TIMED_WAIT_SOURCES=_pins('timed')
 
 
@@ -185,7 +190,7 @@ def source_contract(root):
             if name in MODELLED_SOURCES:sources[name]=model_fingerprint(root,name,data)
             else:
                 digest=wait_fingerprint(name,data);sources[name]=digest
-                if digest not in APPROVED_TIMED_WAIT_SOURCES[name]:raise ValueError('unreviewed timed-wait source: '+name)
+                if digest not in APPROVED_TIMED_WAIT_SOURCES[name]:raise ValueError('unreviewed timed-wait source: '+name+_repin_hint('timed',name))
             texts[name]=re.sub(r'\s+','',data.decode())
         closure=deadline_source_closure(root)
         scheduler=texts['kernel/src/scheduler.rs']
@@ -212,57 +217,7 @@ def source_contract(root):
 
 # Optional auxiliary role profile; it never establishes the Net timer join.
 ACPI_AUX_SOURCES=('servers/sexacpi/src/main.rs','crates/sex-pdx/src/power.rs')
-ACPI_AUX_COHORTS=(
- ('822bebd1f4048d35105a0c7fae00b3112b4c11a6013501cf8de528dc5e42dbf6','b13e5f3e739b0000837a81c9ae7212f0356c5d507d04d0f100a421f2ea05ddd6'),
- ('24446427547d1f80eeb557e928b5854c27edc8b0caa45d5aebd7a5e6b460e531','227ca3f652dd675bca14b52f9f287c70139dd1b999d1db3ffe462f0183682616'),
- # Alienware WMI fans/profiles and Dell hotkeys (wait unchanged), 2026-11-19
- ('269576f3cc365e9987edf36ab958dce3f4d42d3c79ba6fa697cbace95e96a584','227ca3f652dd675bca14b52f9f287c70139dd1b999d1db3ffe462f0183682616'),
- # SMBIOS table + Dell battery charge modes, CTL_CHARGE (wait unchanged), 2026-11-19
- ('42b7fc5891ed364bf6b3a805dc481065cbed05be7fad84f4fa0c205cdf26326f','1e6111a0f1ba1be3f21be3cf8ff6425a5c63bdf653ae5318801e985520942669'),
- # bounded() reentrant for nested WMI calls (wait unchanged), 2026-11-19
- ('5ae985960d2de531913dd283257fa48a08c285694971ae15601672a8d78a6266','1e6111a0f1ba1be3f21be3cf8ff6425a5c63bdf653ae5318801e985520942669'),
- # FADT PM1 blocks outside IO space refused before FixedRegisters::new; wait loop unchanged.
- ('2456130585cec58be8f2fe41e758175ce79e83faefa3c09bf6acf73b3fc917af','227ca3f652dd675bca14b52f9f287c70139dd1b999d1db3ffe462f0183682616'),
- # x17 WMI/charge work merged with the FADT PM1 check (wait unchanged), 2026-11-19
- ('d3e47eb0e96b763b478280e49ea90b80905846d50e4462e21e33c51ac9c07520','1e6111a0f1ba1be3f21be3cf8ff6425a5c63bdf653ae5318801e985520942669'),
- # power.rs gains OP_DEVICE_SLEEP; sexacpi reports every MWAIT _CST state (wait loop unchanged), 2026-11-20
- ('8e6bb20e7be6ff97c756986704690f9a5ad3791d77106b69de16bfcc5618590a','231583a434ade78732de80b01c85ec47612099338adcc832e0c52e6b0c4e9142'),
- # x17 WMI/charge (CTL_CHARGE) merged with OP_DEVICE_SLEEP and MWAIT _CST reporting (wait unchanged), 2026-11-20
- ('bebe39ef539901e45a8b979c2c9e2f17bbe30d4cff62abfb98e0283f61f67721','1f593d9e2de0d324237d4be805ebd9e916b48bfa426f4a9b9c7f2626ee1a0f79'),
- # x17 trackpad: ACPI _HID/_CID match ignores case (wait loop unchanged), 2026-11-26
- ('2dd1de9e1bb4de69e2e1cca06d56bc130d04173dc47a50caa4d57039257d34de','1f593d9e2de0d324237d4be805ebd9e916b48bfa426f4a9b9c7f2626ee1a0f79'),
- # x17 trackpad + battery/lid ref unwrap, _BIF fallback, 16th SSDT & _CST diagnostics + power::PROFILE (wait loop unchanged), 2026-11-26
- ('e502d577a5ac820e615725ba63c52ff498256aec12ae9a27e3606a31714e60f1','58d75780cd168c6538c0388da110fbc966e13b7cd169b20a012070ee75821884'),
- # x17 WMI hotkeys (Brightness, GModeToggle, MicMute counter in Sensors; wait loop unchanged), 2026-11-27
- ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','19c24cbf7758b2a07386c8d4f4756c585cf2ba7e365e5aed65f64f5e3ec21363'),
- # power::RESTART_ONLY for Spindle's `restart` (wait loop unchanged), 2026-11-27
- ('e502d577a5ac820e615725ba63c52ff498256aec12ae9a27e3606a31714e60f1','1e34e043d5df4cda6048d2214d4c874784e00be0f2d143eb979b24f97b6701f0'),
- # power::OP_DISPLAY_BACKLIGHT for native Intel eDP brightness (wait loop unchanged), 2026-11-28
- ('e502d577a5ac820e615725ba63c52ff498256aec12ae9a27e3606a31714e60f1','9b49816283817e6dd3a9b108b574842df892074ee82b10766046019268e00f23'),
- # noir x17 WMI hotkeys merged with power::RESTART_ONLY (wait loop unchanged), 2026-11-28
- ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','c9ad1784233989efcdcb7d5a84cc174d155850fda2659f1c4bd0bb35acbe2ec5'),
- # noir x17 WMI hotkeys merged with power::OP_DISPLAY_BACKLIGHT (wait loop unchanged), 2026-11-28
- ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
- # x17 brightness hotkeys from Dell WMI / ACPI video forwarded to Input (touchpad::OP_HOTKEY; wait loop unchanged), 2026-11-29
- ('67a8de668922f5fbed17255d2ac13c1b1a5b24367722615c81a7a2b9f912ea40','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
- # RTX 3070 run-time wake/park, power::CTL_DGPU (wait loop unchanged), 2026-11-29
- ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','5fa9bedff98465e6733f25993635fce644b3d257ea05415ca414237facbf1604'),
- # backlog image: x17 brightness hotkeys (#853) merged with RTX 3070 wake/park power::CTL_DGPU (#930) (wait loop unchanged), 2026-12-04
- ('63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
- # sexacpi: mod lines for standalone fan_curve/power_profile/sleep_state/power_governor helpers (wait loop unchanged), 2026-12-04
- ('a7764fe1890407a2f51c26cd8957e961c74486a7753576562d00041e72d8650a','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
- # master: x17 hotkeys + RTX wake/park cohort with megawave sexacpi helper mod lines (#1069) (wait loop unchanged), 2026-12-05
- ('2c953b69e07a14a9cd70cbb4dca20ad06ccea17807bffd5a9a65c09007c0b790','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
- # A14 batch: ASUS WMI controls merged with x17 hotkeys + RTX 3070 wake/park (wait loop unchanged), 2026-12-05
- ('1f3075ce80d961df883ad356392134131982b46aef4f4afa5bda716dd383f701','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
- # #1092 on master: A14 ASUS WMI + megawave sexacpi helper mod lines (#1069) + x17 hotkeys/RTX wake (wait loop unchanged), 2026-12-05
- ('cab9ae75fa4d241e872cc65fff63450ad616f813b4d8fd62167a2cc6b4289d66','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
- # PCIe hot-plug looks run from the service loop, FW_HOTPLUG added to power.rs (64-tick wait unchanged), 2026-12-05
- ('fe8b04b29a140c484d591a797ea83c732b327a8d982b238fc9777042a2c8dd59','6b42bc196926dd3d97bd2319d3673b0aebf899b145877b38b349289a28fd28fd'),
- # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
- ('eada3168fcf014c15a6f49579489afd19588e72dbe016fc694408b383dc4966d','b7ff58990308f9e5acf17191429ad4c683101632058244034d9ceac0351a62c2'),
- # hybrid graphics broker (#1095) and hot-plug looks together (64-tick wait unchanged), 2026-12-05
- ('bcc77f2bfae18a86fe82939b226457a18ac78d42056b1ff8e83108034e8336d0','c015bdcf4c2c007a3f232c30d344f1d750cb94299dcb8c05b0cabcbe43f07d24'))
+ACPI_AUX_COHORTS=frozenset((a,b)for kind,a,b in _pin_rows()if kind=='acpi')  # one per line in self_wait_pins.py
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
@@ -273,7 +228,7 @@ def _acpi_wait_profile(text,root,source,seals):
             path=(root/name).resolve(strict=True)
             if not path.is_relative_to(root)or not path.is_file()or path.stat().st_size>2*1024*1024:raise ValueError('invalid auxiliary source')
             data=path.read_bytes();result['source_sha256'][name]=hashlib.sha256(data).hexdigest();texts.append(re.sub(r'\s+','',data.decode()))
-        if tuple(result['source_sha256'].values())not in ACPI_AUX_COHORTS:raise ValueError('unreviewed auxiliary ACPI source cohort')
+        if tuple(result['source_sha256'].values())not in ACPI_AUX_COHORTS:raise ValueError('unreviewed auxiliary ACPI source cohort'+_repin_hint('acpi',''))
         if 'let_=sex_pdx::sys_wait_self_ticks(64);'not in texts[0]or 'pubconstACPI_SERVICE_PD:u32=50;'not in texts[1]or 'pubconstACPI_SERVICE_KEY:u8=4;'not in texts[1]:raise ValueError('changed ACPI fixed wait/identity')
         markers=list(re.finditer(re.escape('[kernel.spawn.sexacpi'),text))
         roles=list(re.finditer(r'^\[kernel.spawn.sexacpi\] id=50 key=4 organ=senses\r?\n',text,re.M))
@@ -408,18 +363,7 @@ def _task_ordinals_ok(records):
 # The optional passive diagnostic observer never grants authority or causes a wake.
 # Only this actual reviewed Shell/API/kernel cohort is admitted; future merge
 # combinations need independent review and an exact new fingerprint.
-PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d657e10aa0aca89e34bdd2b632207aebe2e1655eeb5bc0a16a03b73c5fc',
- 'servers/silk-shell/src/main.rs': 'wait-v2:0e6f27a786a0f5b098573068bfc77345fb22f6dadace57ace1c93ef7f53642c9',  # idle wait wakes every 100 ms only while boot still owes Spindle (quiet boot #1075; no observer change), 2026-12-05
- 'crates/sex-pdx/src/system_stats.rs': '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6',
- 'crates/sex-pdx/src/crash_log.rs': '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e',  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
- 'crates/sex-pdx/src/web.rs': '8306dfdb3d2413bd996ebfa0601ffdb35b8036da5907191794b605924e1ce4cf',  # SEND_SECRET kind 23 for the Leeloo keychain (no observer change; PR 1087), 2026-12-04  # web protocol words for H2/H3 (no observer change), 2026-11-25
- # core_view: Relaxed reads only (reviewed by the microkernel thread, 2026-11-20); #396 Denim counter merged (x17 PR sweep, 2026-11-21).
- 'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
- 'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/app_resources.rs': 'a8fdc7c153a9acdc64de30d5f3e4f3e2f21f662b121a89beceae057dd6b045ad',  # exit watch and lent pages (no observer change), 2026-12-04  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/service_restart.rs': '69c35dfa3100fad1ac8a27fd5909b99462a539a08041b8e538f0db421dab21ab',  # MAX_PAGES 2048 -> 4096, a whole 16 MiB slot (no observer change), 2026-12-05  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
+PASSIVE_OBSERVER_SOURCES=_pins('observer')  # one per line in self_wait_pins.py
 
 
 def passive_observer_source(root,core):
@@ -432,7 +376,7 @@ def passive_observer_source(root,core):
             if not path.is_relative_to(root)or not path.is_file()or path.stat().st_size>2*1024*1024:raise ValueError('invalid passive observer source')
             data=shell_source.flat(root).encode()if name==shell_source.MAIN else path.read_bytes()
             digest=wait_fingerprint(name,data);result['source_sha256'][name]=digest
-            if digest!=expected:raise ValueError('unreviewed passive observer source: '+name)
+            if digest not in expected:raise ValueError('unreviewed passive observer source: '+name+_repin_hint('observer',name))
         result['core_source_sha256']=core['source_sha256']
         result.update(ok=True,conditions=['diagnostic-only-Shell-main-loop-call','public-counter-indexes-current-pd-not-query-target',
           'read-only-domain13-counter-and-held-route262-epoch/life','BOOT-Net13-single-main-no-program-workers',

@@ -10,6 +10,15 @@ place; to retire a pin, delete its line. Order within a kind does not matter.
       a reviewed timed-wait causal source (APPROVED_TIMED_WAIT_SOURCES)
   ('tree', '', sha256),  # why
       a reviewed whole kernel Rust tree digest, kept as a review receipt
+  ('observer', path, sha256 or wait-v2 fingerprint),  # why
+      a reviewed passive wait-observer source (PASSIVE_OBSERVER_SOURCES)
+  ('acpi', sha256 of servers/sexacpi/src/main.rs, sha256 of crates/sex-pdx/src/power.rs),  # why
+      a reviewed ACPI auxiliary cohort (ACPI_AUX_COHORTS): the two files together
+
+Do not write a pin by hand: review the change, then run
+  python3 scripts/self_wait_pin.py add KIND PATH "why it is safe"
+which computes the fingerprint and inserts the line. `python3 scripts/self_wait_pin.py
+check` lists every stale source with the exact command to re-pin it.
 """
 PINS = (
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:040dfefd9ff3163af5a35fbc10384f844f220b78b354636c1ff80c869ab91cd6'),  # pixel pages commit on first touch beside service stacks, merged with K1e part 1 (no wait change), 2026-12-03
@@ -316,4 +325,78 @@ PINS = (
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:aefb24b15d2e2e6f42690238d02a6fbdd6ef1410b988c003744be5a6b936790a'),  # the trap line of a page Denim holds is logged sparsely (no wait change), 2026-12-03
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a31c89b600a7497bff6aa2f84153b81e33aab589c919903e866d6d17e5182883'),  # backlog image: lazy pixel pages (#943) + sparse Denim trap log (#1027) together; no wait change, 2026-12-04
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:e40aa09785910d81c490735277b78a1a9c5e379016b2ecf5e89ba93432659417'),  # hot-plug slot looks left the timer tick for the ACPI service (tick does less; wait path unchanged), 2026-12-05
+
+    ('acpi', '822bebd1f4048d35105a0c7fae00b3112b4c11a6013501cf8de528dc5e42dbf6', 'b13e5f3e739b0000837a81c9ae7212f0356c5d507d04d0f100a421f2ea05ddd6'),  # reviewed cohort (wait loop unchanged), before 2026-11-19
+
+    ('acpi', '24446427547d1f80eeb557e928b5854c27edc8b0caa45d5aebd7a5e6b460e531', '227ca3f652dd675bca14b52f9f287c70139dd1b999d1db3ffe462f0183682616'),  # reviewed cohort (wait loop unchanged), before 2026-11-19
+
+    ('acpi', '269576f3cc365e9987edf36ab958dce3f4d42d3c79ba6fa697cbace95e96a584', '227ca3f652dd675bca14b52f9f287c70139dd1b999d1db3ffe462f0183682616'),  # Alienware WMI fans/profiles and Dell hotkeys (wait unchanged), 2026-11-19
+
+    ('acpi', '42b7fc5891ed364bf6b3a805dc481065cbed05be7fad84f4fa0c205cdf26326f', '1e6111a0f1ba1be3f21be3cf8ff6425a5c63bdf653ae5318801e985520942669'),  # SMBIOS table + Dell battery charge modes, CTL_CHARGE (wait unchanged), 2026-11-19
+
+    ('acpi', '5ae985960d2de531913dd283257fa48a08c285694971ae15601672a8d78a6266', '1e6111a0f1ba1be3f21be3cf8ff6425a5c63bdf653ae5318801e985520942669'),  # bounded() reentrant for nested WMI calls (wait unchanged), 2026-11-19
+
+    ('acpi', '2456130585cec58be8f2fe41e758175ce79e83faefa3c09bf6acf73b3fc917af', '227ca3f652dd675bca14b52f9f287c70139dd1b999d1db3ffe462f0183682616'),  # FADT PM1 blocks outside IO space refused before FixedRegisters::new; wait loop unchanged.
+
+    ('acpi', 'd3e47eb0e96b763b478280e49ea90b80905846d50e4462e21e33c51ac9c07520', '1e6111a0f1ba1be3f21be3cf8ff6425a5c63bdf653ae5318801e985520942669'),  # x17 WMI/charge work merged with the FADT PM1 check (wait unchanged), 2026-11-19
+
+    ('acpi', '8e6bb20e7be6ff97c756986704690f9a5ad3791d77106b69de16bfcc5618590a', '231583a434ade78732de80b01c85ec47612099338adcc832e0c52e6b0c4e9142'),  # power.rs gains OP_DEVICE_SLEEP; sexacpi reports every MWAIT _CST state (wait loop unchanged), 2026-11-20
+
+    ('acpi', 'bebe39ef539901e45a8b979c2c9e2f17bbe30d4cff62abfb98e0283f61f67721', '1f593d9e2de0d324237d4be805ebd9e916b48bfa426f4a9b9c7f2626ee1a0f79'),  # x17 WMI/charge (CTL_CHARGE) merged with OP_DEVICE_SLEEP and MWAIT _CST reporting (wait unchanged), 2026-11-20
+
+    ('acpi', '2dd1de9e1bb4de69e2e1cca06d56bc130d04173dc47a50caa4d57039257d34de', '1f593d9e2de0d324237d4be805ebd9e916b48bfa426f4a9b9c7f2626ee1a0f79'),  # x17 trackpad: ACPI _HID/_CID match ignores case (wait loop unchanged), 2026-11-26
+
+    ('acpi', 'e502d577a5ac820e615725ba63c52ff498256aec12ae9a27e3606a31714e60f1', '58d75780cd168c6538c0388da110fbc966e13b7cd169b20a012070ee75821884'),  # x17 trackpad + battery/lid ref unwrap, _BIF fallback, 16th SSDT & _CST diagnostics + power::PROFILE (wait loop unchanged), 2026-11-26
+
+    ('acpi', '6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23', '19c24cbf7758b2a07386c8d4f4756c585cf2ba7e365e5aed65f64f5e3ec21363'),  # x17 WMI hotkeys (Brightness, GModeToggle, MicMute counter in Sensors; wait loop unchanged), 2026-11-27
+
+    ('acpi', 'e502d577a5ac820e615725ba63c52ff498256aec12ae9a27e3606a31714e60f1', '1e34e043d5df4cda6048d2214d4c874784e00be0f2d143eb979b24f97b6701f0'),  # power::RESTART_ONLY for Spindle's `restart` (wait loop unchanged), 2026-11-27
+
+    ('acpi', 'e502d577a5ac820e615725ba63c52ff498256aec12ae9a27e3606a31714e60f1', '9b49816283817e6dd3a9b108b574842df892074ee82b10766046019268e00f23'),  # power::OP_DISPLAY_BACKLIGHT for native Intel eDP brightness (wait loop unchanged), 2026-11-28
+
+    ('acpi', '6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23', 'c9ad1784233989efcdcb7d5a84cc174d155850fda2659f1c4bd0bb35acbe2ec5'),  # noir x17 WMI hotkeys merged with power::RESTART_ONLY (wait loop unchanged), 2026-11-28
+
+    ('acpi', '6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23', '68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),  # noir x17 WMI hotkeys merged with power::OP_DISPLAY_BACKLIGHT (wait loop unchanged), 2026-11-28
+
+    ('acpi', '67a8de668922f5fbed17255d2ac13c1b1a5b24367722615c81a7a2b9f912ea40', '68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),  # x17 brightness hotkeys from Dell WMI / ACPI video forwarded to Input (touchpad::OP_HOTKEY; wait loop unchanged), 2026-11-29
+
+    ('acpi', '1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81', '5fa9bedff98465e6733f25993635fce644b3d257ea05415ca414237facbf1604'),  # RTX 3070 run-time wake/park, power::CTL_DGPU (wait loop unchanged), 2026-11-29
+
+    ('acpi', '63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d', '53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),  # backlog image: x17 brightness hotkeys (#853) merged with RTX 3070 wake/park power::CTL_DGPU (#930) (wait loop unchanged), 2026-12-04
+
+    ('acpi', 'a7764fe1890407a2f51c26cd8957e961c74486a7753576562d00041e72d8650a', '68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),  # sexacpi: mod lines for standalone fan_curve/power_profile/sleep_state/power_governor helpers (wait loop unchanged), 2026-12-04
+
+    ('acpi', '2c953b69e07a14a9cd70cbb4dca20ad06ccea17807bffd5a9a65c09007c0b790', '53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),  # master: x17 hotkeys + RTX wake/park cohort with megawave sexacpi helper mod lines (#1069) (wait loop unchanged), 2026-12-05
+
+    ('acpi', '1f3075ce80d961df883ad356392134131982b46aef4f4afa5bda716dd383f701', '53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),  # A14 batch: ASUS WMI controls merged with x17 hotkeys + RTX 3070 wake/park (wait loop unchanged), 2026-12-05
+
+    ('acpi', 'cab9ae75fa4d241e872cc65fff63450ad616f813b4d8fd62167a2cc6b4289d66', '53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),  # #1092 on master: A14 ASUS WMI + megawave sexacpi helper mod lines (#1069) + x17 hotkeys/RTX wake (wait loop unchanged), 2026-12-05
+
+    ('acpi', 'fe8b04b29a140c484d591a797ea83c732b327a8d982b238fc9777042a2c8dd59', '6b42bc196926dd3d97bd2319d3673b0aebf899b145877b38b349289a28fd28fd'),  # PCIe hot-plug looks run from the service loop, FW_HOTPLUG added to power.rs (64-tick wait unchanged), 2026-12-05
+
+    ('acpi', 'eada3168fcf014c15a6f49579489afd19588e72dbe016fc694408b383dc4966d', 'b7ff58990308f9e5acf17191429ad4c683101632058244034d9ceac0351a62c2'),  # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
+
+    ('acpi', 'bcc77f2bfae18a86fe82939b226457a18ac78d42056b1ff8e83108034e8336d0', 'c015bdcf4c2c007a3f232c30d344f1d750cb94299dcb8c05b0cabcbe43f07d24'),  # hybrid graphics broker (#1095) and hot-plug looks together (64-tick wait unchanged), 2026-12-05
+
+    ('observer', 'servers/silk-shell/src/wait_observer.rs', '99900d657e10aa0aca89e34bdd2b632207aebe2e1655eeb5bc0a16a03b73c5fc'),  # reviewed passive observer cohort
+
+    ('observer', 'servers/silk-shell/src/main.rs', 'wait-v2:0e6f27a786a0f5b098573068bfc77345fb22f6dadace57ace1c93ef7f53642c9'),  # idle wait wakes every 100 ms only while boot still owes Spindle (quiet boot #1075; no observer change), 2026-12-05
+
+    ('observer', 'crates/sex-pdx/src/system_stats.rs', '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6'),  # reviewed passive observer cohort
+
+    ('observer', 'crates/sex-pdx/src/crash_log.rs', '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e'),  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
+
+    ('observer', 'crates/sex-pdx/src/web.rs', '8306dfdb3d2413bd996ebfa0601ffdb35b8036da5907191794b605924e1ce4cf'),  # SEND_SECRET kind 23 for the Leeloo keychain (no observer change; PR 1087), 2026-12-04  # web protocol words for H2/H3 (no observer change), 2026-11-25
+
+    ('observer', 'kernel/src/cpu_account.rs', 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2'),  # core_view: Relaxed reads only (reviewed by the microkernel thread, 2026-11-20); #396 Denim counter merged (x17 PR sweep, 2026-11-21).
+
+    ('observer', 'kernel/src/core_local.rs', '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31'),  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+
+    ('observer', 'kernel/src/app_resources.rs', 'a8fdc7c153a9acdc64de30d5f3e4f3e2f21f662b121a89beceae057dd6b045ad'),  # exit watch and lent pages (no observer change), 2026-12-04  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+
+    ('observer', 'kernel/src/service_restart.rs', '69c35dfa3100fad1ac8a27fd5909b99462a539a08041b8e538f0db421dab21ab'),  # MAX_PAGES 2048 -> 4096, a whole 16 MiB slot (no observer change), 2026-12-05  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+
+    ('observer', 'kernel/src/crash_log.rs', 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5'),  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+
+    ('observer', 'crates/sex-pdx/src/app_catalog.rs', 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'),  # program rows 9-16 (no observer change), 2026-11-28
 )
