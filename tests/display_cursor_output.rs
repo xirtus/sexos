@@ -28,6 +28,7 @@ pub const ERR_SERVICE_NOT_READY:u64=u64::MAX-1;
 #[path="../servers/sexdisplay/src/damage.rs"]mod damage;
 #[path="../servers/sexdisplay/src/scene.rs"]mod scene;
 #[path="../servers/sexdisplay/src/frame_output.rs"]mod frame_output;
+#[path="../servers/sexdisplay/src/fullscreen.rs"]mod fullscreen;
 use surface_lifecycle::{Surface,MAX_SURFACES,SURFACE_EMPTY,TEXT_BUF_CAP,TEXT_MAX_ROWS,TEXT_LEGACY_COLS};
 use surface_groups::FrameGroups;
 use silkbar_model::{DEFAULT_THEME,DEFAULT_SILK_BAR};

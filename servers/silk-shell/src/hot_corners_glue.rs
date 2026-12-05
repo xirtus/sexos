@@ -18,7 +18,7 @@ fn setting(c: Corner) -> u16 {
 /// Main loop: the pointer as it is now.
 pub unsafe fn poll() {
     // Locked: no dwell may stay pending, or `wake` would ask for 1 ms forever.
-    if crate::lock::locked() { tracker().pause(); return; }
+    if crate::lock::locked() || crate::fullscreen::surface().is_some() { tracker().pause(); return; }
     let held = crate::POINTER_BUTTONS != 0 || crate::POINTER_CAPTURE != 0
         || !matches!(crate::INTERACTION, crate::InteractionState::Idle);
     let Some(corner) = tracker().update(crate::POINTER_X, crate::POINTER_Y, crate::desktop_width(), crate::desktop_height(), held, sex_pdx::get_ticks()) else { return };

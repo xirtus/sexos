@@ -420,7 +420,7 @@ pub(crate) unsafe fn process_abs_tablet(raw_x: i32, raw_y: i32) {
 /// Hover selects the exact live Browser incarnation once. Its held catalog
 /// route remains in APP_INPUT while admission is contended; focus never does.
 unsafe fn browser_wheel_destination()->Option<sex_pdx::clipboard::Participant>{
-    if COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED || LAUNCHER_ACTIVE || CLOCK_ACTIVE || STATUS_ACTIVE || BELL_ACTIVE || SCENE_SETTINGS_ACTIVE
+    if fullscreen::surface().is_some() || COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED || LAUNCHER_ACTIVE || CLOCK_ACTIVE || STATUS_ACTIVE || BELL_ACTIVE || SCENE_SETTINGS_ACTIVE
         || !matches!(INTERACTION,InteractionState::Idle) || POINTER_BUTTONS!=0 {return None;}
     if POINTER_X<0 || POINTER_Y<0 || POINTER_X>=desktop_width() || POINTER_Y>=desktop_height(){return None}
     let sid=match hit_test_at(POINTER_X,POINTER_Y){HitTarget::Surface(sid)=>sid,_=>return None};
@@ -440,7 +440,7 @@ unsafe fn browser_wheel_destination()->Option<sex_pdx::clipboard::Participant>{
 // pixels from that area's top-left. A press inside captures the pointer until every
 // button is up, so drags that leave the window still end in it.
 pub(crate) static mut POINTER_CAPTURE: u64 = 0;
-static mut POINTER_HOVER: u64 = 0;
+pub(crate) static mut POINTER_HOVER: u64 = 0;
 pub(crate) fn is_pointer_move(word:u64)->bool{
     matches!(sex_pdx::app_pointer::Pointer::decode(word,0,sex_pdx::app_pointer::CLASS),Some(sex_pdx::app_pointer::Pointer{kind:sex_pdx::app_pointer::Kind::Move,..}))
 }
@@ -448,6 +448,9 @@ pub(crate) fn is_pointer_move(word:u64)->bool{
 /// relative to its pixel area, and whether the pointer is inside that area.
 unsafe fn program_pointer_target()->Option<(u64,sex_pdx::clipboard::Participant,i16,i16,bool)>{
     if OVERVIEW.is_open() || SCREENSHOT.is_open() || COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED || LAUNCHER_ACTIVE || CLOCK_ACTIVE || STATUS_ACTIVE || BELL_ACTIVE || SCENE_SETTINGS_ACTIVE {return None}
+    if let Some(sid)=fullscreen::surface() {
+        return Some((sid,program_participant(sid)?,POINTER_X as i16,POINTER_Y as i16,true));
+    }
     let sid=if POINTER_CAPTURE!=0 {POINTER_CAPTURE} else {
         if matches!(INTERACTION,InteractionState::Dragging{..}){return None}
         match hit_test_at(POINTER_X,POINTER_Y){HitTarget::Surface(sid)=>sid,_=>return None}
@@ -651,6 +654,10 @@ pub(crate) unsafe fn program_pointer_button(button:u8,pressed:bool){
 }
 /// Wheel steps over a program window that is not the built-in Browser (or SilkBar Space pills).
 unsafe fn program_pointer_wheel(steps:i8)->bool{
+    if fullscreen::surface().is_some() {
+        if let Some((_,p,x,y,_))=program_pointer_target() {program_pointer_send(p,x,y,sex_pdx::app_pointer::Kind::Wheel{steps});}
+        return true;
+    }
     if crate::meta_hub_glue::wheel(steps) { return true; }
     if space_slide_glue::wheel_steps(steps) { return true; }
     match program_pointer_target(){

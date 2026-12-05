@@ -83,6 +83,13 @@ unsafe fn wm_scratchpad_toggle() -> bool {
 pub(crate) unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
+    // Actions that move or reshape the focused window take it out of full
+    // screen. Everything else (launcher, terminal, other Spaces, focus moves)
+    // leaves it full screen; it steps aside while another window has focus.
+    if fullscreen::surface().is_some() && matches!(action,
+        A::MoveToWorkspace(_) | A::MoveToNextWorkspace | A::MoveToPrevWorkspace | A::Swap(_)
+        | A::ToggleFloating | A::CycleLayout | A::ToggleMonocle | A::GrowMaster | A::ShrinkMaster
+        | A::ToScratchpad) {fullscreen::clear();}
     let done = match action {
         // Super alone, Super+D and Super+Shift+D: one launcher (Spotlight search with
         // Voyeur's results and the Control Hub docked). The old text palette is no
@@ -128,7 +135,7 @@ pub(crate) unsafe fn wm_action(action: wm::WmAction) -> bool {
         },
         A::Close => bg_apps_glue::quit_focused_or_close(),
         A::CloseWindow => FOCUSED_SURFACE_ID != 0 && is_closeable_surface(FOCUSED_SURFACE_ID) && bg_apps_glue::close_window(FOCUSED_SURFACE_ID),
-        A::Fullscreen => toggle_zoom_focused_frame(),
+        A::Fullscreen => fullscreen::toggle(),
         A::ToggleFloating => match selected_frame_id() {
             Some(fid) => {
                 let floating = wm_frame_flags(fid).map_or(false, |f| f & FRAME_FLAG_FLOATING != 0);
@@ -184,6 +191,7 @@ pub(crate) unsafe fn key_repeat_poll() {
     if !delivered{KEY_REPEAT.cancel();}
 }
 pub(crate) unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
+    if fullscreen::escape(code,value) {return true;}
     // Accessibility first: magnifier/filter chords, sticky, slow and bounce keys.
     if access_glue::key(code,value){return true;}
     // Typing into a notification's reply field, Esc on a program tray menu (slice S2).
