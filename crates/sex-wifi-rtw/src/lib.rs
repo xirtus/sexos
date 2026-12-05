@@ -8,7 +8,9 @@
 //! the efuse (MAC address, RF front-end type, crystal and TSSI/gain
 //! calibration, factory trims; read once the firmware is up), and the
 //! baseband/RF parameter tables picked for the board and written to the chip
-//! (`phy`, `tables_8852c`). It is `no_std`, never allocates, and every piece
+//! (`phy`, `tables_8852c`), then the MAC init after firmware ready (`init`:
+//! BB/RF enable, DMAC/CMAC enables, normal-mode packet memory, flow control,
+//! CMAC0 and the error interrupt masks). It is `no_std`, never allocates, and every piece
 //! is driven one bounded step at a time against a register trait, so the host
 //! tests run it against a simulated chip (`tests/sim`). The 802.11 frames,
 //! CCMP, SAE, EAPOL and RSN handshakes are chip-neutral and come from
@@ -24,6 +26,8 @@ pub mod devices;
 pub mod efuse;
 pub mod fw;
 pub mod h2c;
+pub mod init;
+pub mod init_regs;
 pub mod mac;
 pub mod boot;
 pub mod pcie;

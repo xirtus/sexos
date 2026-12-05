@@ -70,8 +70,9 @@ def denial_sources(root):
   ('stamped live prepare', 'bound_task!=0&&program_live(target,bound_task)&&(!preparing||(sender_task!=0&&sender_task==bound_task))' in sender and
    'bound_sender(caller,caller_task,b.task,r.kind==w::PREPARE)' in front and
    'crate::fs_service::handle(caller,msg.caller_task,msg.arg0,msg.arg1,msg.arg2)' in compact(trampoline)),
-  ('live exact catalog task', 'c.is_subject(target,row.surface,3)&&c.task_id==task' in live and
-   'sex_pdx::app_lifecycle::info(row.lifecycle_slot)==Err(sex_pdx::app_lifecycle::LIVE)' in live),
+  ('live exact catalog task', 'program_status(target,task)==Ok(true)' in live and
+   'Err(life::LIVE)=>{}' in live and 'Ok(_)=>returnOk(false),' in live and
+   'Ok(catalog.is_subject(target,row.surface,3)&&catalog.task_id==task)' in live),
   ('current live task owner', '(binding.task!=0&&program_live(target,binding.task)).then_some(TicketOwner{target,task:binding.task})' in owner),
   ('grant-specific relay prepare',
    'letrelay=!matches!(r.offset&0xFF,w::PREPARE_LAUNCH|w::PREPARE_PIPED);' in front and
