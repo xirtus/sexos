@@ -40,6 +40,7 @@ use sex_pdx::serial_println;
 mod fadt_check;
 #[allow(dead_code)]
 mod fan_curve;
+mod hotplug;
 mod laptop;
 #[allow(dead_code)]
 mod power_governor;
@@ -884,10 +885,15 @@ pub extern "C" fn _start() -> ! {
     unsafe { ALLOCATOR.lock().init(core::ptr::addr_of_mut!(HEAP) as *mut u8, HEAP_BYTES); }
     serial_println!("[sexacpi.start] ring=3 aml_in_kernel=0");
     calibrate();
+    // PCIe hot-plug needs no AML: it starts before the tables and runs without them.
+    let mut plug = hotplug::Hotplug::start();
     let Some(aml) = load() else {
         serial_println!("[sexacpi.ready] aml=0 reason=no_tables");
         let _ = w::call4(w::FW_INVENTORY, 0, u64::MAX, 1);
-        loop { let _ = sex_pdx::sys_wait_self_ticks(64); }
+        loop {
+            if let Some(p) = plug.as_mut() { p.tick(sex_pdx::get_ticks()); }
+            let _ = sex_pdx::sys_wait_self_ticks(64);
+        }
     };
     let (devices, s5, cstate, cst_diag, ec, mut light) = bounded(|| {
         // The embedded controller first: `_INI` and `_REG` may already read it.
@@ -1022,6 +1028,7 @@ pub extern "C" fn _start() -> ! {
             let _ = w::call4(w::FW_SENSORS, words[1], words[2], words[3]);
             next_read = now + 1000;
         }
+        if let Some(p) = plug.as_mut() { p.tick(sex_pdx::get_ticks()); }
         let _ = sex_pdx::sys_wait_self_ticks(64);
     }
 }
