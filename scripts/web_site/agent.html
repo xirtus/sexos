@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Agent fixture</title>
+<h1 id=h>Agent fixture</h1>
+<p>Kaleidoscope's agent control drives this page in scripts/program_web_agent_gate.py.</p>
+<form id=f onsubmit="event.preventDefault(); document.getElementById('h').textContent = 'Submitted ' + document.getElementById('e').value">
+  <label for=e>Email</label> <input id=e type=email>
+  <input id=p type=password placeholder="Password" value="hunter2">
+  <label for=s>Count</label> <select id=s><option>One</option><option>Two</option></select>
+  <button id=b type=button onclick="document.getElementById('h').textContent = 'Clicked ' + document.getElementById('e').value + ' ' + document.getElementById('s').value">Next</button>
+</form>

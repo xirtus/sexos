@@ -13,15 +13,29 @@ use crate::frost;
 const SHELL_PD: u32 = 3;
 
 static mut VIEW: Receiver = Receiver::new();
+static mut BEFORE: sex_pdx::program_tray::View = sex_pdx::program_tray::View::EMPTY;
 /// Bumped on each commit; a draw receipt is written once per change.
 static mut CHANGES: u32 = 0;
 static mut DRAWN: (u32, u32) = (0, 0);
 
-/// One `OP_TRAY_VIEW` call. True when what shows changed (a section committed).
-pub fn receive(caller: u32, a0: u64, a1: u64, a2: u64) -> bool {
-    if caller != SHELL_PD { return false; }
+/// What an `OP_TRAY_VIEW` call changed on screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Change { None, Bar, Full }
+/// Every icon, old and new, sits inside the bar's rows: the strip repaint covers it.
+fn icons_in_bar(v: &sex_pdx::program_tray::View, bar: usize) -> bool {
+    v.icons().iter().all(|i| i.y as usize + i.size as usize <= bar)
+}
+/// One `OP_TRAY_VIEW` call. A section that commits what already shows changes
+/// nothing (an item re-sending the same icon still commits); new bar icons
+/// repaint only the bar; menus, tips and cards over the desktop repaint it all.
+pub fn receive(caller: u32, a0: u64, a1: u64, a2: u64, bar: usize) -> Change {
+    if caller != SHELL_PD { return Change::None; }
     let r = unsafe { &mut *core::ptr::addr_of_mut!(VIEW) };
-    let Some(section) = r.push(a0, a1, a2) else { return false };
+    // Kept off Display's small stack: a whole View is a few KiB.
+    let before = unsafe { &mut *core::ptr::addr_of_mut!(BEFORE) };
+    *before = r.shown;
+    let Some(section) = r.push(a0, a1, a2) else { return Change::None };
+    if r.shown == *before { return Change::None; }
     unsafe { CHANGES = CHANGES.wrapping_add(1); }
     static mut BUDGET: u32 = 256;
     unsafe {
@@ -39,7 +53,7 @@ pub fn receive(caller: u32, a0: u64, a1: u64, a2: u64) -> bool {
             }
         }
     }
-    true
+    if section == Section::Icons && icons_in_bar(before, bar) && icons_in_bar(&r.shown, bar) { Change::Bar } else { Change::Full }
 }
 
 fn fill(fb: *mut u32, w: usize, h: usize, total: usize, r: (usize, usize, usize, usize), c: u32) {

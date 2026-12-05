@@ -373,6 +373,28 @@ assert_eq!(e.open_global6(),Some(OUR6));assert_eq!(e.open_router6(),Some(PEER_LL
  e.submit_frame(&seg(501,seq+9,0x18,b"back")).unwrap();run6(&mut e,&mut now,4);
  let mut out=[0u8;16];assert_eq!(e.open_receive(flow,&mut out),Ok(4));assert_eq!(&out[..4],b"back");
  assert_eq!(e.open_peer(flow),Some((Address::V6(PEER6),7)));
+ // A burst on a program socket shares one cumulative ACK across two segments.
+ run6(&mut e, &mut now, 8);
+ let mut incoming_seq = 505;
+ let payload = [0x5a; 1200];
+ for _ in 0..4 {
+     for index in 0..2 {
+         e.submit_frame(&seg(incoming_seq, seq + 9, 0x10, &payload)).unwrap();
+         incoming_seq += payload.len() as u32;
+         let packets = run6(&mut e, &mut now, 1);
+         let acks: Vec<_> = packets.iter().filter(|p| p.next == 6).collect();
+         if index == 0 {
+             assert!(acks.is_empty(), "first segment waits for a cumulative ACK");
+         } else {
+             assert_eq!(acks.len(), 1);
+             assert_eq!(&acks[0].body[8..12], &incoming_seq.to_be_bytes());
+         }
+     }
+ }
+ e.submit_frame(&seg(incoming_seq, seq + 9, 0x10, b"x")).unwrap();
+ let trailing = run6(&mut e, &mut now, 5);
+ let ack = trailing.iter().find(|p| p.next == 6).expect("trailing ACK within four ms");
+ assert_eq!(&ack.body[8..12], &(incoming_seq + 1).to_be_bytes());
  // Shut down, the flow sends its FIN and, closed, is left to finish rather than reset.
  e.open_shutdown(flow);let fin=run6(&mut e,&mut now,4).into_iter().find(|s|s.next==6).expect("FIN");assert_eq!(fin.body[13]&1,1);
  e.open_close(flow);assert_eq!(e.open_state(flow),OpenState::Open);assert!(!e.open_idle(flow));

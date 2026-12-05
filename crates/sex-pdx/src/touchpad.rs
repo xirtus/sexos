@@ -16,6 +16,11 @@ pub const ROUTE_SLOT: u64 = 61;
 pub const CONTROLLER_SLOT: u64 = 28;
 /// The message: ACPI service → Input. BOOT's ACPI identity is the only sender Input takes.
 pub const OP_FOUND: u64 = 0x50F2;
+/// ACPI service → Input on the same route: a laptop hotkey firmware reported (Dell WMI,
+/// an ACPI video brightness notify), as the keyboard usage Input gives Shell for it:
+/// arg0 = the usage (0xED brightness down, 0xEE brightness up). Input presses and
+/// releases it, so Shell handles it as it does the keyboard's own key. Status 0: taken.
+pub const OP_HOTKEY: u64 = 0x50F6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Found {

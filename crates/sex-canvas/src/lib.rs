@@ -27,6 +27,34 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub mod canvas_filters;
+pub mod offscreen_canvas;
+pub mod path_fast;
+pub mod svg2_canvas2d_gpu;
+pub mod svg_raster;
+pub mod text_canvas;
+
+pub use canvas_filters::{
+    apply_css_filter, apply_filter_chain, gaussian_blur, parse_css_filter_list, CanvasFilter,
+    ColorMatrix, FilterParseError,
+};
+pub use offscreen_canvas::{
+    composite_buffer, composite_pixel, GlobalCompositeOperation, ImageBitmap, OffscreenCanvas,
+    OffscreenCanvasError,
+};
+pub use path_fast::{
+    fill_path, fill_polygons, flatten_cubic, flatten_quadratic, Affine2D, Canvas2DFast, FastPath,
+    FillMode, GradientLut, GradientStopFast, LinearGradientFast, PaintSource, PathVerb, Point2D,
+    RadialGradientFast, Spread, TransformStack, DEFAULT_FLATNESS_TOLERANCE, DEFAULT_LUT_SIZE,
+};
+pub use svg_raster::{
+    arc_to_cubics, parse_svg_path_d, rasterize_svg_path, rasterize_svg_path_into, SvgPathError,
+};
+pub use text_canvas::{
+    blit_coverage_glyph, compute_text_anchor, compute_text_anchor_with_direction, fill_text,
+    measure_text, GlyphCoverage, TextAlign, TextAnchor, TextBaseline, TextDirection, TextMetrics,
+};
+
 pub use tiny_skia;
 use tiny_skia::{
     FillRule, GradientStop, LinearGradient, Paint, PathBuilder, PixmapMut, Point, Shader, SpreadMode,

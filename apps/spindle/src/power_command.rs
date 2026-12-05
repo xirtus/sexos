@@ -166,3 +166,29 @@ pub fn fan_command(sb: &mut Scrollback) {
         sb.push(b"Tip: switch fan curves with `profile quiet|balanced|performance|gmode`");
     }
 }
+
+/// `gpu nvidia on|off|status`: the RTX 3070 the kernel parked in D3cold at boot, back on
+/// or off at run time (sexacpi runs the firmware's `_ON`/`_OFF`; the kernel restores the
+/// saved PCI headers). Power only: the driver is not started yet. Logs `[sexacpi.gpu]`.
+pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
+    let mut words = args.split(|b| *b == b' ').filter(|w| !w.is_empty());
+    let (Some(b"nvidia"), what) = (words.next(), words.next()) else {
+        sb.push(b"Usage: gpu nvidia on|off|status");
+        return;
+    };
+    let value = match what {
+        Some(b"on") => p::DGPU_ON,
+        Some(b"off") => p::DGPU_OFF,
+        Some(b"status") | None => {
+            crate::hw_command::newest(b"[sexacpi.gpu]", sb);
+            crate::hw_command::newest(b"[gpu.power] ", sb);
+            return;
+        }
+        _ => { sb.push(b"Usage: gpu nvidia on|off|status"); return; }
+    };
+    // Index 0: the first GPU the kernel parked (the x17 has one).
+    match p::control(p::CTL_DGPU, value) {
+        Ok(()) => say!(sb, "Asked the firmware to turn the NVIDIA GPU {}. `gpu nvidia status` shows the result.", if value == p::DGPU_ON { "on" } else { "off" }),
+        Err(e) => say!(sb, "gpu: not changed (status={:#x})", e),
+    }
+}

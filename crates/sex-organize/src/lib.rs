@@ -165,11 +165,24 @@ pub fn join_destination(dir: &[u8], file_name: &[u8], out: &mut [u8]) -> Result<
     Ok(len)
 }
 
+/// A path in a person's home (`/Home/<handle>/rest`) split into the home and `/rest`;
+/// any other path comes back as ("", path). The organizer's folders and built-in
+/// destinations (`/Inbox`, `/Documents`) are spelled inside the home.
+pub fn split_home(path: &[u8]) -> (&[u8], &[u8]) {
+    if let Some(r) = path.strip_prefix(b"/Home/") {
+        if let Some(i) = r.iter().position(|&b| b == b'/') {
+            if i > 0 && r[..i].first() != Some(&b'.') { return (&path[..6 + i], &path[6 + i..]); }
+        }
+    }
+    (b"", path)
+}
+
 /// Folders where new files arrive and may be organized: the Inbox, the person's
 /// Downloads and Desktop, and a program's own `Downloads` folder (`/data/NAME/Downloads`,
 /// where Kaleidoscope saves). Only files directly inside one count; subfolders are the
 /// person's own arrangement and stay out of scope.
 pub fn ingress(path: &[u8]) -> bool {
+    let (_, path) = split_home(path);
     if !valid_path(path) || path == b"/" { return false; }
     let parent = &path[..path.len() - name(path).len() - 1];
     if matches!(parent, b"/Inbox" | b"/Downloads" | b"/Desktop") { return true; }
@@ -190,10 +203,15 @@ pub fn unsettled(file_name: &[u8]) -> bool {
 /// Where an organizer may put files: a canonical folder in the person's own tree. Never
 /// hidden folders, programs' private folders, system folders or other disks.
 pub fn destination_allowed(dir: &[u8]) -> bool {
-    if !valid_path(dir) || dir == b"/" || dir.len() > 200 { return false; }
+    if dir.len() > 200 { return false; }
+    let (home, dir) = split_home(dir);
+    // Inside a home, an app's drawer and the person's own apps are not for filing.
+    if !home.is_empty() && matches!(dir[1..].split(|&b| b == b'/').next(), Some(b"Dresser" | b"Apps")) { return false; }
+    if !valid_path(dir) || dir == b"/" { return false; }
     let first = dir[1..].split(|&b| b == b'/').next().unwrap_or(b"");
     if first.first() == Some(&b'.') { return false; }
-    !matches!(first, b"data" | b"media" | b"bin" | b"servers" | b"programs" | b"home" | b"boot" | b"system" | b"Inbox")
+    !matches!(first, b"data" | b"media" | b"bin" | b"servers" | b"programs" | b"home" | b"boot" | b"system" | b"Inbox"
+            | b"Home" | b"Apps" | b"System" | b"Machine" | b"Drives")
         && dir[1..].split(|&b| b == b'/').all(|p| p.first() != Some(&b'.'))
 }
 
@@ -353,6 +371,10 @@ mod tests {
     fn ingress_folders_and_unsettled_names() {
         assert!(ingress(b"/Inbox/a.pdf") && ingress(b"/Downloads/a") && ingress(b"/Desktop/x.png"));
         assert!(ingress(b"/data/kaleidoscope/Downloads/song.mp3"));
+        assert!(ingress(b"/Home/andreas/Inbox/a.pdf") && ingress(b"/Home/andreas/Downloads/a"));
+        assert!(!ingress(b"/Home/andreas/Documents/a.pdf") && !ingress(b"/Home/Inbox/a.pdf"));
+        assert!(destination_allowed(b"/Home/andreas/Documents/Taxes") && !destination_allowed(b"/Home/andreas/Dresser/moan"));
+        assert!(!destination_allowed(b"/Machine/Settings") && !destination_allowed(b"/Home/andreas") && !destination_allowed(b"/Home/andreas/Inbox"));
         assert!(!ingress(b"/Inbox/sub/a.pdf") && !ingress(b"/data/Downloads/a") && !ingress(b"/data/k/Other/a"));
         assert!(!ingress(b"/Documents/a.pdf") && !ingress(b"/Inbox") && !ingress(b"/Inbox/../a"));
         assert!(unsettled(b".a.pdf.part") && unsettled(b"big.iso.PART") && unsettled(b"x.crdownload") && !unsettled(b"a.pdf"));
