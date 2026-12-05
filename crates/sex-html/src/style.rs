@@ -135,6 +135,9 @@ pub struct Style {
     pub width: Len,
     pub height: Len,
     pub(crate) generated: [Option<GeneratedBlock>; 2],
+    /// Plain text from `::before` and `::after` (`content: ", "`), set in the
+    /// element's own font and colour.
+    pub(crate) generated_text: [Option<String>; 2],
     pub min_width: Len,
     pub max_width: Len,
     pub min_height: Len,
@@ -230,6 +233,7 @@ impl Style {
             width: Len::Auto,
             height: Len::Auto,
             generated: [None; 2],
+            generated_text: [None, None],
             min_width: Len::Auto,
             max_width: Len::Auto,
             min_height: Len::Auto,
@@ -454,6 +458,26 @@ pub(crate) struct GeneratedBlock {
     pub padding: [Len; 2],
 }
 
+/// `content: "text"` of a `::before` or `::after` that stays in the line: one plain
+/// string. Escapes (icon-font glyphs), counters, `attr()` and images are left out, and
+/// so is content that is taken out of the line or hidden.
+fn generated_text(declarations: &(Vec<&Declaration>, Vec<&Declaration>), parent: &Style) -> Option<String> {
+    let ordered: Vec<_> = declarations.0.iter().chain(declarations.1.iter()).collect();
+    let value = |name| {
+        let v = &ordered.iter().rev().find(|d| d.name == name)?.value;
+        substitute_vars(v, &parent.vars, 0)
+    };
+    let content = value("content")?;
+    let content = content.trim();
+    let quote = content.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let text = content[1..].strip_suffix(quote)?;
+    if text.is_empty() || text.contains(['\\', '"', '\'']) || text.chars().any(|c| c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c)) { return None; }
+    let unset = |name, plain: &[&str]| value(name).is_none_or(|v| plain.iter().any(|p| v.trim().eq_ignore_ascii_case(p)));
+    (unset("display", &["inline", "inline-block"]) && unset("position", &["static", "relative"]) && unset("float", &["none"])
+        && unset("visibility", &["visible"]) && unset("font-family", &[]) && unset("width", &["auto"]))
+        .then(|| String::from(text))
+}
+
 fn generated_block(declarations: (Vec<&Declaration>, Vec<&Declaration>), parent: &Style, ctx: &Ctx) -> Option<GeneratedBlock> {
     let (normal, important) = declarations;
     let ordered: Vec<_> = normal.into_iter().chain(important).collect();
@@ -560,6 +584,7 @@ pub fn compute(dom: &Dom, cascade: &Cascade, node: NodeId, parent: &Style, root_
         if style.display == Display::Inline { style.display = Display::Block; }
     }
     if style.float != Float::None && style.display == Display::Inline { style.display = Display::Block; }
+    style.generated_text = [generated_text(&before, &style), generated_text(&after, &style)];
     let generated_ctx = Ctx { parent: &style, root_font, viewport };
     style.generated = [generated_block(before, &style, &generated_ctx), generated_block(after, &style, &generated_ctx)];
     style

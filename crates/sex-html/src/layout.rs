@@ -1001,7 +1001,11 @@ impl<'a> Layout<'a> {
         let cs = self.style(container).unwrap();
         let mut pieces = Vec::new();
         let mut space_before = true;
+        // A block's own ::before and ::after text opens its first line and closes its last.
+        let (first, last) = { let kids = &self.dom.nodes[container].children; (kids.first().copied(), kids.last().copied()) };
+        if run.first().copied() == first { if let Some(text) = &cs.generated_text[0] { self.text_pieces(text, cs, &mut pieces, &mut space_before); } }
         for &n in run { self.collect(n, cs, &mut pieces, &mut space_before, w); }
+        if run.last().copied() == last { if let Some(text) = &cs.generated_text[1] { self.text_pieces(text, cs, &mut pieces, &mut space_before); } }
         while matches!(pieces.last(), Some(Piece::Space { breakable: true, .. })) { pieces.pop(); }
         if pieces.iter().all(|p| matches!(p, Piece::Space { .. } | Piece::Anchor(_) | Piece::Open(_) | Piece::Close(_) | Piece::Abs(_))) {
             for p in pieces { match p { Piece::Anchor(id) => self.anchors.push((id, y)), Piece::Abs(n) => self.abs.push((n, x, y)), _ => {} } }
@@ -1048,7 +1052,9 @@ impl<'a> Layout<'a> {
                 if boxed { out.push(Piece::Open(n)); }
                 let left = s.margin[LEFT].or_zero(0) + s.padding[LEFT].or_zero(0) + s.border[LEFT];
                 if left > 0 { out.push(Piece::Gap(left)); }
+                if let Some(text) = &s.generated_text[0] { self.text_pieces(text, s, out, space_before); }
                 for &c in &self.dom.nodes[n].children { self.collect(c, s, out, space_before, cw); }
+                if let Some(text) = &s.generated_text[1] { self.text_pieces(text, s, out, space_before); }
                 let right = s.margin[RIGHT].or_zero(0) + s.padding[RIGHT].or_zero(0) + s.border[RIGHT];
                 if right > 0 { out.push(Piece::Gap(right)); }
                 if boxed { out.push(Piece::Close(n)); }
@@ -1164,7 +1170,9 @@ impl<'a> Layout<'a> {
                 let (_, bp, _) = sum_h(s, 0);
                 // Atomic preparation happens at the origin, but percentages still
                 // resolve against the real containing block's content width.
-                let width = match s.width.resolve(cw) { Some(w) => if s.box_sizing_border { w } else { w + bp }, None => max.clamp(min, max.max(min)) };
+                let width = match s.width.resolve(cw) { Some(w) => if s.box_sizing_border { w } else { w + bp }, // Shrink to fit: as wide as the content wants, but no wider than the
+                    // line it sits in unless its longest word needs that.
+                    None => if cw > 0 { max.min(cw - m_l - m_r).max(min) } else { max.max(min) } };
                 let r = self.block(n, 0, 0, width + m_l + m_r, Some(width));
                 (r.width - m_l - m_r, r.height)
             }
@@ -2000,6 +2008,9 @@ impl<'a> Layout<'a> {
                     }
                 }
                 max = max.max(run);
+                // ::before and ::after text sits in the first and last line.
+                let extra: i32 = s.generated_text.iter().flatten().map(|t| self.host.text_width(t, font_of(s))).sum();
+                if extra > 0 { max += extra; min += extra; }
                 if s.white_space == WhiteSpace::NoWrap && !row_like { min = max; }
                 (min + bp + m, max + bp + m)
             }
