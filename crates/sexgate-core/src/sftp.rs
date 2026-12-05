@@ -28,7 +28,7 @@ const F_READ: u32 = 1; const F_WRITE: u32 = 2; const F_APPEND: u32 = 4; const F_
 /// Largest packet accepted (OpenSSH sends 32 KiB writes + header).
 const MAX_PACKET: usize = 256 << 10;
 const MAX_READ: usize = 64 << 10;
-/// Early (out-of-order) write bytes held per upload before giving up.
+/// Early (out-of-order) write bytes held per channel, over all its uploads, before giving up.
 const MAX_EARLY: usize = 16 << 20;
 const MAX_HANDLES: usize = 64;
 const DIR_BATCH: usize = 100;
@@ -194,6 +194,8 @@ impl Sftp {
                     }
                     return Ok(());
                 }
+                // Files sees only paths the key may write (no existence probes outside it).
+                need!(p, Ops::W);
                 let exists = files.stat(&p).is_ok();
                 if flags & F_READ != 0 || flags & F_APPEND != 0 || (exists && flags & F_TRUNC == 0) {
                     // Changing part of an existing file in place is exactly what the
@@ -221,9 +223,12 @@ impl Sftp {
             }
             WRITE => {
                 let (Some(h), Some(off), Ok(data)) = (Self::handle_arg(&mut r), u64r(&mut r), r.string()) else { self.status(id, BAD_MESSAGE); return Ok(()) };
+                // Early chunks held over every handle of the channel, not per handle:
+                // 64 handles would otherwise hold 1 GiB.
+                let held: usize = self.handles.values().map(|h| if let Handle::Write { early_bytes, .. } = h { *early_bytes } else { 0 }).sum();
                 let Some(Handle::Write { upload, next, early, early_bytes, failed, .. }) = self.handles.get_mut(&h) else { self.status(id, FAILURE); return Ok(()) };
                 let code = if *failed { FAILURE } else if off < *next { UNSUPPORTED } else if off > *next {
-                    if *early_bytes + data.len() > MAX_EARLY || early.contains_key(&off) { *failed = true; FAILURE } else { *early_bytes += data.len(); early.insert(off, data.to_vec()); OK }
+                    if held + data.len() > MAX_EARLY || early.contains_key(&off) { *failed = true; FAILURE } else { *early_bytes += data.len(); early.insert(off, data.to_vec()); OK }
                 } else {
                     let mut ok = files.upload_append(*upload, data).is_ok();
                     *next += data.len() as u64;
@@ -280,9 +285,9 @@ impl Sftp {
 
     #[allow(clippy::too_many_arguments)]
     fn rename(&mut self, id: u32, from: &str, to: &str, replace: bool, files: &mut dyn Files, caps: &CapSet, now: u64) {
-        let target_exists = files.stat(to).is_ok();
-        let ok = caps.allows(from, Ops::D, now) && caps.allows(to, Ops::C, now) && (!(replace && target_exists) || caps.allows(to, Ops::D, now));
-        if !ok { return self.status(id, DENIED); }
+        // Checked before Files sees either path.
+        if !(caps.allows(from, Ops::D, now) && caps.allows(to, Ops::C, now)) { return self.status(id, DENIED); }
+        if replace && !caps.allows(to, Ops::D, now) && files.stat(to).is_ok() { return self.status(id, DENIED); }
         // SFTP v3 RENAME must fail on an existing target; posix-rename replaces.
         let code = match files.rename(from, to, replace) { Ok(()) => OK, Err(FsErr::Exists) => FAILURE, Err(e) => fs_code(e) };
         self.status(id, code);

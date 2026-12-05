@@ -442,7 +442,7 @@ impl Parser {
             match self.peek_kind() {
                 None => { self.parens = saved; return Err(ShellError::at("this `[` is not closed", open.span, "opened here").help("add `]` at the end of the list")); }
                 Some(TokKind::RBracket) => break self.next().unwrap(),
-                _ => items.push(self.atom_or_word()?),
+                _ => match self.atom_or_word() { Ok(v) => items.push(v), Err(e) => { self.parens = saved; return Err(e); } },
             }
         };
         self.parens = saved;
@@ -489,9 +489,12 @@ impl Parser {
 
     fn subexpr(&mut self) -> Result<Expr, ShellError> {
         let open = self.next().unwrap();
-        self.parens += 1;
+        // Restored, not decremented: a list or record inside that fails part way
+        // leaves `parens` at its own 0 (found by fuzz_sexgate_shell).
+        let saved = self.parens;
+        self.parens = saved + 1;
         let block = self.block(true);
-        self.parens -= 1;
+        self.parens = saved;
         let block = block?;
         let close = match self.peek_kind() {
             Some(TokKind::RParen) => self.next().unwrap(),

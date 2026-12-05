@@ -46,6 +46,11 @@ Uses `libfuzzer-sys` with AddressSanitizer (`-Zsanitizer=address`) and LLVM cove
 | `fuzz_dav` | `crates/sex-dav` | WebDAV/CalDAV/CardDAV XML parser, 207 multistatus responses, color/URL/UID/account parsers, and discovery/sync engine |
 | `fuzz_wifi_eapol_sae` | `crates/sex-wifi` | WPA2/WPA3 EAPOL-Key 4-way & group handshake supplicant, WPA3 SAE commit/confirm, RSNA extraction, 802.11 management/RSN/CCMP frame parsers |
 | `fuzz_bt_hci_l2cap` | `crates/sex-bt` | Bluetooth HCI command/event/ACL framing, L2CAP fragmentation/reassembly/signaling/channels, and L2CAP-carried SDP, RFCOMM, AVDTP, AVRCP, HFP, HID/HIDP, and SBC parsers |
+| `fuzz_sexgate_sftp` | `crates/sexgate-core` | sexgate's SFTP v3 server after login, every request type against an in-memory tree that fails on any call outside the key's `cap://sexfiles` grant or with an uncleaned path; cap parser and path cleaner invariants |
+| `fuzz_sexgate_x9` | `crates/sexgate-core` | X9 file operations over xsh (`CapFiles` namespace, staged uploads, `X9Stream` framing) held to the key's caps |
+| `fuzz_sexgate_shell` | `crates/sexgate-core`<br>`crates/spindle-shell` | The Qlue shell sexgate serves over xsh (`CapHost`): built command lines and raw terminal bytes, every file call checked against the caps |
+| `fuzz_l10n_ftl` | `crates/sex-l10n` | Fluent catalogues as a language pack delivers them, every message formatted with arguments; output bounded (no reference blow-up); culture formats |
+| `fuzz_program_rules` | `crates/sex-program-rules` | The kernel's program rules: private page retirement/restore (all checks before any change), Denim loans and take-out/bring-in round trip, lifecycle and activation grants |
 
 ## Usage
 

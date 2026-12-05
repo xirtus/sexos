@@ -23,6 +23,7 @@ libfuzzer = ["dep:libfuzzer-sys"]
 [dependencies]
 libfuzzer-sys = { version = "0.4", optional = true }
 sex-wifi = { path = "../../crates/sex-wifi" }
+sex-wifi-rtw = { path = "../../crates/sex-wifi-rtw" }
 sex-uvc = { path = "../../crates/sex-uvc" }
 sex-kms = { path = "../../crates/sex-kms" }
 sex-gpu-intel = { path = "../../crates/sex-gpu-intel" }
@@ -133,3 +134,9 @@ path = "fuzz_targets/drv_acpi_aml.rs"
 test = false
 doc = false
 
+
+[[bin]]
+name = "drv_wifi_rtw"
+path = "fuzz_targets/drv_wifi_rtw.rs"
+test = false
+doc = false

@@ -30,6 +30,8 @@ pub(crate) const STAGE_DIR: &str = ".x9-stage";
 const MAX_REQUEST: usize = 512 << 10;
 const MAX_RESPONSE: usize = 1 << 20;
 const MAX_READ: usize = 256 << 10;
+/// Uploads one stream may have staged at once (SFTP allows 64 handles).
+const MAX_STAGES: usize = 64;
 
 fn fs(e: FsErr) -> NsError {
     match e { FsErr::NotFound => NsError::NotFound, FsErr::Exists => NsError::Exists, FsErr::Denied => NsError::PermissionDenied, FsErr::NotEmpty => NsError::NotEmpty, FsErr::Failed => NsError::ReadOnly }
@@ -149,6 +151,8 @@ impl Namespace for CapFiles {
         let (id, have) = match self.stages.get(key) {
             Some(&s) => s,
             None => {
+                // Each stage holds an open upload: a stream gets a bounded number.
+                if self.stages.len() >= MAX_STAGES { return Err(NsError::ReadOnly); }
                 match files.mkdir(&format!("/{STAGE_DIR}")) { Ok(()) | Err(FsErr::Exists) => {}, Err(e) => return Err(fs(e)) }
                 (files.upload_begin(&file).map_err(fs)?, 0)
             }
