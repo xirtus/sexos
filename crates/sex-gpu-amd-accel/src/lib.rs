@@ -21,9 +21,15 @@
 //!   buffers, fences), addressed by its GPU (MC) address.
 #![no_std]
 
+pub mod clear_state;
+pub mod compute;
 pub mod firmware;
 pub mod gfx;
+pub mod mes;
+pub mod pm4;
 pub mod psp;
+pub mod ring;
+pub mod sdma;
 pub mod smu;
 pub mod ucode;
 
@@ -42,7 +48,16 @@ impl Segments {
     pub const fn reg(&self, idx: usize, dword: u32) -> u32 {
         (self.0[idx] + dword) * 4
     }
+    /// Absolute dword offset (Linux `SOC15_REG_OFFSET`), what PM4 packets and
+    /// firmware tables name registers by.
+    pub const fn abs(&self, idx: usize, dword: u32) -> u32 {
+        self.0[idx] + dword
+    }
 }
+
+/// Linux `adev->usec_timeout` (`AMDGPU_MAX_USEC_TIMEOUT`, 100 ms): polls of
+/// 1 us the GFX, SDMA and MES bring-up waits allow.
+pub const USEC_TIMEOUT: u32 = 100_000;
 
 /// Memory the CPU writes and the GPU (or its microcontrollers) reads, addressed
 /// by GPU (MC) address. On an APU this is the carve-out ("VRAM") or GART-mapped
@@ -84,6 +99,10 @@ pub enum Error {
     /// An address or size breaks an alignment rule the firmware imposes.
     Align,
     BadArgument,
+    /// A ring has no room: the engine has not read far enough yet.
+    RingFull,
+    /// MES answered an API frame (fence moved) without setting its status.
+    Mes { opcode: u32 },
 }
 
 /// Poll until `reg & mask == want`. `budget` counts reads, so tests are
