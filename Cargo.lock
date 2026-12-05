@@ -9042,7 +9042,7 @@ dependencies = [
 [[package]]
 name = "soma-core"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/soma?rev=6860cf571e61e3232014330dbede9395c3957e04#6860cf571e61e3232014330dbede9395c3957e04"
+source = "git+https://github.com/xirtus/soma?rev=4e8bbbc72d7979627b55c2d7bd91d3085e17da72#4e8bbbc72d7979627b55c2d7bd91d3085e17da72"
 
 [[package]]
 name = "spellbook"
