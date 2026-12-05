@@ -669,6 +669,14 @@ impl Player {
     /// FFmpeg's error, if decoding stopped on one.
     pub fn error(&self) -> Option<Error> { self.error }
     pub fn paused(&self) -> bool { self.clock.paused }
+
+    /// True when a newer decoded picture is already due: the current one is late, and
+    /// a caller that has fallen behind can skip drawing it and take the next.
+    pub fn behind(&mut self) -> bool {
+        if self.clock.paused { return false; }
+        let now = self.time_ms();
+        self.queue.front().is_some_and(|p| p.due <= now)
+    }
     pub fn ended(&self) -> bool { self.ended }
     /// Frames of sound the card has played since this player opened its ring.
     pub fn played(&self) -> u64 { self.sound.as_ref().map_or(0, |s| s.played()) }

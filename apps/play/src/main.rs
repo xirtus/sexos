@@ -752,6 +752,46 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
     None
 }
 
+/// Pictures per second as shown, and how many were dropped, logged every few seconds
+/// while playing (`[qupid.fps]`) and once at the end (`[qupid.fps.total]`). `late` were
+/// skipped to catch up with the clock, `busy` while Display still read the last one.
+struct Rate { since: u64, drawn_at: u64, shown: u32, late: u32, busy: u32, work_ms: u64, work_max: u64, total: (u32, u32, u32) }
+
+const RATE_EVERY_MS: u64 = 5000;
+const SKIP_AT_MOST_MS: u64 = 100;
+
+impl Rate {
+    fn new() -> Rate { Rate { since: sex_pdx::get_ticks(), drawn_at: 0, shown: 0, late: 0, busy: 0, work_ms: 0, work_max: 0, total: (0, 0, 0) } }
+    fn work(&mut self, ms: u64) { self.work_ms += ms; self.work_max = self.work_max.max(ms); }
+    /// Starts a new period (after a report or a pause), keeping the totals.
+    fn restart(&mut self) {
+        let total = (self.total.0 + self.shown, self.total.1 + self.late, self.total.2 + self.busy);
+        *self = Rate { total, drawn_at: self.drawn_at, ..Rate::new() };
+    }
+    fn tick(&mut self, player: &mut Player, num: u32, den: u32) {
+        if sex_pdx::get_ticks() - self.since >= RATE_EVERY_MS && !player.paused() {
+            self.report(player, num, den, false);
+            self.restart();
+        }
+    }
+    fn report(&mut self, player: &mut Player, num: u32, den: u32, last: bool) {
+        let ms = (sex_pdx::get_ticks() - self.since).max(1);
+        if self.shown + self.late + self.busy > 0 {
+            let (late_ms, at_ms) = (player.late_ms, player.time_ms());
+            // In hundredths, so 59.94 reads 5994.
+            sex_pdx::serial_record!(
+                "[qupid.fps] fps_x100={} want_x100={} shown={} dropped_late={} dropped_busy={} ms={} step_ms={} step_max_ms={} late_ms={} at_ms={}",
+                self.shown as u64 * 100_000 / ms, num as u64 * 100 / den.max(1) as u64, self.shown, self.late, self.busy, ms,
+                self.work_ms, self.work_max, late_ms, at_ms
+            );
+        }
+        if last {
+            sex_pdx::serial_record!("[qupid.fps.total] shown={} dropped_late={} dropped_busy={}",
+                self.total.0 + self.shown, self.total.1 + self.late, self.total.2 + self.busy);
+        }
+    }
+}
+
 struct Played { pictures: u32, sound_frames: u64, outcome: Outcome, at_ms: i64, duration_ms: u64 }
 
 /// Plays the stream from `start_ms`; returns what was shown and heard and how it
@@ -800,10 +840,22 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
         say(window, &text);
     }
     let mut stalled = false;
-    let mut saved_at = sex_pdx::get_ticks();
     let mut flash = false;
+    // Where it was left is saved only while nothing plays (paused, closed, ended):
+    // a save is several Files commits, and on the x17 it held the loop for ~4 s
+    // every 5 s, freezing the picture.
+    let mut was_paused = player.paused();
+    let mut rate = Rate::new();
     let outcome = loop {
+        let turn = sex_pdx::get_ticks();
         if let Some(o) = keys(window, &mut player, ui) { break o; }
+        let paused = player.paused();
+        if paused && !was_paused {
+            let at = player.time_ms().max(0) as u64;
+            progress(window, at, player.duration_ms());
+        }
+        if paused != was_paused { rate.restart(); }
+        was_paused = paused;
         if let Some(card) = ui.up_next.as_mut() {
             match card.at(player.time_ms().max(0) as u64) {
                 UpNext::Go => {
@@ -821,16 +873,23 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
             stalled = true;
             sex_pdx::serial_record!("[play.sound.stalled] played={} pending={}", played, pending);
         }
-        if sex_pdx::get_ticks() - saved_at > 5000 {
-            saved_at = sex_pdx::get_ticks();
-            let at = player.time_ms().max(0) as u64;
-            progress(window, at, player.duration_ms());
-        }
-        match player.step() {
+        let before_step = sex_pdx::get_ticks();
+        let step = player.step();
+        rate.work(sex_pdx::get_ticks() - before_step);
+        match step {
             Step::Picture { n, at_ms } => {
+                // A newer picture is already due: this one is late, so skip drawing it
+                // and catch up rather than show a burst of stale pictures (a player
+                // that never catches up still draws one in every SKIP_AT_MOST_MS).
                 // Display still reads the other page: drop this picture rather than
                 // hold up decoding and sound until it is done.
-                if window.ready() { present(window, &mut player, ui, at_ms); }
+                let now = sex_pdx::get_ticks();
+                if player.behind() && now - rate.drawn_at < SKIP_AT_MOST_MS { rate.late += 1; }
+                else if window.ready() {
+                    present(window, &mut player, ui, at_ms);
+                    rate.shown += 1;
+                    rate.drawn_at = now;
+                } else { rate.busy += 1; }
                 // A picture that turns bright in the middle is logged with the tick it
                 // was shown at: the A/V sync gate lines these up with its beeps.
                 let mid = player.picture().get((h / 2) * w + w / 2).copied().unwrap_or(0);
@@ -850,7 +909,15 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
             }
             Step::Ended => break Outcome::Ended,
         }
+        // A turn of the loop (keys, a decode step, drawing) that held the pictures up
+        // for longer than a few frames is named, with how long.
+        let took = sex_pdx::get_ticks() - turn;
+        if took > 100 && !player.paused() {
+            sex_pdx::serial_record!("[qupid.stall] ms={} at_ms={}", took, player.time_ms());
+        }
+        rate.tick(&mut player, num, den);
     };
+    rate.report(&mut player, num, den, true);
     let at_ms = player.time_ms();
     if outcome == Outcome::Closed {
         sex_pdx::serial_record!("[play.closed] target={} task={} frames={}", window.target, window.task, player.shown);
@@ -898,8 +965,9 @@ impl Resume {
             out.extend_from_slice(p);
             out.push(b'\n');
         }
+        let began = sex_pdx::get_ticks();
         let ok = files::write(window, RESUME_FILE, &out).is_ok();
-        sex_pdx::serial_record!("[play.resume.saved] ms={} kept={} ok={}", ms, keep as u8, ok as u8);
+        sex_pdx::serial_record!("[play.resume.saved] ms={} kept={} ok={} took_ms={}", ms, keep as u8, ok as u8, sex_pdx::get_ticks() - began);
     }
 }
 
