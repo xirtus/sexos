@@ -42,6 +42,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      llvm: ${{ steps.scope.outputs.llvm }}
     steps:
     - uses: actions/checkout@v4
       with:
@@ -52,6 +53,10 @@ jobs:
         scope="$(bash scripts/ci_scope.sh "${{ github.event_name }}")"
         echo "scope=$scope" >> "$GITHUB_OUTPUT"
         echo "CI scope: **$scope**" >> "$GITHUB_STEP_SUMMARY"
+        # Heavy jobs with narrow inputs run on pull requests only when an input changed.
+        llvm="$(bash scripts/ci_paths.sh llvm-sexos "${{ github.event_name }}")"
+        echo "llvm=$llvm" >> "$GITHUB_OUTPUT"
+        echo "Native LLVM cross-build: **$llvm**" >> "$GITHUB_STEP_SUMMARY"
     - name: Enforce root allowlist (documents-only changes)
       if: steps.scope.outputs.scope == 'docs'
       run: bash scripts/dev/check_root_allowlist.sh --strict
@@ -1373,7 +1378,8 @@ jobs:
   llvm-sexos:
     name: Native LLVM tools cross-build (host proof)
     needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    # Pull requests run it only when one of its inputs changed (scripts/ci_paths.conf).
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.llvm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -1519,6 +1525,8 @@ jobs:
         print('scope', scope, r)
         ok = r.pop('changes') == 'success' and scope in ('full', 'smoke', 'docs')
         needed = {'full': set(r), 'smoke': {'image'}, 'docs': set()}.get(scope, set(r))
+        # Narrowed heavy jobs (scripts/ci_paths.conf) may be skipped when their inputs did not change.
+        if '${{ needs.changes.outputs.llvm }}' != 'true': needed.discard('llvm-sexos')
         ok = ok and all(v == 'success' or (v == 'skipped' and k not in needed) for k, v in r.items())
         sys.exit(not ok)"
 

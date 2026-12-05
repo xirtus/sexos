@@ -34,10 +34,12 @@ jobs:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 1
+        # The queue pushes with FORK_TOKEN; a persisted GITHUB_TOKEN header would win and be refused.
+        persist-credentials: false
     - name: One queue tick
       env:
         XAEBIA_TOKEN: ${{ secrets.XAEBIA_TOKEN }}
         FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
-        FORK_GATE_PARALLEL: ${{ vars.FORK_GATE_PARALLEL || '1' }}
+        FORK_GATE_PARALLEL: ${{ vars.FORK_GATE_PARALLEL || '2' }}
         DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
       run: bash scripts/ci/fork_gate_queue.sh
