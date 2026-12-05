@@ -51,6 +51,9 @@ pub const NOT_SAVED: u8 = 4;
 pub const WRONG: u8 = 5;
 /// No current challenge (never made, used, or older than [`CHALLENGE_SECONDS`]).
 pub const STALE: u8 = 6;
+/// SIGN_IN: the phone checked out, but the encrypted home is locked and only the password
+/// opens it (Files says this; the account store cannot know).
+pub const HOME_LOCKED: u8 = 7;
 
 /// Where a phone's passkeys for this computer belong: Leeloo Passport's site, so the same
 /// passkey signs in to SexOS and to Passport on the web.

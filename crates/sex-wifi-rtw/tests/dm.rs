@@ -1,53 +1,58 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! The plain parts of the PHY dm init (`dm`) and the RF register access
-//! (`rf`) on the simulated chip: the parts run in Linux
-//! `rtw89_phy_dm_init`'s order and stop at the three gates, the registers
+//! The PHY dm init (`dm`) and the RF register access (`rf`) on the
+//! simulated chip (the RF calibrations inside it have their own tests in
+//! tests/rfk.rs): the parts run in Linux `rtw89_phy_dm_init`'s order and
+//! stop at the NCTL gate, the TX/RX path setup ends it, the registers
 //! end at Linux's values (checked against presets, so every mask shows),
 //! the efuse-derived values follow Linux's formulas, RF reads and masked
 //! writes use the SWSI bit layout, and a stuck SWSI or analog block is
 //! counted, not fatal (as in Linux).
 mod sim;
-use sex_wifi_rtw::dm::{self, Cfo, Dig, Dm, DmStep, Inputs, Part};
+use sex_wifi_rtw::dm::{self, Cfo, Dig, Dm, DmStep, Inputs, Part, RxAntenna, RxConfig};
 use sex_wifi_rtw::dm_regs as d;
 use sex_wifi_rtw::efuse;
 use sex_wifi_rtw::phy::{RfPath, CR_BASE};
 use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::rf::{RfIo, RfOp, RfPoll};
+use sex_wifi_rtw::rfk::Cal;
+use sex_wifi_rtw::rfk_regs as k;
 use sex_wifi_rtw::seq::{Progress, Sequence};
 use sim::SimChip;
 
-const INPUTS: Inputs = Inputs { xtal_cap: 0x3a, thermal_trim: Some([0x1b, 0x06]), pa_bias_trim: Some([0xa5, 0x3c]) };
-const NO_TRIMS: Inputs = Inputs { xtal_cap: 0x3a, thermal_trim: None, pa_bias_trim: None };
+const INPUTS: Inputs = Inputs { xtal_cap: 0x3a, thermal_trim: Some([0x1b, 0x06]), pa_bias_trim: Some([0xa5, 0x3c]),
+    rx: RxConfig::CHIP_DEFAULT };
+const NO_TRIMS: Inputs = Inputs { xtal_cap: 0x3a, thermal_trim: None, pa_bias_trim: None, rx: RxConfig::CHIP_DEFAULT };
 
-/// A chip whose thermal meters read 0x2a (path A) and 0x30 (path B).
+/// The RF registers the dm init's own parts use (thermal meter, trims).
+/// Every other RF operation belongs to the calibrations (tests/rfk.rs).
+fn dm_rf(addr: u8) -> bool { matches!(addr, 0x42 | 0x43 | 0x60) }
+
+/// A chip whose thermal meters read 0x2a (path A) and 0x30 (path B), and
+/// whose RF calibrations answer.
 fn chip() -> SimChip {
     let mut c = SimChip::new();
+    c.rfk_ready();
     c.rf[0][0x42] = 0x2a << 1;
     c.rf[1][0x42] = 0x30 << 1;
     c
 }
 
-/// Runs to the end of what exists, passing the gates. Returns each gate
-/// with the number of register writes done when it was reached, and the
-/// time spent.
+/// Runs to the end, passing the gate. Returns each gate with the number
+/// of register writes done when it was reached, and the time spent.
 fn run(dm: &mut Dm, c: &mut SimChip) -> (Vec<(Part, usize)>, u64) {
     let mut gates = Vec::new();
     let mut now = 0u64;
-    for _ in 0..100_000 {
+    for _ in 0..1_000_000 {
         match dm.advance(c, now).unwrap() {
             DmStep::More { wait_us } => now += wait_us.max(1) as u64,
-            DmStep::Gate(Part::CfgTxrxPath) => {
-                gates.push((Part::CfgTxrxPath, c.writes.len()));
-                return (gates, now);
-            }
             DmStep::Gate(g) => {
                 gates.push((g, c.writes.len()));
                 assert!(dm.pass(g));
             }
-            DmStep::Done => panic!("the dm init has no end yet"),
+            DmStep::Done => return (gates, now),
         }
     }
-    panic!("dm init never reached its last gate, at {:?}", dm.part());
+    panic!("dm init never ended, at {:?}", dm.part());
 }
 
 fn first_write(c: &SimChip, off: u32) -> usize {
@@ -60,7 +65,7 @@ fn first_rf_write(c: &SimChip, addr: u32) -> usize {
 }
 
 #[test]
-fn parts_run_in_linux_order_and_stop_at_the_gates() {
+fn parts_run_in_linux_order_and_stop_at_the_gate() {
     let mut c = chip();
     let mut dm = Dm::new(INPUTS);
     assert_eq!(dm.part(), Part::StatInit);
@@ -84,11 +89,12 @@ fn parts_run_in_linux_order_and_stop_at_the_gates() {
 
     let (gates, _) = run(&mut dm, &mut c);
     let order: Vec<Part> = gates.iter().map(|g| g.0).collect();
-    assert_eq!(order, vec![Part::Nctl, Part::RfkInit, Part::CfgTxrxPath]);
+    assert_eq!(order, vec![Part::Nctl], "the calibrations and the TX/RX path setup are no gates");
     assert_eq!(gates[0].1, writes);
-    assert_eq!(gates[0].1, gates[1].1, "nothing runs between the NCTL gate and the calibration gate");
-    assert_eq!(dm.part(), Part::CfgTxrxPath);
-    assert_eq!(dm.current(), Some("tx/rx path setup (missing)"));
+    assert_eq!(dm.part(), Part::Done);
+    assert_eq!(dm.current(), None);
+    assert_eq!(dm.rfk().cal(), Cal::Done);
+    assert_eq!(dm.advance(&mut c, 0).unwrap(), DmStep::Done, "asking again changes nothing");
 
     // rtw89_phy_dm_init's order, by the first write of each call.
     let marks = [
@@ -103,20 +109,28 @@ fn parts_run_in_linux_order_and_stop_at_the_gates() {
         ("cfo: crystal", first_write(&c, r::WLAN_XTAL_SI_CTRL)),
         ("cfo: dcfo", first_write(&c, CR_BASE + d::R_DCFO_OPT)),
         ("edcca", first_write(&c, CR_BASE + d::R_TX_COLLISION_T2R_ST)),
+        // rtw8852c_rfk_init: RCK, DACK, RX DCK.
+        ("rfk: rck", first_rf_write(&c, k::RR_RCKC)),
+        ("rfk: dack", first_write(&c, CR_BASE + k::R_DRCK)),
+        ("rfk: rx dck", first_rf_write(&c, k::RR_DCK)),
         ("txpwr ref", first_write(&c, d::R_AX_PWR_RATE_CTRL)),
         ("thermal trim", first_rf_write(&c, d::RR_TM2)),
         ("pa bias trim", first_rf_write(&c, d::RR_BIASA)),
+        ("cfg txrx path", first_write(&c, CR_BASE + k::R_CHBW_MOD)),
     ];
     for pair in marks.windows(2) {
         assert!(pair[0].1 < pair[1].1, "{} must come before {}", pair[0].0, pair[1].0);
     }
-    assert!(marks[10].1 < gates[0].1 && gates[1].1 <= marks[11].1, "the gates sit between EDCCA and the TX power reference");
-    assert_eq!(gates[2].1, c.writes.len(), "the trims are the last writes");
+    assert!(marks[10].1 < gates[0].1 && gates[0].1 <= marks[11].1, "the NCTL gate sits between EDCCA and the calibrations");
+    // The last RF write of the calibrations (RR_RSV1 restored) comes before the TX power reference.
+    let last_rsv1 = c.writes.iter().rposition(|w| w.0 == CR_BASE + d::R_SWSI_DATA_V1 && (w.1 >> 20) & 0xff == k::RR_RSV1).unwrap();
+    assert!(last_rsv1 < marks[14].1, "rfk init ends before the TX power reference");
+    assert_eq!(c.writes.len() - marks[17].1, 27, "the TX/RX path setup's 27 writes are the last");
     // The enum's order is the run order.
     let parts = [Part::StatInit, Part::BbSethw, Part::EnvMonitor, Part::PhystsParsing, Part::DigInit, Part::CfoInit,
         Part::EdccaInit, Part::Nctl, Part::RfkInit, Part::TxpwrCtrl, Part::PowerTrim, Part::CfgTxrxPath, Part::Done];
     assert!(parts.windows(2).all(|p| p[0] < p[1]));
-    assert_eq!(parts.iter().filter(|p| p.is_gate()).count(), 3);
+    assert_eq!(parts.iter().filter(|p| p.is_gate()).count(), 1);
     println!("[gate.wifi.rtw.dm] dm init ok writes={} rf_ops={}", c.writes.len(), c.rf_log.len());
 }
 
@@ -229,12 +243,11 @@ fn rf_operations_follow_linux_order_and_timing() {
     loop {
         let before = c.rf_log.len();
         let step = dm.advance(&mut c, now).unwrap();
-        for _ in before..c.rf_log.len() { times.push(now); }
+        for op in &c.rf_log[before..] { if dm_rf(op.2) { times.push(now); } }
         match step {
             DmStep::More { wait_us } => now += wait_us.max(1) as u64,
-            DmStep::Gate(Part::CfgTxrxPath) => break,
             DmStep::Gate(g) => { dm.pass(g); }
-            DmStep::Done => unreachable!(),
+            DmStep::Done => break,
         }
     }
     let tri = d::RR_TM_TRI;
@@ -247,7 +260,13 @@ fn rf_operations_follow_linux_order_and_timing() {
         (false, 0, 0x60, 0x0f000, 0x05000), (false, 0, 0x60, 0xf0000, 0xa0000),
         (false, 1, 0x60, 0x0f000, 0x0c000), (false, 1, 0x60, 0xf0000, 0x30000),
     ];
-    assert_eq!(c.rf_log, want);
+    // (Between the thermal meter and the trims sit the calibrations' operations.)
+    let own: Vec<_> = c.rf_log.iter().copied().filter(|op| dm_rf(op.2)).collect();
+    assert_eq!(own, want);
+    let cal = |op: &(bool, u8, u8, u32, u32)| !dm_rf(op.2);
+    let (first, last) = (c.rf_log.iter().position(cal).unwrap(), c.rf_log.iter().rposition(cal).unwrap());
+    assert_eq!((first, c.rf_log.len() - 1 - last), (8, 6), "the calibrations run in one block after the meter, before the trims");
+    assert!(c.rf_log[first..=last].iter().all(cal));
     assert!(times[3] - times[2] >= 200, "the meter gets 200 us after its trigger");
     assert!(times[7] - times[6] >= 200);
     assert!(times[3] - times[2] < 300);
@@ -265,7 +284,8 @@ fn efuse_values_follow_linux_formulas() {
     cap[at(0x5de)] = 0x72; // path A PA bias: 2.4 GHz 2, 5 GHz 7
     let e = efuse::Efuse { autoload_ok: true, info: efuse::parse_logical(&log), phycap: efuse::parse_phycap(&cap) };
     let inputs = Inputs::from_efuse(&e);
-    assert_eq!(inputs, Inputs { xtal_cap: 0xc5, thermal_trim: Some([0x14, 0x0f]), pa_bias_trim: Some([0x72, 0xff]) });
+    assert_eq!(inputs, Inputs { xtal_cap: 0xc5, thermal_trim: Some([0x14, 0x0f]), pa_bias_trim: Some([0x72, 0xff]),
+        rx: RxConfig::CHIP_DEFAULT });
 
     let mut c = chip();
     let mut dm = Dm::new(inputs);
@@ -285,13 +305,13 @@ fn efuse_values_follow_linux_formulas() {
     let blank = efuse::Efuse { autoload_ok: true, info: efuse::parse_logical(&[0xff; efuse::LOGICAL_SIZE]),
         phycap: efuse::parse_phycap(&[0xff; efuse::PHYCAP_SIZE]) };
     let inputs = Inputs::from_efuse(&blank);
-    assert_eq!(inputs, Inputs { xtal_cap: 0xff, thermal_trim: None, pa_bias_trim: None });
+    assert_eq!(inputs, Inputs { xtal_cap: 0xff, thermal_trim: None, pa_bias_trim: None, rx: RxConfig::CHIP_DEFAULT });
     let mut c = chip();
     let mut dm = Dm::new(inputs);
     run(&mut dm, &mut c);
     assert_eq!(dm.state.thermal, [0x2a, 0x30]);
     assert_eq!(dm.report.trim_writes, 0);
-    assert!(c.rf_log.iter().all(|op| op.2 == 0x42), "only the thermal meter is touched");
+    assert!(c.rf_log.iter().all(|op| op.2 == 0x42 || !dm_rf(op.2)), "of the dm init's own registers only the thermal meter is touched");
     assert_eq!(dm.state.cfo, Cfo { crystal_cap_default: 0x7f, crystal_cap: 0x7f, def_x_cap: 0x7f, x_cap_ub: 0x7f, x_cap_lb: 0x3f, x_cap_ofst: 0 });
     assert_eq!(Cfo::new(0x10).x_cap_ub, 0x50);
     assert_eq!(Cfo::new(0x10).x_cap_lb, 1);
@@ -408,9 +428,13 @@ fn stuck_swsi_and_analog_block_are_counted_not_fatal() {
     c.xtal_reads = None;
     let mut dm = Dm::new(INPUTS);
     let (gates, took) = run(&mut dm, &mut c);
-    assert_eq!(gates.len(), 3);
-    // 2 paths x (3 triggers + 1 read), 2 thermal trims, 4 PA bias writes.
-    assert_eq!(dm.report.rf_busy_timeouts, 14);
+    assert_eq!(gates.len(), 1);
+    // 2 paths x (3 triggers + 1 read), 2 thermal trims, 4 PA bias writes;
+    // and the calibrations' RF operations, every one dropped (a failed read
+    // is 0xffffffff, which ends each RF poll at once and sends the RX DCK
+    // through its second toggle): RCK 2 x 11, DACK 12, RX DCK 2 x 42.
+    assert_eq!(dm.rfk().state.rf_busy_timeouts, 22 + 12 + 84);
+    assert_eq!(dm.report.rf_busy_timeouts, 14 + 118);
     assert_eq!(dm.report.trim_writes, 0);
     assert!(c.rf_log.is_empty());
     // The failed read is 0xffffffff cut to a byte, then trimmed like any value.
@@ -450,4 +474,73 @@ fn txpwr_unit_leaves_linux_values() {
     let edge: Vec<u32> = c.writes[39..59].iter().map(|w| w.0).collect();
     assert_eq!(edge, vec![0xd91c, 0xd920, 0xd920, 0xd920, 0xd920, 0xd924, 0xd924, 0xd914, 0xd918, 0xd918, 0xd918, 0xd918,
         0xd91c, 0xd91c, 0xd91c, 0xd94c, 0xd934, 0xd934, 0xd938, 0xd934]);
+}
+
+/// rtw8852c_bb_cfg_txrx_path, the dm init's last call: end values against
+/// presets (so the masks show), and the write order, for each antenna
+/// setting the firmware's capability report can leave.
+#[test]
+fn cfg_txrx_path_leaves_linux_values() {
+    let bb = |c: &SimChip, reg: u32| c.reg(CR_BASE + reg);
+    let run = |rx: RxConfig, preset: u32| {
+        let mut c = SimChip::new();
+        for reg in [0x4978, 0x4974, 0x0d18, 0x0d80, 0x58dc, 0x78dc, 0x4738, 0x476c, 0x4778, 0x4aa4, 0x0980, 0x441c, 0x0c6c] {
+            c.regs.insert(CR_BASE + reg, preset);
+        }
+        let mut s = Sequence::new(dm::cfg_txrx_path_steps(rx));
+        assert_eq!(s.advance(&mut c, 0).unwrap(), Progress::Done);
+        c
+    };
+    let order = |c: &SimChip| c.writes.iter().map(|w| w.0 - CR_BASE).collect::<Vec<u32>>();
+
+    // Both paths, two streams (the 8852CE as shipped), on 2.4 GHz.
+    let c = run(RxConfig::CHIP_DEFAULT, 0);
+    assert_eq!(order(&c), vec![
+        // rtw8852c_bb_cfg_rx_path(RF_PATH_AB): antenna maps, stream limits.
+        0x4978, 0x4974, 0x4974, 0x0d18, 0x0d18, 0x0d80, 0x0d80,
+        // rtw8852c_ctrl_btg_bt_rx(true).
+        0x4738, 0x4738, 0x476c, 0x4778, 0x4aa4, 0x4aa4, 0x0980, 0x4978, 0x4974, 0x441c, 0x0c6c,
+        // TX power reset pulse of path 0 then 1, HE users.
+        0x58dc, 0x58dc, 0x78dc, 0x78dc, 0x0d80,
+        // rtw8852c_bb_cfg_txrx_path's own stream limits.
+        0x0d18, 0x0d18, 0x0d80, 0x0d80,
+    ]);
+    assert_eq!(bb(&c, 0x4978), 0x3 | 1 << 14, "RX antennas A+B, BT share");
+    assert_eq!(bb(&c, 0x4974), 3 << 14 | 3 << 18 | 2 << 22, "1R CCA on both, BT RX antenna B");
+    assert_eq!(bb(&c, 0x0d18), 1 << 8 | 1 << 21, "HT and VHT: two streams");
+    assert_eq!(bb(&c, 0x0d80), 8 << 6 | 1 << 14 | 1 << 23, "HE: 8 users, two streams, also trigger-based");
+    assert_eq!([bb(&c, 0x58dc), bb(&c, 0x78dc)], [0xc000_0000; 2]);
+    // The reset pulse: bits 31:30 = 1, then 3.
+    let pulses: Vec<u32> = c.writes.iter().filter(|w| w.0 == CR_BASE + 0x58dc).map(|w| w.1).collect();
+    assert_eq!(pulses, vec![0x4000_0000, 0xc000_0000]);
+    assert_eq!(bb(&c, 0x4738), 1 << 19, "path 0 BT share on, BTG path off");
+    assert_eq!(bb(&c, 0x4aa4), 1 << 19 | 1 << 22, "path 1 BT share and BTG path on");
+    assert_eq!((bb(&c, 0x476c), bb(&c, 0x4778)), (0x20 << 24, 0x30));
+    assert_eq!((bb(&c, 0x0980), bb(&c, 0x441c), bb(&c, 0x0c6c)), (0, 1 << 31, 1 << 21));
+    // The same against all-ones: only the fields change.
+    let c = run(RxConfig::CHIP_DEFAULT, 0xffff_ffff);
+    assert_eq!(bb(&c, 0x4978), 0xffff_fff3);
+    assert_eq!(bb(&c, 0x4974), 0xfc8c_ffff);
+    assert_eq!(bb(&c, 0x0d18), 0xffbf_fdff);
+    assert_eq!(bb(&c, 0x0d80), 0xfcfe_423f);
+    assert_eq!(bb(&c, 0x0980), 0xffe1_ffff, "PMAC GNT P1 cleared, P2 kept");
+    assert_eq!((bb(&c, 0x476c), bb(&c, 0x4778), bb(&c, 0x4738)), (0x20ff_ffff, 0xffff_ff30, 0xffbf_ffff));
+
+    // Both paths but one stream (a firmware that reports one RX stream).
+    let c = run(RxConfig { antenna: RxAntenna::Both, nss: 1 }, 0);
+    assert_eq!(c.writes.len(), 27);
+    assert_eq!((bb(&c, 0x0d18), bb(&c, 0x0d80)), (0, 8 << 6));
+    assert_eq!(bb(&c, 0x4978), 0x3 | 1 << 14);
+
+    // One antenna: its map, one stream, only its own TX power reset, and
+    // no BT-shared RX setting.
+    for (antenna, map, used, unused) in [(RxAntenna::A, 1, 0x58dc, 0x78dc), (RxAntenna::B, 2, 0x78dc, 0x58dc)] {
+        let c = run(RxConfig { antenna, nss: 2 }, 0);
+        assert_eq!(order(&c), vec![0x4978, 0x4974, 0x4974, 0x0d18, 0x0d18, 0x0d80, 0x0d80, used, used, 0x0d80,
+            0x0d18, 0x0d18, 0x0d80, 0x0d80]);
+        assert_eq!(bb(&c, 0x4978), map);
+        assert_eq!(bb(&c, 0x4974), map << 14 | map << 18);
+        assert_eq!((bb(&c, 0x0d18), bb(&c, 0x0d80)), (0, 8 << 6), "one stream whatever the firmware says");
+        assert_eq!((bb(&c, used), bb(&c, unused)), (0xc000_0000, 0));
+    }
 }

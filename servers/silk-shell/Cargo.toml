@@ -12,3 +12,5 @@ sex-ime = { path = "../../crates/sex-ime" }
 sex-rt = { path = "../../sex-rt" }
 silkbar-model = { path = "../../crates/silkbar-model" }
 voyeur = { path = "../../crates/voyeur" }
+# The lock card's Wink code is encoded here (QR only: the helper does the crypto).
+leeloo-wink = { path = "../../crates/leeloo-wink", default-features = false }
