@@ -20,6 +20,9 @@ pub struct Tab {
     syntax_version: u64,
     syntax_checkpoints: Vec<(usize, State)>,
     pub syntax_pending: bool,
+    /// Autosave's watch on this tab: (edit version seen, when it was seen, when the
+    /// first unsaved edit was seen), in milliseconds.
+    pub edited: Option<(u64, u64, u64)>,
 }
 
 /// State at the first visible line. A distant jump is scanned over idle draws.
@@ -29,7 +32,7 @@ pub enum SyntaxAt { Ready(State), Pending, Unavailable }
 pub const SYNTAX_LINE_MAX: usize = 1 << 20;
 
 impl Tab {
-    pub fn new(path: &[u8], ed: Editor) -> Tab { Tab { lang: Lang::from_path(path), ed, path: path.to_vec(), untitled_slot: None, top: 0, left: 0, syntax_version: 0, syntax_checkpoints: alloc::vec![(0, State::Normal)], syntax_pending: false } }
+    pub fn new(path: &[u8], ed: Editor) -> Tab { Tab { lang: Lang::from_path(path), ed, path: path.to_vec(), untitled_slot: None, top: 0, left: 0, syntax_version: 0, syntax_checkpoints: alloc::vec![(0, State::Normal)], syntax_pending: false, edited: None } }
     /// Find a line boundary without walking an arbitrarily large lazy file line.
     pub fn syntax_line_end(&self, at: usize) -> Option<usize> {
         let mut pos = at;
