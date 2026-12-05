@@ -18,3 +18,15 @@ the WebKit port starts.
 Measured on the same host against Chromium (same saved pages): Chromium restyles and
 lays out a one-node change in 0.2 ms; this engine still redoes the whole page
 (about 200 ms on that article after this change). x17 proof owed before merge.
+
+## Stop during a load (same day)
+
+Andreas: opening Kaleidoscope restores the last page (YouTube), the window freezes
+while it loads, and neither Stop nor the address bar answer. Cause: page loads wait on
+the network inside the single loop and never read window events.
+
+`Browser::stop_asked` now runs inside those waits (`http_pending`, `prefetch`): Escape
+or the Stop button ends the load; a click on the tabs or toolbar, a Control/Alt
+shortcut or closing the window ends it too and is kept (with everything else read
+meanwhile) in `Browser::backlog` for the main loop. Log: `[web.stop] kept=N`. Scripts
+that run long are not interruptible yet. x17 proof owed.
