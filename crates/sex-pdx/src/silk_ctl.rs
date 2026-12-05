@@ -63,6 +63,22 @@ pub enum Request {
     /// prepared `wasm layout ...` run (24 bits, never 0) and the plugin's key
     /// ([`plugin_key`] of its path or built-in name, never 0).
     Plugin { workspace: u8, ticket: u32, key: u64 },
+    // ── Tether's hands (`sex_pdx::remote_input`) ──
+    /// Spindle takes (`on`) or gives back the hands grant. `person`: the person
+    /// typed `tether input on` at the machine, which lifts a stop made by locking
+    /// the screen. Only Spindle itself makes this request; `silk` has no words for it.
+    Drive { on: bool, person: bool },
+    /// Keys as a USB keyboard reports them: up to six usages (one per byte, first in
+    /// the low byte) and the modifier bits; `phase` 0 tap, 1 press, 2 release.
+    Keys { usages: u64, mods: u8, phase: u8 },
+    /// Up to sixteen bytes of text, typed as US-layout key presses.
+    Text { len: u8, bytes: [u8; PIECE] },
+    /// The pointer to a screen pixel.
+    Point { x: u16, y: u16 },
+    /// Button 1 left, 2 right, 3 middle; `phase` as for `Keys`.
+    Button { button: u8, phase: u8 },
+    /// Wheel steps, positive up.
+    Scroll { steps: i8 },
 }
 
 const K_LIST: u64 = 1;
@@ -75,6 +91,12 @@ const K_EVENTS: u64 = 7;
 const K_FOLLOW: u64 = 8;
 const K_UNFOLLOW: u64 = 9;
 const K_PLUGIN: u64 = 10;
+const K_DRIVE: u64 = 11;
+const K_KEYS: u64 = 12;
+const K_TEXT: u64 = 13;
+const K_POINT: u64 = 14;
+const K_BUTTON: u64 = 15;
+const K_SCROLL: u64 = 16;
 
 impl Request {
     /// `tag` names the answer, so a late answer to an earlier request is told apart.
@@ -90,6 +112,19 @@ impl Request {
             Request::Follow { count } => (K_FOLLOW, count as u64, 0),
             Request::Unfollow => (K_UNFOLLOW, 0, 0),
             Request::Plugin { workspace, ticket, key } => (K_PLUGIN, workspace as u64 | (ticket as u64 & TICKET_MAX as u64) << 8, key),
+            Request::Drive { on, person } => (K_DRIVE, on as u64, person as u64),
+            Request::Keys { usages, mods, phase } => (K_KEYS, usages & 0xFFFF_FFFF_FFFF, mods as u64 | (phase as u64) << 8),
+            Request::Text { len, bytes } => {
+                let mut a = [0u8; 8];
+                let mut b = [0u8; 8];
+                a.copy_from_slice(&bytes[..8]);
+                b.copy_from_slice(&bytes[8..]);
+                // The length rides above the tag.
+                return [K_TEXT | (tag as u64) << 8 | (len.min(PIECE as u8) as u64) << 24, u64::from_le_bytes(a), u64::from_le_bytes(b)];
+            }
+            Request::Point { x, y } => (K_POINT, x as u64, y as u64),
+            Request::Button { button, phase } => (K_BUTTON, button as u64, phase as u64),
+            Request::Scroll { steps } => (K_SCROLL, steps as u8 as u64, 0),
         };
         [kind | (tag as u64) << 8, a, b]
     }
@@ -97,6 +132,16 @@ impl Request {
     /// The tag and request, or None for a word no request makes. Values are
     /// checked for range here; whether the window exists is the Shell's to say.
     pub fn decode(w: [u64; 3]) -> Option<(u16, Request)> {
+        if w[0] & 0xFF == K_TEXT {
+            let len = (w[0] >> 24) as u8;
+            if w[0] >> 32 != 0 || len == 0 || len as usize > PIECE { return None; }
+            let mut bytes = [0u8; PIECE];
+            bytes[..8].copy_from_slice(&w[1].to_le_bytes());
+            bytes[8..].copy_from_slice(&w[2].to_le_bytes());
+            let typable = |c: u8| (32..=126).contains(&c) || c == b'\n' || c == b'\t';
+            if !bytes[..len as usize].iter().all(|&c| typable(c)) || bytes[len as usize..].iter().any(|&c| c != 0) { return None; }
+            return Some(((w[0] >> 8) as u16, Request::Text { len, bytes }));
+        }
         if w[0] >> 24 != 0 { return None; }
         let tag = (w[0] >> 8) as u16;
         let frame = u32::try_from(w[1]).ok();
@@ -113,6 +158,12 @@ impl Request {
             K_UNFOLLOW if w[1] == 0 && w[2] == 0 => Request::Unfollow,
             K_PLUGIN if w[1] >> 32 == 0 && w[1] >> 8 != 0 && w[2] != 0 =>
                 Request::Plugin { workspace: ws(w[1] & 0xFF)?, ticket: (w[1] >> 8) as u32, key: w[2] },
+            K_DRIVE if w[1] <= 1 && w[2] <= 1 => Request::Drive { on: w[1] == 1, person: w[2] == 1 },
+            K_KEYS if w[1] >> 48 == 0 && w[2] >> 16 == 0 && (w[2] >> 8) <= 2 && (w[1] != 0 || w[2] & 0xFF != 0) =>
+                Request::Keys { usages: w[1], mods: w[2] as u8, phase: (w[2] >> 8) as u8 },
+            K_POINT if w[1] <= u16::MAX as u64 && w[2] <= u16::MAX as u64 => Request::Point { x: w[1] as u16, y: w[2] as u16 },
+            K_BUTTON if (1..=3).contains(&w[1]) && w[2] <= 2 => Request::Button { button: w[1] as u8, phase: w[2] as u8 },
+            K_SCROLL if w[1] != 0 && w[1] <= 0xFF && w[2] == 0 => Request::Scroll { steps: w[1] as u8 as i8 },
             _ => return None,
         };
         Some((tag, r))
@@ -130,12 +181,23 @@ impl Request {
             Request::Follow { .. } => "follow",
             Request::Unfollow => "unfollow",
             Request::Plugin { .. } => "layout",
+            Request::Drive { .. } => "drive",
+            Request::Keys { .. } => "key",
+            Request::Text { .. } => "type",
+            Request::Point { .. } => "point",
+            Request::Button { .. } => "button",
+            Request::Scroll { .. } => "scroll",
         }
+    }
+
+    /// Whether this is one of Tether's hands (keys, text, pointer, scroll; not `Drive`).
+    pub fn is_input(self) -> bool {
+        matches!(self, Request::Keys { .. } | Request::Text { .. } | Request::Point { .. } | Request::Button { .. } | Request::Scroll { .. })
     }
 }
 
 /// How `silk` is used, one line per form.
-pub const USAGE: [&str; 10] = [
+pub const USAGE: [&str; 18] = [
     "usage: silk windows",
     "       silk focus FRAME",
     "       silk move FRAME WORKSPACE        (workspace 1-9)",
@@ -146,6 +208,14 @@ pub const USAGE: [&str; 10] = [
     "       silk events [since SEQ]",
     "       silk events follow [COUNT]       (Esc stops)",
     "FRAME is the frame= number silk windows prints.",
+    "Tether's hands (only while a tether is live, shown in the panel as TH):",
+    "       silk key CHORD...                (ctrl+t f7 super+enter; down/up CHORD holds)",
+    "       silk type TEXT                   (US keys; \\n is Enter, \\t is Tab)",
+    "       silk point X Y                   (screen pixels)",
+    "       silk click [X Y] [left|right|middle] [double]",
+    "       silk drag X1 Y1 X2 Y2",
+    "       silk button left|right|middle down|up",
+    "       silk scroll STEPS                (positive up)",
 ];
 
 fn number(w: &[u8]) -> Option<u32> {
