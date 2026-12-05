@@ -157,7 +157,7 @@ pub fn page_title(section: &str) -> &str {
         "session" => "Lock & idle", "setup" => "About", "open" => "Default apps",
         "startup" => "Startup programs", "shortcuts" => "Shortcuts", "notifications" => "Notifications",
         "accessibility" => "Accessibility",
-        "privacy" => "Privacy and grants", "bluetooth" => "Bluetooth", "updates" => "Updates", "storage" => "Storage", other => other,
+        "privacy" => "Privacy and grants", "bluetooth" => "Bluetooth", "locale" => "Language & Region", "updates" => "Updates", "storage" => "Storage", other => other,
     }
 }
 
@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn pages_follow_the_schema() {
         let (p, n) = pages();
-        assert_eq!(&p[..n], &["appearance", "desktop", "display", "keyboard", "pointer", "sound", "time", "session", "accessibility", "setup", "open", "startup", "shortcuts", "notifications", "privacy", "bluetooth", "updates", "storage"]);
+        assert_eq!(&p[..n], &["appearance", "desktop", "display", "keyboard", "pointer", "sound", "time", "session", "accessibility", "setup", "open", "startup", "shortcuts", "notifications", "privacy", "bluetooth", "locale", "updates", "storage"]);
     }
 
     #[test]

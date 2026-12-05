@@ -315,4 +315,5 @@ PINS = (
 
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:aefb24b15d2e2e6f42690238d02a6fbdd6ef1410b988c003744be5a6b936790a'),  # the trap line of a page Denim holds is logged sparsely (no wait change), 2026-12-03
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a31c89b600a7497bff6aa2f84153b81e33aab589c919903e866d6d17e5182883'),  # backlog image: lazy pixel pages (#943) + sparse Denim trap log (#1027) together; no wait change, 2026-12-04
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:e40aa09785910d81c490735277b78a1a9c5e379016b2ecf5e89ba93432659417'),  # hot-plug slot looks left the timer tick for the ACPI service (tick does less; wait path unchanged), 2026-12-05
 )

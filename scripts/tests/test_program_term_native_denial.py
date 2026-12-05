@@ -77,7 +77,7 @@ class ExactTicketSourceContract(unittest.TestCase):
    ('sender_task != 0 && sender_task == bound_task','true'),
    ('bound_sender(caller, caller_task, b.task, r.kind == w::PREPARE)','program_live(caller, b.task)'),
    ('binding.task != 0 && program_live(target, binding.task)','binding.task != 0'),
-   ('c.is_subject(target, row.surface, 3) && c.task_id == task','c.is_subject(target, row.surface, 3)'),
+   ('catalog.is_subject(target, row.surface, 3) && catalog.task_id == task','catalog.is_subject(target, row.surface, 3)'),
    ('TicketOwner { target, task: binding.task }','TicketOwner { target, task: 0 }'),
    ('PREPARED_OWNER } != owner || row != asker','PREPARED_OWNER }.is_some() && row != asker'),
    ('PREPARED_OWNER } != owner || row != asker','PREPARED_OWNER } != owner'),

@@ -7903,6 +7903,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-l10n"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-config",
+]
+
+[[package]]
 name = "sex-lanes"
 version = "0.1.0"
 
@@ -8323,6 +8331,8 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "linked_list_allocator",
+ "sex-hotplug",
+ "sex-hwdb",
  "sex-i2c-dw",
  "sex-laptop",
  "sex-pdx",
@@ -8435,30 +8445,13 @@ dependencies = [
 name = "sexport"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "sex-app",
+ "sex-archive",
  "sex-fetch",
  "sex-image",
  "sex-pdx",
- "sexport-ui",
- "weft",
-]
-
-[[package]]
-name = "sexport-core"
-version = "0.1.0"
-source = "git+https://github.com/xirtus/sexport?rev=d1b17dc03ecd28935ff6faa2e989ded446ca1d65#d1b17dc03ecd28935ff6faa2e989ded446ca1d65"
-dependencies = [
- "sex-archive",
- "sex-fetch",
  "sha2 0.10.9",
-]
-
-[[package]]
-name = "sexport-ui"
-version = "0.1.0"
-source = "git+https://github.com/xirtus/sexport?rev=d1b17dc03ecd28935ff6faa2e989ded446ca1d65#d1b17dc03ecd28935ff6faa2e989ded446ca1d65"
-dependencies = [
- "sexport-core",
  "weft",
 ]
 
@@ -11281,6 +11274,7 @@ dependencies = [
  "sex-app",
  "sex-font",
  "sex-icons",
+ "sex-l10n",
  "sex-pdx",
  "sex-theme",
  "taffy",

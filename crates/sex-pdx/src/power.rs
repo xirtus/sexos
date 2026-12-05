@@ -69,6 +69,11 @@ pub const DGPU_PREPARE: u64 = 4;
 /// `FW_CONTROL`: the next queued `CONTROL` word for the ACPI service -> [OK, word], or
 /// [UNAVAILABLE] when none is waiting.
 pub const FW_CONTROL: u64 = 24;
+/// `FW_HOTPLUG`: arg = index -> [OK, PCIe capability << 16 | bus << 8 | device << 3 | function]
+/// for the `index`th PCI Express hot-plug port BOOT recorded, `INVALID` past the last.
+/// `FW_PCI` lets the ACPI service write BARs, bridge buses and windows only on buses
+/// below one of these ports, which is how it numbers and places what arrives there.
+pub const FW_HOTPLUG: u64 = 25;
 /// PCI bus/device/function as 16 bits.
 pub const fn bdf(bus: u8, dev: u8, func: u8) -> u16 { (bus as u16) << 8 | ((dev as u16) & 31) << 3 | (func as u16 & 7) }
 /// A GPU's marketing name, for logs.
