@@ -93,6 +93,8 @@ jobs:
       run: bash scripts/ipc_fastpath_ci_gate.sh
     - name: Display model (KMS, EDID), Intel Gen12 and AMD DCN display engines on the host
       run: bash scripts/kms_host_gate.sh
+    - name: Radeon acceleration (PSP firmware loading, SMU messages; simulated Strix Halo) on the host
+      run: bash scripts/amd_accel_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
     - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
@@ -107,6 +109,8 @@ jobs:
       run: bash scripts/hwdb_host_gate.sh
     - name: Intel audio DSP (SOF) boot, IPC3 and DMIC graph on the host
       run: bash scripts/sof_host_gate.sh
+    - name: AMD audio coprocessor (ACP) power-up, PDM microphones and SoundWire on the host
+      run: bash scripts/acp_host_gate.sh
     - name: Intel audio DSP lease (sex_pdx::audio_dsp slots, regions, firmware names) on the host
       run: cargo test --locked -p sex-pdx --test audio_dsp
     - name: Driver SDK (Harness), its edu template driver, fuzz hooks and the hardware list on the host
@@ -347,8 +351,8 @@ jobs:
       run: cargo test --locked -p sex-laptop
     - name: Touchpad model (I2C HID, report descriptors, contacts, gestures)
       run: cargo test --locked -p sex-hid-touch
-    - name: DesignWare I2C bus (simulated controller)
-      run: cargo test --locked -p sex-i2c-dw
+    - name: DesignWare I2C bus (simulated controller) and the touchpad hand-off wire
+      run: cargo test --locked -p sex-i2c-dw && cargo test --locked -p sex-pdx --test touchpad_found
     - name: PCIe power management (ASPM, L1 substates, LTR, D-states on a simulated config space)
       run: cargo test --locked -p sex-pcipm
     - name: CPU idle states (which MWAIT C-state an idle core enters)
