@@ -148,6 +148,7 @@ ui-sound = Ses
 ui-trackpad-mouse = İzleme Paneli ve Fare
 ui-keyboard = Klavye
 ui-language-region = Dil ve Bölge
+ui-languages = Diller
 ui-accessibility = Erişilebilirlik
 ui-lock-screen-power = Kilit Ekranı ve Güç
 ui-users-accounts = Kullanıcılar ve Hesaplar

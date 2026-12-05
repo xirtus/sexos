@@ -148,6 +148,7 @@ ui-sound = Son
 ui-trackpad-mouse = Trackpad et souris
 ui-keyboard = Clavier
 ui-language-region = Langue et région
+ui-languages = Langues
 ui-accessibility = Accessibilité
 ui-lock-screen-power = Écran verrouillé et énergie
 ui-users-accounts = Utilisateurs et comptes

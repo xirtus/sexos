@@ -148,6 +148,7 @@ ui-sound = Ήχος
 ui-trackpad-mouse = Επιφάνεια αφής και ποντίκι
 ui-keyboard = Πληκτρολόγιο
 ui-language-region = Γλώσσα και περιοχή
+ui-languages = Γλώσσες
 ui-accessibility = Προσβασιμότητα
 ui-lock-screen-power = Οθόνη κλειδώματος και ενέργεια
 ui-users-accounts = Χρήστες και λογαριασμοί

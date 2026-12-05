@@ -145,6 +145,7 @@ ui-sound = Âm thanh
 ui-trackpad-mouse = Bàn di chuột & chuột
 ui-keyboard = Bàn phím
 ui-language-region = Ngôn ngữ & Vùng
+ui-languages = Ngôn ngữ
 ui-accessibility = Trợ năng
 ui-lock-screen-power = Màn hình khóa & Nguồn
 ui-users-accounts = Người dùng & Tài khoản

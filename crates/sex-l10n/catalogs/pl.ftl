@@ -150,6 +150,7 @@ ui-sound = Dźwięk
 ui-trackpad-mouse = Gładzik i mysz
 ui-keyboard = Klawiatura
 ui-language-region = Język i region
+ui-languages = Języki
 ui-accessibility = Dostępność
 ui-lock-screen-power = Ekran blokady i zasilanie
 ui-users-accounts = Użytkownicy i konta

@@ -149,6 +149,7 @@ ui-sound = צליל
 ui-trackpad-mouse = משטח מגע ועכבר
 ui-keyboard = מקלדת
 ui-language-region = שפה ואזור
+ui-languages = שפות
 ui-accessibility = נגישות
 ui-lock-screen-power = מסך נעילה וחשמל
 ui-users-accounts = משתמשים וחשבונות

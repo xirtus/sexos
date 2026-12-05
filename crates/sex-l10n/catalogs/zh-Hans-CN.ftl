@@ -145,6 +145,7 @@ ui-sound = 声音
 ui-trackpad-mouse = 触控板与鼠标
 ui-keyboard = 键盘
 ui-language-region = 语言与地区
+ui-languages = 语言
 ui-accessibility = 辅助功能
 ui-lock-screen-power = 锁定屏幕与电源
 ui-users-accounts = 用户与账户

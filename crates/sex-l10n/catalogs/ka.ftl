@@ -148,6 +148,7 @@ ui-sound = ხმა
 ui-trackpad-mouse = თრექპედი და მაუსი
 ui-keyboard = კლავიატურა
 ui-language-region = ენა და რეგიონი
+ui-languages = ენები
 ui-accessibility = მისაწვდომობა
 ui-lock-screen-power = ჩაკეტვის ეკრანი და კვება
 ui-users-accounts = მომხმარებლები და ანგარიშები

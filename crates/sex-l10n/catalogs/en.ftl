@@ -166,6 +166,7 @@ ui-sound = Sound
 ui-trackpad-mouse = Trackpad & Mouse
 ui-keyboard = Keyboard
 ui-language-region = Language & Region
+ui-languages = Languages
 ui-accessibility = Accessibility
 ui-lock-screen-power = Lock Screen & Power
 ui-users-accounts = Users & Accounts

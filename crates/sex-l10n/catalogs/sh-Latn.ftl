@@ -151,6 +151,7 @@ ui-sound = Zvuk
 ui-trackpad-mouse = Dodirna ploča i miš
 ui-keyboard = Tastatura
 ui-language-region = Jezik i regija
+ui-languages = Jezici
 ui-accessibility = Pristupačnost
 ui-lock-screen-power = Zaključani zaslon i napajanje
 ui-users-accounts = Korisnici i računi
