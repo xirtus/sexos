@@ -193,7 +193,7 @@ extern "C" fn main() -> ! {
                 if kind == sex_pdx::dnd::FILE { app.dropped_file(&bytes, &mut host); } else { app.tab().ed.type_text(&bytes); }
                 true
             }
-            Some(Event::DragEnded { .. }) => false,
+            Some(Event::DragEnded { .. }) | Some(Event::Menu(_)) => false,
             Some(Event::KeyUp(k)) => {
                 if matches!(k.code, 0x5B | 0x5C) { super_down &= if k.code == 0x5B { !1 } else { !2 }; }
                 false

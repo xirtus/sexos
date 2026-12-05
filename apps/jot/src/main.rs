@@ -1511,7 +1511,7 @@ extern "C" fn main() -> ! {
                     _ => continue,
                 }
             }
-            Event::DragEnded { .. } | Event::KeyUp(_) => continue,
+            Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_) => continue,
             Event::Drop { kind, .. } => {
                 let bytes = sex_app::dnd::dropped().to_vec();
                 if kind == sex_pdx::dnd::FILE {

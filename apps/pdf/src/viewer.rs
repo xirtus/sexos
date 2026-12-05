@@ -1282,7 +1282,7 @@ pub fn main() {
                     if viewer.quit { break 'doc; }
                     changed || picked
                 }
-                Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => false,
+                Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_) => false,
             };
             if let Some(next_pdf) = viewer.pending_pdf.take() {
                 drop(cache);
