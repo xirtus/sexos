@@ -18,6 +18,7 @@ mod restricted_io;
 mod restricted_control;
 mod restricted_load;
 mod restricted_data;
+mod handle_table;
 mod fs_service;
 pub mod page_cache;
 pub mod ipc_v2;

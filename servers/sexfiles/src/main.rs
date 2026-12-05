@@ -25,6 +25,7 @@ mod restricted_io;
 mod restricted_control;
 mod restricted_load;
 mod restricted_data;
+mod handle_table;
 mod fs_service;
 mod page_cache;
 #[allow(dead_code)]
