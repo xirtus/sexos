@@ -1,0 +1,89 @@
+# SexOS system catalogue: Chinese (PRC, Simplified).
+# status: machine-draft
+# Drafted by a machine; a native speaker must review it before it is marked reviewed.
+
+language-title = 语言
+language-subtitle = 选择 { -brand } 在菜单、消息和应用中使用的语言。
+language-search = 搜索语言
+language-count = { $count } 种语言
+language-suggested = 推荐
+language-in-use = 使用中
+language-review-note = 此翻译由机器起草，正在由母语人士校对。
+language-applies-now = 更改立即生效，无需重启。
+language-formats = 格式
+language-formats-subtitle = 日期、时间和数字的写法
+language-formats-follow = 与语言相同
+language-sample-date = 日期
+language-sample-time = 时间
+language-sample-number = 数字
+language-keyboards = 键盘与输入
+language-keyboard-missing = { $layout } 键盘暂不可用。
+language-input-pinyin = 拼音输入
+language-input-zhuyin = 注音输入
+language-input-japanese = 日语输入（罗马字和假名）
+language-input-hangul = 韩语输入（两套式）
+language-input-vietnamese = 越南语输入（Telex）
+language-rtl = 从右到左布局
+language-spelling = 拼写词典
+
+setup-welcome = 欢迎使用 { -brand }
+setup-pick-language = 请先选择你的语言。
+setup-needs-language = 请选择一种语言以继续。
+setup-step-language = 语言
+setup-step-keyboard = 键盘
+setup-step-zone = 时区
+setup-step-account = 账户
+setup-step-idle = 屏幕与锁定
+setup-continue = 继续
+setup-back = 返回
+setup-later = 稍后设置
+setup-finish = 开始使用 { -brand }
+setup-needs-zone = 请选择时区以继续。
+
+graft-language = 嫁接系统的语言
+graft-language-same = 与当前相同（{ $language }）
+
+common-ok = 好
+common-cancel = 取消
+common-reboot = 重启
+
+app-loom = 文件管理器
+app-loom-search = 文件, 文件夹, wenjian, wjgl
+app-spindle = 终端
+app-spindle-search = 命令行, 控制台, zhongduan
+app-tatami = 设置
+app-tatami-search = 系统设置, 偏好设置, shezhi
+app-kaleidoscope = 网页浏览器
+app-kaleidoscope-search = 浏览器, 上网, liulanqi
+app-quil = 代码编辑器
+app-quil-search = 文本编辑器, 编程, daima
+app-jot = 备忘录
+app-jot-search = 笔记, 记事本, biji
+app-qupid = 媒体播放器
+app-qupid-search = 视频, 音乐, 电影, bofangqi
+app-patchwork = 应用商店
+app-patchwork-search = 应用, 软件, yingyong
+app-dreamroot = 日历
+app-dreamroot-search = 日期, 日程, rili
+app-abacus = 计算器
+app-abacus-search = 算盘, jisuanqi
+app-moan = 音乐工作室
+app-moan-search = 音频, 录音, yinyue
+app-splicy = 视频编辑器
+app-splicy-search = 剪辑, 视频, jianji
+app-polyamour = 3D 工作室
+app-polyamour-search = 建模, 动画, jianmo
+app-assuit = 文字处理
+app-assuit-search = 文档, wendang
+app-spreadeagle = 电子表格
+app-spreadeagle-search = 表格, biaoge
+app-mirror = 相机
+app-mirror-search = 拍照, 摄像头, xiangji
+app-vegavis = AI 助手
+app-vegavis-search = 助手, 聊天, 人工智能, zhushou
+app-sexport = 游戏启动器
+app-sexport-search = 游戏, youxi
+app-mesh = 系统监视器
+app-mesh-search = 任务, 进程, 活动监视器, renwu
+app-whorl = 恢复控制台
+app-whorl-search = 恢复, 救援, huifu

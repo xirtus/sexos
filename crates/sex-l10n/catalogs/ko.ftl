@@ -1,0 +1,89 @@
+# SexOS system catalogue: Korean.
+# status: machine-draft
+# Drafted by a machine; a native speaker must review it before it is marked reviewed.
+
+language-title = 언어
+language-subtitle = { -brand }의 메뉴, 메시지, 앱에 사용할 언어를 선택하세요.
+language-search = 언어 검색
+language-count = 언어 { $count }개
+language-suggested = 추천
+language-in-use = 사용 중
+language-review-note = 이 번역은 기계가 초안을 작성했으며 원어민이 검토하고 있습니다.
+language-applies-now = 변경 사항은 다시 시작하지 않아도 바로 적용됩니다.
+language-formats = 형식
+language-formats-subtitle = 날짜, 시간, 숫자를 쓰는 방식
+language-formats-follow = 언어와 동일
+language-sample-date = 날짜
+language-sample-time = 시간
+language-sample-number = 숫자
+language-keyboards = 키보드 및 입력
+language-keyboard-missing = { $layout } 키보드는 아직 사용할 수 없습니다.
+language-input-pinyin = 병음 입력
+language-input-zhuyin = 주음(보포모포) 입력
+language-input-japanese = 일본어 입력(로마자와 가나)
+language-input-hangul = 한국어 입력(두벌식)
+language-input-vietnamese = 베트남어 입력(Telex)
+language-rtl = 오른쪽에서 왼쪽 레이아웃
+language-spelling = 맞춤법 사전
+
+setup-welcome = { -brand }에 오신 것을 환영합니다
+setup-pick-language = 시작하려면 언어를 선택하세요.
+setup-needs-language = 계속하려면 언어를 선택하세요.
+setup-step-language = 언어
+setup-step-keyboard = 키보드
+setup-step-zone = 시간대
+setup-step-account = 계정
+setup-step-idle = 화면 및 잠금
+setup-continue = 계속
+setup-back = 뒤로
+setup-later = 나중에 설정
+setup-finish = { -brand } 사용 시작
+setup-needs-zone = 계속하려면 시간대를 선택하세요.
+
+graft-language = 접목할 시스템의 언어
+graft-language-same = 지금과 동일({ $language })
+
+common-ok = 확인
+common-cancel = 취소
+common-reboot = 다시 시작
+
+app-loom = 파일 관리자
+app-loom-search = 룸, 파일, 폴더
+app-spindle = 터미널
+app-spindle-search = 스핀들, 콘솔, 명령줄
+app-tatami = 설정
+app-tatami-search = 타타미, 환경설정, 제어판
+app-kaleidoscope = 웹 브라우저
+app-kaleidoscope-search = 칼레이도스코프, 만화경, 인터넷
+app-quil = 코드 편집기
+app-quil-search = 퀼, 텍스트 편집기, 프로그래밍
+app-jot = 메모
+app-jot-search = 조트, 노트, 텍스트
+app-qupid = 미디어 플레이어
+app-qupid-search = 큐피드, 동영상, 음악, 영화
+app-patchwork = 앱 스토어
+app-patchwork-search = 패치워크, 앱, 소프트웨어
+app-dreamroot = 캘린더
+app-dreamroot-search = 드림루트, 달력, 일정
+app-abacus = 계산기
+app-abacus-search = 아바쿠스, 주판
+app-moan = 음악 스튜디오
+app-moan-search = 모안, 오디오, 녹음
+app-splicy = 동영상 편집기
+app-splicy-search = 스플라이시, 영상 편집
+app-polyamour = 3D 스튜디오
+app-polyamour-search = 폴리아모르, 모델링, 애니메이션
+app-assuit = 워드 프로세서
+app-assuit-search = 아수이트, 문서
+app-spreadeagle = 스프레드시트
+app-spreadeagle-search = 스프레드이글, 표
+app-mirror = 카메라
+app-mirror-search = 미러, 사진, 웹캠
+app-vegavis = AI 어시스턴트
+app-vegavis-search = 베가비스, 비서, 채팅
+app-sexport = 게임 런처
+app-sexport-search = 섹스포트, 게임
+app-mesh = 시스템 모니터
+app-mesh-search = 메시, 작업, 프로세스
+app-whorl = 복구 콘솔
+app-whorl-search = 월, 복구

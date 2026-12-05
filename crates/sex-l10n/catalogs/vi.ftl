@@ -1,0 +1,89 @@
+# SexOS system catalogue: Vietnamese.
+# status: machine-draft
+# Drafted by a machine; a native speaker must review it before it is marked reviewed.
+
+language-title = Ngôn ngữ
+language-subtitle = Chọn ngôn ngữ { -brand } dùng cho menu, thông báo và ứng dụng.
+language-search = Tìm ngôn ngữ
+language-count = { $count } ngôn ngữ
+language-suggested = Đề xuất
+language-in-use = Đang dùng
+language-review-note = Bản dịch này do máy soạn và đang được người bản ngữ kiểm tra.
+language-applies-now = Thay đổi có hiệu lực ngay, không cần khởi động lại.
+language-formats = Định dạng
+language-formats-subtitle = Cách viết ngày, giờ và số
+language-formats-follow = Theo ngôn ngữ
+language-sample-date = Ngày
+language-sample-time = Giờ
+language-sample-number = Số
+language-keyboards = Bàn phím và nhập liệu
+language-keyboard-missing = Bàn phím { $layout } chưa có sẵn.
+language-input-pinyin = Nhập Bính âm
+language-input-zhuyin = Nhập Chú âm (Bopomofo)
+language-input-japanese = Nhập tiếng Nhật (romaji và kana)
+language-input-hangul = Nhập tiếng Hàn (2 bộ)
+language-input-vietnamese = Gõ tiếng Việt (Telex)
+language-rtl = Bố cục từ phải sang trái
+language-spelling = Từ điển chính tả
+
+setup-welcome = Chào mừng bạn đến với { -brand }
+setup-pick-language = Hãy chọn ngôn ngữ của bạn để bắt đầu.
+setup-needs-language = Chọn một ngôn ngữ để tiếp tục.
+setup-step-language = Ngôn ngữ
+setup-step-keyboard = Bàn phím
+setup-step-zone = Múi giờ
+setup-step-account = Tài khoản
+setup-step-idle = Màn hình và khóa
+setup-continue = Tiếp tục
+setup-back = Quay lại
+setup-later = Thiết lập sau
+setup-finish = Bắt đầu dùng { -brand }
+setup-needs-zone = Chọn múi giờ để tiếp tục.
+
+graft-language = Ngôn ngữ của hệ thống được ghép
+graft-language-same = Giống hiện tại ({ $language })
+
+common-ok = OK
+common-cancel = Hủy
+common-reboot = Khởi động lại
+
+app-loom = Trình quản lý tệp
+app-loom-search = tệp, thư mục, tep, thu muc
+app-spindle = Cửa sổ dòng lệnh
+app-spindle-search = terminal, dòng lệnh, dong lenh
+app-tatami = Cài đặt
+app-tatami-search = tùy chọn, cai dat
+app-kaleidoscope = Trình duyệt web
+app-kaleidoscope-search = internet, trình duyệt, trinh duyet
+app-quil = Trình soạn mã
+app-quil-search = soạn thảo văn bản, lập trình, lap trinh
+app-jot = Ghi chú
+app-jot-search = sổ ghi chép, ghi chu
+app-qupid = Trình phát đa phương tiện
+app-qupid-search = video, nhạc, phim, nhac
+app-patchwork = Kho ứng dụng
+app-patchwork-search = ứng dụng, phần mềm, ung dung
+app-dreamroot = Lịch
+app-dreamroot-search = ngày, sự kiện, lich
+app-abacus = Máy tính
+app-abacus-search = toán, may tinh
+app-moan = Phòng thu âm nhạc
+app-moan-search = âm thanh, ghi âm, am nhac
+app-splicy = Trình biên tập video
+app-splicy-search = dựng phim, phim
+app-polyamour = Xưởng 3D
+app-polyamour-search = dựng hình, hoạt hình
+app-assuit = Trình soạn thảo văn bản
+app-assuit-search = tài liệu, van ban
+app-spreadeagle = Bảng tính
+app-spreadeagle-search = bảng, bang tinh
+app-mirror = Máy ảnh
+app-mirror-search = ảnh, webcam, camera
+app-vegavis = Trợ lý AI
+app-vegavis-search = trợ lý, trò chuyện, tro ly
+app-sexport = Trình chạy game
+app-sexport-search = trò chơi, game
+app-mesh = Giám sát hệ thống
+app-mesh-search = tác vụ, tiến trình
+app-whorl = Bảng điều khiển khôi phục
+app-whorl-search = khôi phục, cứu hộ, khoi phuc

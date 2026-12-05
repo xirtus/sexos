@@ -1,0 +1,89 @@
+# SexOS system catalogue: Japanese.
+# status: machine-draft
+# Drafted by a machine; a native speaker must review it before it is marked reviewed.
+
+language-title = 言語
+language-subtitle = { -brand } のメニュー、メッセージ、アプリで使う言語を選んでください。
+language-search = 言語を検索
+language-count = { $count } 言語
+language-suggested = おすすめ
+language-in-use = 使用中
+language-review-note = この翻訳は機械が作成したもので、ネイティブスピーカーが確認中です。
+language-applies-now = 変更はすぐに反映されます。再起動は不要です。
+language-formats = 書式
+language-formats-subtitle = 日付・時刻・数値の表記
+language-formats-follow = 言語に合わせる
+language-sample-date = 日付
+language-sample-time = 時刻
+language-sample-number = 数値
+language-keyboards = キーボードと入力
+language-keyboard-missing = { $layout } キーボードはまだ利用できません。
+language-input-pinyin = ピンイン入力
+language-input-zhuyin = 注音（ボポモフォ）入力
+language-input-japanese = 日本語入力（ローマ字・かな）
+language-input-hangul = 韓国語入力（2セット式）
+language-input-vietnamese = ベトナム語入力（Telex）
+language-rtl = 右から左へのレイアウト
+language-spelling = スペルチェック辞書
+
+setup-welcome = { -brand } へようこそ
+setup-pick-language = はじめに言語を選んでください。
+setup-needs-language = 続けるには言語を選んでください。
+setup-step-language = 言語
+setup-step-keyboard = キーボード
+setup-step-zone = タイムゾーン
+setup-step-account = アカウント
+setup-step-idle = 画面とロック
+setup-continue = 続ける
+setup-back = 戻る
+setup-later = あとで設定
+setup-finish = { -brand } を使い始める
+setup-needs-zone = 続けるにはタイムゾーンを選んでください。
+
+graft-language = 接ぎ木するシステムの言語
+graft-language-same = 現在と同じ（{ $language }）
+
+common-ok = OK
+common-cancel = キャンセル
+common-reboot = 再起動
+
+app-loom = ファイルマネージャー
+app-loom-search = ルーム, ファイル, フォルダ, ふぁいる
+app-spindle = ターミナル
+app-spindle-search = スピンドル, コンソール, コマンドライン
+app-tatami = 設定
+app-tatami-search = タタミ, 畳, せってい, 環境設定
+app-kaleidoscope = ウェブブラウザ
+app-kaleidoscope-search = カレイドスコープ, 万華鏡, インターネット, ブラウザ
+app-quil = コードエディタ
+app-quil-search = クイル, テキストエディタ, プログラミング
+app-jot = メモ
+app-jot-search = ジョット, ノート, テキスト
+app-qupid = メディアプレーヤー
+app-qupid-search = キューピッド, 動画, 音楽, 映画
+app-patchwork = アプリストア
+app-patchwork-search = パッチワーク, アプリ, ソフトウェア
+app-dreamroot = カレンダー
+app-dreamroot-search = ドリームルート, 日付, 予定
+app-abacus = 電卓
+app-abacus-search = アバカス, そろばん, 計算機
+app-moan = 音楽スタジオ
+app-moan-search = モーン, オーディオ, 録音
+app-splicy = 動画編集
+app-splicy-search = スプライシー, ビデオ, 映画
+app-polyamour = 3Dスタジオ
+app-polyamour-search = ポリアムール, モデリング, アニメーション
+app-assuit = ワープロ
+app-assuit-search = アシュート, 文書, ドキュメント
+app-spreadeagle = 表計算
+app-spreadeagle-search = スプレッドイーグル, スプレッドシート, 表
+app-mirror = カメラ
+app-mirror-search = ミラー, 写真, ウェブカメラ
+app-vegavis = AIアシスタント
+app-vegavis-search = ベガビス, アシスタント, チャット
+app-sexport = ゲームランチャー
+app-sexport-search = セックスポート, ゲーム
+app-mesh = システムモニター
+app-mesh-search = メッシュ, タスク, プロセス
+app-whorl = 復旧コンソール
+app-whorl-search = ウォール, 復旧, リカバリー
