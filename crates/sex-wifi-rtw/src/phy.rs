@@ -570,6 +570,9 @@ pub static BB_RESET: &[Step] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Bb,
+    /// `rtw8852c_init_txpwr_unit`, which Linux runs between the BB table
+    /// and the BB gain table (`dm::INIT_TXPWR_UNIT`).
+    TxpwrUnit,
     BbGain,
     BbReset,
     /// Path-loop slot 0 / 1 (radio B, then radio A on the 8852C).
@@ -600,8 +603,9 @@ pub struct Report {
 }
 
 /// BB and RF table bring-up in Linux's order (`rtw89_phy_init_bb_reg` then
-/// `rtw89_phy_init_rf_reg`): BB table, BB gain table, BB reset, then each RF
-/// path followed by its firmware pages. Needs the BB/RF block enabled first.
+/// `rtw89_phy_init_rf_reg`): BB table, the TX power unit setup, BB gain
+/// table, BB reset, then each RF path followed by its firmware pages. Needs
+/// the BB/RF block enabled first.
 pub struct PhyInit<'a> {
     pub stage: Stage,
     tables: Tables<'a>,
@@ -619,7 +623,7 @@ impl<'a> PhyInit<'a> {
         Self {
             stage: Stage::Bb, tables, rfe, cv,
             apply: Apply::new(tables.bb, Cfg::Bb, rfe, cv),
-            seq: Sequence::new(BB_RESET),
+            seq: Sequence::new(&crate::dm::INIT_TXPWR_UNIT),
             report: Report { bb: Outcome::Running, bb_gain: Outcome::Running, radio: [Outcome::Running; 2], writes: 0, swsi_timeouts: 0 },
         }
     }
@@ -635,15 +639,17 @@ impl<'a> PhyInit<'a> {
                     self.report.swsi_timeouts += self.apply.swsi_timeouts;
                     let out = self.apply.outcome;
                     match self.stage {
-                        Stage::Bb => {
-                            self.report.bb = out;
-                            self.stage = Stage::BbGain;
-                            self.apply = Apply::new(self.tables.bb_gain, Cfg::BbGain, self.rfe, self.cv);
-                        }
+                        Stage::Bb => { self.report.bb = out; self.stage = Stage::TxpwrUnit; }
                         Stage::BbGain => { self.report.bb_gain = out; self.stage = Stage::BbReset; }
                         Stage::Rf(i) => { self.report.radio[i as usize] = out; self.stage = Stage::RfH2c(i); }
                         _ => unreachable!(),
                     }
+                }
+                Stage::TxpwrUnit => {
+                    if let Progress::More { wait_us } = self.seq.advance(m, now_us)? { return Ok(PhyStep::More { wait_us }); }
+                    self.seq = Sequence::new(BB_RESET);
+                    self.stage = Stage::BbGain;
+                    self.apply = Apply::new(self.tables.bb_gain, Cfg::BbGain, self.rfe, self.cv);
                 }
                 Stage::BbReset => {
                     if let Progress::More { wait_us } = self.seq.advance(m, now_us)? { return Ok(PhyStep::More { wait_us }); }

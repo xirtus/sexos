@@ -11,13 +11,19 @@
 //!    every TX DMA channel on, PCIe I/O released.
 //! 3. `OfldCfg`: the offload-configuration host command.
 //! 4. `BbRfReset`: BB/RF disabled, then enabled again.
-//! 5. `BbTables`, `RfTables`: the BB table, BB gain table and BB reset, then
-//!    each RF path's table followed by its pages to the firmware (`phy`).
-//! 6. `DmInit`: **NOT YET.** Linux runs `rtw89_phy_dm_init` here (RF
-//!    calibrations, DIG, CFO, tx power...). Only its NCTL table exists in
-//!    this crate, and that is all this stage runs. The sequence then stops
-//!    and reports `Step::DmInitPending`; the caller has to acknowledge the
-//!    gap (`skip_dm_init`) before anything after it runs.
+//! 5. `BbTables`, `RfTables`: the BB table, the TX power unit setup, BB gain
+//!    table and BB reset, then each RF path's table followed by its pages
+//!    to the firmware (`phy`).
+//! 6. `DmInit`: **PARTLY.** Linux runs `rtw89_phy_dm_init` here. Its plain
+//!    parts run in Linux's order (`dm`: thermal meter, bb_sethw, CCX and
+//!    IFS-CLM, PHY status bitmaps, DIG and CFO init, EDCCA, then the NCTL
+//!    table, then the TX power reference and the efuse trims). Two calls
+//!    are missing: `rtw89_chip_rfk_init` (the RF calibrations, between NCTL
+//!    and the TX power reference; stepped over and recorded in
+//!    `Report::rfk_init_missing`) and `rtw89_chip_cfg_txrx_path` (the last
+//!    call). At that last call the sequence stops and reports
+//!    `Step::DmInitPending`; the caller has to acknowledge the gap
+//!    (`skip_dm_init`) before anything after it runs.
 //! 7. `MacBands`: PPDU status reports to the host and the RTS threshold
 //!    (the EDCCA mode and PHY report setup do nothing on an 802.11ax chip).
 //! 8. `HciStart`: the PCIe interrupt masks.
@@ -29,6 +35,7 @@
 //! acks (Linux does not either).
 
 use crate::boot::{Boot, FwChannel};
+use crate::dm::{self, Dm, DmStep, Part};
 use crate::efuse;
 use crate::h2c;
 use crate::init::{self, Init};
@@ -54,7 +61,9 @@ pub enum Stage {
     BbRfReset,
     BbTables,
     RfTables,
-    /// NOT YET: only the NCTL table of `rtw89_phy_dm_init` runs.
+    /// PARTLY: `rtw89_phy_dm_init` without its RF calibrations
+    /// (`rtw89_chip_rfk_init`) and its TX/RX path setup
+    /// (`rtw89_chip_cfg_txrx_path`).
     DmInit,
     MacBands,
     HciStart,
@@ -185,9 +194,11 @@ pub enum Error {
 pub enum Step {
     /// Call again (after `wait_us` microseconds, or now when 0).
     More { wait_us: u32 },
-    /// The sequence is at the PHY "dm init", which is not implemented. Call
-    /// `skip_dm_init` to go on without it (no RF calibration: good enough to
-    /// bring registers, interrupts and host commands up, not to use the radio).
+    /// The PHY "dm init" has run as far as it exists: everything but the RF
+    /// calibrations (`rtw89_chip_rfk_init`, stepped over) and the TX/RX path
+    /// setup (`rtw89_chip_cfg_txrx_path`, where it stands now). Call
+    /// `skip_dm_init` to go on without them (good enough to bring registers,
+    /// interrupts and host commands up, not to use the radio).
     DmInitPending,
     /// Everything that exists has run; the stage is `Running`.
     Done,
@@ -203,6 +214,8 @@ pub struct Report {
     pub ltr_set: bool,
     /// The NCTL readiness poll timed out (Linux only logs it).
     pub nctl_poll_timeout: bool,
+    /// The dm init stepped over `rtw89_chip_rfk_init` (not implemented).
+    pub rfk_init_missing: bool,
     /// The dm init gap was acknowledged with `skip_dm_init`.
     pub dm_init_skipped: bool,
 }
@@ -218,7 +231,7 @@ pub struct Start<'a> {
     second: bool,
     phy: PhyInit<'a>,
     nctl: Nctl<'a>,
-    nctl_done: bool,
+    dm: Dm,
     ring: FwCmdRing,
     layout: Layout,
     base: u64,
@@ -232,19 +245,20 @@ pub struct Start<'a> {
 
 impl<'a> Start<'a> {
     /// `boot` must have finished (its firmware-command channel is taken
-    /// over) and the efuse must be parsed; `cut` from `devices::chip_cut`.
-    pub fn new(boot: &Boot<'_>, efuse: Option<&efuse::Info>, tables: Tables<'a>, cut: u8, cfg: Config) -> Result<Self, Error> {
+    /// over) and the efuse must be read (`efuse::Reader::efuse`); `cut`
+    /// from `devices::chip_cut`.
+    pub fn new(boot: &Boot<'_>, efuse: Option<&efuse::Efuse>, tables: Tables<'a>, cut: u8, cfg: Config) -> Result<Self, Error> {
         let ch = boot.channel().ok_or(Error::NotReady(Stage::Boot))?;
-        let info = efuse.ok_or(Error::NotReady(Stage::Efuse))?;
-        Ok(Self::with_channel(ch, info.rfe_type, tables, cut, cfg))
+        let e = efuse.ok_or(Error::NotReady(Stage::Efuse))?;
+        Ok(Self::with_channel(ch, e.info.rfe_type, dm::Inputs::from_efuse(e), tables, cut, cfg))
     }
 
     /// The same from the pieces: the firmware-command channel of a booted
-    /// chip and the efuse's RFE type.
-    pub fn with_channel(ch: FwChannel, rfe: u8, tables: Tables<'a>, cut: u8, cfg: Config) -> Self {
+    /// chip, the efuse's RFE type, and what the dm init takes from the efuse.
+    pub fn with_channel(ch: FwChannel, rfe: u8, dm_inputs: dm::Inputs, tables: Tables<'a>, cut: u8, cfg: Config) -> Self {
         Self {
             stage: Stage::MacInit, cfg, init: Init::new(), seq: Sequence::new(POST_INIT_DMA), second: false,
-            phy: PhyInit::new(tables, rfe, cut), nctl: Nctl::new(tables.nctl, rfe, cut), nctl_done: false,
+            phy: PhyInit::new(tables, rfe, cut), nctl: Nctl::new(tables.nctl, rfe, cut), dm: Dm::new(dm_inputs),
             ring: ch.ring, layout: ch.layout, base: ch.base, h2c_seq: 0, sent_in_stage: 0, deadline: None,
             report: Report::default(),
         }
@@ -258,6 +272,7 @@ impl<'a> Start<'a> {
         match self.stage {
             Stage::MacInit => self.init.current(),
             Stage::PostInit | Stage::BbRfReset | Stage::MacBands | Stage::HciStart => self.seq.current(),
+            Stage::DmInit => self.dm.current(),
             _ => None,
         }
     }
@@ -266,6 +281,9 @@ impl<'a> Start<'a> {
     pub fn mac_init(&self) -> &Init { &self.init }
     /// The table outcomes.
     pub fn phy_report(&self) -> &phy::Report { &self.phy.report }
+    /// The dm init: where it stands (`Dm::part`), what it left for later
+    /// stages (`Dm::state`) and its counters (`Dm::report`).
+    pub fn dm(&self) -> &Dm { &self.dm }
     /// The firmware-command ring, for the commands that follow the start.
     pub fn ring(&mut self) -> &mut FwCmdRing { &mut self.ring }
     /// The sequence number the next host command must carry.
@@ -297,10 +315,12 @@ impl<'a> Start<'a> {
         }
     }
 
-    /// Acknowledges that the PHY dm init is missing and lets the sequence
-    /// go on. Only valid once `advance` has returned `DmInitPending`.
+    /// Acknowledges that the rest of the PHY dm init is missing
+    /// (`rtw89_chip_cfg_txrx_path`, and the RF calibrations stepped over
+    /// before it) and lets the sequence go on. Only valid once `advance`
+    /// has returned `DmInitPending`.
     pub fn skip_dm_init(&mut self) -> Result<(), Error> {
-        if self.stage != Stage::DmInit || !self.nctl_done {
+        if self.stage != Stage::DmInit || self.dm.part() != Part::CfgTxrxPath {
             return Err(Error::OutOfOrder { at: self.stage, wanted: Stage::DmInit });
         }
         self.report.dm_init_skipped = true;
@@ -383,15 +403,26 @@ impl<'a> Start<'a> {
                     if self.stage != Stage::DmInit { self.track_phy(); }
                 }
                 Stage::DmInit => {
-                    if !self.nctl_done {
-                        match self.nctl.advance(m, store, now_us).map_err(|e| Error::Step(Stage::DmInit, e))? {
-                            Progress::More { wait_us } => return Ok(Step::More { wait_us }),
-                            Progress::Done => {}
+                    match self.dm.advance(m, now_us).map_err(|e| Error::Step(Stage::DmInit, e))? {
+                        DmStep::More { wait_us } => return Ok(Step::More { wait_us }),
+                        // rtw89_phy_init_rf_nctl, in its Linux place.
+                        DmStep::Gate(Part::Nctl) => {
+                            match self.nctl.advance(m, store, now_us).map_err(|e| Error::Step(Stage::DmInit, e))? {
+                                Progress::More { wait_us } => return Ok(Step::More { wait_us }),
+                                Progress::Done => {}
+                            }
+                            self.report.nctl_poll_timeout = self.nctl.poll_timeout;
+                            self.dm.pass(Part::Nctl);
                         }
-                        self.nctl_done = true;
-                        self.report.nctl_poll_timeout = self.nctl.poll_timeout;
+                        // rtw89_chip_rfk_init: NOT IMPLEMENTED (R5c). The
+                        // calls after it do not read what it leaves.
+                        DmStep::Gate(Part::RfkInit) => {
+                            self.report.rfk_init_missing = true;
+                            self.dm.pass(Part::RfkInit);
+                        }
+                        // rtw89_chip_cfg_txrx_path: NOT IMPLEMENTED (R5d).
+                        DmStep::Gate(_) | DmStep::Done => return Ok(Step::DmInitPending),
                     }
-                    return Ok(Step::DmInitPending);
                 }
                 Stage::FwLog => {
                     if !self.send(m, dma, now_us, &h2c::fw_log_packet(self.cfg.fw_log, self.h2c_seq))? {
@@ -415,7 +446,7 @@ impl<'a> Start<'a> {
     /// `BbTables` until the BB reset is through, `RfTables` after.
     fn track_phy(&mut self) {
         self.stage = match self.phy.stage {
-            phy::Stage::Bb | phy::Stage::BbGain | phy::Stage::BbReset => Stage::BbTables,
+            phy::Stage::Bb | phy::Stage::TxpwrUnit | phy::Stage::BbGain | phy::Stage::BbReset => Stage::BbTables,
             _ => Stage::RfTables,
         };
     }
