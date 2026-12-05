@@ -497,7 +497,9 @@ pub(crate) fn get_option(sock: &Sock, level: i32, name: i32, value: *mut core::f
         }
         _ => {
             if room < 4 { return -errno::EINVAL; }
+            // SO_TYPE (hermit-abi numbers it as BSD does, 0x1008): socket2 asks it.
             let v = if (level, name) == (abi::SOL_SOCKET, abi::SO_ERROR) { core::mem::take(&mut st.error) }
+                else if (level, name) == (abi::SOL_SOCKET, 0x1008) { sock.kind }
                 else { st.options.iter().find(|o| (o.0, o.1) == (level, name)).map_or(0, |o| o.2) };
             unsafe { *(value as *mut i32) = v; *len = 4; }
             0

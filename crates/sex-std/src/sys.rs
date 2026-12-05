@@ -367,6 +367,8 @@ enum Open {
     /// One end of a pipe inside this program (`std::io::pipe`, `pipe`), shared by its
     /// duplicates: the end closes with the last of them.
     Pipe(Arc<PipeEnd>),
+    /// An `eventfd` (mio's waker), shared by its duplicates.
+    Event(Arc<crate::net_ready::EventFd>),
 }
 
 /// A pipe inside this program: what was written and not yet read, and how many ends
@@ -383,6 +385,8 @@ impl Drop for PipeEnd {
     fn drop(&mut self) {
         let count = if self.write { &self.pipe.writers } else { &self.pipe.readers };
         count.fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+        // A poller waiting on the other end sees the end (or the room) at once.
+        crate::net_ready::BELL.ring();
     }
 }
 impl PipeEnd {
@@ -414,6 +418,7 @@ impl PipeEnd {
             let n = (data.len() - done).min(PIPE_BYTES.saturating_sub(bytes.len()));
             bytes.extend(&data[done..done + n]);
             drop(bytes);
+            if n > 0 { crate::net_ready::BELL.ring(); }
             done += n;
             if n == 0 { round += 1; sex_app::thread::pause(round); } else { round = 0; }
         }
@@ -577,7 +582,7 @@ pub extern "C" fn sys_close(fd: i32) -> i32 {
     let mut t = table();
     match t.get_mut(fd as usize) {
         Some(slot @ Some(_)) => { *slot = None; 0 }
-        _ => -errno::EBADF,
+        _ => failed(-errno::EBADF),
     }
 }
 
@@ -589,9 +594,10 @@ pub unsafe extern "C" fn sys_read(fd: i32, buf: *mut u8, len: usize) -> isize {
         match t.get(fd as usize) {
             Some(Some(Open::Console(0))) => None,
             Some(Some(Open::File(f))) if f.read => Some(f.clone()),
-            Some(Some(Open::Socket(s))) => { let s = s.clone(); drop(t); return net::recv(&s, out, false); }
-            Some(Some(Open::Pipe(p))) => { let p = p.clone(); drop(t); return p.read(out); }
-            _ => return -errno::EBADF as isize,
+            Some(Some(Open::Socket(s))) => { let s = s.clone(); drop(t); return failed(net::recv(&s, out, false)); }
+            Some(Some(Open::Pipe(p))) => { let p = p.clone(); drop(t); return failed(p.read(out)); }
+            Some(Some(Open::Event(e))) => { let e = e.clone(); drop(t); return failed(event_read(&e, out)); }
+            _ => return failed(-errno::EBADF as isize),
         }
     };
     let Some(f) = f else { return console::read(out) as isize };
@@ -610,9 +616,10 @@ pub unsafe extern "C" fn sys_write(fd: i32, buf: *const u8, len: usize) -> isize
         match t.get(fd as usize) {
             Some(Some(Open::Console(n @ (1 | 2)))) => { let n = *n; drop(t); console::write(n - 1, data); return len as isize; }
             Some(Some(Open::File(f))) if f.write => f.clone(),
-            Some(Some(Open::Socket(s))) => { let s = s.clone(); drop(t); return net::send(&s, data); }
-            Some(Some(Open::Pipe(p))) => { let p = p.clone(); drop(t); return p.write(data); }
-            _ => return -errno::EBADF as isize,
+            Some(Some(Open::Socket(s))) => { let s = s.clone(); drop(t); return failed(net::send(&s, data)); }
+            Some(Some(Open::Pipe(p))) => { let p = p.clone(); drop(t); return failed(p.write(data)); }
+            Some(Some(Open::Event(e))) => { let e = e.clone(); drop(t); return failed(event_write(&e, data)); }
+            _ => return failed(-errno::EBADF as isize),
         }
     };
     // Appends from two descriptors of one file still race on the end; within one open
@@ -683,7 +690,7 @@ pub unsafe extern "C" fn sys_fstat(fd: i32, out: *mut stat) -> i32 {
             unsafe { *out = s; }
             return 0;
         }
-        Some(Some(Open::Pipe(_))) => {
+        Some(Some(Open::Pipe(_) | Open::Event(_))) => {
             let mut s: stat = unsafe { core::mem::zeroed() };
             s.st_mode = abi::S_IFIFO | 0o600;
             unsafe { *out = s; }
@@ -889,8 +896,9 @@ pub extern "C" fn sys_dup(fd: i32) -> i32 {
         Some(Some(Open::File(f))) => Open::File(f.clone()),
         Some(Some(Open::Socket(s))) => Open::Socket(s.clone()),
         Some(Some(Open::Pipe(p))) => Open::Pipe(p.clone()),
+        Some(Some(Open::Event(e))) => Open::Event(e.clone()),
         Some(Some(Open::Dir { entries, given })) => Open::Dir { entries: entries.clone(), given: *given },
-        _ => return -errno::EBADF,
+        _ => return failed(-errno::EBADF),
     };
     insert(copy)
 }
@@ -913,12 +921,19 @@ pub extern "C" fn sys_fcntl(fd: i32, cmd: i32, arg: i32) -> i32 {
         }
         return d;
     }
+    if let Some(Some(Open::Event(e))) = table().get(fd as usize) {
+        return match cmd {
+            abi::F_GETFL => if e.nonblocking() { abi::O_NONBLOCK } else { 0 },
+            abi::F_SETFL => { e.set_nonblocking(arg & abi::O_NONBLOCK != 0); 0 }
+            _ => 0,
+        };
+    }
     let entry = table().get(fd as usize).map(|o| o.as_ref().map(|o| match o { Open::Socket(s) => Some(s.clone()), _ => None }));
     match (entry, cmd) {
         (Some(Some(Some(s))), abi::F_GETFL) => if net::nonblocking(&s) { abi::O_NONBLOCK } else { 0 },
         (Some(Some(Some(s))), abi::F_SETFL) => { net::set_nonblocking(&s, arg & abi::O_NONBLOCK != 0); 0 }
         (Some(Some(_)), _) => 0,
-        _ => -errno::EBADF,
+        _ => failed(-errno::EBADF),
     }
 }
 
@@ -940,11 +955,11 @@ fn sock(fd: i32) -> Result<Arc<net::Sock>, i32> {
         _ => Err(-errno::EBADF),
     }
 }
-macro_rules! on_sock { ($fd:expr, $s:ident => $body:expr) => { match sock($fd) { Ok($s) => $body, Err(e) => e as _ } } }
+macro_rules! on_sock { ($fd:expr, $s:ident => $body:expr) => { failed(match sock($fd) { Ok($s) => $body, Err(e) => e as _ }) } }
 
 #[no_mangle]
 pub extern "C" fn sys_socket(domain: i32, kind: i32, protocol: i32) -> i32 {
-    match net::socket(domain, kind, protocol) { Ok(s) => insert(Open::Socket(Arc::new(s))), Err(e) => e }
+    failed(match net::socket(domain, kind, protocol) { Ok(s) => insert(Open::Socket(Arc::new(s))), Err(e) => e })
 }
 #[no_mangle]
 pub unsafe extern "C" fn sys_bind(s: i32, addr: *const abi::sockaddr, len: abi::socklen_t) -> i32 { on_sock!(s, k => unsafe { net::bind(&k, addr, len) }) }
@@ -1011,38 +1026,51 @@ pub extern "C" fn sys_ioctl(s: i32, cmd: i32, argp: *mut core::ffi::c_void) -> i
         unsafe { *(argp as *mut [u16; 4]) = [rows, cols, 0, 0]; }
         return 0;
     }
-    if cmd != abi::FIONBIO { return -errno::EINVAL; }
-    if argp.is_null() { return -errno::EFAULT; }
+    if cmd != abi::FIONBIO { return failed(-errno::EINVAL); }
+    if argp.is_null() { return failed(-errno::EFAULT); }
     let on = unsafe { *(argp as *const i32) } != 0;
+    if let Some(Some(Open::Event(e))) = table().get(s as usize) { e.set_nonblocking(on); return 0; }
     on_sock!(s, k => { net::set_nonblocking(&k, on); 0 })
 }
 
 /// Waits until one of `fds` is ready or `timeout` milliseconds pass (-1: no limit).
 /// Files and folders are always ready; standard input is readable once a whole line
 /// was typed (or the window closed); standard output and error are always writable;
-/// sockets say what they have.
+/// sockets say what they have; an eventfd is readable while its count is above 0.
+///
+/// Between looks it sleeps on the program's readiness bell (`net_ready`), so an
+/// eventfd write or pipe write from another thread (mio's waker) ends the wait at
+/// once. Sockets and the console only answer when asked, so a set holding one also
+/// looks again each millisecond, after a few rounds of only yielding.
 #[no_mangle]
 pub unsafe extern "C" fn sys_poll(fds: *mut abi::pollfd, n: abi::nfds_t, timeout: i32) -> i32 {
-    if fds.is_null() && n > 0 { return -errno::EFAULT; }
+    if fds.is_null() && n > 0 { return failed(-errno::EFAULT); }
     let fds = unsafe { core::slice::from_raw_parts_mut(fds, n) };
     let began = sex_pdx::get_ticks();
     let mut round = 0u32;
     loop {
+        let seen = crate::net_ready::BELL.seen();
         let mut count = 0;
+        let mut asks = false;
         for p in fds.iter_mut() {
             p.revents = if p.fd < 0 { 0 } else {
-                enum Is { Sock(Arc<net::Sock>), Pipe(Arc<PipeEnd>), Input, Output, Other }
+                enum Is { Sock(Arc<net::Sock>), Pipe(Arc<PipeEnd>), Event(Arc<crate::net_ready::EventFd>), Input, Output, Other }
                 let entry = table().get(p.fd as usize).map(|o| o.as_ref().map(|o| match o {
                     Open::Socket(s) => Is::Sock(s.clone()),
                     Open::Pipe(p) => Is::Pipe(p.clone()),
+                    Open::Event(e) => Is::Event(e.clone()),
                     Open::Console(0) => Is::Input,
                     Open::Console(_) => Is::Output,
                     _ => Is::Other,
                 }));
                 match entry {
-                    Some(Some(Is::Sock(s))) => net::ready(&s, p.events),
+                    Some(Some(Is::Sock(s))) => { asks = true; net::ready(&s, p.events) }
                     Some(Some(Is::Pipe(end))) => if end.ready() { p.events & if end.write { abi::POLLOUT } else { abi::POLLIN } } else { 0 },
-                    Some(Some(Is::Input)) => if p.events & abi::POLLIN != 0 && console::input_ready() { abi::POLLIN } else { 0 },
+                    Some(Some(Is::Event(e))) => {
+                        let c = e.count();
+                        (if c > 0 { p.events & abi::POLLIN } else { 0 }) | (if c < crate::net_ready::EVENT_MAX { p.events & abi::POLLOUT } else { 0 })
+                    }
+                    Some(Some(Is::Input)) => { asks = true; if p.events & abi::POLLIN != 0 && console::input_ready() { abi::POLLIN } else { 0 } }
                     Some(Some(Is::Output)) => p.events & abi::POLLOUT,
                     Some(Some(Is::Other)) => p.events & (abi::POLLIN | abi::POLLOUT),
                     _ => abi::POLLNVAL,
@@ -1051,14 +1079,59 @@ pub unsafe extern "C" fn sys_poll(fds: *mut abi::pollfd, n: abi::nfds_t, timeout
             if p.revents != 0 { count += 1; }
         }
         if count > 0 || timeout == 0 { return count; }
-        if timeout > 0 && sex_pdx::get_ticks().saturating_sub(began) >= timeout as u64 { return 0; }
-        round += 1;
-        sex_app::thread::pause(round);
+        let spent = sex_pdx::get_ticks().saturating_sub(began);
+        if timeout > 0 && spent >= timeout as u64 { return 0; }
+        let left = (timeout > 0).then(|| timeout as u64 - spent);
+        match crate::net_ready::round_sleep(round, asks, left) {
+            None => sex_pdx::sys_yield(),
+            Some(ms) => crate::net_ready::BELL.sleep(seen, ms),
+        }
+        round = round.saturating_add(1);
     }
 }
 
+/// An eventfd (Linux's rules, `net_ready::EventFd`): mio wakes a polling thread with one.
 #[no_mangle]
-pub extern "C" fn sys_eventfd(_init: u64, _flags: i16) -> i32 { -errno::ENOSYS }
+pub extern "C" fn sys_eventfd(initial: u64, flags: i16) -> i32 {
+    insert(Open::Event(Arc::new(crate::net_ready::EventFd::new(initial, flags))))
+}
+
+/// Reads an eventfd's count as 8 bytes, waiting for one above 0 unless non-blocking.
+fn event_read(e: &crate::net_ready::EventFd, out: &mut [u8]) -> isize {
+    use crate::net_ready::{Step, BELL};
+    if out.len() < 8 { return -errno::EINVAL as isize; }
+    loop {
+        let seen = BELL.seen();
+        match e.try_read() {
+            Step::Done(v) => { out[..8].copy_from_slice(&v.to_ne_bytes()); BELL.ring(); return 8; }
+            Step::Wait if e.nonblocking() => return -errno::EAGAIN as isize,
+            Step::Wait => BELL.sleep(seen, 0),
+        }
+    }
+}
+/// Adds 8 bytes' worth to an eventfd's count, waiting for room unless non-blocking.
+fn event_write(e: &crate::net_ready::EventFd, data: &[u8]) -> isize {
+    use crate::net_ready::{Step, BELL};
+    if data.len() < 8 { return -errno::EINVAL as isize; }
+    let v = u64::from_ne_bytes(data[..8].try_into().unwrap());
+    if v == u64::MAX { return -errno::EINVAL as isize; }
+    loop {
+        let seen = BELL.seen();
+        match e.try_write(v) {
+            Step::Done(_) => { BELL.ring(); return 8; }
+            Step::Wait if e.nonblocking() => return -errno::EAGAIN as isize,
+            Step::Wait => BELL.sleep(seen, 0),
+        }
+    }
+}
+
+/// Hermit's calls answer a negative error number; C code and crates that call them
+/// through `libc` (mio, socket2) read `errno` instead, so failures set it too.
+fn failed<T: Copy + TryInto<i64>>(r: T) -> T {
+    let v: i64 = r.try_into().unwrap_or(0);
+    if v < 0 { unsafe { ERRNO = (-v) as i32; } }
+    r
+}
 
 /// Names to addresses through the network service. The list is one allocation per
 /// entry, freed by `sys_freeaddrinfo`.
