@@ -1,0 +1,13 @@
+[package]
+name = "sex-l10n"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "One localization layer for SexOS programs: Fluent catalogues, the languages SexOS speaks, culture formats and app names."
+
+[dependencies]
+libm = "0.2"
+
+[dev-dependencies]
+# The settings key's choice list must be TAGS (checked in tests/catalogs.rs).
+sex-config = { path = "../sex-config" }

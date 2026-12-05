@@ -7903,6 +7903,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-l10n"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-config",
+]
+
+[[package]]
 name = "sex-lanes"
 version = "0.1.0"
 
@@ -11281,6 +11289,7 @@ dependencies = [
  "sex-app",
  "sex-font",
  "sex-icons",
+ "sex-l10n",
  "sex-pdx",
  "sex-theme",
  "taffy",

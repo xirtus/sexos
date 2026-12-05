@@ -60,6 +60,7 @@ members = [
     "apps/voice",
     "crates/sex-egui",
     "crates/weft",
+    "crates/sex-l10n",
     "apps/abacus",
     "apps/sexport",
     "apps/velvet",
