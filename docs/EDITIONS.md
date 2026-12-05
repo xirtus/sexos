@@ -10,7 +10,7 @@ edition's `iso_root`, byte for byte, and rewrites `limine.cfg` to match.
 |---|---|---|
 | `flagship` | Deluxe (name pending) | The full desktop with every app |
 | `ultralight` | Ultralight (name pending) | The same desktop with a small app set, for old and low-memory machines |
-| `server` | Server (name pending) | Headless: storage, network, remote admin, VMs, model serving, X9 services |
+| `server` | Server (name pending) | Storage, network, remote admin, VMs, model serving, X9 services. v1 boots to a Spindle console; v2 is headless |
 
 Ids never change; names do (Andreas picks them).
 
@@ -29,13 +29,22 @@ scripts/compose_edition.py ultralight --out out/ultralight --iso
 
 `--boot-img` remakes `boot.img` for the edition, `--iso` also packs
 `out/<edition>/sexos-<edition>.iso`. A bootable edition may not drop a boot service its
-menu entries start; `server` is `bootable = false` until BOOT starts without the desktop
-modules (stage E3).
+menu entries start.
+
+## Server v1 and v2
+
+Programs are started and tracked through the Shell today (program records, windows,
+close routes), so a machine without the Shell could run boot services but no programs.
+**Server v1** therefore keeps the desktop's boot services, ships no desktop apps or
+firmware packs, and comes up in Spindle; CI boots it with 1 GiB. **Server v2** leaves
+out the display, Shell and sound services once the pod supervisor (`sexpod`) starts and
+tracks programs, which is the kernel-half plan's program-lifecycle stage; BOOT's rows
+then become data with an all-or-nothing desktop group.
 
 ## Stages
 
-E1 manifest and composer (this) · E2 Ultralight image + CI `editions` job · E3 BOOT
-without desktop modules · E4 Server image · E5 sshd and remote admin over X9 · E6 update
+E1 manifest and composer · E2 Ultralight image + CI `editions` job · E4 Server v1
+console image · E3 BOOT without desktop modules (Server v2) · E5 sshd and remote admin over X9 · E6 update
 channels per edition · E7 Patchwork collections move a machine between editions · E8
 tuning and benchmarks. Plan with sizes, server design and the Rust server app order:
 https://claude.ai/artifact/TDReyK94C4JqEWxHeCqspX

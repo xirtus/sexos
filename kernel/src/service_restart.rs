@@ -20,7 +20,7 @@ use spin::Mutex;
 /// stay as the last run left them).
 const SLOT_BYTES: u64 = 0x0100_0000;
 const STACK_BYTES: u64 = 64 * 1024;
-const MAX_PAGES: usize = 2048;
+const MAX_PAGES: usize = 4096;
 /// A service that keeps dying is left down rather than restarted forever: this many
 /// restarts, each within `CRASH_LOOP_TICKS` of the one before. A service that runs
 /// that long between faults starts a new count, so a long uptime never runs out.
