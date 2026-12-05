@@ -231,12 +231,13 @@ fn rf_h2c_packet_layout() {
     assert_eq!(n, 16);
     let w0 = u32::from_le_bytes(out[0..4].try_into().unwrap());
     let w1 = u32::from_le_bytes(out[4..8].try_into().unwrap());
-    assert_eq!(w0, 2 | 9 << 2 | 2 << 8 | 1 << 14 | 8 << 24, "cat OUTSRC, class RF_REG_B, func page, rec ack on seq%4==0");
-    assert_eq!(w1, 16);
+    assert_eq!(w0, 2 | 9 << 2 | 2 << 8 | 8 << 24, "cat OUTSRC, class RF_REG_B, func page");
+    assert_eq!(w1, 16 | 1 << 14, "total length; rec ack (word 1 bit 14) on seq%4==0");
     assert_eq!(&out[8..16], &[1, 0, 0, 3, 0xef, 0xbe, 0xad, 0xde]);
     phy::rf_reg_h2c_packet(RfPath::A, 0, &[], 5, &mut out);
     let w0 = u32::from_le_bytes(out[0..4].try_into().unwrap());
     assert_eq!(w0, 2 | 8 << 2 | 5 << 24);
+    assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), 8, "no ack bits on seq 5");
 }
 
 #[test]

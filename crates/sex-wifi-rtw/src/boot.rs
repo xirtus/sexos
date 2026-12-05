@@ -67,7 +67,24 @@ pub struct Boot<'a> {
     pub status_polls: u32,
 }
 
+/// The firmware-command channel a finished boot leaves behind: the CH12
+/// ring position, and where the rings and buffers live. Every later host
+/// command (`start`) goes through it.
+pub struct FwChannel {
+    pub ring: FwCmdRing,
+    pub layout: Layout,
+    pub base: u64,
+}
+
 impl<'a> Boot<'a> {
+    /// Hands over the firmware-command channel; `None` until the firmware
+    /// has reported ready.
+    pub fn channel(&self) -> Option<FwChannel> {
+        if !self.ready() { return None; }
+        let ring = FwCmdRing { len: self.ring.len, wp: self.ring.wp, rp: self.ring.rp, sent: self.ring.sent };
+        Some(FwChannel { ring, layout: self.layout, base: self.base })
+    }
+
     /// `cut` from `devices::chip_cut`; the RX buffers must already be posted
     /// (`pcie::post_rx_buffers`).
     pub fn new(img: &'a Image<'a>, part_size: u32, layout: Layout, base: u64, cut: u8) -> Self {
