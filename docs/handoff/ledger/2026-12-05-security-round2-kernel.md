@@ -18,3 +18,9 @@ Found by the second audit (docs/security/AUDIT_ROUND_2_2026_12_05.md, findings K
 
 Pins: app_resources.rs and service_restart.rs hashes, an ACPI aux cohort for power.rs,
 spec/abi_inputs.sha256. No observer or wait change.
+
+Landing notes (kernel thread): the top-level port rule is `sex_pdx::power::below_top_port`,
+host-tested in `tests/power.rs`; the three host tests that include `service_restart.rs`
+got an `app_resources::end_loans_of` stub. Kernel 30,904 (master) to 30,919; budget 30,900
+to 30,950, because #1107 and #1137 crossed and left master 4 lines over (see the row in
+`docs/DESIGN_GUARDRAILS.md`).
