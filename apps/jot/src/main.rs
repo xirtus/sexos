@@ -97,6 +97,9 @@ struct Tab {
     /// Markdown preview instead of the text, and its first row.
     preview: bool,
     preview_top: usize,
+    /// When this document saves itself (named documents only; revision history keeps
+    /// what each save replaces).
+    auto: sex_app::doc::Autosave,
 }
 impl Tab {
     fn new(path: &[u8], text: Vec<u8>) -> Tab {
@@ -115,6 +118,7 @@ impl Tab {
             readonly: false,
             preview: false,
             preview_top: 0,
+            auto: sex_app::doc::Autosave::new(),
         }
     }
     fn name(&self) -> String { String::from_utf8_lossy(base_name(&self.path)).into_owned() }
@@ -1076,11 +1080,14 @@ fn load(window: &mut Window, path: &[u8]) -> Tab {
     tab.readonly = size > MAX_FILE;
     tab
 }
-fn save(window: &mut Window, tab: &mut Tab) -> Result<usize, files::Error> {
+fn save(window: &mut Window, tab: &mut Tab) -> Result<usize, files::Error> { save_how(window, tab, files::Saved::ByHand) }
+fn save_how(window: &mut Window, tab: &mut Tab, how: files::Saved) -> Result<usize, files::Error> {
     if tab.readonly { return Err(sex_pdx::fs::DENIED); }
     let (bytes, lost) = encoding::encode(tab.doc.text(), tab.format);
-    files::write(window, &tab.path, &bytes)?;
-    sex_pdx::serial_record!("[jot.saved] bytes={} fnv={:016x}", bytes.len(), fnv(&bytes));
+    files::save_document(window, &tab.path, &bytes, how)?;
+    tab.auto.saved();
+    if how == files::Saved::Auto { sex_pdx::serial_record!("[jot.autosaved] bytes={} fnv={:016x}", bytes.len(), fnv(&bytes)); }
+    else { sex_pdx::serial_record!("[jot.saved] bytes={} fnv={:016x}", bytes.len(), fnv(&bytes)); }
     tab.doc.mark_saved();
     tab.undo_log.seal();
     tab.format_changed = false;
@@ -1381,6 +1388,18 @@ extern "C" fn main() -> ! {
             jot.seen_edits = edits;
             jot.dirty_at = Some(sex_pdx::get_ticks());
         }
+        // Named documents save themselves after a rest; untitled ones wait for Save As.
+        let now = sex_pdx::get_ticks();
+        let mut autosaved = false;
+        for i in 0..jot.tabs.len() {
+            let t = &mut jot.tabs[i];
+            if t.path.is_empty() || t.readonly || !t.auto.due(now, t.doc.edits(), t.unsaved()) { continue; }
+            match save_how(&mut window, &mut jot.tabs[i], files::Saved::Auto) {
+                Ok(_) => autosaved = true,
+                Err(e) => { jot.tabs[i].auto.saved(); sex_pdx::serial_record!("[jot.autosave.failed] status={}", e); }
+            }
+        }
+        if autosaved { jot.draw(&mut window); }
         let Some(event) = window.next_within(250) else {
             if jot.dirty_at.is_some_and(|t| sex_pdx::get_ticks().saturating_sub(t) >= SESSION_MS) {
                 jot.dirty_at = None;
