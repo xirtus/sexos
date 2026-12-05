@@ -838,28 +838,28 @@ impl<'t> NoirTextEdit<'t> {
 
         items.push(MenuItem {
             label: "Cut".to_string(),
-            shortcut: "⌘X",
+            shortcut: "Ctrl+X",
             enabled: self.text.is_mutable() && allow_copy && has_sel,
             prominent: false,
             action: MenuAction::Cut,
         });
         items.push(MenuItem {
             label: "Copy".to_string(),
-            shortcut: "⌘C",
+            shortcut: "Ctrl+C",
             enabled: allow_copy && has_sel,
             prominent: false,
             action: MenuAction::Copy,
         });
         items.push(MenuItem {
             label: "Paste".to_string(),
-            shortcut: "⌘V",
+            shortcut: "Ctrl+V",
             enabled: self.text.is_mutable() && has_clip,
             prominent: false,
             action: MenuAction::Paste,
         });
         items.push(MenuItem {
             label: "Select All".to_string(),
-            shortcut: "⌘A",
+            shortcut: "Ctrl+A",
             enabled: !text.is_empty(),
             prominent: false,
             action: MenuAction::SelectAll,

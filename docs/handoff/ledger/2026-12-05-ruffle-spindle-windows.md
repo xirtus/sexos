@@ -12,3 +12,7 @@ person's last key or button press in that window (Shell sees every press),
 since Spindle's input doesn't travel the APP_INPUT path that marks CLIP_TOUCH.
 
 Gates now press the PC Menu key as QEMU's `compose` qcode (ruffle_gate too).
+
+In-window fallback menus (sex-textedit, sex-egui text edit) named their shortcuts
+"⌘X"; the program fonts have no ⌘, so x17 showed "?X". They now say "Ctrl+X",
+as KDE Plasma does.
