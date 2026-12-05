@@ -167,10 +167,9 @@ extern "C" fn main() -> ! {
                 b"emacs" => app.keymap = Keymap::Emacs,
                 b"vscode" => app.keymap = Keymap::VsCode,
                 b"kde" => app.keymap = Keymap::Kde,
-                w => {
-                    let path = w.strip_prefix(b"@").map(|p| p.to_vec()).unwrap_or_else(|| w.to_vec());
-                    app.dropped_file(&path, &mut host);
-                }
+                // `@/path` is the file the person gave this run: Files only knows it
+                // spelled with its `@` (without it the name is inside Quil's own folder).
+                w => app.dropped_file(w, &mut host),
             }
         }
         // The program's own folder, when it has files, shows in the sidebar.

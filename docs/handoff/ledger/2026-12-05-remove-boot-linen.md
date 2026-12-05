@@ -21,7 +21,12 @@ Each stage is proven on the x17 before the next.
   queue. Files actions (palette, launcher, menus, Super panel, OPEN_LINEN from
   document apps) open Loom. Shell still admits WORKSPACE_CHANGED only from a
   catalog member's stamped task and absorbs it (`[shell.workspace.changed]`).
-- Seed workspace objects (shell/objects.rs) stay for the Quil stage.
+- Seed workspace objects (shell/objects.rs) are only seeded on the VM reference
+  desktop now (x17 v353 still logged `[linen.object.seed]`); the code goes with
+  the BOOT Quil panel in stage 2.
+- Quil program: `quil @/file` keeps the `@` when opening, so Files resolves
+  the granted file instead of a same-named file in /data/quil (x17 v353 opened
+  an empty tab and saved to /data/quil/; the strip dated from 2026-11-14).
 - Files mounts the disk workspace at start (`vfs::mount_workspace`, record
   `[sexfiles.workspace.mount]`): Linen's boot listing used to load/bootstrap
   the V4 manifest, and the input-payload proof seeds from that formatted disk.
