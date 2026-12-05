@@ -359,7 +359,7 @@ fn wave(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
     let k = maya::kin(app.selected);
     let first = k.wave_spell();
     let day1 = maya::date_of(first, app.selected);
-    let (th, sh) = (f.tiny.h as i32, f.small.h as i32);
+    let th = f.tiny.h as i32;
     for t in 1..=13u8 {
         let Some(kin) = Kin::new(first.number() + t as u16 - 1) else { continue };
         let day = maya::date_of(kin, day1);
