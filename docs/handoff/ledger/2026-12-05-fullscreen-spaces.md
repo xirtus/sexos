@@ -44,3 +44,12 @@ Display, so every frame drew the preset colour instead of its own candy palette.
 `desktop_shortcut` also kept 0x3b..=0x44 for the Shell even when Kaleidoscope was
 focused, so F5 "reload" recoloured the desktop. F5/F6 now go to the focused program;
 the look stays a Settings choice (Scene settings panel keys unchanged).
+
+## Wire numbers moved to 0x1B0/0x1B1
+
+Master's Save/Open picker (`sex_pdx::file_chooser::OP_PICKER_SHOW/DONE`) already uses
+0x10C/0x10D, the numbers Codex's x17 full screen used. Shell checked the full-screen
+request first, so every Save As question vanished (fork CI `files_save_picker_gate`).
+Full screen is now OP_REQUEST 0x1B0 / DISPLAY_SET 0x1B1;
+scripts/tests/test_fullscreen_opcodes_unique.py keeps them clear of every sex-pdx op.
+Super+F is now a real full-screen Space, so the Qupid gates maximize with Alt+F10.

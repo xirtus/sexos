@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! An application requests fullscreen for its own window. Shell identifies the
 //! requesting task, sets Display's exclusive surface, and reports actual state.
-pub const OP_REQUEST: u64 = 0x10c;
+/// 0x1B0/0x1B1, clear of the Save/Open picker (`file_chooser`, 0x10C/0x10D) that
+/// Shell also receives: the x17 tree used 0x10C here and swallowed picker questions.
+pub const OP_REQUEST: u64 = 0x1B0;
 /// Shell to Display: selected surface (zero restores the desktop), then two zero words.
-pub const DISPLAY_SET: u64 = 0x10d;
+pub const DISPLAY_SET: u64 = 0x1B1;
 /// Shell to application using the ordinary 0x202 input envelope.
 pub const STATE_CLASS: u64 = 0x4655_4c4c;
 
