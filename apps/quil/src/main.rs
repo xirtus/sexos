@@ -180,6 +180,9 @@ extern "C" fn main() -> ! {
     paint(&mut app, &mut window, &mut title);
     sex_pdx::serial_record!("[quil.code.ready] target={} task={} keymap={}", window.target, window.task, app.keymap.label());
     let mut super_down = 0u8;
+    // Menus are the system's (Ruffle): above every window, never clipped.
+    app.native_menus = true;
+    let mut menu: Option<(u32, i32, i32)> = None;
     loop {
         let redraw = match window.next_within(100) {
             Some(Event::Close) => {
@@ -194,6 +197,22 @@ extern "C" fn main() -> ! {
                 true
             }
             Some(Event::DragEnded { .. }) => false,
+            Some(Event::Menu(m)) => match menu {
+                Some((token, x, y)) if token == m.token() => {
+                    menu = None;
+                    match m {
+                        sex_app::menu::Event::Chosen { id, .. } => {
+                            sex_pdx::serial_record!("[quil.menu] chose={}", id);
+                            let mut host = Sys { window: &mut window };
+                            app.native_chosen((id as usize).wrapping_sub(1), &mut host);
+                        }
+                        sex_app::menu::Event::Dismissed { .. } => { sex_pdx::serial_record!("[quil.menu] dismissed=1"); app.native_dismissed() }
+                        sex_app::menu::Event::Refused { .. } => { sex_pdx::serial_record!("[quil.menu] refused=1"); app.native_refused(x, y) }
+                    }
+                    true
+                }
+                _ => false,
+            },
             Some(Event::KeyUp(k)) => {
                 if matches!(k.code, 0x5B | 0x5C) { super_down &= if k.code == 0x5B { !1 } else { !2 }; }
                 false
@@ -212,17 +231,40 @@ extern "C" fn main() -> ! {
                         continue;
                     }
                 }
-                if let Some(k) = key_in(key, super_down != 0) { app.key(k, &mut host); }
+                // The Menu key and Shift+F10: the editor's menu at the text cursor.
+                if (key.code == 0x5D || key.code == 0x44 && key.shift) && !key.control && !key.alt && app.menu.is_none() && matches!(app.overlay, Overlay::None) {
+                    app.edit_menu_at_cursor();
+                } else if let Some(k) = key_in(key, super_down != 0) { app.key(k, &mut host); }
                 true
             }
             None => app.idle(),
         };
+        if let Some(m) = app.take_native_menu() {
+            if let Some((old, ..)) = menu.take() { let _ = sex_app::menu::close(old); }
+            let mut sys = system_menu(&m);
+            let token = sex_app::menu::show(&mut sys);
+            sex_pdx::serial_record!("[quil.menu] shown={} rows={}", (token != 0) as u8, m.rows.len());
+            if token != 0 { menu = Some((token, m.at.x, m.at.y)); } else { app.native_refused(m.at.x, m.at.y); }
+        }
         if redraw { paint(&mut app, &mut window, &mut title); }
     }
 }
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! { main() }
+
+/// A Quil menu as the system's (`sex_pdx::ruffle`): rows keep their keys, icons and
+/// checks; row `i` gets id `i + 1`; Quil's own colour lights the rows.
+fn system_menu(m: &quil_ui::Menu) -> sex_app::menu::Menu {
+    use sex_app::menu::{Anchor, Menu, TOP};
+    let mut sys = Menu::new().at(Anchor::point(m.at.x, m.at.y)).accent(QUIL_ACCENT);
+    for (i, r) in m.rows.iter().enumerate() {
+        if r.cmd.is_none() && r.label.is_empty() { sys.separator(TOP); continue; }
+        let row = sys.item((i + 1) as u16, &r.label).hint(&r.keys).icon(sex_pdx::ruffle::icon::by_name(r.icon)).enabled(r.cmd.is_some());
+        let _ = if r.checked { row.checked(true) } else { row };
+    }
+    sys
+}
 
 /// Unsaved work: keep the window open this once so the Close Document question can be
 /// answered (Shell's next Close is final). Same call as `sex_app::doc::decline_close`.
@@ -235,3 +277,6 @@ fn decline_close(window: &Window) {
         }
     }
 }
+
+/// Quil's own colour (docs/BRAND.md, App colours: Gold).
+const QUIL_ACCENT: u32 = 0xE2B42A;

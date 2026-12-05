@@ -44,7 +44,7 @@ unsafe fn menu_send() {
     let _ = crate::pdx_call(sex_pdx::SLOT_DISPLAY, sex_pdx::window_menu::OP_WINDOW_MENU, word, 0, 0);
 }
 
-unsafe fn menu_close(reason: &str) {
+pub unsafe fn menu_close(reason: &str) {
     if (*core::ptr::addr_of_mut!(MENU)).close() {
         menu_send();
         sex_pdx::serial_record!("[shell.decor.menu] open=0 reason={}", reason);

@@ -9,7 +9,10 @@
 //! - Red wavy underlines (`#F43F5E`) on misspelled prose (auto-disabled in Code/Password/Url/Terminal)
 //! - Dim inline ghost suffix (`rgba(160, 170, 190, 0.45)`) accepted with `Tab` or `Right Arrow`
 //! - Optional Space-bar autocorrect with indigo underline (`#6366F1`) and instant 1-`Backspace` revert
-//! - Right-click (`button == 2`) & `Ctrl + Left-Click` floating macOS Noir Context Popup.
+//! - Right-click (`button == 2`), `Ctrl + Left-Click`, the Menu key and Shift+F10 open the
+//!   system's shared menu (Ruffle, [`crate::menu`]): spelling fixes first, then Cut, Copy,
+//!   Paste and Select All. Programs pass [`Event::Menu`] to [`RichTextInput::handle_menu`].
+//!   When the Shell has no Ruffle (an older system) the in-window Noir popup is the fallback.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -28,6 +31,8 @@ use crate::{clipboard, text as key_text, Event, Window};
 
 const SUPER_LEFT: u8 = 0x5B;
 const SUPER_RIGHT: u8 = 0x5C;
+const MENU_KEY: u8 = 0x5D;
+const F10: u8 = 0x44;
 
 /// Pixel bounding box matching SexOS window coordinates (`0x00RRGGBB`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,6 +151,14 @@ pub struct RichTextInput {
     menu_rect: TextFieldRect,
     menu_item_rects: Vec<TextFieldRect>,
     menu_hover: Option<usize>,
+    /// The Ruffle menu showing for this field (0 = none) and its rows' actions, by id - 1.
+    ruffle_token: u32,
+    ruffle_actions: Vec<ContextAction>,
+    /// Where the menu was asked for (window pixels) and the text offset under it, for
+    /// the in-window fallback when the Shell refuses.
+    ruffle_at: (i32, i32, usize),
+    /// The caret's last drawn place (x, y, line height), for the Menu key.
+    caret_px: (i32, i32, i32),
     clipboard_known: bool,
     font_sans: Option<Font<'static>>,
     font_mono: Option<Font<'static>>,
@@ -175,6 +188,10 @@ impl RichTextInput {
             menu_rect: TextFieldRect::default(),
             menu_item_rects: Vec::new(),
             menu_hover: None,
+            ruffle_token: 0,
+            ruffle_actions: Vec::new(),
+            ruffle_at: (0, 0, 0),
+            caret_px: (0, 0, 0),
             clipboard_known: true,
             font_sans: Font::new(sex_font::GEIST_SANS),
             font_mono: Font::new(sex_font::GEIST_MONO),
@@ -217,13 +234,121 @@ impl RichTextInput {
         self.editor.set_mode(mode);
     }
 
+    /// True while the in-window fallback popup shows (a Ruffle menu is drawn by the system).
     pub fn has_context_menu(&self) -> bool {
         self.editor.context_menu.is_some()
+    }
+
+    /// True while this field's Ruffle menu shows.
+    pub fn has_system_menu(&self) -> bool {
+        self.ruffle_token != 0
     }
 
     pub fn dismiss_context_menu(&mut self) {
         self.editor.close_context_menu();
         self.menu_hover = None;
+        if self.ruffle_token != 0 {
+            let _ = crate::menu::close(self.ruffle_token);
+            self.ruffle_token = 0;
+            self.ruffle_actions.clear();
+        }
+    }
+
+    /// Opens the editor's menu for `byte_idx` at window point (`x`, `y`): through
+    /// Ruffle when the Shell takes it, else as the in-window popup.
+    fn open_menu(&mut self, x: i32, y: i32, byte_idx: usize, caret: bool) {
+        self.menu_pos = (x, y);
+        self.menu_hover = None;
+        self.ruffle_at = (x, y, byte_idx);
+        self.editor.open_context_menu_at(byte_idx, self.clipboard_known);
+        if self.show_system_menu(x, y, caret) {
+            // The system draws it; the field draws nothing of its own.
+            self.editor.close_context_menu();
+        }
+    }
+
+    /// Builds the Ruffle menu from the editor's context menu and shows it.
+    fn show_system_menu(&mut self, x: i32, y: i32, caret: bool) -> bool {
+        use sex_pdx::ruffle::icon;
+        let Some(cm) = self.editor.context_menu.as_ref() else { return false };
+        if self.ruffle_token != 0 {
+            let _ = crate::menu::close(self.ruffle_token);
+            self.ruffle_token = 0;
+        }
+        let anchor = if caret {
+            crate::menu::Anchor::rect(x, y, 1, self.caret_px.2.max(1) as u32)
+        } else {
+            crate::menu::Anchor::point(x, y)
+        };
+        let mut m = crate::menu::Menu::new().at(anchor);
+        let mut actions = Vec::new();
+        if cm.misspelled {
+            let fixes = cm.items.iter().any(|it| matches!(it.action, ContextAction::ReplaceTarget { .. }));
+            m.header(crate::menu::TOP, if fixes { "Spelling" } else { "No spelling suggestions" });
+        }
+        for (i, it) in cm.items.iter().enumerate() {
+            let id = (actions.len() + 1) as u16;
+            let (hint, ic) = match it.action {
+                ContextAction::Cut => ("Ctrl+X", icon::CUT),
+                ContextAction::Copy => ("Ctrl+C", icon::COPY),
+                ContextAction::Paste => ("Ctrl+V", icon::PASTE),
+                ContextAction::SelectAll => ("Ctrl+A", icon::NONE),
+                ContextAction::IgnoreWord(_) => ("", icon::EYE),
+                ContextAction::LearnWord(_) => ("", icon::PLUS),
+                ContextAction::ReplaceTarget { .. } => ("", icon::NONE),
+            };
+            if matches!(it.action, ContextAction::Cut) && i > 0 {
+                m.separator(crate::menu::TOP);
+            }
+            let row = m.item(id, &it.label).hint(hint).icon(ic).enabled(it.enabled);
+            let _ = if it.prominent { row.default() } else { row };
+            actions.push(it.action.clone());
+        }
+        let token = crate::menu::show(&mut m);
+        if token == 0 {
+            return false;
+        }
+        self.ruffle_token = token;
+        self.ruffle_actions = actions;
+        true
+    }
+
+    /// Takes the answer to this field's Ruffle menu ([`Event::Menu`]). Returns
+    /// `handled` only for this field's own menu; `changed` when a choice edited the text.
+    pub fn handle_menu(&mut self, window: &mut Window, e: crate::menu::Event) -> TextFieldEvent {
+        let mut ev = TextFieldEvent::default();
+        if self.ruffle_token == 0 || e.token() != self.ruffle_token {
+            return ev;
+        }
+        ev.handled = true;
+        self.ruffle_token = 0;
+        let actions = core::mem::take(&mut self.ruffle_actions);
+        match e {
+            crate::menu::Event::Chosen { id, .. } => {
+                let Some(action) = actions.get((id as usize).wrapping_sub(1)).cloned() else { return ev };
+                let clip = if matches!(action, ContextAction::Paste) {
+                    clipboard::paste(window).ok().map(|s| s.as_bytes().to_vec())
+                } else {
+                    None
+                };
+                let outcome = self.editor.execute_context_action(action, clip.as_deref());
+                self.sync_clipboard_out(window, &outcome.copied, &outcome.cut);
+                if self.editor.doc.len() > self.max_bytes {
+                    self.editor.doc.undo();
+                    self.editor.refresh_analysis();
+                }
+                ev.changed = outcome.text_changed;
+            }
+            crate::menu::Event::Refused { .. } => {
+                // The Shell would not show it (an older Shell, or the window was not
+                // in use): fall back to the in-window popup.
+                let (x, y, at) = self.ruffle_at;
+                self.menu_pos = (x, y);
+                self.editor.open_context_menu_at(at, self.clipboard_known);
+            }
+            crate::menu::Event::Dismissed { .. } => {}
+        }
+        ev
     }
 
     /// Updates internal `Super` modifier bits whenever `Key` / `KeyUp` events arrive.
@@ -339,9 +464,7 @@ impl RichTextInput {
                     super_cmd: self.super_down != 0,
                 };
                 if mods.ctrl {
-                    self.menu_pos = (px, py);
-                    self.editor.open_context_menu_at(byte_idx, self.clipboard_known);
-                    self.menu_hover = None;
+                    self.open_menu(px, py, byte_idx, false);
                 } else {
                     self.editor
                         .on_primary_click(byte_idx, self.click_streak, mods, self.clipboard_known);
@@ -357,9 +480,7 @@ impl RichTextInput {
                 ev.handled = true;
                 self.dragging = false;
                 let byte_idx = self.byte_at_point(px, py);
-                self.menu_pos = (px, py);
-                self.editor.on_secondary_click(byte_idx, self.clipboard_known);
-                self.menu_hover = None;
+                self.open_menu(px, py, byte_idx, false);
             }
             PKind::Move => {
                 if self.dragging {
@@ -393,6 +514,14 @@ impl RichTextInput {
             _ => {}
         }
 
+        // The Menu key (and Shift+F10, which the Shell sends as the Menu key): the
+        // menu at the caret, as a right click there would.
+        if key.code == MENU_KEY || (key.code == F10 && key.shift) {
+            let (x, y, _) = self.caret_px;
+            let at = self.editor.doc.cursor.min(self.editor.doc.len());
+            self.open_menu(x, y, at, true);
+            return TextFieldEvent { handled: true, ..Default::default() };
+        }
         let mods = Modifiers {
             shift: key.shift,
             ctrl: key.control,
@@ -473,6 +602,7 @@ impl RichTextInput {
                 let ph = self.placeholder.clone();
                 self.draw_text_span(buf, bw, bh, text_x, text_y, clip_x0, clip_x1, &ph, pal.placeholder);
             }
+            self.caret_px = (text_x, text_y, line_h);
             if focused {
                 self.draw_caret(buf, bw, bh, text_x, text_y, line_h, pal.caret);
             }
@@ -561,6 +691,7 @@ impl RichTextInput {
         }
 
         // 6. Focused vertical caret
+        self.caret_px = ((draw_x + caret_rel).clamp(clip_x0, clip_x1), text_y, line_h);
         if focused {
             let cx = draw_x + caret_rel;
             if cx >= clip_x0 - 1 && cx <= clip_x1 {
@@ -671,12 +802,12 @@ impl RichTextInput {
         for (bi, ch) in disp.char_indices() {
             let cx = pen / FX;
             disp_positions.push((bi, cx));
-            if let Some(id) = font.glyph(ch as u32) {
-                if let Some(p) = prev {
-                    pen += font.kerning(p, id, size);
+            if let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) {
+                if let (Some(p), 0) = (prev, gn) {
+                    pen += gf.kerning(p, id, size);
                 }
-                pen += font.advance(id, size);
-                prev = Some(id);
+                pen += gf.advance(id, size);
+                prev = (gn == 0).then_some(id);
             } else {
                 pen += (self.font_px / 2) * FX;
                 prev = None;
@@ -715,16 +846,16 @@ impl RichTextInput {
         let mut pen = 0i32;
         let mut prev = None;
         for ch in text[..byte_end.min(text.len())].chars() {
-            let Some(id) = font.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (self.font_px / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            pen += font.advance(id, size);
-            prev = Some(id);
+            pen += gf.advance(id, size);
+            prev = (gn == 0).then_some(id);
         }
         pen / FX
     }
@@ -765,15 +896,15 @@ impl RichTextInput {
             if pen / FX >= clip_x1 {
                 break;
             }
-            let Some(id) = font.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (self.font_px / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            let adv = font.advance(id, size);
+            let adv = gf.advance(id, size);
             let gx0 = (pen / FX) - pad as i32;
             let gw = ((adv / FX).max(0) as usize + 2 * pad + 2).min(64);
             if gx0 + gw as i32 >= clip_x0 && gw > 0 && line_h > 0 && line_h <= 64 {
@@ -786,7 +917,7 @@ impl RichTextInput {
                 }
                 self.glyph[..gw * line_h].fill(0);
                 let sub = pen - (pen / FX) * FX + pad as i32 * FX;
-                font.draw_rendered(
+                gf.draw_rendered(
                     id,
                     size,
                     sub,
@@ -821,7 +952,7 @@ impl RichTextInput {
                 }
             }
             pen += adv;
-            prev = Some(id);
+            prev = (gn == 0).then_some(id);
         }
     }
 

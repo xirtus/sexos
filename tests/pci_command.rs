@@ -19,6 +19,10 @@ mod device_lease{#[derive(PartialEq)]pub struct Kind;#[allow(non_upper_case_glob
 /// The display lease constants pci_command reads; `display_constants_match_sex_pdx` pins them to the real file.
 pub mod display_frames{pub const INTEL_SLOT:u64=27;pub const INTEL_REGISTERS:u64=0xd0000;pub const AMD_SLOT:u64=29;pub const AMD_REGISTERS:u64=0x40000;}
 mod virtio_boot{pub fn supported(vendor:u16,device:u16)->bool{vendor==crate::virtio::VENDOR&&device==crate::virtio::SOUND}}
+/// A lease that changes hands answers only while held; `PARKED` parks every lease here.
+mod lease_handover{pub static PARKED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+ pub fn held(_:u32,_:u32)->bool{!PARKED.load(std::sync::atomic::Ordering::SeqCst)}
+ pub fn call(_:&crate::capability::ProtectionDomain,_:u32,_:u64,_:u64,_:u64)->[u64;5]{[7,0,0,0,0]}}
 #[path="../kernel/src/pci_command.rs"]mod mechanism;
 mod ipc{pub const MAX_DOMAINS:usize=1024;}
 use pci_command as w;
@@ -196,4 +200,13 @@ fn display_constants_match_sex_pdx(){
     for line in ["pub const INTEL_SLOT:u64=27;","pub const INTEL_REGISTERS:u64=0xd0000;","pub const AMD_SLOT:u64=29;","pub const AMD_REGISTERS:u64=0x40000;"]{
         assert!(real.contains(line),"{line} drifted from crates/sex-pdx/src/display_frames.rs");
     }
+}
+#[test]fn a_parked_lease_refuses_commands_and_queries_but_answers_lease_calls(){
+ setup(4);let p=pd();lease_handover::PARKED.store(true,std::sync::atomic::Ordering::SeqCst);
+ let refused=(invoke(&p,19,0,0),mechanism::identity(&p,19,0,0,0,0),mechanism::identity(&p,19,w::QUERY_WINDOW,0,0,0));
+ let lease=mechanism::identity(&p,19,w::LEASE_STATE,0,0,0);
+ lease_handover::PARKED.store(false,std::sync::atomic::Ordering::SeqCst);
+ assert_eq!(refused,([w::DENIED,0,0,0,0],[w::DENIED,0,0,0,0],[w::DENIED,0,0,0,0]));untouched();
+ assert_eq!(lease,[7,0,0,0,0]);
+ assert_eq!(invoke(&p,19,0,0),[0,4,4,0,0]);
 }

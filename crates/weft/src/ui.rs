@@ -59,6 +59,32 @@ pub(crate) enum Drag {
     Tab { id: Id, from: usize, x0: f32, moved: bool },
 }
 
+/// One row of a context menu handed to the system's menu ([`Ui::take_native_menu`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeRow {
+    /// The submenu row this row is in (an index into the same list), or `None` at the top.
+    pub parent: Option<usize>,
+    pub label: String,
+    /// The shortcut's label ("Ctrl+C"), or empty.
+    pub shortcut: String,
+    pub icon: Option<String>,
+    pub check: Option<bool>,
+    pub enabled: bool,
+    pub separator: bool,
+    /// The command it runs; `None` for separators and submenu rows.
+    pub command: Option<String>,
+}
+
+/// A context menu for the system to show: where (device pixels, the window's own
+/// area) and its rows, submenus flattened in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeMenu {
+    pub at: Rect,
+    pub rows: Vec<NativeRow>,
+    pub(crate) target: Option<Id>,
+    pub(crate) tab: Option<usize>,
+}
+
 pub(crate) struct OpenMenu {
     pub layer: Id,
     pub menu: Menu,
@@ -133,6 +159,11 @@ pub struct Ui {
     pub(crate) a11y_dirty: bool,
     /// The widget the last context menu was opened on.
     pub(crate) context_target: Option<Id>,
+    /// Context menus go to the system (Ruffle on SexOS) instead of a layer.
+    pub(crate) native_menus: bool,
+    /// A context menu waiting for the glue to show it, and the one showing.
+    pub(crate) native_wanted: Option<NativeMenu>,
+    pub(crate) native_open: Option<NativeMenu>,
     /// Where every widget was at the last layout, to damage only what changed.
     pub(crate) placed: Vec<Rect>,
     /// Nodes the last accessibility update described (to send only changes).
@@ -153,7 +184,7 @@ impl Ui {
             size: (width.max(1), height.max(1)), layout_dirty: true, full_damage: true, damage: Rect::ZERO, out: Vec::new(), now: 0,
             last_click: (0, Point::default(), 0), clipboard: String::new(), menus: Vec::new(), palette: None, dialogs: Vec::new(),
             toasts: Vec::new(), tooltip: None, next_dialog: 1, pointer: Point::default(), a11y_dirty: true,
-            context_target: None, placed: Vec::new(), a11y_sent: alloc::collections::BTreeMap::new(),
+            context_target: None, native_menus: false, native_wanted: None, native_open: None, placed: Vec::new(), a11y_sent: alloc::collections::BTreeMap::new(),
         };
         let root = ui.alloc(Kind::Panel { fill: Fill::Window, border: false, radius: 0.0 }, None, Layout::column());
         ui.layers.push(Layer { root, kind: LayerKind::Main, anchor: Rect::ZERO, below: false });

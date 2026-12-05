@@ -595,6 +595,23 @@ pub extern "C" fn _start() -> ! {
     log!("[sexgpu-nv.start] firmware={}", boot::FW_VERSION);
     log!("[nvidia.driver.epoch] pd={} epoch={:?}", n::GPU_PD, sex_pdx::crash_log::self_epoch());
     let info_boot_epochs = nvk_info_epochs();
+    // A restarted run finds its lease parked: take it back before any identity,
+    // command or register access. This driver runs firmware on the card and never
+    // resets it itself, so a lease a dead run left dirty stays refused until the
+    // power broker has cut the power (new generation).
+    match c::lease(n::SLOT) {
+        Ok(state) if !state.held => match c::lease_claim(n::SLOT, state.generation, false) {
+            Ok(generation) => log!("[nvidia.lease] claimed=1 generation={} powered={} dirty={}",
+                generation, state.powered as u8, state.dirty as u8),
+            Err((status, generation)) => {
+                log!("[nvidia.lease] claimed=0 status={} generation={} powered={} dirty={} wanted={}",
+                    status, generation, state.powered as u8, state.dirty as u8, state.wanted as u8);
+                park()
+            }
+        },
+        Ok(state) => log!("[nvidia.lease] held=1 generation={} wanted={}", state.generation, state.wanted as u8),
+        Err(status) => log!("[nvidia.lease] unavailable status={}", status),
+    }
     let Ok(id) = sex_pdx::device_identity(n::SLOT) else { log!("[sexgpu-nv.idle] gpu=none"); park() };
     let bars = n::bars(n::SLOT);
     let Some(view) = region(n::SLOT, QUERY_VIEW | READ | WRITE).filter(|v| v.dma_address.is_none() && v.length >= n::REGISTER_BYTES) else {

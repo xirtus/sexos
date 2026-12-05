@@ -1082,6 +1082,12 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             unsafe{fs_commands::FS.submit_program_granted(b"kaleidoscope",args,sex_pdx::program_store::RUN_NETWORK,0,b"",sb);}
             true
         }
+        // Tatami, Settings: allowed the network, as every Shell path opens it (update
+        // checks, dotfiles sync, spelling dictionary grafts).
+        b"tatami" | b"settings" => {
+            unsafe{fs_commands::FS.submit_program_granted(b"tatami",args,sex_pdx::program_store::RUN_NETWORK,0,b"",sb);}
+            true
+        }
         // Patchwork (program `sexshop`, formerly Store): the package catalog in a window,
         // allowed the network and packages. `patchwork` is its name; `sexshop`, `store` stay.
         b"patchwork" | b"sexshop" | b"store" => {
@@ -2954,6 +2960,8 @@ pub extern "C" fn _start() -> ! {
             // The tether and `hw record` poll on their own clocks: draw only when they said something.
             let before=sb.total_lines;
             unsafe{(*core::ptr::addr_of_mut!(tether_command::TETHER)).step(sb,fetch_command::FETCH.region_in_use());}
+            // Tether's hands follow the live tether (`tether input off` keeps them off).
+            unsafe{let live=(*core::ptr::addr_of!(tether_command::TETHER)).live_control();(*core::ptr::addr_of_mut!(silk_command::SILK)).hands(live,sb);}
             unsafe{(*core::ptr::addr_of_mut!(wifi_command::WIFI)).step(sb);}
             let files_free=unsafe{!session_command::SESSION.io_busy()&&!autoconf::AUTOCONF.io_busy()&&!play_command::PLAY.busy()&&!capture_command::CAPTURE.busy()&&!fetch_command::FETCH.busy()&&!update_command::UPDATE.busy()&&!pkg_command::PKG.busy()&&!record_command::RECORD.sending()&&HELD_LEN==0};
             hw_command::tick(sb,files_free);

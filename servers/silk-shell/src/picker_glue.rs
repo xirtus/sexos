@@ -20,14 +20,25 @@ static mut ASKER: Option<(u32, u32, u64)> = None;
 static mut STARTED: bool = false;
 /// Loom must still be started (Shell was busy reading another program): until this tick.
 static mut START_UNTIL: u64 = 0;
+/// Shell started Loom for the question at this tick and is waiting for its window (0: not).
+static mut WINDOW_DUE: u64 = 0;
 /// Loom's frame floated for this question, and whether it was floating before.
 static mut FLOATED: Option<(u32, bool)> = None;
 
 pub(crate) unsafe fn receive(msg: &sex_pdx::PdxMessage) -> bool {
     if msg.type_id != OP_PICKER_SHOW && msg.type_id != OP_PICKER_DONE { return false; }
+    sex_pdx::serial_record!("[shell.picker.recv] op={:#x} caller={}/{} mode={}", msg.type_id, msg.caller_pd, msg.caller_task, msg.arg2);
     // Only the run itself speaks for its window.
-    if msg.arg0 != msg.caller_pd as u64 || msg.arg1 != msg.caller_task as u64 { return true; }
-    let Some(entry) = APP_CUSTODY.iter().flatten().find(|e| e.target == msg.caller_pd && e.task == msg.caller_task && !e.dead) else { return true };
+    if msg.arg0 != msg.caller_pd as u64 || msg.arg1 != msg.caller_task as u64 {
+        sex_pdx::serial_record!("[shell.picker.ignored] why=not-self caller={}/{} says={}/{}", msg.caller_pd, msg.caller_task, msg.arg0, msg.arg1);
+        if msg.type_id == OP_PICKER_SHOW { shell_notice(b"Save/Open box: the asking window could not be matched (task)", 1); }
+        return true;
+    }
+    let Some(entry) = APP_CUSTODY.iter().flatten().find(|e| e.target == msg.caller_pd && e.task == msg.caller_task && !e.dead) else {
+        sex_pdx::serial_record!("[shell.picker.ignored] why=no-window caller={}/{}", msg.caller_pd, msg.caller_task);
+        if msg.type_id == OP_PICKER_SHOW { shell_notice(b"Save/Open box: the asking program has no window here", 1); }
+        return true;
+    };
     let (target, task, surface) = (entry.target, entry.task, entry.surface);
     if crate::program_notify::name(target) == Some("loom") { return true; }
     if msg.type_id == OP_PICKER_SHOW {
@@ -44,6 +55,7 @@ pub(crate) unsafe fn receive(msg: &sex_pdx::PdxMessage) -> bool {
     if ASKER.is_some_and(|(t, k, _)| t == target && k == task) {
         ASKER = None;
         START_UNTIL = 0;
+        WINDOW_DUE = 0;
         let put_away = STARTED && loom_surface().and_then(|sid| frame_for_surface(sid)).is_some_and(|f| minimize_frame(f));
         // After putting it away, so a started Loom never flashes into the tiling.
         unfloat_loom();
@@ -60,19 +72,48 @@ pub(crate) unsafe fn poll() {
     if ASKER.is_none() { return; }
     // A Loom started for the question floats as soon as its window is there.
     if FLOATED.is_none() && loom_surface().is_some() { float_loom(); }
+    if WINDOW_DUE != 0 {
+        if loom_surface().is_some() { WINDOW_DUE = 0; sex_pdx::serial_record!("[shell.picker.window] up=1"); }
+        else if sex_pdx::get_ticks() > WINDOW_DUE {
+            WINDOW_DUE = 0;
+            sex_pdx::serial_record!("[shell.picker.window] up=0 reading={}", PROGRAM_READING as u8);
+            shell_notice(b"Loom was started for Save/Open but no window came up", 1);
+        }
+    }
     if START_UNTIL == 0 { return; }
     if sex_pdx::get_ticks() > START_UNTIL {
         START_UNTIL = 0;
-        sex_pdx::serial_record!("[shell.picker.start.failed] why=busy");
+        let why = busy_reason();
+        sex_pdx::serial_record!("[shell.picker.start.failed] why={}", why);
+        let mut text = [0u8; 96];
+        let mut n = 0;
+        for &b in b"Could not open Loom for Save/Open: ".iter().chain(why.as_bytes()) { if n < text.len() { text[n] = b; n += 1; } }
+        shell_notice(&text[..n], 1);
         return;
     }
     start_loom();
 }
 
+/// Why Shell cannot start a program now, in words for the notice.
+unsafe fn busy_reason() -> &'static str {
+    if PROGRAM_READING { "still reading another program" }
+    else if restricted_routes::busy() { "a helper is starting" }
+    else if PROGRAM_REBIRTH.is_some() { "a program is restarting" }
+    else if LAUNCH_ASKER.is_some() { "another launch is waiting" }
+    else if RECORD_SPAWN_WANTED != 0 { "copies are starting" }
+    else if program_free_row().is_none() { "no free program row" }
+    else { "the program store refused loom" }
+}
+
 unsafe fn start_loom() {
     if loom_surface().is_some() { START_UNTIL = 0; let _ = focus_loom(); return; }
-    let Some(name) = sex_pdx::program_store::pack_name(b"loom") else { START_UNTIL = 0; return };
-    if program_start_own(name) { STARTED = true; START_UNTIL = 0; }
+    let Some(name) = sex_pdx::program_store::pack_name(b"loom") else {
+        START_UNTIL = 0;
+        sex_pdx::serial_record!("[shell.picker.start.failed] why=no-name");
+        shell_notice(b"Could not open Loom for Save/Open: no program named loom", 1);
+        return;
+    };
+    if program_start_own(name) { STARTED = true; START_UNTIL = 0; WINDOW_DUE = sex_pdx::get_ticks().saturating_add(8_000); sex_pdx::serial_record!("[shell.picker.start] asked=1"); }
 }
 
 /// The running Loom's window.

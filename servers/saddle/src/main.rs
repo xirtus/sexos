@@ -75,6 +75,21 @@ pub extern "C" fn _start() -> ! {
             Record::new("saddle.unclaimed").hex("vendor", l.vendor as u64).hex("device", l.device as u64).num("slot", l.slot).emit(&mut Serial);
             continue;
         };
+        // A lease that changes hands (a function behind switched power) starts parked:
+        // wait for its power, claim it at the generation read, and give it back when the
+        // power broker wants the power.
+        let parked = sex_pdx::pci_command::lease(l.slot).ok().filter(|s| !s.held);
+        if parked.is_some() {
+            let until = sex_pdx::get_ticks() + 30_000;
+            let claimed = loop {
+                match sex_pdx::pci_command::lease(l.slot) {
+                    Ok(s) if s.powered => break sex_pdx::pci_command::lease_claim(l.slot, s.generation, false).ok(),
+                    Ok(_) if sex_pdx::get_ticks() < until => sex_pdx::sys_yield(),
+                    _ => break None,
+                }
+            };
+            Record::new("saddle.handover").num("slot", l.slot).flag("claimed", claimed.is_some()).num("generation", claimed.unwrap_or(0) as u64).emit(&mut Serial);
+        }
         let r = match (lease(l.slot), LeasedRegs::open(l.slot), pool.as_mut()) {
             (Ok(_), Ok(regs), Some(pool)) => regs.enable(true).and_then(|_| (h.run)(regs, l, pool)),
             (_, Err(e), _) | (Err(e), _, _) => Err(e),
@@ -84,6 +99,14 @@ pub extern "C" fn _start() -> ! {
         match r {
             Ok(()) => { started += 1; rec.text("state", "running").emit(&mut Serial) }
             Err(e) => rec.text("state", "failed").text("reason", e.name()).emit(&mut Serial),
+        }
+        if parked.is_some() {
+            let until = sex_pdx::get_ticks() + 30_000;
+            while sex_pdx::get_ticks() < until && !sex_pdx::pci_command::lease(l.slot).is_ok_and(|s| s.wanted) { sex_pdx::sys_yield(); }
+            let released = sex_pdx::pci_command::lease_release(l.slot).is_ok();
+            let after = sex_pdx::pci_command::lease(l.slot).ok();
+            Record::new("saddle.handover").num("slot", l.slot).flag("released", released).flag("refused_after", lease(l.slot).is_err())
+                .num("generation", after.map_or(0, |s| s.generation as u64)).emit(&mut Serial);
         }
     }
     Record::new("saddle.ready").num("drivers", started).emit(&mut Serial);

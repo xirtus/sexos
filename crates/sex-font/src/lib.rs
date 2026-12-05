@@ -20,6 +20,9 @@ pub mod inspect;
 pub mod gamma;
 mod gamma_tables;
 pub mod raster;
+#[forbid(unsafe_code)]
+pub mod shared_pool;
+pub mod stack;
 
 #[cfg(feature = "inspect")]
 pub use inspect::{

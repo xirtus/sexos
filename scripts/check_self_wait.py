@@ -2,6 +2,7 @@
 """Join actual BOOT inventory, timer park/expiry and Ring3 return receipts."""
 import argparse,hashlib,json,re
 from pathlib import Path
+import shell_source
 
 # Independent qualification bound. A larger logged value cannot authorize a
 # larger BOOT inventory; changing this profile needs an explicit checker change.
@@ -45,9 +46,12 @@ DEADLINE_REFERENCE=re.compile(r'\b(?:wait_deadline|poll_self_wait_deadlines|take
 # Files that change for reasons unrelated to waiting are pinned by a wait
 # fingerprint instead of their whole bytes, so unrelated edits need no re-pin:
 # - sex-pdx lib.rs: everything except bare `pub mod x;` module declarations and blank lines.
-# - silk-shell main.rs: exactly one `mod wait_observer;` and one
+# - the Shell (main.rs and its shell/ modules, read as one text through
+#   shell_source.flat): exactly one `mod wait_observer;` and one
 #   `wait_observer::poll();`, plus every line that waits, yields, listens or
-#   reaches wait_observer, in order (whitespace removed).
+#   reaches wait_observer, in order within its function (whitespace removed).
+#   Functions are taken by name, so moving one to another module needs no re-pin.
+SHELL_FN=re.compile(r'(?:pub )?(?:const )?(?:unsafe )?(?:extern "C" )?fn (\w+)')
 SHELL_WAIT_LINE=re.compile(r'wait_observer|sys_wait_self_ticks|pdx_listen|pdx_try_listen|sys_yield|sched_yield|wait_for_message')
 # Kernel causal files are pinned by their wait functions only (Andreas, 2026-11-18):
 # every `fn` whose body names a wait/park/wake/timer item. A short one is pinned
@@ -133,8 +137,13 @@ def wait_fingerprint(name,data):
         flat=re.sub(r'\s+','',text)
         if flat.count('modwait_observer;')!=1 or flat.count('wait_observer::poll();')!=1 or flat.count('wait_observer::')!=1:
             raise ValueError('changed Shell wait_observer module/call')
-        kept=[re.sub(r'\s+','',l) for l in text.splitlines() if SHELL_WAIT_LINE.search(l)]
-        return 'wait-v1:'+hashlib.sha256('\n'.join(kept).encode()).hexdigest()
+        owner='';kept={}
+        for line in text.splitlines():
+            start=SHELL_FN.match(line)
+            if start:owner=start[1]
+            if SHELL_WAIT_LINE.search(line):kept.setdefault(owner,[]).append(re.sub(r'\s+','',line))
+            if line.startswith('}'):owner=''
+        return 'wait-v2:'+hashlib.sha256(json.dumps(sorted(kept.items())).encode()).hexdigest()
     return hashlib.sha256(data).hexdigest()
 
 
@@ -247,7 +256,7 @@ ACPI_AUX_COHORTS=(
  # x17 v325 image: combined tree + megawave sexacpi helper mod lines (#1069) (wait loop unchanged), 2026-12-05
  ('f18a8cc87d5762486c629fb4c1c37ab7f743ef130794251d050955b092bb1387','0c9dc4076a2790ea903e4a51bf76a2affe558adf823a58ba7a20ebf0e6dacb12'),
  # RTX 3070 hybrid graphics broker (sex_laptop::dgpu_policy driven each pass), _ON whatever _STA says, power::CTL_DGPU_USE (64-tick wait unchanged), 2026-12-05
- ('9880e2de5de62a124e7581ef739060c741f3cd8af9fc0c12573ca31045cf2207','f67374bb275f4204d767cd9d99be8e7df2222387fcb9902f6b2dc57901e21512'))
+ ('3940fc4490dd56e66f932fe37d56030e6590a0af4ced80553eb955d287f106eb','75589c4b35c3998eba7de59242db6bb051e4f74c343a5f9688c78f62cfed16c6'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
@@ -394,7 +403,7 @@ def _task_ordinals_ok(records):
 # Only this actual reviewed Shell/API/kernel cohort is admitted; future merge
 # combinations need independent review and an exact new fingerprint.
 PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d657e10aa0aca89e34bdd2b632207aebe2e1655eeb5bc0a16a03b73c5fc',
- 'servers/silk-shell/src/main.rs': 'wait-v1:be9e938c6bbdc5e952457d2f9f366404b6d1a3bb14d3990b036606bee9a83069',
+ 'servers/silk-shell/src/main.rs': 'wait-v2:6d59868efcaeefd31d1f220bd07e9334ba1f60a1bba1f6949129056b0b158e23',  # idle wait wakes every 100 ms only while boot still owes Spindle (quiet boot #1075; no observer change), 2026-12-05
  'crates/sex-pdx/src/system_stats.rs': '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6',
  'crates/sex-pdx/src/crash_log.rs': '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e',  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
  'crates/sex-pdx/src/web.rs': 'd4d7d86f4f4c0fea1e86a2c50b18b052856e0da95723276d196bc55880cf7685',  # x17-323 tree: web media words + keychain SEND_SECRET (no observer change), 2026-12-05;  # SEND_SECRET kind 23 for the Leeloo keychain (no observer change; PR 1087), 2026-12-04  # web protocol words for H2/H3 (no observer change), 2026-11-25
@@ -402,7 +411,7 @@ PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d65
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
  'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/app_resources.rs': '68e4be9fd608f787cc8d7ae12ae1462f39daf053b262137034d5df5ea6c85f53',  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/service_restart.rs': '5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/service_restart.rs': 'a30c87b51d8cb59e2069a541e61a8f5608c323da8d5f0e3d34a95086445dfa10',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
 
@@ -415,7 +424,8 @@ def passive_observer_source(root,core):
         for name,expected in PASSIVE_OBSERVER_SOURCES.items():
             path=(root/name).resolve(strict=True)
             if not path.is_relative_to(root)or not path.is_file()or path.stat().st_size>2*1024*1024:raise ValueError('invalid passive observer source')
-            digest=wait_fingerprint(name,path.read_bytes());result['source_sha256'][name]=digest
+            data=shell_source.flat(root).encode()if name==shell_source.MAIN else path.read_bytes()
+            digest=wait_fingerprint(name,data);result['source_sha256'][name]=digest
             if digest!=expected:raise ValueError('unreviewed passive observer source: '+name)
         result['core_source_sha256']=core['source_sha256']
         result.update(ok=True,conditions=['diagnostic-only-Shell-main-loop-call','public-counter-indexes-current-pd-not-query-target',

@@ -22,11 +22,14 @@ pub struct Tab {
     timer: Option<u64>,
     timeline: sex_html::Timeline,
     animating: bool,
-    canvases: sex_web::canvas::Canvases,
+    canvases: sex_web::canvas::PageCanvases,
     media: Vec<super::media::Media>,
+    watch_runtime: Option<super::watch_network::WatchRuntime>,
     media_loads: Vec<super::MediaLoad>,
     fetch_waiting: Vec<super::Pending>,
     fetch_going: Vec<(super::Pending, sex_app::net::Exchange)>,
+    pictures: super::Pictures,
+    layout_pacing: super::LayoutPacing,
     pub url: String,
     history: Vec<String>,
     forward: Vec<String>,
@@ -70,8 +73,8 @@ impl Tab {
             page: sex_html::render("", view.0, view.1, &b.fonts as &dyn Host),
             doc: Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock)),
             sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false,
-            canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_loads: Vec::new(),
-            fetch_waiting: Vec::new(), fetch_going: Vec::new(),
+            canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), watch_runtime: None, media_loads: Vec::new(),
+            fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), layout_pacing: Default::default(),
             url: String::new(), history: Vec::new(), forward: Vec::new(), scroll: 0, focus: None, hover_css: false,
             import_map: Vec::new(), script_scroll: 0, view, frames: Vec::new(), images: Vec::new(), svgs: Vec::new(),
             moving: Vec::new(), frames_shown: 0, find: None, find_at: 0, marks: Vec::new(), title: String::new(), laid_zoom: sex_html::style::zoom(), blocked: 0,
@@ -88,7 +91,10 @@ impl Browser {
         swap(&mut self.page, &mut t.page); swap(&mut self.doc, &mut t.doc); swap(&mut self.sheets, &mut t.sheets);
         swap(&mut self.timer, &mut t.timer); swap(&mut self.timeline, &mut t.timeline); swap(&mut self.animating, &mut t.animating);
         swap(&mut self.canvases, &mut t.canvases); swap(&mut self.media, &mut t.media); swap(&mut self.media_loads, &mut t.media_loads);
+        swap(&mut self.watch_runtime, &mut t.watch_runtime);
         swap(&mut self.fetch_waiting, &mut t.fetch_waiting); swap(&mut self.fetch_going, &mut t.fetch_going);
+        swap(&mut self.pictures, &mut t.pictures);
+        swap(&mut self.layout_pacing, &mut t.layout_pacing);
         swap(&mut self.url, &mut t.url); swap(&mut self.history, &mut t.history); swap(&mut self.forward, &mut t.forward);
         swap(&mut self.scroll, &mut t.scroll); swap(&mut self.focus, &mut t.focus); swap(&mut self.hover_css, &mut t.hover_css);
         swap(&mut self.import_map, &mut t.import_map); swap(&mut self.script_scroll, &mut t.script_scroll); swap(&mut self.view, &mut t.view);
@@ -257,10 +263,12 @@ impl Browser {
     pub(super) fn drop_shown_page(&mut self) {
         let owner = self.doc.get().owner();
         self.ws_close_page(owner);
+        self.cancel_watch_network();
         self.drop_frames();
         self.cancel_fetches();
+        self.pictures.cancel(&mut self.window);
         for mut l in core::mem::take(&mut self.media_loads) { l.ex.cancel(&mut self.window); }
-        self.media.clear();
+        self.clear_media();
     }
 
     /// In a split view, paints the half that waits (as it last was) and the line

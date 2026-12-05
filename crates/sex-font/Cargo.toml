@@ -6,6 +6,10 @@ license = "GPL-3.0-only"
 description = "Runtime TrueType glyph rendering for SexOS: any size, anti-aliased, integer-only raster"
 
 [features]
+default = ["bundled-fonts"]
+# Host builds: the fallback stack reads its script faces from assets/fonts (the
+# target reads the boot font pack instead).
+bundled-fonts = []
 # OpenType metadata inspector (allocates; used by Filigree).
 inspect = []
 

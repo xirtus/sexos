@@ -57,6 +57,10 @@ pub const FW_SENSORS: u64 = 22;
 /// arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
 /// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | recovery_only << 17 | chain_len << 20 | vendor << 32,
 ///   chain bdfs 0..4 (16 bits each, root port first), chain bdfs 4..8, device id].
+/// Bits 17..=19 of the first `DGPU_INFO` word: powered now (a GPU its driver boots is
+/// listed too), a driver holds a lease behind the port, leases behind it change hands
+/// (`pci_command::LEASE_CLAIM`). `DGPU_PREPARE` answers `BUSY` while one is held, and the
+/// holder then reads `wanted` in its lease state.
 /// `DGPU_PORT_D3`: the root port above it to D3hot (only when the GPU is all behind it).
 /// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if GPU PCI config vanished;
 ///   returns [OK, cold, cold_generation, all_saved_functions_gone, saved_function_count].
@@ -73,6 +77,11 @@ pub const DGPU_RECOVERY_WAKE_READY: u64 = 5;
 /// `FW_CONTROL`: the next queued `CONTROL` word for the ACPI service -> [OK, word], or
 /// [UNAVAILABLE] when none is waiting.
 pub const FW_CONTROL: u64 = 24;
+/// `FW_HOTPLUG`: arg = index -> [OK, PCIe capability << 16 | bus << 8 | device << 3 | function]
+/// for the `index`th PCI Express hot-plug port BOOT recorded, `INVALID` past the last.
+/// `FW_PCI` lets the ACPI service write BARs, bridge buses and windows only on buses
+/// below one of these ports, which is how it numbers and places what arrives there.
+pub const FW_HOTPLUG: u64 = 25;
 /// PCI bus/device/function as 16 bits.
 pub const fn bdf(bus: u8, dev: u8, func: u8) -> u16 { (bus as u16) << 8 | ((dev as u16) & 31) << 3 | (func as u16 & 7) }
 /// A GPU's marketing name, for logs.

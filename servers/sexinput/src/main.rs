@@ -8,6 +8,7 @@ mod touchpad;
 mod gestures;
 #[allow(dead_code)]
 mod keymap_layers;
+mod remote;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -769,6 +770,7 @@ pub extern "C" fn _start() -> ! {
                 touchpad::device_sleep(req.arg0 == 1, sex_pdx::get_ticks());
                 break 'input_message;
             }
+            if remote::receive(&req) { break 'input_message; }
             if req.type_id == sex_pdx::pointer_settings::OP_POINTER_SETTINGS {
                 if req.caller_pd == sex_pdx::shell_ready::SHELL_PD_ID { pointer_settings(req.arg0); }
                 else { sex_pdx::serial_record!("[sexinput.pointer.settings.reject] caller={} reason=sender", req.caller_pd); }
@@ -1164,6 +1166,7 @@ pub extern "C" fn _start() -> ! {
 
         // Intake both physical key paths before draining the shared arrival order.
         // Reserved key capacity and four total attempts prevent pointer starvation.
+        remote::drain(&mut keyboard_outbox,&mut pointer_outbox,&mut input_arrival);
         if poll_input_delivery(&mut keyboard_outbox,&mut pointer_outbox,send_shell_hid_event) {
             unsafe {LAST_BUTTONS=pointer_outbox.sent_buttons;}
         }
@@ -1497,7 +1500,7 @@ pub extern "C" fn _start() -> ! {
         // and PS/2 scancodes (the kernel wakes the input ring's listener). So once
         // boot's timed proofs are over and nothing waits to go to Shell, sleep long;
         // the deadline only bounds a lost wake.
-        let idle=tick>IDLE_AFTER_TICKS&&keyboard_outbox.len==0&&pointer_outbox.len==0&&!gesture_outbox.pending()&&!pad_outbox.pending();
+        let idle=tick>IDLE_AFTER_TICKS&&keyboard_outbox.len==0&&pointer_outbox.len==0&&!gesture_outbox.pending()&&!pad_outbox.pending()&&!remote::pending();
         // Never sleep past the touchpad's next timed read; its line wakes this task itself.
         let _=sex_pdx::sys_wait_self_ticks(if idle {touchpad::wait_bound(sex_pdx::get_ticks(),IDLE_WAIT_TICKS)} else {1});
     }

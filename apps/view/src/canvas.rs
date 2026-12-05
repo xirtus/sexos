@@ -89,8 +89,9 @@ impl FontPainter {
         }
 
         let font_bytes = if mono { GEIST_MONO } else { GEIST_SANS };
-        let font = Font::new(font_bytes)?;
-        let glyph = font.glyph(scalar)?;
+        let primary = Font::new(font_bytes)?;
+        // Characters Geist lacks come from the shared stack (`sex_font::stack`).
+        let (font, glyph, _) = sex_font::stack::pick(&primary, char::from_u32(scalar)?, false)?;
         let size_arg = (px as u32) * 64;
         let asc_256 = font.ascender(size_arg);
         let advance_256 = font.advance(glyph, size_arg);

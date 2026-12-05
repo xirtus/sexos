@@ -13,7 +13,9 @@ extern crate alloc;
 mod about;
 mod candy_gui;
 mod facts;
+mod l10n;
 mod grants;
+mod lang_packs;
 mod model;
 mod setup;
 mod updates;
@@ -972,6 +974,22 @@ fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     }
 }
 
+/// "Add Phone..." on the setup's account step: the typed name becomes the account (a
+/// phone's passkey is made for it), then the Wink sheet opens. The status line says what
+/// is missing instead.
+fn setup_add_phone(gui: &mut GuiState, s: &mut setup::Setup) -> &'static [u8] {
+    if s.name_len == 0 { s.focus(setup::Field::Name); return b"Type your name first, then add your phone."; }
+    let r = settings::set_account_name(s.name());
+    sex_pdx::serial_record!("[settings.setup] add_phone name_len={} status={}", s.name_len, match r { Ok(()) => 0, Err(e) => e });
+    if r.is_err() { return b"Your name could not be saved, so no phone can be added yet."; }
+    load_account(gui);
+    let name = core::str::from_utf8(&gui.account.name[..gui.account.name_len]).unwrap_or("Me");
+    let Some(session) = wink::Session::add_phone(wink::random::<16>(), name) else { return b"The code could not be made." };
+    gui.wink = Some(candy_gui::WinkSheet { code: session.code().clone(), shown: session.shown(), left: session.seconds_left() });
+    unsafe { *core::ptr::addr_of_mut!(WINK) = Some(session); }
+    b""
+}
+
 /// Saves what a setup step answered; false if Files did not take it.
 fn setup_out(out: setup::Out) -> bool {
     match out {
@@ -995,7 +1013,8 @@ fn setup_out(out: setup::Out) -> bool {
 /// window closes. Every choice is a click (or the keys: Up/Down, Tab, Enter, Esc).
 fn first_start(window: &mut Window) {
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
-    let mut s = setup::Setup::new();
+    // A grafted system carries the language picked before the graft: setup speaks it.
+    let mut s = setup::Setup::suggesting(sex_app::settings::get(sex_config::id::LANGUAGE).unwrap_or(0));
     load_account(gui);
     if gui.account.exists { s.set_name(gui.account.name()); }
     let mut status: &[u8] = b"";
@@ -1016,6 +1035,10 @@ fn first_start(window: &mut Window) {
                     continue;
                 }
             }
+        } else if gui.wink.is_some() {
+            // The phone sheet: one Wink step per turn, and the sheet redrawn as it moves.
+            if wink_poll(window, gui) { dirty = true; }
+            match window.next_within(wink::POLL_MS) { Some(e) => e, None => continue }
         } else if let Some(due) = hover_due {
             let now = sex_pdx::get_ticks();
             if now >= due { dirty = true; continue; }
@@ -1044,12 +1067,16 @@ fn first_start(window: &mut Window) {
                             Some(UiAction::SetupSkip) => s.later(),
                             Some(UiAction::SetupFocus(f)) => { s.focus(match f { 0 => setup::Field::Name, 1 => setup::Field::Password, _ => setup::Field::Confirm }); continue; }
                             Some(UiAction::SetupGoto(i)) => { s.goto(i); continue; }
+                            Some(UiAction::WinkAddPhone) => { status = setup_add_phone(gui, &mut s); continue; }
+                            Some(UiAction::WinkClose) => { wink_close(window, gui); continue; }
                             _ => continue,
                         }
                     }
                     _ => continue,
                 }
             }
+            // The Wink sheet is open: Esc closes it, other keys wait.
+            Event::Key(key) if gui.wink.is_some() => { if key.code == ESC { wink_close(window, gui); } continue; }
             Event::Key(key) => {
                 status = b"";
                 match (sex_app::nav(key), key.code) {
@@ -1241,6 +1268,11 @@ pub extern "C" fn _start() -> ! {
                                 sync_page_for_view(&mut m, v);
                                 if v == SidebarView::Install && !gui.install.loaded {
                                     refresh_install_parts(&mut window, gui, &mut m);
+                                } else if v == SidebarView::Languages {
+                                    // The region's own spelling is marked "Suggested", never grafted by itself.
+                                    let zone = m.values.value(sex_config::id::ZONE);
+                                    gui.languages.suggested = sex_config::ZONES.get(zone.max(0) as usize).and_then(|z| sex_langpacks::suggested_for_zone(z));
+                                    lang_packs::refresh(&mut window, &mut gui.languages);
                                 } else if v == SidebarView::Wifi {
                                     if !gui.wifi.loaded {
                                         load_wifi_conf(&mut window, gui);
@@ -1410,6 +1442,33 @@ pub extern "C" fn _start() -> ! {
                             UiAction::KeychainKind => gui.keychain.kind = (gui.keychain.kind + 1) % candy_gui::KEY_KINDS.len(),
                             UiAction::KeychainAdd => keychain_add(gui),
                             UiAction::KeychainPrune(row) => keychain_prune(gui, row),
+                            UiAction::OpenInputMethod(n) => {
+                                if let Some(lang) = sex_langpacks::language(n as usize) {
+                                    m.clear_search();
+                                    gui.view = SidebarView::Keyboard;
+                                    gui.scroll_y = 0;
+                                    sync_page_for_view(&mut m, SidebarView::Keyboard);
+                                    let note = candy_gui::languages::input_method_note(&lang);
+                                    sex_pdx::serial_record!("[settings.languages.input-method] locale={}", lang.locale);
+                                    m.say(&note);
+                                }
+                            }
+                            UiAction::ToggleLanguage(n) => {
+                                if gui.languages.busy.is_none() {
+                                    if let Some(lang) = sex_langpacks::language(n as usize) {
+                                        let grafting = !gui.languages.grafted.get(n as usize).copied().unwrap_or(false);
+                                        gui.languages.busy = Some(n);
+                                        let what = if grafting { "Grafting" } else { "Pruning" };
+                                        gui.languages.set_status(format!("{what} {}\u{2026}", lang.english).as_bytes(), false);
+                                        show(&mut window, &m, gui);
+                                        if let Some(said) = lang_packs::toggle(&mut window, &mut gui.languages, n as usize) {
+                                            m.say(said);
+                                        } else {
+                                            gui.languages.busy = None;
+                                        }
+                                    }
+                                }
+                            }
                             UiAction::CancelPassword => {
                                 m.password_key(27);
                             }

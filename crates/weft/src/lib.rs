@@ -45,7 +45,7 @@ pub use i18n::{Arg, Strings};
 pub use input::{Button, Event, Key, Pointer, PointerKind, Shortcut};
 pub use menu::{Command, Commands, Menu, MenuItem};
 pub use theme::{Color, Density, Mode, Theme};
-pub use ui::{DialogId, Ui};
+pub use ui::{DialogId, NativeMenu, NativeRow, Ui};
 pub use widget::{Align, ButtonStyle, Column, Fill, Id, Layout, ListModel, Rows, Selection, Tab, TextStyle};
 
 /// Something the person did that the program may want to act on.

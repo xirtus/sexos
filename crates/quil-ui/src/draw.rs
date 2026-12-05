@@ -326,13 +326,16 @@ impl App {
             if end >= t.ed.buf.len() { break; }
             line = end + 1;
         }
+        let mut caret_at = None;
         if focused || self.menu.is_some() {
             for (dc, y) in cursors {
                 if dc < left || dc >= left + text_cols + 1 { continue; }
                 let x = l.text.x + (dc - left) as i32 * cw as i32;
+                if caret_at.is_none() { caret_at = Some((x, y + lh as i32)); }
                 if vim_block { c.fill(Rect::new(x, y + lh as i32 - 4, cw as i32, 3), pal.accent); } else { c.fill(Rect::new(x - 1, y + 1, 2, lh as i32 - 2), pal.accent); }
             }
         }
+        self.caret_at = caret_at;
         // The scroll bar: lines when the index knows them, else bytes.
         let (total, first) = match (t.ed.buf.line_count(), first_line) {
             (Some(n), Some(f)) => (n + rows.saturating_sub(1), f),

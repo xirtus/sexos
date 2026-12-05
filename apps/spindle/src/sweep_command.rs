@@ -543,6 +543,64 @@ fn run_disk(path: &[u8], khz: u64, sb: &mut Scrollback) {
         drive.map_or(0, |d| d.device_calls), drive.map_or(0, |d| d.device_bytes));
 }
 
+/// `sweep save [FOLDER]`: one small save the way programs do it (drop a stale saving
+/// name, create, write 4 KiB, rename over the file), then SYNC, each step timed.
+fn run_save(folder: Option<&[u8]>, khz: u64, sb: &mut Scrollback) {
+    const ROUNDS: usize = 16;
+    const STEPS: usize = 6;
+    const NAMES: [&str; STEPS] = ["refused", "create", "write4k", "rename", "sync", "save"];
+    if unsafe { crate::fs_commands::FS.busy() } { sb.push(b"sweep save: disk is busy with another command."); return; }
+    let folder = folder.unwrap_or(b"/data");
+    let folder = folder.strip_suffix(b"/").filter(|f| !f.is_empty()).unwrap_or(folder);
+    let (mut file, mut temp) = ([0u8; 160], [0u8; 160]);
+    if folder.len() + 24 > file.len() { sb.push(b"sweep save: folder name too long."); return; }
+    let join = |out: &mut [u8; 160], name: &[u8]| { out[..folder.len()].copy_from_slice(folder); out[folder.len()..folder.len() + name.len()].copy_from_slice(name); folder.len() + name.len() };
+    let (fl, tl) = (join(&mut file, b"/sweep-save.tmp"), join(&mut temp, b"/.sweep-save.tmp.saving"));
+    let (file, temp) = (&file[..fl], &temp[..tl]);
+    let mut seq = 0x00D9_0000u32;
+    // One request: the path (or `from\0to`) and, for a write, 4 KiB after it. Returns
+    // the status and the cycles the round trip took.
+    let mut call = |kind: u8, a: &[u8], b: Option<&[u8]>, length: u64, sb: &mut Scrollback| -> Option<(u8, u64)> {
+        let region = fs_region()?;
+        region[..a.len()].copy_from_slice(a);
+        let mut n = a.len();
+        if let Some(b) = b { region[n] = 0; region[n + 1..n + 1 + b.len()].copy_from_slice(b); n += 1 + b.len(); }
+        if length != 0 { for (i, byte) in region[w::PATH_BYTES..w::PATH_BYTES + length as usize].iter_mut().enumerate() { *byte = i as u8; } }
+        seq += 1;
+        let t0 = rdtsc();
+        let (status, _) = fs_sync_call(seq, kind, n, 0, length, sb)?;
+        Some((status, rdtsc().saturating_sub(t0)))
+    };
+    let mut cycles = [[0u64; ROUNDS]; STEPS];
+    for round in 0..ROUNDS {
+        let steps: [(u8, &[u8], Option<&[u8]>, u64); 5] = [
+            (w::REMOVE, temp, None, 0), (w::CREATE, temp, None, 0), (w::WRITE, temp, None, 4096), (w::RENAME, temp, Some(file), 0), (w::SYNC, b"", None, 0),
+        ];
+        for (i, (kind, a, b, length)) in steps.into_iter().enumerate() {
+            let Some((status, spent)) = call(kind, a, b, length, sb) else { say!(sb, "sweep save: {} timed out.", NAMES[i]); return };
+            if status != w::OK && !(i == 0 && status == w::NOT_FOUND) {
+                say!(sb, "sweep save: {} in {}: {}", NAMES[i], core::str::from_utf8(folder).unwrap_or("?"), core::str::from_utf8(w::message(status)).unwrap_or("error"));
+                return;
+            }
+            cycles[i][round] = spent;
+            if i < 4 { cycles[5][round] += spent; }
+        }
+    }
+    let _ = call(w::REMOVE, file, None, 0, sb);
+    let _ = call(w::SYNC, b"", None, 0, sb);
+    say!(sb, "sweep save: {} rounds in {} (microseconds, median / slowest):", ROUNDS, core::str::from_utf8(folder).unwrap_or("?"));
+    let us = |c: u64| if khz == 0 { 0 } else { c.saturating_mul(1000) / khz };
+    let mut out = [(0u64, 0u64); STEPS];
+    for i in 0..STEPS {
+        let p = compute_percentiles(&mut cycles[i]);
+        out[i] = (us(p.p50), us(p.max));
+        say!(sb, "  {:<8} {:>8} / {:>8}", NAMES[i], out[i].0, out[i].1);
+    }
+    sb.push(b"  refused = removing a name that is not there; save = the four steps before sync.");
+    sex_pdx::serial_record!("[spindle.sweep.save] rounds={} refused_us={} create_us={} write_us={} rename_us={} sync_us={} save_us={} save_max_us={}",
+        ROUNDS, out[0].0, out[1].0, out[2].0, out[3].0, out[4].0, out[5].0, out[5].1);
+}
+
 fn run_nvme(path_arg: Option<&[u8]>, khz: u64, sb: &mut Scrollback) -> NvmeSummary {
     if unsafe { crate::fs_commands::FS.busy() } {
         sb.push(b"sweep nvme: disk is busy with another command.");
@@ -620,6 +678,7 @@ pub fn command(args: &[u8], sb: &mut Scrollback) {
         sb.push(b"  ipc:   IPC v2 notify(106) + endpoint(105) + pdx_call_recv(102) latency");
         sb.push(b"  nvme:  read-only sequential 4KiB / 16KiB / 64KiB throughput");
         sb.push(b"  disk:  read a whole file start to end; how much came from the drive");
+        sb.push(b"  save:  sweep save [FOLDER]: what saving a small file costs, step by step");
         return;
     };
     let khz = calibrate_khz();
@@ -634,6 +693,7 @@ pub fn command(args: &[u8], sb: &mut Scrollback) {
             run_nvme(path, khz, sb);
         }
         SweepKind::Disk(path) => run_disk(path, khz, sb),
+        SweepKind::Save(folder) => run_save(folder, khz, sb),
         SweepKind::All(path) => {
             let s = run_sched(crate::sweep_math::DEFAULT_ITERS, khz, sb);
             let i = run_ipc(crate::sweep_math::DEFAULT_ITERS, khz, sb);

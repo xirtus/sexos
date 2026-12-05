@@ -10,6 +10,13 @@ Here:
   python3 scripts/tether_host.py tail [-n 80]     the newest lines of the current session
   python3 scripts/tether_host.py status           connected or not, bytes so far
 
+Tether's hands (while the tether is live; SexOS shows a red TH in its panel, and locking
+its screen with Super+Escape stops them until `tether input on` is typed there):
+  python3 scripts/tether_host.py keys ctrl+t f7   press keys or chords in the focused window
+  python3 scripts/tether_host.py type Hello --enter   type text (US keys), then Enter
+  python3 scripts/tether_host.py click 640 400    click there (--button right, --double); point, drag, scroll
+  python3 scripts/tether_host.py shot out.png     screenshot the SexOS desktop and pull it here
+
 `serve` prints this computer's addresses, then waits on TCP port 7177. A session is kept
 as DIR/session-DATE.log (DIR defaults to ./tether-logs; DIR/current.log names the newest):
 the kernel's boot log head first, then every line Spindle shows. Commands for SexOS are
@@ -24,6 +31,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import select
 import socket
 import sys
@@ -552,6 +560,118 @@ def pull_file(d: Path, remote_path: str, local_path: Path, wait: float):
     return 1
 
 
+# ── Tether's hands: keys, text, pointer and screenshots ─────────────────────
+# Spindle's `silk key / type / point / click / drag / button / scroll` (only while the
+# tether is live; the x17 shows a red TH in its panel, and locking its screen stops it).
+
+SILK_DONE = re.compile(r'^(ok|error) (key|type|point|button|scroll)\b|^silk: ')
+# Spindle runs at most this many bytes of one tether line (CMD_MAX 256).
+TYPE_CHUNK = 160
+# Input sends one key report per 12 ms, two per character (press, release).
+TYPE_SECONDS_PER_CHAR = 0.03
+
+
+def _follow(d: Path, start: int, wait: float, done):
+    """Prints the log from `start` until `done(line)` says the answer ended (True ok,
+    False failed) or `wait` seconds pass. Returns (ok or None, end offset)."""
+    log = current_log(d)
+    at, carry = start, ''
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        time.sleep(0.1)
+        if not log:
+            log = current_log(d)
+            continue
+        size = log.stat().st_size
+        if size <= at:
+            continue
+        with log.open('rb') as f:
+            f.seek(at)
+            carry += f.read(size - at).decode('utf-8', 'replace')
+        at = size
+        while '\n' in carry:
+            line, carry = carry.split('\n', 1)
+            line = line.rstrip('\r')
+            print(line, flush=True)
+            r = done(line)
+            if r is not None:
+                return r, at
+    return None, at
+
+
+def silk_line(d: Path, words: str, wait: float):
+    """Runs `silk WORDS` on SexOS and waits for its answer. 0 ok, 1 refused, 2 no tether."""
+    if not read_state(d).get('connected'):
+        print('tether: SexOS is not connected (run serve, then `tether ADDRESS` in Spindle).', file=sys.stderr)
+        return 2
+    log = current_log(d)
+    start = log.stat().st_size if log else 0
+    with (d / 'inbox.txt').open('a') as f:
+        f.write('silk ' + words.replace('\n', ' ') + '\n')
+
+    def done(line):
+        m = SILK_DONE.search(line)
+        if not m:
+            return None
+        return m.group(1) == 'ok'
+    ok, _ = _follow(d, start, wait, done)
+    if ok is None:
+        print('tether: no answer from silk in time.', file=sys.stderr)
+        return 1
+    return 0 if ok else 1
+
+
+def type_escape(text: str) -> str:
+    return text.replace('\\', '\\\\').replace('\n', '\\n').replace('\t', '\\t')
+
+
+def type_text(d: Path, text: str, wait: float):
+    """Types `text` into the focused window (US keys), in lines Spindle takes."""
+    esc = type_escape(text)
+    while esc:
+        cut = min(len(esc), TYPE_CHUNK)
+        # Never split an escape (`\n`) across two lines.
+        while cut < len(esc) and esc[cut - 1] == '\\' and (len(esc[:cut]) - len(esc[:cut].rstrip('\\'))) % 2:
+            cut -= 1
+        part, esc = esc[:cut], esc[cut:]
+        r = silk_line(d, 'type ' + part, wait)
+        if r:
+            return r
+        # SexOS types about 40 characters a second; let this part finish before the
+        # next one, so its queue never overflows.
+        if esc:
+            time.sleep(len(part) * TYPE_SECONDS_PER_CHAR)
+    return 0
+
+
+def screenshot(d: Path, local_path: Path, wait: float):
+    """Saves the whole desktop on SexOS (`capture`), then pulls the PNG here."""
+    if not read_state(d).get('connected'):
+        print('tether: SexOS is not connected.', file=sys.stderr)
+        return 2
+    remote = '/tether-shot.png'
+    # `capture` will not replace a file: remove the last shot first.
+    with (d / 'inbox.txt').open('a') as f:
+        f.write(f'rm {remote}\n')
+    time.sleep(2)
+    log = current_log(d)
+    start = log.stat().st_size if log else 0
+    with (d / 'inbox.txt').open('a') as f:
+        f.write(f'capture {remote}\n')
+
+    def done(line):
+        if 'Screenshot saved' in line:
+            return True
+        if line.startswith(('Capture ', 'A capture', 'This terminal has no capture', 'Display capture', 'Finish the current')) and 'Capturing' not in line:
+            return False
+        return None
+    ok, _ = _follow(d, start, wait, done)
+    if not ok:
+        print('tether: the screenshot was not saved.', file=sys.stderr)
+        return 1
+    return pull_file(d, remote, local_path, wait)
+
+
 def tail(d: Path, n: int):
     log = current_log(d)
     if not log:
@@ -586,6 +706,33 @@ def main(argv=None):
     pl.add_argument('remote_path', help='source path on SexOS (e.g. /data/screen.png)')
     pl.add_argument('local_path', type=Path, help='local destination path on this computer')
     pl.add_argument('--wait', type=float, default=30.0, help='idle timeout in seconds while waiting for pull chunks')
+    hk = sub.add_parser('keys', help='press keys or chords in the focused window, as: keys ctrl+t f7 "super+enter"')
+    hk.add_argument('chords', nargs='+', help='chords such as ctrl+t, f7, enter, alt+tab; "down alt" / "up alt" hold and let go')
+    hk.add_argument('--wait', type=float, default=10.0)
+    ht = sub.add_parser('type', help='type text into the focused window (US keyboard layout)')
+    ht.add_argument('text', nargs='+', help='the text; joined with spaces. Use --enter to press Enter after it')
+    ht.add_argument('--enter', action='store_true')
+    ht.add_argument('--wait', type=float, default=15.0)
+    hc = sub.add_parser('click', help='click at screen pixels X Y (--button right|middle, --double)')
+    hc.add_argument('x', type=int)
+    hc.add_argument('y', type=int)
+    hc.add_argument('--button', choices=['left', 'right', 'middle'], default='left')
+    hc.add_argument('--double', action='store_true')
+    hc.add_argument('--wait', type=float, default=10.0)
+    hp = sub.add_parser('point', help='move the pointer to screen pixels X Y')
+    hp.add_argument('x', type=int)
+    hp.add_argument('y', type=int)
+    hp.add_argument('--wait', type=float, default=10.0)
+    hd = sub.add_parser('drag', help='drag from X1 Y1 to X2 Y2 with the left button')
+    for n in ('x1', 'y1', 'x2', 'y2'):
+        hd.add_argument(n, type=int)
+    hd.add_argument('--wait', type=float, default=10.0)
+    hs = sub.add_parser('scroll', help='scroll the wheel STEPS (positive up)')
+    hs.add_argument('steps', type=int)
+    hs.add_argument('--wait', type=float, default=10.0)
+    hsh = sub.add_parser('shot', help='screenshot the whole SexOS desktop and pull it here as PNG')
+    hsh.add_argument('local_path', type=Path, nargs='?', default=Path('sexos-shot.png'))
+    hsh.add_argument('--wait', type=float, default=60.0)
     t = sub.add_parser('tail')
     t.add_argument('-n', type=int, default=80)
     sub.add_parser('status')
@@ -627,6 +774,21 @@ def main(argv=None):
         return push_file(a.dir, a.local_path, a.remote_path, a.wait)
     if a.what in ('pull', 'pull-file'):
         return pull_file(a.dir, a.remote_path, a.local_path, a.wait)
+    if a.what == 'keys':
+        return silk_line(a.dir, 'key ' + ' '.join(a.chords), a.wait)
+    if a.what == 'type':
+        r = type_text(a.dir, ' '.join(a.text), a.wait)
+        return r or (silk_line(a.dir, 'key enter', a.wait) if a.enter else 0)
+    if a.what == 'click':
+        return silk_line(a.dir, f'click {a.x} {a.y} {a.button}' + (' double' if a.double else ''), a.wait)
+    if a.what == 'point':
+        return silk_line(a.dir, f'point {a.x} {a.y}', a.wait)
+    if a.what == 'drag':
+        return silk_line(a.dir, f'drag {a.x1} {a.y1} {a.x2} {a.y2}', a.wait)
+    if a.what == 'scroll':
+        return silk_line(a.dir, f'scroll {a.steps}', a.wait)
+    if a.what == 'shot':
+        return screenshot(a.dir, a.local_path, a.wait)
     if a.what == 'tail':
         return tail(a.dir, a.n)
     print(json.dumps(read_state(a.dir), indent=1))

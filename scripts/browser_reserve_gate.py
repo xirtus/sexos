@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shell_source
 import re
 import shutil
 import socket
@@ -103,7 +104,7 @@ def source_contract(root):
  'apps/kaleidoscope/src/main.rs','apps/kaleidoscope/src/tls_probe.rs','apps/kaleidoscope/src/network_probe.rs','crates/sex-tls/src/lib.rs',
  'scripts/browser_reserve_gate.py','scripts/tests/test_browser_reserve_gate.py','scripts/browser_source_evidence.py',
  'scripts/tests/test_browser_source_evidence.py')
- paths=set(paths)|set(script_dependencies(root,('scripts/browser_reserve_gate.py','scripts/tests/test_browser_reserve_gate.py')))
+ paths=set(paths)|set(shell_source.files(root))|set(script_dependencies(root,('scripts/browser_reserve_gate.py','scripts/tests/test_browser_reserve_gate.py')))
  from tls_prepare_gate import tls_contract
  paths.update(tls_contract(root)['source_sha256'])
  return dict(rows=browser_rows(root),tls_accounting=tls_accounting(root),source_sha256={name:sha((root/name).read_bytes())for name in sorted(paths)})

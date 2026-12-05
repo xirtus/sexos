@@ -8,6 +8,7 @@ reviewed goldens. Future rows are descriptive capacity fixtures only.
 import argparse
 import json
 from pathlib import Path
+import shell_source
 import re
 import subprocess
 import tempfile
@@ -242,7 +243,7 @@ def run_case(out, name, actual, catalog, native, failed_test=None, roster=None):
 
 
 def check(root, out):
-    source=(root/'servers/silk-shell/src/main.rs').read_text()
+    source=shell_source.flat(root)
     catalog=(root/'crates/sex-pdx/src/app_catalog.rs').read_text()
     count=int(one(r'^pub const INCARNATIONS: \[Incarnation; (\d+)\]',catalog,'roster count'))
     if count not in NATIVE:raise ValueError('current roster needs independent native-frame golden review')

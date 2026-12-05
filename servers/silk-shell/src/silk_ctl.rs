@@ -153,6 +153,8 @@ pub enum Act {
     /// Tile `scene` with the Wasm layout plugin `key`, whose run starts from
     /// Spindle's Files `ticket` unless it already runs (`layout_plugin_glue`).
     Plugin { scene: u8, ticket: u32, key: u64 },
+    /// Tether's hands: the grant or a key/pointer request (`remote_input_glue`).
+    Hands(Request),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +197,7 @@ pub fn check(req: Request, wins: &[Win], active: u8) -> Result<Act, Refusal> {
         Request::Follow { count } => Act::Follow { count },
         Request::Unfollow => Act::Unfollow,
         Request::Plugin { workspace, ticket, key } => Act::Plugin { scene: workspace.saturating_sub(1), ticket, key },
+        Request::Drive { .. } | Request::Keys { .. } | Request::Text { .. } | Request::Point { .. } | Request::Button { .. } | Request::Scroll { .. } => Act::Hands(req),
     })
 }
 

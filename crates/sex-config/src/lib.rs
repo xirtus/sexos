@@ -69,8 +69,26 @@ impl Key {
 
 /// Wallpapers, in `sex_pdx::desktop_look::WALLPAPERS` order.
 pub const WALLPAPERS: &[&str] = &["sexos", "dusk", "forest", "ocean", "slate", "midnight"];
-/// Keyboard layouts. Workstream A appends its layouts here.
-pub const LAYOUTS: &[&str] = &["us"];
+/// Keyboard layouts, by `sex_keymap` name (stored by name, so append only).
+pub const LAYOUTS: &[&str] = &[
+    "us", "us-intl", "gb", "de", "fr", "es", "it", "pt", "se", "fi", "no", "dk", "us-dvorak", "us-colemak", "zh-pinyin", "ru",
+    "ua", "pl", "tr", "gr", "il", "ge", "ko-2set", "vi-telex",
+];
+/// Languages SexOS speaks, as BCP 47 tags: the same list, in the same order, as
+/// `sex_l10n::TAGS` (its tests check). Append only.
+pub const LANGUAGES: &[&str] = &[
+    "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
+];
+/// The keyboard each language types with, in [`LANGUAGES`] order: the first of the
+/// language's keyboards (`sex_l10n::Language::keyboards`) that [`LAYOUTS`] has. The Shell
+/// puts it in the Super+Ctrl+Space cycle right after the person's own layout.
+pub const LANGUAGE_KEYBOARDS: &[&str] = &[
+    "us", "es", "pt", "fr", "de", "it", "us", "us", "ru", "ge", "gr", "il", "pl", "tr", "us", "vi-telex", "zh-pinyin", "us", "ko-2set", "ua",
+];
+/// `locale.formats`: "same" (follow the language) then every language. Append only.
+pub const FORMATS: &[&str] = &[
+    "same", "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
+];
 /// Time zones by IANA name. Append-only; `sex-time` holds their rules.
 pub const ZONES: &[&str] = &[
     "UTC",
@@ -88,6 +106,8 @@ pub const ZONES: &[&str] = &[
     "Africa/Cairo", "Africa/Johannesburg", "Africa/Lagos", "Africa/Nairobi",
     "Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Perth",
     "Australia/Adelaide", "Pacific/Auckland",
+    // The usual zones of the languages SexOS speaks (sex-l10n).
+    "Europe/Belgrade", "Asia/Tbilisi", "Asia/Ho_Chi_Minh",
 ];
 
 /// Stable key numbers.
@@ -154,6 +174,11 @@ pub mod id {
     pub const MOUSE_SPEED: u16 = 60;
     /// Setup was put off ("Set Up Later"): Tatami shows a "Finish setting up" banner.
     pub const SETUP_LATER: u16 = 61;
+    /// The language of menus, messages and apps (a `sex_l10n` tag; see [`super::LANGUAGES`]).
+    pub const LANGUAGE: u16 = 62;
+    /// How dates, times and numbers are written: "same" as the language, or another
+    /// language's conventions (English menus with German dates).
+    pub const FORMATS: u16 = 63;
 }
 
 /// Programs (program store names) the Shell may start at login and whose
@@ -212,6 +237,17 @@ impl Config {
     pub fn program_for(&self, name: &[u8]) -> Option<&'static str> {
         let k = key(kind_of(name)?)?;
         match k.kind { Kind::Choice(names) => names.get(self.value(k.id) as usize).copied(), _ => None }
+    }
+    /// The name of choice `id`'s value (`locale.language` gives "de"), None for other kinds.
+    pub fn choice(&self, id: u16) -> Option<&'static str> {
+        match key(id)?.kind { Kind::Choice(names) => names.get(self.value(id) as usize).copied(), _ => None }
+    }
+    /// The language tag of menus and messages (`locale.language`).
+    pub fn language(&self) -> &'static str { self.choice(id::LANGUAGE).unwrap_or("en") }
+    /// The language whose conventions write dates, times and numbers: `locale.formats`,
+    /// or the language itself when that is "same".
+    pub fn formats_language(&self) -> &'static str {
+        match self.choice(id::FORMATS) { Some("same") | None => self.language(), Some(t) => t }
     }
     /// True when the set `id` holds item `index` (false for any other kind of key).
     pub fn holds(&self, id: u16, index: usize) -> bool {
@@ -290,6 +326,8 @@ pub const KEYS: &[Key] = &[
     Key { id: id::FIRST_RUN_NETWORK, name: "privacy.network_first_run", label: "New programs asking for the network", kind: Kind::Choice(FIRST_RUN), default: 0 },
     Key { id: id::FIRST_RUN_MICROPHONE, name: "privacy.microphone_first_run", label: "New programs asking for the microphone", kind: Kind::Choice(FIRST_RUN), default: 0 },
     Key { id: id::BLUETOOTH, name: "bluetooth.on", label: "Bluetooth", kind: Kind::Bool, default: 1 },
+    Key { id: id::LANGUAGE, name: "locale.language", label: "Language", kind: Kind::Choice(LANGUAGES), default: 0 },
+    Key { id: id::FORMATS, name: "locale.formats", label: "Date, time and number formats", kind: Kind::Choice(FORMATS), default: 0 },
 ];
 pub const COUNT: usize = KEYS.len();
 
@@ -529,6 +567,22 @@ mod tests {
         let r = d.read(&buf[..n]);
         assert_eq!(r, Report { taken: COUNT as u16, unknown: 0, invalid: 0 });
         for k in KEYS { assert_eq!(d.get(k.id), c.get(k.id)); }
+    }
+
+    #[test]
+    fn language_and_formats_round_trip_by_name() {
+        let mut c = Config::new();
+        c.set(id::LANGUAGE, LANGUAGES.iter().position(|l| *l == "zh-Hant-TW").unwrap() as i32).unwrap();
+        c.set(id::FORMATS, FORMATS.iter().position(|l| *l == "de").unwrap() as i32).unwrap();
+        let mut buf = [0u8; TEXT_MAX];
+        let n = c.write(&mut buf).unwrap();
+        let text = core::str::from_utf8(&buf[..n]).unwrap();
+        assert!(text.contains("language = \"zh-Hant-TW\""), "{text}");
+        assert!(text.contains("formats = \"de\""), "{text}");
+        assert!(n < TEXT_MAX - 512, "settings text {n} bytes leaves too little room");
+        let mut d = Config::new();
+        d.read(&buf[..n]);
+        assert_eq!(d.choice(id::LANGUAGE), Some("zh-Hant-TW"));
     }
 
     #[test]

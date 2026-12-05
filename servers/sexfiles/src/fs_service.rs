@@ -26,20 +26,60 @@ static mut SCRATCH: [u8; BLOCK] = [0; BLOCK];
 /// Files' own copy of one request's data.
 static mut OWN: [u8; w::DATA_MAX] = [0; w::DATA_MAX];
 static mut STATE: State = State::Untried;
-/// Writes are not committed one request at a time (each commit costs two device
-/// flushes). They are committed on SYNC, before any other change, once this many bytes
-/// wait, and when no request has come for `COMMIT_DELAY` ticks.
+/// Writes and small changes (create, remove, rename, truncate, set time, new folder) are
+/// not committed one request at a time (each commit costs two device flushes, and a save
+/// is four or five requests). They are committed together on SYNC, before any larger
+/// change, once this many bytes wait, when no request has come for `COMMIT_DELAY` ticks,
+/// and never later than `COMMIT_AGE` ticks after the first of them. A commit is all or
+/// nothing, so a power cut leaves the files as they were before or after the whole
+/// group; a program that needs its bytes on the disk before it goes on asks with SYNC.
 const COMMIT_BYTES: u64 = 8 * 1024 * 1024;
 const COMMIT_DELAY: u64 = 20;
+const COMMIT_AGE: u64 = 250;
+/// A small change waits for the group commit only while this many blocks are free and
+/// the files it frees are no bigger than `GROUP_FILE_MAX`: then it cannot run out of
+/// room half way, so it never needs a rollback that would also undo answered requests.
+const GROUP_FREE_MIN: u64 = 16 * 1024;
+const GROUP_FILE_MAX: u64 = 16 * 1024 * 1024;
 static mut UNCOMMITTED: u64 = 0;
 static mut LAST_WRITE: u64 = 0;
+/// Tick of the oldest change still waiting (meaningful while `UNCOMMITTED` is not 0).
+static mut FIRST_WRITE: u64 = 0;
+/// The request being run leaves its commit to the group (see `settle`).
+static mut GROUPED: bool = false;
+/// Ends a change: its own commit now, or the group's later.
+fn settle<D: sexfs::Device>(fs: &mut Fs<'static, D>) -> Result<(), Error> { if unsafe { GROUPED } { Ok(()) } else { fs.commit() } }
+fn pend(bytes: u64) {
+    unsafe {
+        let now = sex_pdx::get_ticks();
+        if UNCOMMITTED == 0 { FIRST_WRITE = now; }
+        UNCOMMITTED += bytes.max(1);
+        LAST_WRITE = now;
+    }
+}
+/// May this change wait for the group commit?
+fn groups(fs: &mut Fs<'static, Disk>, kind: u8, path: &[u8]) -> bool {
+    if !matches!(kind, w::CREATE | w::MKDIR | w::REMOVE | w::RENAME | w::TRUNCATE) { return false; }
+    if fs.statfs().free < GROUP_FREE_MIN { return false; }
+    let small = |fs: &mut Fs<'static, Disk>, p: &[u8]| fs.open(p).map_or(true, |st| st.size <= GROUP_FILE_MAX);
+    let outside = |p: &[u8]| crate::volumes::owns(p) || crate::home::owns(p) || p == sex_pdx::home_lock::IMAGE;
+    match kind {
+        w::RENAME => {
+            let Some(i) = path.iter().position(|b| *b == 0) else { return false };
+            let (a, b) = (&path[..i], &path[i + 1..]);
+            !outside(a) && !outside(b) && small(fs, b)
+        }
+        _ => !outside(path) && small(fs, path),
+    }
+}
 /// Uncommitted writes are waiting: the server polls rather than blocks until they commit.
 pub fn writes_pending() -> bool { unsafe { UNCOMMITTED != 0 } }
 /// Bytes written outside a WRITE request (a mounted volume's image): committed like one.
-pub fn wrote(bytes: u64) { unsafe { UNCOMMITTED += bytes.max(1); LAST_WRITE = sex_pdx::get_ticks(); } }
+pub fn wrote(bytes: u64) { pend(bytes) }
 /// Called when no request is waiting. Commits once writes have rested `COMMIT_DELAY` ticks.
 pub fn commit_when_idle() {
-    if !writes_pending() || sex_pdx::get_ticks().saturating_sub(unsafe { LAST_WRITE }) < COMMIT_DELAY { return; }
+    let now = sex_pdx::get_ticks();
+    if !writes_pending() || (now.saturating_sub(unsafe { LAST_WRITE }) < COMMIT_DELAY && now.saturating_sub(unsafe { FIRST_WRITE }) < COMMIT_AGE) { return; }
     if let State::Ready(fs) = unsafe { &mut *core::ptr::addr_of_mut!(STATE) } { commit_writes(fs); }
 }
 pub(crate) fn commit_now(fs: &mut Fs<'static, Disk>) { commit_writes(fs) }
@@ -631,6 +671,14 @@ fn memory() -> Memory<'static> {
         }
     }
 }
+/// Whether the encrypted home is set up and locked (the lock screen's phone sign-in
+/// cannot open it yet: its key needs the password).
+pub fn home_locked() -> bool {
+    let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    if matches!(state, State::Untried) { *state = bring_up(); }
+    let State::Ready(fs) = state else { return false };
+    crate::home::control(fs, sex_pdx::home_lock::STATE, 0, &[]) == Ok(sex_pdx::home_lock::STATE_LOCKED)
+}
 /// The lock screen's password, tried on the encrypted home if it is locked: OK, or
 /// why not. None when there is no filesystem or no locked home.
 pub fn home_unlock_from_lock_screen(password: &[u8]) -> Option<u8> {
@@ -900,7 +948,11 @@ pub(super) fn install_recording_binding(task:Option<u32>){
 }
 /// One question to the person per program row: (ticket, mode, suggestion, answer).
 #[derive(Clone, Copy)]
-struct Pick { ticket: u32, mode: u8, hint: [u8; w::PICK_HINT_MAX], hint_len: usize, answer: Answer }
+/// `shown_to`: the picker run that listed the question first (its row + 1, `SPINDLE_PICKER`
+/// for Spindle, 0 for none yet). Only that run sees it afterwards, so two Loom windows
+/// never both open a Save As box for one question.
+struct Pick { ticket: u32, mode: u8, hint: [u8; w::PICK_HINT_MAX], hint_len: usize, answer: Answer, shown_to: u16 }
+const SPINDLE_PICKER: u16 = u16::MAX;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answer { Waiting, Cancelled, Chosen }
 static mut PICKS: [Option<Pick>; PROGRAM_ROWS] = [None; PROGRAM_ROWS];
@@ -1144,7 +1196,13 @@ fn confine(binding: &Binding, path: &[u8], out: &mut [u8; w::PATH_BYTES]) -> Opt
         // (Observe/Dev/FullControl), and F12 kill switch, and needs full `@/` access to
         // deploy `/bin/*` binaries and configs unattended when launched from Spotlight.
         let tether_sys = binding.system && root == b"/data/tether";
-        let granted = own || tether_sys || binding.args[..binding.args_len].split(|b| *b == b' ').chain(binding.picked[..binding.picked_len].split(|b| *b == b' ')).filter(|t| t.len() > 1 && t[0] == b'@').any(|token| {
+        // The system's Settings (`/data/tatami`) grafts and prunes Language packs: it may
+        // change anything under `/Machine/LanguagePacks` (`LANGUAGE_PACKS`). Every other
+        // program only reads there (`language_pack_read`).
+        // `/Machine` itself too, so it can make that folder on a disk that has none yet.
+        let packs = binding.system && root == b"/data/tatami" && (&path[1..] == b"/Machine" || path[1..].starts_with(b"/Machine/LanguagePacks")
+            && path.get(1 + b"/Machine/LanguagePacks".len()).is_none_or(|b| *b == b'/'));
+        let granted = own || tether_sys || packs || binding.args[..binding.args_len].split(|b| *b == b' ').chain(binding.picked[..binding.picked_len].split(|b| *b == b' ')).filter(|t| t.len() > 1 && t[0] == b'@').any(|token| {
             token == path || path.starts_with(token) && (token.ends_with(b"/") || path[token.len()] == b'/')
                 // A run given one file may replace it whole (`w::saving`): the bytes go
                 // beside it under its saving name first.
@@ -1165,6 +1223,23 @@ fn confine(binding: &Binding, path: &[u8], out: &mut [u8; w::PATH_BYTES]) -> Opt
         n += 1 + part.len();
     }
     Some(n)
+}
+/// Where grafted Language packs live (`sex_langpacks::DIR`); `confine` spells it out.
+const LANGUAGE_PACKS: &[u8] = b"/Machine/LanguagePacks";
+const _: () = assert!(same(LANGUAGE_PACKS, sex_langpacks::DIR.as_bytes()));
+const fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() { if a[i] != b[i] { return false; } i += 1; }
+    true
+}
+/// A read of the grafted Language packs, which every program may make: `@/Machine/LanguagePacks`
+/// or anything under it, by STAT, LIST or READ, never through `.` or `..`.
+fn language_pack_read(path: &[u8], kind: u8) -> bool {
+    if !matches!(kind, w::STAT | w::LIST | w::READ | w::READ_DIRECT) { return false; }
+    let Some(abs) = path.strip_prefix(b"@") else { return false };
+    let Some(rest) = abs.strip_prefix(LANGUAGE_PACKS) else { return false };
+    (rest.is_empty() || rest[0] == b'/') && abs.len() < w::PATH_BYTES && !abs.split(|b| *b == b'/').any(|p| p == b".." || p == b".")
 }
 /// A pipe run's working folder (`console_relay::SET_CWD`): a folder `binding` holds, as
 /// its absolute path. Refused when it is not a folder that exists, or when it holds a
@@ -1192,7 +1267,7 @@ fn picker(program: Option<usize>, r: w::Request, path: &[u8], data: &mut [u8]) -
             // Only a name: a suggestion can't point anywhere.
             for (i, b) in data[1..1 + n].iter().enumerate() { hint[i] = if *b == b'/' || *b < 0x20 { b'_' } else { *b }; }
             let ticket = unsafe { PICK_TICKET = PICK_TICKET % 0xFF_FFFE + 1; PICK_TICKET };
-            picks[k] = Some(Pick { ticket, mode, hint, hint_len: n, answer: Answer::Waiting });
+            picks[k] = Some(Pick { ticket, mode, hint, hint_len: n, answer: Answer::Waiting, shown_to: 0 });
             sex_pdx::serial_record!("[files.pick.asked] row={} mode={} ticket={}", k, mode, ticket);
             (w::OK, ticket)
         }
@@ -1220,9 +1295,16 @@ fn picker(program: Option<usize>, r: w::Request, path: &[u8], data: &mut [u8]) -
             };
             if !whole { return (w::DENIED, 0); }
             if r.kind == w::PICKS {
+                let me = program.map_or(SPINDLE_PICKER, |k| k as u16 + 1);
                 let mut used = 0;
-                for (row, pick) in picks.iter().enumerate() {
-                    let Some(p) = pick.filter(|p| p.answer == Answer::Waiting) else { continue };
+                for (row, pick) in picks.iter_mut().enumerate() {
+                    let Some(p) = pick.as_mut().filter(|p| p.answer == Answer::Waiting) else { continue };
+                    // A picker that has gone (its row unbound) gives the question back.
+                    let holder_gone = p.shown_to != 0 && p.shown_to != SPINDLE_PICKER && bindings[p.shown_to as usize - 1].is_none();
+                    if p.shown_to != 0 && p.shown_to != me && !holder_gone { continue; }
+                    if p.shown_to != me { sex_pdx::serial_record!("[files.pick.shown] row={} ticket={} to={}", row, p.ticket, me); }
+                    p.shown_to = me;
+                    let p = *p;
                     let Some(b) = bindings[row].as_ref() else { continue };
                     let data_dir = sex_pdx::program_store::DATA;
                     let name = &b.root[data_dir.len().min(b.len)..b.len];
@@ -1677,6 +1759,10 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
             if a + 1 + b > own.len() { return w::reply(r.seq, w::NAME, 0); }
             own[a] = 0; own[a + 1..a + 1 + b].copy_from_slice(&second[..b]);
             a + 1 + b
+        } else if language_pack_read(&raw[..path_len], r.kind) {
+            // Every program may read the grafted Language packs (spelling dictionaries).
+            own[..path_len - 1].copy_from_slice(&raw[1..path_len]);
+            path_len - 1
         } else if &raw[..path_len] == w::TETHER_HOST_SPELLED && matches!(r.kind, w::STAT | w::READ) {
             // Every program may read where the tether's computer is (and nothing else there).
             own[..w::TETHER_HOST.len()].copy_from_slice(w::TETHER_HOST);
@@ -1740,12 +1826,13 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
     // first, and a device error poisons the filesystem). Every other change commits
     // waiting writes first, so its own rollback can only undo itself.
     let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ | w::STATFS);
-    let batched = r.kind == w::WRITE;
+    let path = &path[..path_len];
+    let grouped = groups(fs, r.kind, path);
+    let batched = r.kind == w::WRITE || grouped;
     if !read_only && !batched && writes_pending() {
         commit_writes(fs);
         if fs.has_changes() { return w::reply(r.seq, w::IO, 0); }
     }
-    let path = &path[..path_len];
     // Before anything changes: forget what clients were told about it.
     match r.kind {
         w::STAT | w::LIST | w::READ | w::STATFS | w::SYNC | w::PREPARE => {}
@@ -1797,25 +1884,36 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         return w::reply(r.seq, w::DENIED, 0);
     }
     if r.kind == w::SYNC { crate::volumes::sync_all(fs); crate::home::sync(fs); }
+    let edits = fs.edits();
+    unsafe { GROUPED = grouped; }
     let owner = if r.kind == w::PREPARE && program.is_some() {
         let Some(owner) = current_ticket_owner(caller) else { return w::reply(r.seq, w::DENIED, 0); };
         Some(owner)
     } else { None };
     let result = run(fs, r, path, data, owner);
+    unsafe { GROUPED = false; }
     if r.kind == w::STAT && result.is_ok() {
         let word = |i: usize| u64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
         w::stat_cache::fill(cache, &spelled[..spelled_len], word(3), word(0) != 0, word(1), word(2), word(3));
     }
     match result {
         Ok(value) => {
-            if batched && value != 0 { wrote_some(fs, value as u64); }
+            if grouped { wrote_some(fs, 1); } else if batched && value != 0 { wrote_some(fs, value as u64); }
             if r.kind == w::SYNC { unsafe { UNCOMMITTED = 0; } }
             if !read_only { crate::organize::after(fs, r.kind, path); }
             w::reply(r.seq, w::OK, value)
         }
         Err(e) => {
-            // Nothing half done becomes durable: back to the last commit.
-            if !read_only && !batched && !matches!(e, Error::Io | Error::Corrupt | Error::Poisoned) { let _ = fs.rollback(); forget_stats(None); }
+            // Nothing half done becomes durable: back to the last commit. A request
+            // refused before it changed anything (the usual case: a name not found or
+            // already there) has nothing to undo, and the rollback's walk of the whole
+            // disk took seconds on a full one.
+            if !read_only && r.kind != w::WRITE && fs.edits() != edits && !matches!(e, Error::Io | Error::Corrupt | Error::Poisoned) {
+                let lost = unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(UNCOMMITTED), 0) };
+                if lost != 0 { sex_pdx::serial_record!("[files.fs.group.lost] kind={} waiting={} error={:?}", r.kind, lost, e); }
+                let _ = fs.rollback();
+                forget_stats(None);
+            }
             w::reply(r.seq, status(e), 0)
         }
     }
@@ -1823,8 +1921,8 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
 /// A WRITE took `bytes`: they wait for the next commit, which comes at once when
 /// enough wait.
 fn wrote_some(fs: &mut Fs<'static, Disk>, bytes: u64) {
-    unsafe { UNCOMMITTED += bytes; LAST_WRITE = sex_pdx::get_ticks(); }
-    if unsafe { UNCOMMITTED } >= COMMIT_BYTES { commit_writes(fs); }
+    pend(bytes);
+    if unsafe { UNCOMMITTED >= COMMIT_BYTES || LAST_WRITE.saturating_sub(FIRST_WRITE) >= COMMIT_AGE } { commit_writes(fs); }
 }
 /// One path waiting for Shell to ask for it, and the ticket that names it.
 static mut PREPARED: ([u8; w::PATH_BYTES], usize, u32) = ([0; w::PATH_BYTES], 0, 0);
@@ -2045,13 +2143,13 @@ pub fn run_from<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, base: 
             data[..8].copy_from_slice(&next.to_le_bytes());
             Ok(used as u32)
         }
-        w::MKDIR => { fs.mkdir_in(base, path, now)?; fs.commit()?; Ok(0) }
-        w::CREATE => { fs.create_in(base, path, now)?; fs.commit()?; Ok(0) }
-        w::REMOVE => { fs.unlink_in(base, path)?; fs.commit()?; Ok(0) }
+        w::MKDIR => { fs.mkdir_in(base, path, now)?; settle(fs)?; Ok(0) }
+        w::CREATE => { fs.create_in(base, path, now)?; settle(fs)?; Ok(0) }
+        w::REMOVE => { fs.unlink_in(base, path)?; settle(fs)?; Ok(0) }
         w::RENAME => {
             let split = path.iter().position(|b| *b == 0).ok_or(Error::Name)?;
             fs.rename_in(base, &path[..split], to_base, &path[split + 1..])?;
-            fs.commit()?;
+            settle(fs)?;
             Ok(0)
         }
         w::MOVE_IF_ID => {
@@ -2084,7 +2182,7 @@ pub fn run_from<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, base: 
             // prefix commits with the rest.
             Ok(fs.write(st.id, r.offset, &own[..total], now)? as u32)
         }
-        w::TRUNCATE => { let st = fs.open_in(base, path)?; fs.truncate(st.id, r.offset, now)?; fs.commit()?; Ok(0) }
+        w::TRUNCATE => { let st = fs.open_in(base, path)?; fs.truncate(st.id, r.offset, now)?; settle(fs)?; Ok(0) }
         w::SYNC => { fs.commit()?; Ok(0) }
         w::STATFS => {
             let s = fs.statfs();

@@ -40,6 +40,7 @@ use sex_pdx::serial_println;
 mod fadt_check;
 #[allow(dead_code)]
 mod fan_curve;
+mod hotplug;
 mod laptop;
 #[allow(dead_code)]
 mod power_governor;
@@ -460,17 +461,39 @@ fn resource_on(aml: &Aml, r: &AmlName) -> Option<bool> { eval_int(aml, r, "_STA"
 /// Every resource it runs `_OFF` on goes into `cut`, so power-on runs `_ON` for it whatever
 /// `_STA` says (Linux tracks its own reference counts the same way): on the x17 `PG00._STA`
 /// still reads 1 after `_OFF`, and a power-on that trusted it never ran `_ON`.
+/// Where the last failed AML evaluation stopped: " at=METHOD+PC", or "".
+fn site(aml: &Aml) -> String {
+    match aml.take_last_error_site() {
+        Some((m, pc)) => alloc::format!(" at={}+{}", m.map_or(String::from("table"), |m| m.as_string()), pc),
+        None => String::new(),
+    }
+}
+
 fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &mut String, cut: &mut Vec<AmlName>) -> usize {
     use core::fmt::Write;
-    if eval(aml, dev, "_PS3", Vec::new()).is_some() { let _ = write!(log, " {}._PS3", dev); }
+    match eval_result(aml, dev, "_PS3", Vec::new()) {
+        Ok(Some(_)) => { let _ = write!(log, " {}._PS3", dev); }
+        Ok(None) => {}
+        Err(e) => { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " {}._PS3=err \"{}\"", dev, m); }
+    }
     let mut off = 0;
     for r in resources(aml, dev).iter().rev() {
         if needed_elsewhere(aml, all, ours, r) { let _ = write!(log, " {}=shared", r); continue; }
         if resource_on(aml, r) == Some(false) { let _ = write!(log, " {}=already_off", r); off += 1; continue; }
         let res = eval_result(aml, r, "_OFF", Vec::new());
         let sta = resource_on(aml, r);
-        let _ = write!(log, " {}._OFF sta={} ok={}", r, match sta { Some(true) => "1", Some(false) => "0", None => "none" }, res.is_ok() as u8);
-        if res.is_ok() { off += 1; cut.push(r.clone()); }
+        let sta = match sta { Some(true) => "1", Some(false) => "0", None => "none" };
+        let _ = write!(log, " {}._OFF sta={} ok={}", r, sta, res.is_ok() as u8);
+        // Its own line too: the x17's log viewer cuts a long steps line short, and v331
+        // lost exactly this error that way.
+        let err = res.as_ref().err().map(|e| { let mut m = alloc::format!("{:?}", e); m.truncate(160); m });
+        let at = if err.is_some() { site(aml) } else { String::new() };
+        serial_println!("[sexacpi.gpu.step] {}._OFF sta={} ok={}{} err=\"{}\"", r, sta, res.is_ok() as u8, at, err.as_deref().unwrap_or(""));
+        if let Some(m) = &err { let _ = write!(log, " err=\"{}\"", m); }
+        if res.is_ok() { off += 1; }
+        // Even a failed `_OFF` may have cut the power half way (the x17's PGOF drives its
+        // GPIOs first), so power-on runs `_ON` for every resource `_OFF` ran on.
+        cut.push(r.clone());
     }
     off
 }
@@ -484,9 +507,43 @@ fn acpi_on(aml: &Aml, dev: &AmlName, cut: &[AmlName], log: &mut String) {
         if !cut.contains(&r) && resource_on(aml, &r) == Some(true) { let _ = write!(log, " {}=on", r); continue; }
         let res = eval_result(aml, &r, "_ON", Vec::new());
         let _ = write!(log, " {}._ON ok={} sta={}>{}", r, res.is_ok() as u8, before, sta(&r));
+        let err = res.as_ref().err().map(|e| { let mut m = alloc::format!("{:?}", e); m.truncate(160); m });
+        let at = if err.is_some() { site(aml) } else { String::new() };
+        serial_println!("[sexacpi.gpu.step] {}._ON ok={} sta={}>{}{} err=\"{}\"", r, res.is_ok() as u8, before, sta(&r), at, err.as_deref().unwrap_or(""));
+        if let Some(m) = &err { let _ = write!(log, " err=\"{}\"", m); }
     }
-    let res = eval_result(aml, dev, "_PS0", Vec::new());
-    let _ = write!(log, " {}._PS0={}", dev, match res { Ok(Some(_)) | Ok(None) => "ok", Err(_) => "err" });
+    match eval_result(aml, dev, "_PS0", Vec::new()) {
+        Ok(_) => { let _ = write!(log, " {}._PS0=ok", dev); }
+        Err(e) => { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " {}._PS0=err \"{}\"", dev, m); }
+    }
+}
+
+/// The firmware state the x17's dGPU power methods (`PG00._ON/_OFF` -> `PGON/PGOF`) branch
+/// on, and the levels of the power and reset GPIOs they drive. Read only; logged around
+/// every power step so a failed step shows what the firmware saw.
+const FW_NAMES: [&str; 22] = ["TDGC", "DGCX", "OSYS", "SGGP", "P1GP", "OPCE", "DGPS", "GPRF", "CTXT", "S1B1", "SCB1",
+    "P1L0", "P1VI", "IVD1", "PWE1", "PWG1", "PWA1", "HRE1", "HRG1", "HRA1", "VEID", "PG00._STA"];
+fn fw_state(aml: &Aml, dev: &AmlName, phase: &str) {
+    use core::fmt::Write;
+    let mut line = String::new();
+    for n in FW_NAMES {
+        match aml.read_value(n, dev) {
+            Some(v) => { let _ = write!(line, " {}={:#x}", n, v); }
+            None => { let _ = write!(line, " {}=none", n); }
+        }
+    }
+    // Two lines: the x17's log viewer cuts an entry after three screen rows.
+    serial_println!("[sexacpi.gpu.fw] phase={}{}", phase, line);
+    line.clear();
+    // \_SB.GGOV (pad) = the output level of a GPIO pad: power enable and reset.
+    for (what, pad) in [("power", "PWG1"), ("reset", "HRG1")] {
+        let level = aml.read_value(pad, dev).and_then(|p| {
+            let ggov = AmlName::from_str("\\_SB.GGOV").ok()?;
+            aml.evaluate_if_present(ggov, alloc::vec![WrappedObject::new(Object::Integer(p))]).ok().flatten()
+        }).and_then(|o| int_of(&o));
+        let _ = write!(line, " {}_gpio={}", what, level.map_or(String::from("none"), |v| alloc::format!("{}", v)));
+    }
+    serial_println!("[sexacpi.gpu.fw] phase={} gpio:{}", phase, line);
 }
 
 struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool }
@@ -503,11 +560,13 @@ fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool, Vec<A
         let port_node = found.get(found.len().wrapping_sub(2)).cloned();
         let ours: Vec<AmlName> = [Some(gpu_node.clone()), if g.port_alone { port_node.clone() } else { None }].into_iter().flatten().collect();
         let (mut log, mut cut) = (String::new(), Vec::new());
+        fw_state(aml, &gpu_node, "before_off");
         let mut off = acpi_off(aml, &all, &ours, &gpu_node, &mut log, &mut cut);
         if g.port_alone {
             let _ = dgpu(w::DGPU_PORT_D3, g.index, 0, 0);
             if let Some(p) = &port_node { off += acpi_off(aml, &all, &ours, p, &mut log, &mut cut); }
         }
+        fw_state(aml, &gpu_node, "after_off");
         let gate = eval_int(aml, &gpu_node, GATE_NAME).unwrap_or(0) != 0;
         Some((gpu_node, port_node.filter(|_| g.port_alone), off, log, gate, cut))
     });
@@ -548,7 +607,21 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
         let g = Gpu { index, gpu: unpack(info[1] & 0xFFFF), label: w::gpu_product((info[1] >> 32) as u16, info[4] as u16), chain, port_alone: (info[1] >> 16) & 1 != 0 };
         let (gpu_node, port_node, gate, cut) = gpu_off(aml, &g);
         let mut p = Parked { g, gpu_node, port_node, cut, on: false, policy: Policy::new() };
-        if gate && gpu_on(aml, &mut p, "gate") { gpu_park(aml, &mut p, "gate"); }
+        if gate && gpu_on(aml, &mut p, "gate") {
+            // The gate's GPU may carry a function whose lease changes hands: its driver
+            // claims it once powered and keeps it until the kernel refuses a power cut.
+            if (info[1] >> 19) & 1 != 0 {
+                let (mut held, mut refused, mut prepared) = (false, false, false);
+                for _ in 0..2000 {
+                    held = held || (dgpu(w::DGPU_INFO, index, 0, 0)[1] >> 18) & 1 != 0;
+                    if held { match dgpu(w::DGPU_PREPARE, index, 0, 0)[0] { w::BUSY => refused = true, status => { prepared = status == w::OK; break } } }
+                    stall_us(10_000);
+                }
+                serial_println!("[sexacpi.gpu.gate] at={} lease_claimed={} cut_refused_while_held={} cut_after_release={}", p.g.gpu, held as u8, refused as u8, prepared as u8);
+                if prepared { let (gpu_node, port_node, _, cut) = gpu_off(aml, &p.g); (p.gpu_node, p.port_node, p.cut, p.on) = (gpu_node, port_node, cut, false); }
+            }
+            gpu_park(aml, &mut p, "gate");
+        }
         parked.push(p);
     }
     parked
@@ -580,8 +653,10 @@ fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
     let port = *p.g.chain.last().expect("DGPU_CHAIN");
     let mut log = String::new();
     bounded(|| {
+        if let Some(n) = &p.gpu_node { fw_state(aml, n, "before_on"); }
         if let Some(n) = &p.port_node { acpi_on(aml, n, &p.cut, &mut log); }
         if let Some(n) = &p.gpu_node { acpi_on(aml, n, &p.cut, &mut log); }
+        if let Some(n) = &p.gpu_node { fw_state(aml, n, "after_on"); }
     });
     let (pm, ctl, sta) = port_link(port);
     serial_println!("[sexacpi.gpu.on] at={} port={} pm={:#x} lnkctl={:#x} lnksta={:#x} steps:{}", p.g.gpu, port, pm, ctl, sta, log);
@@ -624,6 +699,10 @@ fn gpu_park(aml: &Aml, p: &mut Parked, why: &str) {
 /// broker follows, or the firmware dump.
 pub(crate) fn dgpu_control(aml: &Aml, parked: &mut [Parked], value: u8) {
     let (mode, index) = (value & 3, (value >> 2) as usize);
+    if mode == w::DGPU_AML {
+        if let Some(p) = parked.first() { dump_power_aml(aml, p, index); }
+        return;
+    }
     let Some(p) = parked.iter_mut().find(|p| p.g.index == index) else {
         serial_println!("[sexacpi.gpu] index={} mode={} ok=0 reason=not_parked_at_boot", index, mode);
         return;
@@ -633,7 +712,8 @@ pub(crate) fn dgpu_control(aml: &Aml, parked: &mut [Parked], value: u8) {
         w::DGPU_ON => Mode::On,
         w::DGPU_OFF => Mode::Off,
         w::DGPU_AUTO => Mode::Auto,
-        _ => { dump_power_aml(aml, p); return; }
+        // `aml`: index bits carry the page of the dump instead (one discrete GPU).
+        _ => { return; }
     };
     p.policy.set_mode(m, now);
     serial_println!("[sexacpi.gpu.policy] at={} mode={:?} by=desktop", p.g.gpu, m);
@@ -673,36 +753,107 @@ pub(crate) fn drive_all(aml: &Aml, parked: &mut [Parked]) {
     for p in parked.iter_mut() { drive(aml, p, now); }
 }
 
-/// `gpu nvidia aml`: the bytecode of the firmware methods the GPU's power uses, for a
-/// power path that does not come back. Lines `[sexacpi.aml] name=... len=... hex=...`.
-fn dump_power_aml(aml: &Aml, p: &Parked) {
-    use core::fmt::Write;
-    let mut names: Vec<AmlName> = Vec::new();
-    bounded(|| {
-        for node in [&p.port_node, &p.gpu_node].into_iter().flatten() {
-            for m in ["_PS0", "_PS3", "_PR0", "_PR3", "_STA", "_S0W"] {
-                if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", node.as_string(), m)) { names.push(n); }
-            }
-            for r in resources(aml, node) {
-                for m in ["_ON", "_OFF", "_STA"] {
-                    if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", r.as_string(), m)) { names.push(n); }
-                }
-            }
+/// One namespace object, for the firmware dump: kind and what it reads or writes.
+fn describe(o: &Object) -> String {
+    use acpi::aml::object::FieldUnitKind as K;
+    let mut d = match o {
+        Object::FieldUnit(f) => {
+            let region = match &f.kind { K::Normal { region } | K::Bank { region, .. } => alloc::format!("{}", **region), K::Index { .. } => String::from("index_field") };
+            alloc::format!("FieldUnit bit={} len={} flags={:#x} region={}", f.bit_index, f.bit_length, f.flags.0, region)
         }
-    });
-    for n in names {
-        let found = aml.namespace.lock().get(n.clone()).ok().map(|o| match &*o {
-            Object::Method { code, flags } => (alloc::format!("method args={}", flags.arg_count()), code.clone()),
-            other => (alloc::format!("{}", other), Vec::new()),
-        });
-        let Some((kind, code)) = found else { serial_println!("[sexacpi.aml] name={} absent=1", n); continue };
-        serial_println!("[sexacpi.aml] name={} kind=\"{}\" len={}", n, kind, code.len());
-        for (i, chunk) in code.chunks(64).enumerate().take(64) {
-            let mut hex = String::new();
-            for b in chunk { let _ = write!(hex, "{:02x}", b); }
-            serial_println!("[sexacpi.aml] name={} at={} hex={}", n, i * 64, hex);
+        other => alloc::format!("{}", other),
+    };
+    d.truncate(240);
+    d
+}
+/// 4-character name segments (and dual names) a method's bytecode mentions.
+fn names_in(code: &[u8]) -> Vec<String> {
+    let seg = |b: &[u8]| b.len() >= 4 && (b[0].is_ascii_uppercase() || b[0] == b'_') && b[1..4].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_');
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i + 4 <= code.len() {
+        if code[i] == 0x2E && i + 9 <= code.len() && seg(&code[i + 1..]) && seg(&code[i + 5..]) {
+            let root = i > 0 && code[i - 1] == b'\\';
+            let n = alloc::format!("{}{}.{}", if root { "\\" } else { "" }, String::from_utf8_lossy(&code[i + 1..i + 5]), String::from_utf8_lossy(&code[i + 5..i + 9]));
+            if !out.contains(&n) { out.push(n); }
+            i += 9;
+            continue;
+        }
+        if seg(&code[i..]) {
+            let root = i > 0 && code[i - 1] == b'\\';
+            let n = alloc::format!("{}{}", if root { "\\" } else { "" }, String::from_utf8_lossy(&code[i..i + 4]));
+            if !out.contains(&n) { out.push(n); }
+            i += 4;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `gpu nvidia aml`: the bytecode of the firmware methods the GPU's power uses, and of
+/// every method, field and region they name (two levels down), for a power path that
+/// does not come back. Lines `[sexacpi.gpu.aml] name= kind=` then `name= at= hex=`.
+/// The serial log keeps its first 512 KiB and newest 64 KiB, so the dump comes in pages
+/// of `PAGE_LINES` (about 50 KiB): `gpu nvidia aml 0`, `1`, ..., each read back at once.
+const PAGE_LINES: usize = 250;
+/// Pages from `HELPER_PAGES` on dump the GPIO/clock helpers the x17's `PGON`/`PGOF` call
+/// (defined in other tables, so the first dump stopped short of them), three calls deep.
+const HELPER_PAGES: usize = 32;
+const HELPERS: [&str; 7] = ["SGPO", "SGPI", "SPCO", "RTDS", "DIWK", "SAVR", "RTEN"];
+fn dump_power_aml(aml: &Aml, p: &Parked, page: usize) {
+    use core::fmt::Write;
+    let mut todo: Vec<(AmlName, u8)> = Vec::new();
+    let (helpers, page) = if page >= HELPER_PAGES { (true, page - HELPER_PAGES) } else { (false, page) };
+    let max_depth = if helpers { 3 } else { 2 };
+    if helpers {
+        let pc00 = AmlName::from_str("\\_SB.PC00").unwrap_or_else(|_| AmlName::root());
+        for h in HELPERS {
+            let Ok(rel) = AmlName::from_str(h) else { continue };
+            match aml.namespace.lock().search(&rel, &pc00) {
+                Ok((full, _)) => todo.push((full, 0)),
+                Err(_) => serial_println!("[sexacpi.gpu.aml] helper={} absent=1", h),
+            }
         }
     }
+    for node in [&p.port_node, &p.gpu_node].into_iter().flatten().filter(|_| !helpers) {
+        for m in ["_PS0", "_PS3", "_PR0", "_PR3", "_STA", "_S0W", "_DSM", "_PRW"] {
+            if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", node.as_string(), m)) { todo.push((n, 0)); }
+        }
+    }
+    let res: Vec<AmlName> = bounded(|| [&p.port_node, &p.gpu_node].into_iter().flatten().flat_map(|n| resources(aml, n)).collect());
+    for r in res.iter().filter(|_| !helpers) { for m in ["_ON", "_OFF", "_STA"] { if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", r.as_string(), m)) { todo.push((n, 0)); } } }
+    let mut seen: Vec<AmlName> = Vec::new();
+    let mut lines = 0usize;
+    let (first, end) = (page * PAGE_LINES, (page + 1) * PAGE_LINES);
+    // Every line is numbered; only this page's lines are written.
+    macro_rules! out { ($($t:tt)*) => {{ if (first..end).contains(&lines) { serial_println!($($t)*); } lines += 1; }} }
+    while let Some((n, depth)) = (!todo.is_empty()).then(|| todo.remove(0)) {
+        if seen.contains(&n) || seen.len() >= 160 || lines >= 4000 { continue; }
+        seen.push(n.clone());
+        let got = aml.namespace.lock().get(n.clone()).ok();
+        let Some(o) = got else { out!("[sexacpi.gpu.aml] n={} name={} absent=1", lines, n); continue };
+        let (kind, code) = match &*o {
+            Object::Method { code, flags } => (alloc::format!("Method args={} serialized={}", flags.arg_count(), (flags.0 >> 3) & 1), Some(code.clone())),
+            other => (describe(other), None),
+        };
+        out!("[sexacpi.gpu.aml] n={} name={} depth={} kind=\"{}\" len={}", lines, n, depth, kind, code.as_ref().map_or(0, |c| c.len()));
+        let Some(code) = code else { continue };
+        for (i, chunk) in code.chunks(64).enumerate().take(48) {
+            let mut hex = String::new();
+            for b in chunk { let _ = write!(hex, "{:02x}", b); }
+            out!("[sexacpi.gpu.aml] n={} name={} at={} hex={}", lines, n, i * 64, hex);
+        }
+        if depth >= max_depth { continue; }
+        let scope = n.parent().unwrap_or_else(|_| AmlName::root());
+        for word in names_in(&code) {
+            let Ok(rel) = AmlName::from_str(&word) else { continue };
+            if let Ok((full, _)) = aml.namespace.lock().search(&rel, &scope) {
+                if !seen.contains(&full) { todo.push((full, depth + 1)); }
+            }
+        }
+    }
+    serial_println!("[sexacpi.gpu.aml] page={} of={} objects={} lines={} helpers={}", page, lines.div_ceil(PAGE_LINES), seen.len(), lines, helpers as u8);
 }
 
 // ── Bring-up ───────────────────────────────────────────────────────────────
@@ -754,10 +905,15 @@ pub extern "C" fn _start() -> ! {
     unsafe { ALLOCATOR.lock().init(core::ptr::addr_of_mut!(HEAP) as *mut u8, HEAP_BYTES); }
     serial_println!("[sexacpi.start] ring=3 aml_in_kernel=0");
     calibrate();
+    // PCIe hot-plug needs no AML: it starts before the tables and runs without them.
+    let mut plug = hotplug::Hotplug::start();
     let Some(aml) = load() else {
         serial_println!("[sexacpi.ready] aml=0 reason=no_tables");
         let _ = w::call4(w::FW_INVENTORY, 0, u64::MAX, 1);
-        loop { let _ = sex_pdx::sys_wait_self_ticks(64); }
+        loop {
+            if let Some(p) = plug.as_mut() { p.tick(sex_pdx::get_ticks()); }
+            let _ = sex_pdx::sys_wait_self_ticks(64);
+        }
     };
     let (devices, s5, cstate, cst_diag, ec, mut light) = bounded(|| {
         // The embedded controller first: `_INI` and `_REG` may already read it.
@@ -891,6 +1047,7 @@ pub extern "C" fn _start() -> ! {
             let _ = w::call4(w::FW_SENSORS, words[1], words[2], words[3]);
             next_read = now + 1000;
         }
+        if let Some(p) = plug.as_mut() { p.tick(sex_pdx::get_ticks()); }
         let _ = sex_pdx::sys_wait_self_ticks(64);
     }
 }

@@ -375,6 +375,7 @@ dependencies = [
  "serde_json",
  "sex-font",
  "sex-icons",
+ "sex-langpacks",
  "sex-office",
  "sex-std",
  "sex-theme",
@@ -920,11 +921,14 @@ dependencies = [
 name = "calendar"
 version = "0.1.0"
 dependencies = [
+ "dreamroot-core",
+ "libm",
  "sex-app",
  "sex-calendar",
  "sex-dav",
  "sex-fetch",
  "sex-font",
+ "sex-icons",
  "sex-office",
  "sex-pdx",
  "sex-theme",
@@ -2201,7 +2205,7 @@ dependencies = [
 [[package]]
 name = "dreamroot-core"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/dreamroot?rev=40ffa2d72cbcda868436c5ddbb9b07fd716802ea#40ffa2d72cbcda868436c5ddbb9b07fd716802ea"
+source = "git+https://github.com/xirtus/dreamroot?rev=c142033b67a6a489f6eecf83e12fbe5b712f8de8#c142033b67a6a489f6eecf83e12fbe5b712f8de8"
 
 [[package]]
 name = "driftspark"
@@ -7461,7 +7465,11 @@ dependencies = [
  "sex-config",
  "sex-fetch",
  "sex-font",
+ "sex-keymap",
+ "sex-l10n",
+ "sex-langpacks",
  "sex-pdx",
+ "sex-shape",
  "sex-theme",
 ]
 
@@ -7706,9 +7714,12 @@ dependencies = [
 name = "sex-gl"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libm",
  "naga",
  "pp-rs",
+ "sex-app",
+ "sex-pdx",
 ]
 
 [[package]]
@@ -7833,6 +7844,7 @@ dependencies = [
  "sex-webaudio",
  "sha2 0.10.9",
  "wasmi",
+ "wasmparser 0.228.0",
 ]
 
 [[package]]
@@ -7897,8 +7909,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-l10n"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-config",
+]
+
+[[package]]
 name = "sex-lanes"
 version = "0.1.0"
+
+[[package]]
+name = "sex-langpacks"
+version = "0.1.0"
+dependencies = [
+ "sex-archive",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "sex-laptop"
@@ -8258,9 +8286,11 @@ name = "sex-web"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "serde_json",
  "sex-canvas",
  "sex-fetch",
  "sex-font",
+ "sex-gl",
  "sex-html",
  "sex-image",
  "sex-js",
@@ -8311,6 +8341,9 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "linked_list_allocator",
+ "sex-hotplug",
+ "sex-hwdb",
+ "sex-i2c-dw",
  "sex-laptop",
  "sex-pdx",
 ]
@@ -8361,6 +8394,7 @@ dependencies = [
  "sex-config",
  "sex-crypt",
  "sex-disk",
+ "sex-langpacks",
  "sex-object-model",
  "sex-organize",
  "sex-pdx",
@@ -8599,6 +8633,7 @@ dependencies = [
 name = "silk-shell"
 version = "0.1.0"
 dependencies = [
+ "leeloo-wink",
  "sex-config",
  "sex-graphics",
  "sex-ime",
@@ -11272,6 +11307,7 @@ dependencies = [
  "sex-app",
  "sex-font",
  "sex-icons",
+ "sex-l10n",
  "sex-pdx",
  "sex-theme",
  "taffy",
@@ -11633,6 +11669,15 @@ dependencies = [
  "x11-dl",
  "x11rb",
  "xkbcommon-dl",
+]
+
+[[package]]
+name = "wink"
+version = "0.1.0"
+dependencies = [
+ "leeloo-wink",
+ "sex-fetch",
+ "sex-std",
 ]
 
 [[package]]

@@ -179,16 +179,16 @@ impl Fonts {
         let mut pen = 0i32;
         let mut prev = None;
         for ch in s.chars() {
-            let Some(id) = font.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            pen += font.advance(id, size);
-            prev = Some(id);
+            pen += gf.advance(id, size);
+            prev = (gn == 0).then_some(id);
         }
         pen / FX
     }
@@ -205,7 +205,7 @@ impl Fonts {
         let mut pen = 0i32;
         let mut prev = None;
         for (byte_idx, ch) in s.char_indices() {
-            let Some(id) = font.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 let adv = (px_h / 2) * FX;
                 if rel_x * FX < pen + adv / 2 {
                     return byte_idx;
@@ -215,14 +215,14 @@ impl Fonts {
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            let adv = font.advance(id, size);
+            let adv = gf.advance(id, size);
             if rel_x * FX < pen + adv / 2 {
                 return byte_idx;
             }
             pen += adv;
-            prev = Some(id);
+            prev = (gn == 0).then_some(id);
         }
         s.len()
     }
@@ -313,15 +313,15 @@ impl Fonts {
             if pen / FX >= limit - 4 {
                 break;
             }
-            let Some(id) = font.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (px_h / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            let adv = font.advance(id, size);
+            let adv = gf.advance(id, size);
             let gx0 = (pen / FX) - pad as i32;
             let gw = ((adv / FX).max(0) as usize + 2 * pad + 2).min(64);
             if gw > 0 && line_h > 0 && line_h <= 64 {
@@ -334,7 +334,7 @@ impl Fonts {
                 }
                 self.glyph[..gw * line_h].fill(0);
                 let sub = pen - (pen / FX) * FX + pad as i32 * FX;
-                font.draw(
+                gf.draw(
                     id,
                     size,
                     sub,
@@ -371,7 +371,7 @@ impl Fonts {
                 }
             }
             pen += adv;
-            prev = Some(id);
+            prev = (gn == 0).then_some(id);
         }
         pen / FX
     }
@@ -1671,6 +1671,6 @@ fn handle_event(app: &mut ChatApp, window: &mut Window, ev: Event) -> bool {
             true
         }
         Event::Pointer(p) => app.handle_pointer(window, p),
-        Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => false,
+        Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_) => false,
     }
 }

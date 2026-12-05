@@ -240,3 +240,18 @@ unsafe fn view_receipt(s: &Screen, v: &pt::View, section: Section) {
         _ => {}
     }
 }
+
+/// An item the Shell itself keeps for a program run (Tether's hands indicator):
+/// shown in the panel like the program's own, gone with the run. True when shown.
+pub unsafe fn shell_item(pd: u32, task: u32, id: u8, label: &[u8], colour: u32, tip: &[u8], rows: &[&[u8]]) -> bool {
+    let ok = pt::item_calls(id, label, colour, tip, rows, |w| ItemMsg::decode(w[0], w[1], w[2]).is_some_and(|m| tray().item_msg(pd, task, m)));
+    flush();
+    ok
+}
+
+/// Whether the Shell's item `id` for this run is in the panel.
+pub unsafe fn has_item(pd: u32, task: u32, id: u8) -> bool { tray().items().any(|i| i.pd == pd && i.task == task && i.id == id && i.ready) }
+
+pub unsafe fn remove_shell_item(pd: u32, task: u32, id: u8) {
+    if tray().item_msg(pd, task, ItemMsg::Remove { id }) { flush(); }
+}

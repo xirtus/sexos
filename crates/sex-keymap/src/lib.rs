@@ -168,7 +168,9 @@ impl Keyboard {
                 if self.alt_gr_composes { if value == 1 { self.start_compose(); } } else { self.alt_gr = down; }
             }
             code::CAPS_LOCK => { if value == 1 { self.caps = !self.caps; } }
-            code::MENU => { if value == 1 { self.start_compose(); } }
+            // Where AltGr is free it is Compose, and the Menu key opens context menus
+            // (KDE's default); layouts that use AltGr keep Compose on the Menu key.
+            code::MENU if !self.alt_gr_composes => { if value == 1 { self.start_compose(); } }
             _ => return false,
         }
         true

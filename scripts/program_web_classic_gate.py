@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Classic scripts execute as private resources; fetch/XHR remain CORS restricted.
 Two real HTTP origins check public fetch/eval hooks, MIME/nosniff/CORP, changed or
-removed elements, navigation cancellation and actual Origin/Referer headers.
+removed elements, navigation cancellation and actual Origin/Referer headers. A late
+WebP thumbnail loads on both the top-level page and its iframe, without using the
+page fetch hook. A plain page paints before its slow picture arrives. An in-flight
+script crosses the look-ahead deadline without making a second HTTP request.
 """
 import argparse,hashlib,http.server,json,os,re,shutil,threading,time
 from pathlib import Path
 from quil_autosave_gate import boot
 ROOT=Path(__file__).resolve().parents[1]
+THUMBNAIL=ROOT/'crates/sex-image/tests/fixtures/gradient_lossy.webp'
 
 def main():
  p=argparse.ArgumentParser()
  for n in ('iso','source-disk','out'):p.add_argument('--'+n,required=True,type=Path)
  p.add_argument('--program',type=Path,default=ROOT/'iso_root/programs/kaleidoscope');p.add_argument('--resolution',default='1280x800');a=p.parse_args()
  a.out.mkdir(parents=True,exist_ok=True);seen=[];servers=[]
+ finish_script=threading.Event()
  class Handler(http.server.BaseHTTPRequestHandler):
   def do_GET(self):
    seen.append(dict(port=self.server.server_address[1],path=self.path,origin=self.headers.get('Origin'),referer=self.headers.get('Referer')))
@@ -36,6 +41,38 @@ def main():
      const changed=document.createElement('script');changed.src='''+json.dumps(bbase)+'''+'/stale.js';document.head.appendChild(changed);changed.src='''+json.dumps(bbase)+'''+'/changed.js';
      const inline=document.createElement('script');inline.text="console.log('inline intrinsic')";document.head.appendChild(inline);
      </script>''').encode();mime='text/html';extra=[]
+   elif self.path=='/thumbnails':
+    body=('''<!doctype html><title>Late thumbnails</title><img id="assigned"><iframe src="/thumbnail-frame" width="240" height="160"></iframe><script>
+     const cdn='''+json.dumps(bbase)+''';
+     globalThis.fetch=()=>console.log('FAIL thumbnail fetch hook');
+     function check(img,label){img.onload=()=>console.log('thumbnail '+label,img.complete,img.naturalWidth,img.naturalHeight);}
+     const added=document.createElement('img');check(added,'inserted');
+     added.src=cdn+'/inserted.webp';document.body.appendChild(added);
+     const duplicate=document.createElement('img');
+     duplicate.src=added.src;document.body.appendChild(duplicate);
+     const assigned=document.querySelector('#assigned');check(assigned,'assigned');
+     setTimeout(()=>{assigned.src=cdn+'/assigned.webp';},100);
+     </script>''').encode();mime='text/html';extra=[]
+   elif self.path=='/slow-script-page':
+    body=b'<!doctype html><title>Script ready</title><h1>Script ready</h1><script>console.log("inline before slow script")</script><script src="/slow.js"></script>';mime='text/html';extra=[]
+   elif self.path=='/slow.js':
+    script=b"console.log('slow script kept');"
+    self.send_response(200);self.send_header('Content-Type','application/javascript');self.send_header('Content-Length',str(len(script)));self.end_headers()
+    self.wfile.write(script[:16]);self.wfile.flush()
+    if finish_script.wait(150):self.wfile.write(script[16:]);self.wfile.flush()
+    return
+   elif self.path=='/slow-picture-page':
+    body=b'<!doctype html><title>Ready</title><h1>Ready</h1><img src="/slow.webp">';mime='text/html';extra=[]
+   elif self.path=='/slow.webp':
+    time.sleep(5);body=THUMBNAIL.read_bytes();mime='image/webp';extra=[]
+   elif self.path=='/thumbnail-frame':
+    body=('''<!doctype html><title>Frame</title><script>
+     const img=new Image();
+     img.onload=()=>console.log('thumbnail frame',img.complete,img.naturalWidth,img.naturalHeight);
+     img.src='''+json.dumps(bbase+'/frame.webp')+''';document.body.appendChild(img);
+     </script>''').encode();mime='text/html';extra=[]
+   elif self.path in ('/inserted.webp','/assigned.webp','/frame.webp'):
+    body=THUMBNAIL.read_bytes();mime='image/webp';extra=[]
    elif self.path=='/cancel':body=('''<!doctype html><script>const s=document.createElement('script');s.src='''+json.dumps(bbase)+'''+'/old-page.js';document.head.appendChild(s);location.href='/next';</script>''').encode();mime='text/html';extra=[]
    elif self.path=='/next':body=b"<!doctype html><h1>New page</h1><script>console.log('navigation clean',typeof classicRuns);</script>";mime='text/html';extra=[]
    elif self.path=='/good.js':body=b"globalThis.classicRuns=(globalThis.classicRuns||0)+1; document.body.setAttribute('data-classic','ran'); console.log('classic body',document.currentScript.id);";mime='application/javascript';extra=[('X-Content-Type-Options','nosniff')]
@@ -81,6 +118,32 @@ def main():
   assert {r['origin'] for r in good}=={None,abase},good
   assert all(r['referer']==abase+'/' for r in good),good
   assert not any(r['path'] in ('/removed.js','/stale.js','/changed.js') for r in seen),seen
+  close(start);start=len(t());command(f'run +net kaleidoscope {abase}/thumbnails')
+  for label in ('inserted','assigned','frame'):
+   g['wait'](rf'\[web.console\] level=0 thumbnail {label} true [1-9]\d* [1-9]\d*\r?\n',start,120)
+  thumbnails=[r for r in seen if r['path'] in ('/inserted.webp','/assigned.webp','/frame.webp')]
+  assert sorted(r['path'] for r in thumbnails)==['/assigned.webp','/frame.webp','/inserted.webp'],thumbnails
+  assert all(r['port']==servers[1].server_address[1] and r['origin'] is None and r['referer']==abase+'/' for r in thumbnails),thumbnails
+  assert '[web.console] level=0 FAIL' not in t()[start:]
+  close(start);start=len(t());command(f'run +net kaleidoscope {abase}/slow-picture-page')
+  ready=g['wait'](r'\[web.loaded\] bytes_ok=1 items=([1-9]\d*) [^\r\n]*images=(\d+) fetch_ticks=(\d+)[^\r\n]*scripted=0',start,120)
+  assert ready[2]=='0' and int(ready[3])<4000,ready[0]
+  shown_start=start+ready.end()
+  shown=g['wait'](r'\[web.shown\] [^\r\n]*items='+ready[1]+r' ',shown_start,120)
+  image=g['wait'](r'\[web.http\] method=GET status=200 [^\r\n]*url=[^\r\n]*/slow.webp',start,120)
+  assert shown_start+shown.start()<start+image.start(),(shown[0],image[0])
+  g['wait'](r'\[web.pictures.late\] [^\r\n]*decoded=1',start+image.end(),120)
+  print(f'Slow picture: first nonempty page ready in {ready[3]} ticks before decoded image',flush=True)
+  close(start);start=len(t());command(f'run +net kaleidoscope {abase}/slow-script-page')
+  g['wait'](r'\[web.prefetch\] asked=1 done=0 left=1 cache_hits=\d+ ticks=\d+ retained=1',start,140)
+  paint=g['wait'](r'\[web.paint.before_scripts\] items=[1-9]\d* ticks=(\d+)',start,120)
+  assert int(paint[1])<4000,paint[0]
+  g['wait'](r'\[web.console\] level=0 inline before slow script\r?\n',start+paint.end(),120)
+  assert '[web.console] level=0 slow script kept' not in t()[start:]
+  finish_script.set()
+  g['wait'](r'\[web.prefetch.resume\] ticks=\d+ url=[^\r\n]*/slow.js',start,120)
+  g['wait'](r'\[web.console\] level=0 slow script kept\r?\n',start,120)
+  scripts=[r for r in seen if r['path']=='/slow.js'];assert len(scripts)==1,scripts
   close(start);start=len(t());command(f'run +net kaleidoscope {abase}/cancel')
   g['wait'](r'\[web.console\] level=0 navigation clean undefined\r?\n',start,300)
   assert not any(r['path']=='/old-page.js' for r in seen),seen
@@ -88,6 +151,7 @@ def main():
   proof=dict(ok=True,iso_sha256=hashlib.sha256(a.iso.read_bytes()).hexdigest(),program_sha256=hashlib.sha256(a.program.read_bytes()).hexdigest(),requests=seen)
   (a.out/'result.json').write_text(json.dumps(proof,indent=2)+'\n');print(proof)
  finally:
+  finish_script.set()
   g['stop']()
   for server in servers:server.shutdown();server.server_close()
 if __name__=='__main__':main()

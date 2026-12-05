@@ -61,7 +61,8 @@ def main():
   g['focus'](153);time.sleep(.5);s=len(t());keys(f'fetch {base}/web /bin/kaleidoscope');q.key('ret')
   m=g['wait'](r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',s,240);assert m[1].startswith('Saved'),m[1]
   g['focus'](153);time.sleep(.5);s=len(t());keys(f'run +net kaleidoscope {base}/start');q.key('ret')
-  first=g['wait'](loaded,s,300);assert first[4]=='1' and first[5]=='1',('sheets/images',first[4],first[5])
+  first=g['wait'](loaded,s,300);assert first[4]=='1',('sheets',first[4])
+  g['wait'](r'\[web.pictures\] count=1 ',s,60)
   m=g['wait'](r'\[web.ready\] target=(\d+) task=(\d+)',s,120);target,task=m[1],m[2]
   launch=g['wait'](rf'\[shell.program.launch\] target={target} task={task} surface=(\d+)',s,60);surface=int(launch[1])
   assert f'[net.program.bound] target={target} task={task}' in t()[s:],'the run was not bound to the network'

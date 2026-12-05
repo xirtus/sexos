@@ -711,6 +711,8 @@ impl App {
                 sex_pdx::serial_record!("[files.app.answered] program={} path={}", shown(&q.program), path.as_deref().map(shown).unwrap_or("-"));
                 self.status = match &path { Some(p) => format!("Gave {} to {}.", shown(p), shown(&q.program)), None => format!("Told {} no.", shown(&q.program)) };
             }
+            // Answered or given up meanwhile (another Loom window, or the program closed).
+            Err(e) if e == sex_pdx::fs::NOT_FOUND => self.status = format!("{} no longer needs an answer.", shown(&q.program)),
             Err(e) => self.status = format!("Couldn't answer: {}.", shown(files::message(e))),
         }
     }
@@ -965,6 +967,7 @@ pub extern "C" fn _start() -> ! {
             Some(Event::Resize { .. }) => app.render(&mut window),
             Some(Event::Pointer(p)) => { if app.gui_pointer(&mut window, p) { app.render(&mut window); } }
             Some(Event::Drop { kind, x, y }) => { if app.gui_dropped(&mut window, kind, x, y) { app.render(&mut window); } }
+            Some(Event::Menu(m)) => { if app.gui_menu_event(&mut window, m) { app.render(&mut window); } }
             Some(Event::DragEnded { target }) => {
                 sex_pdx::serial_record!("[files.app.dropped] target={}", target);
                 app.status = if target != 0 { "Dropped.".into() } else { String::new() };

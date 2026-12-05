@@ -829,7 +829,23 @@ pub fn init() {
 
 /// Snapshot the GA104 standard HDA header without reset, CORB/RIRB, bus mastering,
 /// or GPU-private MMIO. Laptop audio remains the active card.
+/// A hot-swapped Bell finds the GA104 sound function's lease parked and its identity
+/// refused. Bell resets that controller itself (CRST), so it may take the lease back
+/// even when the earlier run left it dirty. Only leases behind the graphics card's port
+/// answer `lease`, and only while the card has power.
+fn reclaim_ga104_leases() {
+    for slot in sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS {
+        if sex_pdx::device_identity(slot).is_ok() { continue; }
+        let Ok(state) = c::lease(slot) else { continue };
+        if state.held || !state.powered { continue; }
+        let claimed = c::lease_claim(slot, state.generation, true);
+        sex_pdx::serial_record!("[bell.hdmi.ga104.lease] slot={} generation={} dirty={} claimed={:?}",
+            slot, state.generation, state.dirty as u8, claimed);
+    }
+}
+
 fn probe_ga104_display_audio(verify: bool) -> Option<crate::hda::DisplayProbe> {
+    reclaim_ga104_leases();
     for slot in sex_pdx::device::EXTRA_SLOT_BASE..sex_pdx::device::EXTRA_SLOT_BASE + sex_pdx::device::EXTRA_SLOTS {
         let Ok(identity) = sex_pdx::device_identity(slot) else { continue };
         if identity.vendor != 0x10de || identity.product != 0x228b { continue; }
