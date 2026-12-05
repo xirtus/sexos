@@ -251,6 +251,8 @@ enum Phase {
     DackReload(u8, u8),
     /// RF registers restored.
     DackRestore,
+    /// `Rfk::rx_dck`: nothing run yet.
+    RxStart,
     /// _rx_dck of a path: RR_RSV1 saved.
     RxSave(u8),
     /// _set_rx_dck: toggled, polled, the check bit read.
@@ -369,6 +371,19 @@ impl Rfk {
         }
     }
 
+    /// `rtw8852c_rx_dck(PHY 0, is_afe = false)` alone, as the channel
+    /// calibrations run it (`rtw8852c_rfk_channel`), on what the init
+    /// calibrations (and earlier channels) left: `state` comes back in
+    /// `self.state` with the RX DCK fields updated. Where `is_tssi_mode` is
+    /// set for a path, its TSSI tracking is held during the calibration
+    /// (R_P0_TSSI_TRK + path * 0x2000, B_P0_TSSI_TRK_EN = 1, then 0).
+    pub fn rx_dck(avg_thermal: [u8; 2], state: State) -> Self {
+        let mut me = Self::new(avg_thermal);
+        me.state = state;
+        me.phase = Phase::RxStart;
+        me
+    }
+
     pub fn cal(&self) -> Cal {
         match self.phase {
             Phase::Init | Phase::RckSave(_) | Phase::RckTrigger(_) | Phase::RckRestore(_) => Cal::Rck,
@@ -393,7 +408,7 @@ impl Rfk {
             Phase::DackMsbk(..) | Phase::DackBias(_) => "dack: read back",
             Phase::DackReload(..) => "dack: reload",
             Phase::DackRestore => "dack: restore rf",
-            Phase::RxSave(_) => "rx dck: save rf 0x05",
+            Phase::RxStart | Phase::RxSave(_) => "rx dck: save rf 0x05",
             Phase::RxToggle(_) | Phase::RxResult(_) | Phase::RxRetoggle(_) => "rx dck: toggle and wait",
             Phase::RxRecoverEven(..) | Phase::RxRecoverOdd(..) => "rx dck: recovery",
             Phase::RxRestore(_) => "rx dck: restore rf",
@@ -628,10 +643,13 @@ impl Rfk {
                 self.state.dack.cnt += 1;
                 self.rx_save(0);
             }
+            Phase::RxStart => self.rx_save(0),
             Phase::RxSave(p) => {
                 let path = PATHS[p as usize];
                 self.rf_reg5 = r[0];
-                // `is_tssi_mode` is off, so the TSSI tracking write is not made.
+                if self.state.is_tssi_mode[p as usize] {
+                    self.push(Act::Bb(k::R_P0_TSSI_TRK + ((p as u32) << 13), k::B_P0_TSSI_TRK_EN, 1));
+                }
                 self.push(Act::Rf(path, k::RR_RSV1, k::RR_RSV1_RST, 0));
                 self.push(Act::Rf(path, k::RR_MOD, k::RR_MOD_MASK, k::RR_MOD_V_RX));
                 // LO select = dbcc_en, which is off on this chip.
@@ -684,6 +702,9 @@ impl Rfk {
                 } else {
                     self.state.rx_dck_thermal[p as usize] = self.avg_thermal[p as usize];
                     self.push(Act::Rf(path, k::RR_RSV1, k::RFREG_MASK, self.rf_reg5));
+                    if self.state.is_tssi_mode[p as usize] {
+                        self.push(Act::Bb(k::R_P0_TSSI_TRK + ((p as u32) << 13), k::B_P0_TSSI_TRK_EN, 0));
+                    }
                     self.phase = Phase::RxRestore(p);
                 }
             }

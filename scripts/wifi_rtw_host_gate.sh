@@ -48,7 +48,7 @@ rc=0; python3 -I scripts/check_rtw_dm_regs.py || rc=$?
 case "$rc" in
   0) ;;
   3) echo "[gate.wifi.rtw] note: Linux headers not fetched; dm/rfk/hostif register check skipped" ;;
-  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs, rfk_regs.rs or hostif_regs.rs differs from the Linux headers" >&2; exit 1 ;;
+  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs, rfk_regs.rs, hostif_regs.rs or channel_regs.rs differs from the Linux headers" >&2; exit 1 ;;
 esac
 cargo test -p sex-wifi-rtw --locked -- --nocapture
 echo "[gate.wifi.rtw.result] PASS scope=driver_core_host_not_radio"

@@ -20,8 +20,11 @@
 //! with their tables in `rfk_tables_8852c`). Above the rings: the receive
 //! path (`rx`: RX descriptors, packets from their segments, release
 //! reports), firmware events and command acks (`c2h`, `link`), the
-//! firmware's capability report (`phycap`), and adding the station
-//! interface (`vif`). It is `no_std`, never
+//! firmware's capability report (`phycap`), adding the station
+//! interface (`vif`), and channel switching (`chan`: the channel as Linux
+//! describes it; `channel`: the MAC/BB/RF channel setup and the channel
+//! calibrations RX DCK and IQK (`iqk`), run on a small register-program
+//! engine, `prog`). It is `no_std`, never
 //! allocates, and every piece is driven one bounded step at a time against a
 //! register trait, so the host tests run it against a simulated chip
 //! (`tests/sim`). The 802.11 frames,
@@ -42,15 +45,20 @@ pub mod fw;
 pub mod h2c;
 pub mod init;
 pub mod init_regs;
+pub mod iqk;
 pub mod mac;
 pub mod boot;
 pub mod c2h;
+pub mod chan;
+pub mod channel;
+pub mod channel_regs;
 pub mod hostif_regs;
 pub mod link;
 pub mod pcie;
 pub mod phy;
 pub mod phycap;
 pub mod power;
+pub mod prog;
 pub mod regs;
 pub mod rf;
 pub mod rfk;
