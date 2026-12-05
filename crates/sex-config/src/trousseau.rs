@@ -71,7 +71,7 @@ pub const KEY_PATH: &str = "/system/trousseau/key";
 pub const STATE_PATH: &str = "/system/trousseau/state";
 
 /// What a bundle holds: (item name, file). Accounts come as `accounts/<id hex>` too.
-pub const ITEMS: [(&str, &str); 7] = [
+pub const ITEMS: [(&str, &str); 8] = [
     ("settings", "/system/settings.toml"),
     ("password", "/system/password"),
     ("accounts.order", "/system/accounts/order"),
@@ -79,6 +79,8 @@ pub const ITEMS: [(&str, &str); 7] = [
     ("tether", "/data/tether.conf"),
     ("tether.app", "/data/tether/tether.cfg"),
     ("dotfiles", "/data/tatami/dotfiles.conf"),
+    // The Leeloo keychain: its keys, and the master key cloud saves are sealed under.
+    ("keychain", crate::keychain::STORE_PATH),
 ];
 const ACCOUNTS_DIR: &str = "/system/accounts/";
 

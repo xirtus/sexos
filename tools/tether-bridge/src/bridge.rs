@@ -28,6 +28,8 @@ use tether_proto::rpc::{
 const HOTSWAP_MAX_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// A session that sent something this recently counts as live (the app pings every 10 s).
+const DUPLICATE_LIVE: Duration = Duration::from_secs(12);
 
 pub struct BridgeConfig {
     pub listen_addr: String,
@@ -36,11 +38,14 @@ pub struct BridgeConfig {
     pub acp_cmd: Vec<String>,
     pub mock_acp: bool,
     /// The agent behind ACP at the start of each session: "antigravity" (the `acp_cmd` /
-    /// `agy` path) or "claude" (Claude Code headless). The SexOS app may switch with the
-    /// `tether/agent` ACP request.
+    /// `agy` path), "claude" (Claude Code headless) or "codex" (OpenAI Codex CLI,
+    /// `codex exec`). The SexOS app may switch with the `tether/agent` ACP request.
     pub agent: String,
     /// The `claude` command for the Claude agent (default `claude`).
     pub claude_cmd: Vec<String>,
+    /// The `codex` command for the Codex agent (default `codex`); `exec ...` follows it,
+    /// so root options such as `-m MODEL` or `-c key=value` may be given here.
+    pub codex_cmd: Vec<String>,
     /// Folder the agent works in (default: the bridge's current folder).
     pub workdir: Option<String>,
 }
@@ -66,8 +71,12 @@ pub struct BridgeState {
     pending_rpcs: Mutex<HashMap<u32, PendingRpc>>,
     pub recent_logs: Mutex<Vec<String>>,
     pub snapshots: Mutex<Vec<String>>,
-    /// The agent behind ACP now ("antigravity" or "claude").
+    /// The agent behind ACP now ("antigravity", "claude" or "codex").
     pub agent: Mutex<String>,
+    /// The live session's peer IP and when it last sent anything after authenticating:
+    /// a second Tether app on the same machine must not take its place (two copies
+    /// preempting each other every few seconds made the link flap on the x17).
+    pub live_peer: Mutex<Option<(String, Instant)>>,
 }
 
 impl BridgeState {
@@ -88,6 +97,7 @@ impl BridgeState {
             recent_logs: Mutex::new(Vec::new()),
             snapshots: Mutex::new(Vec::new()),
             agent: Mutex::new(String::from("antigravity")),
+            live_peer: Mutex::new(None),
         })
     }
 
@@ -168,6 +178,8 @@ impl BridgeState {
         let timeout = timeout.max(match method {
             RpcMethod::FsWrite | RpcMethod::Hotswap => Duration::from_secs(600),
             RpcMethod::OtaPush => Duration::from_secs(900),
+            // The app waits up to 300 s for the console line to end.
+            RpcMethod::Console => Duration::from_secs(330),
             _ => Duration::from_secs(0),
         });
 
@@ -533,6 +545,18 @@ enum AcpBackend {
         out_tx: mpsc::Sender<Frame>,
         last_prompt_id: Arc<AtomicU64>,
     },
+    /// OpenAI Codex CLI: one `codex exec --json` run per prompt, each later one resuming
+    /// the first's thread, SexOS reachable through this bridge's MCP tools.
+    CodexExec {
+        out_tx: mpsc::Sender<Frame>,
+        /// `codex_cmd` followed by `exec` and the fixed options.
+        base: Vec<String>,
+        workdir: Option<String>,
+        /// The Codex thread to resume, once the first run has named it.
+        thread: Arc<Mutex<Option<String>>>,
+        /// The run answering the current prompt, if one is still going.
+        running: Arc<Mutex<Option<Child>>>,
+    },
     AgyStream {
         child: Child,
         stdin: std::process::ChildStdin,
@@ -580,8 +604,11 @@ fn acp_text_chunk(session: &str, text: &str) -> Frame {
     ).as_bytes())
 }
 
+/// What the Codex agent is told about where it is (sent with its first message).
+const CODEX_CONTEXT: &str = "You are Codex, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. Act on the live SexOS machine only through the sexos-tether MCP tools (sysinfo, logs, fs_read/fs_write, exec, console for system commands such as update, restart and hw, hotswap, screenshot, ota_push); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch, and SexOS refuses disk and boot writes from remote callers. Keep replies short: they show in a small chat pane on SexOS.";
+
 /// What the Claude agent is told about where it is.
-const CLAUDE_CONTEXT: &str = "You are Claude, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. The sexos-tether MCP tools act on the live SexOS machine (sysinfo, logs, fs_read/fs_write, exec, hotswap of servers, screenshot, ota_push for signed A/B updates); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch. Keep replies short: they show in a small chat pane on SexOS.";
+const CLAUDE_CONTEXT: &str = "You are Claude, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. The sexos-tether MCP tools act on the live SexOS machine (sysinfo, logs, fs_read/fs_write, exec, console for system commands such as update, restart and hw, hotswap of servers, screenshot, ota_push for signed A/B updates); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch. Keep replies short: they show in a small chat pane on SexOS.";
 
 impl AcpBackend {
     /// The backend for `agent` ("claude", else the configured Antigravity/ACP command).
@@ -592,7 +619,28 @@ impl AcpBackend {
         if agent == "claude" {
             return Self::start_claude(cfg, out_tx);
         }
+        if agent == "codex" {
+            return Self::start_codex(cfg, out_tx);
+        }
         Self::start(cfg, out_tx)
+    }
+
+    fn start_codex(cfg: &BridgeConfig, out_tx: mpsc::Sender<Frame>) -> Self {
+        let mut base = if cfg.codex_cmd.is_empty() { vec![String::from("codex")] } else { cfg.codex_cmd.clone() };
+        let me = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| String::from("tether-bridge"));
+        let control_port = cfg.control_addr.rsplit(':').next().unwrap_or("7179");
+        // TOML values for `-c`: the bridge's own MCP server, naming Codex as the caller.
+        let toml_str = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
+        base.extend([
+            String::from("exec"), String::from("--json"), String::from("--skip-git-repo-check"),
+            // Codex's own shell stays read-only: SexOS is acted on only through the MCP
+            // tools, which SexOS gates (capability tier, kill switch, remote refusals).
+            String::from("-s"), String::from("read-only"),
+            String::from("-c"), format!("mcp_servers.sexos-tether.command={}", toml_str(&me)),
+            String::from("-c"), format!("mcp_servers.sexos-tether.args=[\"mcp\",\"--control-port\",{},\"--caller\",\"codex\"]", toml_str(control_port)),
+        ]);
+        eprintln!("tether-bridge: Codex backend ready: {} (one run per prompt)", base.join(" "));
+        Self::CodexExec { out_tx, base, workdir: cfg.workdir.clone(), thread: Arc::new(Mutex::new(None)), running: Arc::new(Mutex::new(None)) }
     }
 
     fn start_claude(cfg: &BridgeConfig, out_tx: mpsc::Sender<Frame>) -> Self {
@@ -600,7 +648,7 @@ impl AcpBackend {
         let me = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| String::from("tether-bridge"));
         let control_port = cfg.control_addr.rsplit(':').next().unwrap_or("7179");
         let mcp = format!(
-            "{{\"mcpServers\":{{\"sexos-tether\":{{\"command\":\"{}\",\"args\":[\"mcp\",\"--control-port\",\"{}\"]}}}}}}",
+            "{{\"mcpServers\":{{\"sexos-tether\":{{\"command\":\"{}\",\"args\":[\"mcp\",\"--control-port\",\"{}\",\"--caller\",\"claude\"]}}}}}}",
             json_escape(&me), json_escape(control_port)
         );
         let mut cmd = Command::new(&claude[0]);
@@ -801,6 +849,57 @@ impl AcpBackend {
 
     fn send_acp_json(&mut self, json: &str) {
         match self {
+            Self::CodexExec { out_tx, base, workdir, thread, running } => {
+                let method = json_get_str(json, "method").unwrap_or_default();
+                let id = json_get_u64(json, "id").unwrap_or(1);
+                let end = |tx: &mpsc::Sender<Frame>, id: u64| { let _ = tx.send(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}", id).as_bytes())); };
+                match method.as_str() {
+                    "initialize" => {
+                        let reply = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"Codex\",\"version\":\"codex-cli\"}}}}}}", id);
+                        let _ = out_tx.send(Frame::acp(reply.as_bytes()));
+                    }
+                    "session/new" => {
+                        *thread.lock().unwrap() = None;
+                        let reply = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"sessionId\":\"codex-live\"}}}}", id);
+                        let _ = out_tx.send(Frame::acp(reply.as_bytes()));
+                    }
+                    "session/prompt" => {
+                        let prompt = json_get_str(json, "text").unwrap_or_default();
+                        eprintln!("tether-bridge: [SexOS -> Codex] {}", prompt);
+                        let mut slot = running.lock().unwrap();
+                        if let Some(child) = slot.as_mut() {
+                            if matches!(child.try_wait(), Ok(None)) {
+                                let _ = out_tx.send(acp_text_chunk("codex-live", "[bridge] Codex is still answering the last message; wait for it to finish."));
+                                end(out_tx, id);
+                                return;
+                            }
+                        }
+                        let mut cmd = Command::new(&base[0]);
+                        cmd.args(&base[1..]);
+                        if let Some(dir) = workdir.as_ref() { cmd.args(["-C", dir]).current_dir(dir); }
+                        match thread.lock().unwrap().clone() {
+                            Some(t) => { cmd.args(["resume", &t, &prompt]); }
+                            None => { cmd.arg(format!("{}\n\n{}", CODEX_CONTEXT, prompt)); }
+                        }
+                        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                        match cmd.spawn() {
+                            Ok(mut child) => {
+                                let stdout = child.stdout.take().expect("codex stdout");
+                                let stderr = child.stderr.take().expect("codex stderr");
+                                let tx = out_tx.clone();
+                                let th = Arc::clone(thread);
+                                thread::spawn(move || codex_reader(stdout, stderr, tx, th, id));
+                                *slot = Some(child);
+                            }
+                            Err(e) => {
+                                let _ = out_tx.send(acp_text_chunk("codex-live", &format!("[bridge] could not start Codex ({}): {}", base[0], e)));
+                                end(out_tx, id);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             Self::ClaudeStream { stdin, out_tx, last_prompt_id, .. } => {
                 let method = json_get_str(json, "method").unwrap_or_default();
                 let id = json_get_u64(json, "id").unwrap_or(1);
@@ -912,8 +1011,71 @@ impl Drop for AcpBackend {
                 let _ = child.kill();
                 let _ = child.wait();
             }
+            Self::CodexExec { running, .. } => {
+                if let Some(mut child) = running.lock().unwrap().take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
             Self::Mock { .. } => {}
         }
+    }
+}
+
+/// Turns one `codex exec --json` run's events into ACP updates: agent messages as
+/// message chunks, MCP tool calls as tool-call updates, the turn's end as the prompt's
+/// answer (exactly once, also when the run dies early).
+fn codex_reader(stdout: std::process::ChildStdout, stderr: std::process::ChildStderr, tx: mpsc::Sender<Frame>, thread: Arc<Mutex<Option<String>>>, prompt_id: u64) {
+    // Codex prints why it could not run (bad model, unknown thread...) on stderr, not as
+    // an event: keep its last line for the chat if the turn never ends properly.
+    let last_err = Arc::new(Mutex::new(String::new()));
+    let keep = Arc::clone(&last_err);
+    let err_reader = thread::spawn(move || {
+        for l in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if !l.trim().is_empty() { *keep.lock().unwrap() = l.trim().chars().take(400).collect(); }
+        }
+    });
+    let reader = BufReader::new(stdout);
+    let mut ended = false;
+    let done = |tx: &mpsc::Sender<Frame>| { let _ = tx.send(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}", prompt_id).as_bytes())); };
+    for line in reader.lines().map_while(Result::ok) {
+        let line = line.trim();
+        if line.is_empty() { continue; }
+        let ty = json_get_str(line, "type").unwrap_or_default();
+        // The item's own fields, past `"item":`.
+        let item = line.find("\"item\"").map(|at| &line[at..]).unwrap_or("");
+        let item_ty = json_get_str(item, "type").unwrap_or_default();
+        match ty.as_str() {
+            "thread.started" => {
+                if let Some(t) = json_get_str(line, "thread_id") { *thread.lock().unwrap() = Some(t); }
+            }
+            "item.started" if item_ty == "mcp_tool_call" => {
+                let tool = json_get_str(item, "tool").unwrap_or_else(|| String::from("tool"));
+                let tid = json_get_str(item, "id").unwrap_or_default();
+                eprintln!("tether-bridge: [codex tool] {}", tool);
+                let _ = tx.send(Frame::acp(format!(
+                    "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"codex-live\",\"update\":{{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"{}\",\"title\":\"{}\",\"status\":\"running\"}}}}}}",
+                    json_escape(&tid), json_escape(&tool)
+                ).as_bytes()));
+            }
+            "item.completed" if item_ty == "agent_message" => {
+                if let Some(text) = json_get_str(item, "text").filter(|t| !t.is_empty()) { let _ = tx.send(acp_text_chunk("codex-live", &text)); }
+            }
+            "turn.completed" if !ended => { ended = true; done(&tx); }
+            "turn.failed" | "error" if !ended => {
+                let why = json_get_str(line, "message").unwrap_or_else(|| String::from("Codex reported an error"));
+                let _ = tx.send(acp_text_chunk("codex-live", &format!("[codex] {}", why)));
+                if ty == "turn.failed" { ended = true; done(&tx); }
+            }
+            _ => {}
+        }
+    }
+    if !ended {
+        let _ = err_reader.join();
+        let why = last_err.lock().unwrap().clone();
+        let why = if why.is_empty() { String::from("Codex stopped without answering.") } else { why };
+        let _ = tx.send(acp_text_chunk("codex-live", &format!("[codex] {}", why)));
+        done(&tx);
     }
 }
 
@@ -1069,7 +1231,7 @@ fn dispatch_incoming_frame(
                 // The app picks the agent: the old backend ends, the new one starts.
                 if json_get_str(s, "method").as_deref() == Some("tether/agent") {
                     let agent = json_get_str(s, "agent").unwrap_or_else(|| cfg.agent.clone());
-                    let agent = if agent == "claude" { String::from("claude") } else { String::from("antigravity") };
+                    let agent = match agent.as_str() { "claude" | "codex" => agent, _ => String::from("antigravity") };
                     eprintln!("tether-bridge: SexOS selected agent {}", agent);
                     *acp = AcpBackend::start_agent(cfg, &agent, out_tx.clone());
                     *state.agent.lock().unwrap() = agent.clone();
@@ -1159,6 +1321,17 @@ pub fn handle_sexos_session(
         }
     };
 
+    // A live session from the same machine (another copy of the app) keeps the link;
+    // this one is refused instead of preempting it. A session that has gone quiet (no
+    // frame for DUPLICATE_LIVE) is taken over as before: that is a reconnect.
+    let ip = peer.rsplit_once(':').map(|(h, _)| String::from(h)).unwrap_or_else(|| peer.clone());
+    if let Some((live_ip, at)) = state.live_peer.lock().unwrap().clone() {
+        if live_ip == ip && at.elapsed() < DUPLICATE_LIVE && state.connected.load(Ordering::SeqCst) {
+            eprintln!("tether-bridge: refused {}: another Tether on that machine is connected and live", peer);
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+    }
     let my_gen = state.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let stream = Arc::new(stream);
 
@@ -1263,6 +1436,10 @@ pub fn handle_sexos_session(
             }
             Ok(n) => {
                 last_rx = Instant::now();
+                if state.session_gen.load(Ordering::SeqCst) == my_gen {
+                    let ip = peer.rsplit_once(':').map(|(h, _)| String::from(h)).unwrap_or_else(|| peer.clone());
+                    *state.live_peer.lock().unwrap() = Some((ip, last_rx));
+                }
                 if let Err(e) = dec.push(&tmp[..n]) {
                     disconnect_reason = format!("buffer error: {:?}", e);
                     break;
@@ -1298,6 +1475,7 @@ pub fn handle_sexos_session(
         *state.peer_addr.lock().unwrap() = None;
         *state.out_tx.lock().unwrap() = None;
         *state.active_stream.lock().unwrap() = None;
+        *state.live_peer.lock().unwrap() = None;
     }
 
     // CRITICAL: drop `acp` (kills child & closes its stdout reader's `out_tx` clone)
@@ -1381,6 +1559,7 @@ pub fn start_test_bridge(pin: Option<String>) -> (String, String, Arc<BridgeStat
         mock_acp: true,
         agent: String::from("antigravity"),
         claude_cmd: Vec::new(),
+        codex_cmd: Vec::new(),
         workdir: None,
     });
     let st = Arc::clone(&state);
@@ -1400,4 +1579,67 @@ pub fn start_test_bridge(pin: Option<String>) -> (String, String, Arc<BridgeStat
         }
     });
     (listen_addr, ctrl_addr, state)
+}
+
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+
+    /// A stand-in `codex`: prints `codex exec --json` events, its last argument echoed
+    /// in the agent message, so the test sees what each run was asked and whether it resumed.
+    fn fake_codex() -> String {
+        let path = std::env::temp_dir().join(format!("fake-codex-{}.sh", std::process::id()));
+        std::fs::write(&path, concat!(
+            "#!/bin/sh\n",
+            "for a in \"$@\"; do last=\"$a\"; done\n",
+            "case \" $* \" in *\" resume \"*) r=1;; *) r=0;; esac\n",
+            "echo '{\"type\":\"thread.started\",\"thread_id\":\"t-123\"}'\n",
+            "echo '{\"type\":\"turn.started\"}'\n",
+            "echo '{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"mcp_tool_call\",\"server\":\"sexos-tether\",\"tool\":\"sysinfo\",\"status\":\"in_progress\"}}'\n",
+            "printf '{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"agent_message\",\"text\":\"resume=%s last=%s\"}}\\n' \"$r\" \"$(printf %s \"$last\" | tail -c 5)\"\n",
+            "echo '{\"type\":\"turn.completed\",\"usage\":{}}'\n",
+        )).unwrap();
+        path.display().to_string()
+    }
+
+    fn collect(rx: &mpsc::Receiver<Frame>, until_id: u64) -> Vec<String> {
+        let mut out = Vec::new();
+        let end = format!("\"id\":{},\"result\":{{\"stopReason\"", until_id);
+        while let Ok(f) = rx.recv_timeout(Duration::from_secs(10)) {
+            let s = String::from_utf8_lossy(&f.payload).into_owned();
+            let stop = s.contains(&end);
+            out.push(s);
+            if stop { break; }
+        }
+        out
+    }
+
+    #[test]
+    fn codex_backend_runs_then_resumes_its_thread() {
+        let (tx, rx) = mpsc::channel();
+        let cfg = BridgeConfig {
+            listen_addr: String::new(), control_addr: String::from("127.0.0.1:7179"), pin: None,
+            acp_cmd: Vec::new(), mock_acp: false, agent: String::from("codex"),
+            claude_cmd: Vec::new(), codex_cmd: vec![String::from("/bin/sh"), fake_codex()], workdir: None,
+        };
+        let mut acp = AcpBackend::start_agent(&cfg, "codex", tx);
+        acp.send_acp_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}");
+        let init = String::from_utf8_lossy(&rx.recv_timeout(Duration::from_secs(5)).unwrap().payload).into_owned();
+        assert!(init.contains("\"name\":\"Codex\""), "{init}");
+        acp.send_acp_json("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\"}");
+        assert!(String::from_utf8_lossy(&rx.recv_timeout(Duration::from_secs(5)).unwrap().payload).contains("codex-live"));
+
+        acp.send_acp_json("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"text\":\"hello\"}}");
+        let first = collect(&rx, 3).join("\n");
+        assert!(first.contains("\"title\":\"sysinfo\""), "{first}");
+        assert!(first.contains("resume=0 last=hello"), "{first}");
+        assert!(first.contains("\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}"), "{first}");
+
+        // The second message resumes the thread the first run named.
+        thread::sleep(Duration::from_millis(200));
+        acp.send_acp_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"text\":\"again\"}}");
+        let second = collect(&rx, 4).join("\n");
+        assert!(second.contains("resume=1 last=again"), "{second}");
+        assert!(second.contains("\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}"), "{second}");
+    }
 }

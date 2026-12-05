@@ -34,16 +34,18 @@ pub const TIGHT_HEAP_MAX_BLOCKS: usize = 4;
 /// Minimum free heap bytes required before allocating even a tiny cache in a fixed 128 KiB heap.
 pub const TIGHT_HEAP_MIN_FREE: usize = 64 * 1024;
 
-/// Base cache capacity when `sexfiles`'s service arena grew (64 blocks = 256 KiB).
+/// Base cache capacity when `sexfiles`'s service arena grew (256 blocks = 1 MiB).
 /// Exceeds `FIXED_HEAP_BYTES` so `data` allocates from the grown service arena rather than
 /// eating the 128 KiB fixed ELF heap, while staying small enough for tight QEMU gates.
-pub const GROWN_HEAP_BASE_CAPACITY: usize = 64;
+pub const GROWN_HEAP_BASE_CAPACITY: usize = 256;
+/// The smallest a grown-arena cache falls back to when the larger tiers do not fit.
+pub const GROWN_HEAP_FLOOR_CAPACITY: usize = 64;
 
-/// Medium cache capacity when grown heap already exceeds 16 MiB (256 blocks = 1 MiB).
-pub const GROWN_HEAP_MID_CAPACITY: usize = 256;
+/// Medium cache capacity when grown heap already exceeds 16 MiB (512 blocks = 2 MiB).
+pub const GROWN_HEAP_MID_CAPACITY: usize = 512;
 
-/// High cache capacity when grown heap already exceeds 64 MiB (512 blocks = 2 MiB).
-pub const GROWN_HEAP_HIGH_CAPACITY: usize = 512;
+/// High cache capacity when grown heap already exceeds 64 MiB (1024 blocks = 4 MiB).
+pub const GROWN_HEAP_HIGH_CAPACITY: usize = 1024;
 
 /// Heap snapshot used to size the lazy page cache without starving `sexfiles`'s 128 KiB
 /// fixed ELF heap or tight QEMU `program_frames`.
@@ -95,8 +97,10 @@ pub const MAX_STREAMS: usize = 8;
 /// Initial adaptive read-ahead window (blocks) once a sequential stream is detected.
 pub const INITIAL_AHEAD_WINDOW: usize = 4;
 
-/// Maximum adaptive read-ahead window (blocks = 128 KiB).
-pub const MAX_AHEAD_WINDOW: usize = 32;
+/// Maximum adaptive read-ahead window (128 blocks = 512 KiB): on NVMe one command's
+/// fixed cost (~60-150 µs on the x17's drive) is worth 100+ KiB of transfer, so small
+/// windows made sequential reads command-bound at ~60 MiB/s.
+pub const MAX_AHEAD_WINDOW: usize = 128;
 
 /// Small forward gap (in blocks) still recognized as part of the same sequential stream.
 const STREAM_GAP_TOLERANCE: u64 = 2;
@@ -237,6 +241,7 @@ impl PageCache {
             for &tier in &[
                 GROWN_HEAP_MID_CAPACITY,
                 GROWN_HEAP_BASE_CAPACITY,
+                GROWN_HEAP_FLOOR_CAPACITY,
             ] {
                 if tier < target {
                     if let Some(cache) = Self::try_new(tier) {

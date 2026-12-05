@@ -76,7 +76,7 @@ fn live_search_filtering_and_backspace() {
         assert!(n >= 1, "expected match for '{}'", query);
         assert_eq!(CATALOG[order[0]].id, "splicy", "query '{}'", query);
         assert_eq!(CATALOG[order[0]].category, Category::Media);
-        assert_eq!(CATALOG[order[0]].target, LaunchTarget::Program("splicy"));
+        assert_eq!(CATALOG[order[0]].target, LaunchTarget::Program("splicy-studio"));
     }
 
     // Search "polyamour" and "3d" -> Polyamour.

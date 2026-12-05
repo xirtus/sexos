@@ -1,0 +1,1 @@
+div.card:has(> button.cta):is([data-role='primary']) { & > .cta { width: calc(100% - 2rem); } } @property --accent { syntax: '<color>'; inherits: true; initial-value: #ff4488; } calc(min(100vw, 1280px) / 2 + clamp(8px, 2rem, 32px)) (prefers-color-scheme: dark) and (min-width: 768px)

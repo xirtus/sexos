@@ -25,6 +25,16 @@ def function(source, name):
     raise ValueError('unterminated production function: ' + name)
 
 
+def module(source, name):
+    start = source.index('pub mod ' + name + ' {')
+    depth = 0
+    for end in range(source.index('{', start), len(source)):
+        depth += (source[end] == '{') - (source[end] == '}')
+        if depth == 0:
+            return source[start:end + 1] + '\n'
+    raise ValueError('unterminated production module: ' + name)
+
+
 def constant(source, name):
     matches = re.findall(r'^(?:pub )?const ' + re.escape(name) + r':[^;]+;', source, re.M)
     if len(matches) != 1:
@@ -43,7 +53,7 @@ def harness(root):
     if len(binding) != 1:
         raise ValueError('production Binding layout changed')
     return ('#![allow(dead_code)]\nmod sex_pdx {\n'
-            + 'pub mod fs { ' + constant(wire, 'PATH_BYTES') + constant(wire, 'ARGS_MAX') + '}\n'
+            + 'pub mod fs { ' + constant(wire, 'PATH_BYTES') + constant(wire, 'ARGS_MAX') + module(wire, 'saving') + '}\n'
             + 'pub mod console_relay { ' + constant(relay, 'GRANT_TOKEN') + '}\n'
             + 'pub mod package { ' + constant(package, 'GRANT_TOKEN') + '}\n'
             + 'pub mod program_store { ' + constant(store, 'BIN') + constant(store, 'NAME_BYTES')
@@ -101,6 +111,14 @@ fn prepare(parent: &[u8], picked: &[u8], program: &[u8], args: &[u8]) -> Option<
     assert_eq!(prepare(b"@/shared/item", b"", b"/bin/term", b"@/shared/itemx"), None);
     assert!(prepare(b"", b"@/picked", b"/bin/term", b"@/picked/file").is_some());
     assert_eq!(prepare(b"@/", b"", b"/bin/term", b"@/shared/../secret"), None);
+}
+#[test] fn a_given_file_may_be_replaced_through_its_saving_name_only() {
+    let confined = |args: &[u8], picked: &[u8], path: &[u8]| { let mut out = [0; w::PATH_BYTES]; confine(&binding(args, picked), path, &mut out).map(|n| out[..n].to_vec()) };
+    assert_eq!(confined(b"", b"@/home/a/doc.txt", b"@/home/a/.doc.txt.saving"), Some(b"/home/a/.doc.txt.saving".to_vec()));
+    assert_eq!(confined(b"@/home/a/doc.txt", b"", b"@/home/a/.doc.txt.saving"), Some(b"/home/a/.doc.txt.saving".to_vec()));
+    for path in [b"@/home/a/.other.saving".as_slice(), b"@/home/a/.doc.txt", b"@/home/.doc.txt.saving", b"@/home/a/x"] {
+        assert_eq!(confined(b"", b"@/home/a/doc.txt", path), None);
+    }
 }
 #[test] fn program_path_checks_remain_unchanged() {
     assert_eq!(prepare(b"@/tools", b"", b"@/tools/helper", b""), Some(b"/tools/helper".to_vec()));

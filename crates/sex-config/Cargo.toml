@@ -8,6 +8,7 @@ license = "GPL-2.0-or-later OR MIT"
 argon2 = { version = "0.5", default-features = false, optional = true }
 leeloo-accounts = { path = "../leeloo-accounts", default-features = false, optional = true }
 leeloo-trousseau = { path = "../leeloo-trousseau", optional = true }
+leeloo-keychain = { path = "../leeloo-keychain", optional = true }
 leeloo-wink = { path = "../leeloo-wink", default-features = false, optional = true }
 
 [features]
@@ -16,6 +17,8 @@ password = ["dep:argon2"]
 accounts = ["dep:leeloo-accounts", "leeloo-accounts/wink", "dep:leeloo-wink", "leeloo-wink/crypto"]
 # Files serves backup and restore (`trousseau::Trousseau`).
 trousseau = ["dep:leeloo-trousseau"]
+# Files serves the Leeloo keychain (`keychain::Keychain`).
+keychain = ["dep:leeloo-keychain"]
 
 [dev-dependencies]
 leeloo-wink = { path = "../leeloo-wink", features = ["software-phone"] }

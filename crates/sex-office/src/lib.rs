@@ -13,6 +13,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use sex_font::Font;
 
+pub mod dialog;
+
 /// A rectangle of pixels, rows `stride` apart.
 pub struct Canvas<'a> {
     pub px: &'a mut [u32],
