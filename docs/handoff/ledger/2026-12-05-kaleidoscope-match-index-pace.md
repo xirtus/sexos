@@ -39,3 +39,16 @@ the bar is being edited, page timers now wait 120 ms after each key (at most one
 second in a row), so the next key is handled at once. A click that lands while a
 long script or layout is already running still waits for it; `[web.pace]`
 `worst_tick_ms` on the x17 will size that.
+
+## Stop during a page's own scripts (same day)
+
+`stop_asked` only covered network waits. A page's loading scripts (YouTube: seconds)
+still held the window. Now the script engine's own clock reads (QuickJS's interrupt
+check, so also inside one long script) ask `Document::stop`; Kaleidoscope's
+`script_stop` looks at arrived input every 16 ms through the new `sex_app::urgent`
+(no `Window` needed; every message but plain pointer moves stays queued in the
+mailbox, in order). Escape, a Control/Alt shortcut, a click in the bar or tabs, or
+closing the window ends the running script as one that ran out of time, skips the
+remaining loading scripts and `ready`, and the queued click or key then does its own
+work (a click on Stop does not become a Reload). Log: `[web.stop] script=1`.
+Test: `stop_hook_ends_a_running_script_and_the_page_lives_on` (sex-js, both tiers).

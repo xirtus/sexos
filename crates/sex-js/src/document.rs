@@ -91,6 +91,9 @@ pub struct Document {
     pointer_events: Vec<bool>,
     /// Supplies the monotonic clock.
     pub clock: fn() -> u64,
+    /// Asked while a script runs (from the engine's own clock reads): true ends the
+    /// script as one that ran out of time. For the browser's Stop.
+    pub stop: Option<fn() -> bool>,
     /// Canvas 2D command batches not yet drawn, by canvas element.
     pub canvas_queue: Vec<(NodeId, String)>,
     /// Text width for `measureText`: (CSS font, text) to pixels.
@@ -271,7 +274,7 @@ fn rough_measure(font: &str, text: &str) -> i32 {
 
 impl Document {
     pub fn new(dom: Dom, url: &str, viewport: (i32, i32), clock: fn() -> u64) -> Self {
-        Self { canvas_pixels: None, #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), history: None, viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), fetch_aborts: Vec::new(), classic_scripts: Vec::new(), picture_asks: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), mse_trace: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, clock_epoch_ns: 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new(), wasm: Default::default(), workers: Default::default() }
+        Self { canvas_pixels: None, #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), history: None, viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, stop: None, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), fetch_aborts: Vec::new(), classic_scripts: Vec::new(), picture_asks: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), mse_trace: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, clock_epoch_ns: 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new(), wasm: Default::default(), workers: Default::default() }
     }
 
     /// Takes each element's laid-out box from the browser's layout, for
@@ -390,7 +393,11 @@ impl Page for Document {
     fn sync_wasm_memory(&mut self, world: u8, id: u32, bytes: &mut [u8], write: bool) -> bool {
         self.wasm.sync_memory(world, id, bytes, write)
     }
-    fn now_ns(&mut self) -> u64 { (self.clock)() }
+    fn now_ns(&mut self) -> u64 {
+        // Far past any deadline: the engine's interrupt check ends the running script.
+        if self.stop.is_some_and(|asked| asked()) { return i64::MAX as u64 / 2; }
+        (self.clock)()
+    }
     fn realtime_ns(&mut self) -> u64 { self.clock_epoch_ns.saturating_add((self.clock)()) }
     #[cfg(feature = "jit-profile")]
     fn profile_ns(&mut self) -> u64 { self.profile_clock.unwrap_or(self.clock)() }

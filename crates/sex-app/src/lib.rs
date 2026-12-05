@@ -53,6 +53,51 @@ fn is_answer(m: &sex_pdx::PdxMessage) -> bool { m.type_id == 1 && (m.caller_pd =
 /// A message from Shell: keys, pointer, resizes and closes for the main task's window.
 fn is_shell(m: &sex_pdx::PdxMessage) -> bool { m.caller_pd == SHELL && !launch::is_event(m) && !restricted_status::is_event(m) }
 
+/// What [`urgent`] saw arrive.
+#[derive(Clone, Copy, Default)]
+pub struct Urgent {
+    /// Escape was pressed.
+    pub escape: bool,
+    /// A key was pressed with Control or Alt held.
+    pub shortcut: bool,
+    /// Shell asked the window to close.
+    pub close: bool,
+    /// The main button went down here (window pixels).
+    pub press: Option<(i32, i32)>,
+}
+
+/// For a program in the middle of long work that cannot take events (a page script,
+/// a layout): looks at what has arrived for the window `target`/`task` without a
+/// [`Window`] and says whether the person asked for something that should end the
+/// work. Nothing is lost: every message but button-free pointer moves waits in the
+/// mailbox, in order, for the next [`Window::poll`].
+pub fn urgent(target: u32, task: u32) -> Urgent {
+    let mut seen = Urgent::default();
+    while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
+        if pages::told(&m) { continue; }
+        if !is_shell(&m) { if is_answer(&m) { mailbox::put(m); } continue; }
+        let args = [m.arg0, m.arg1, m.arg2];
+        if lifecycle::close_requested(m.type_id, m.caller_pd, args, target, task) {
+            seen.close = true;
+        } else if m.type_id == 0x202 && sex_pdx::pixel_region::resize_decode(m.arg0, m.arg1, m.arg2).is_none() {
+            if let Some(p) = sex_pdx::app_pointer::Pointer::decode(m.arg0, m.arg1, m.arg2) {
+                match p.kind {
+                    sex_pdx::app_pointer::Kind::Move => continue,
+                    sex_pdx::app_pointer::Kind::Down { button: 0 } => seen.press = Some((p.x as i32, p.y as i32)),
+                    _ => {}
+                }
+            } else if Key::decode_release(m.arg0, m.arg1, m.arg2).is_none() {
+                if let Some(k) = Key::decode(m.arg0, m.arg1, m.arg2) {
+                    if k.code == 0x01 { seen.escape = true; }
+                    if k.control || k.alt { seen.shortcut = true; }
+                }
+            }
+        }
+        mailbox::put(m);
+    }
+    seen
+}
+
 pub enum Event {
     Key(Key),
     /// A key pressed in this window went up (a modifier's too): the same key the press
