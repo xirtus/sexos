@@ -999,7 +999,8 @@ fn setup_out(out: setup::Out) -> bool {
 /// window closes. Every choice is a click (or the keys: Up/Down, Tab, Enter, Esc).
 fn first_start(window: &mut Window) {
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
-    let mut s = setup::Setup::new();
+    // A grafted system carries the language picked before the graft: setup speaks it.
+    let mut s = setup::Setup::suggesting(sex_app::settings::get(sex_config::id::LANGUAGE).unwrap_or(0));
     load_account(gui);
     if gui.account.exists { s.set_name(gui.account.name()); }
     let mut status: &[u8] = b"";

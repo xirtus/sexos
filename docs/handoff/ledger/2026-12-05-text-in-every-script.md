@@ -41,3 +41,21 @@ Boot-time cost of loading the 12 MB module still to be measured on the x17.
 
 Test: `cargo test -p settings every_language_draws_its_own_letters` (with
 TATAMI_SNAP_DIR it dumps languages.ppm); `bench_english_pages` (ignored) times pages.
+
+## Setup, Tatami and graft (same branch)
+
+- Setup starts with Language (nothing picked; the language in effect is "Suggested").
+  The assistant speaks the picked language at once, from the catalogues; the keyboard
+  and zone lists mark that language's usual ones "Suggested". Continue saves
+  `locale.language` and `locale.formats` = same.
+- Hebrew: the assistant is mirrored (`Glyphs::begin_mirror`/`end_mirror`: shapes drawn,
+  the frame flipped, text runs placed at their mirrored spots unflipped; hit regions
+  and check marks follow). Tatami panes mirror once their words are translated.
+- `sex_config::LAYOUTS` lists all 16 sex-keymap layouts (was only "us"), and the Shell
+  now applies `keyboard.layout` (it never read it before): first in the
+  Super+Ctrl+Space cycle, defaults after.
+- Zones appended (sex-config + sex-time): Europe/Belgrade, Asia/Tbilisi, Asia/Ho_Chi_Minh.
+- Tatami: Language & Region page (globe icon) with Language, Formats, Keyboard and live
+  samples; menus show languages by their own names and layouts by title.
+- Graft: Storage shows "The Grafted System Starts With" (language, keyboard, zone); the
+  installer writes those into the new store's /system/settings.toml.
