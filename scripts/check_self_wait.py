@@ -411,7 +411,7 @@ def _task_ordinals_ok(records):
 PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d657e10aa0aca89e34bdd2b632207aebe2e1655eeb5bc0a16a03b73c5fc',
  'servers/silk-shell/src/main.rs': 'wait-v2:0e6f27a786a0f5b098573068bfc77345fb22f6dadace57ace1c93ef7f53642c9',  # idle wait wakes every 100 ms only while boot still owes Spindle (quiet boot #1075; no observer change), 2026-12-05
  'crates/sex-pdx/src/system_stats.rs': '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6',
- 'crates/sex-pdx/src/crash_log.rs': '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e',  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
+ 'crates/sex-pdx/src/crash_log.rs': '817d25f30b2fd9be85644a4da0dcef1618a4d916c59a0e228b82bc492089302c',  # LOG_TAIL_BYTES 64 KiB -> 1 MiB (no observer change), 2026-12-05  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
  'crates/sex-pdx/src/web.rs': '8306dfdb3d2413bd996ebfa0601ffdb35b8036da5907191794b605924e1ce4cf',  # SEND_SECRET kind 23 for the Leeloo keychain (no observer change; PR 1087), 2026-12-04  # web protocol words for H2/H3 (no observer change), 2026-11-25
  # core_view: Relaxed reads only (reviewed by the microkernel thread, 2026-11-20); #396 Denim counter merged (x17 PR sweep, 2026-11-21).
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
