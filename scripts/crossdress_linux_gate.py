@@ -88,7 +88,10 @@ def main():
    assert 'crossdress-linux: hello from Linux userspace in a Drag VM' in serial,f'init never ran: {serial[-20:]!r}'
    assert 'crossdress-linux: child process runs' in serial,serial[-10:]
    ok=[l for l in serial if l.startswith('crossdress-linux: userspace ok ')]
-   assert ok and re.match(r'crossdress-linux: userspace ok pid=1 syscalls=10000 child_exit=7 kernel=\S+',ok[0]),ok
+   # Two runs on 2026-12-05 stopped after the child's line with no "userspace ok": say
+   # why the VM stopped and what the guest printed last (docs/ci/FLAKES.md).
+   why=re.search(r'\[drag\.vmm\.(stop|fail)\][^\n]*',text)
+   assert ok and re.match(r'crossdress-linux: userspace ok pid=1 syscalls=10000 child_exit=7 kernel=\S+',ok[0]),(ok,why[0] if why else None,serial[-8:])
    result=ok[0]
   stop=re.search(r'\[drag\.vmm\.stop\][^\n]*',text)
   assert 'KERNEL PANIC' not in t() and '[drag.fatal]' not in t()

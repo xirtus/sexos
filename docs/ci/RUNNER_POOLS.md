@@ -48,3 +48,10 @@ completely, and say in the conf what a miss would let through until the nightly 
 `[layout]` relink lines. A program's clean layout seed is saved next to its binary in the
 target cache and reused when the binary comes out unchanged (ledger
 2026-12-05-layout-seed-reuse.md). Baseline: 1675 s over 128 stages, Splicy Studio 829 s.
+
+## App-only pull requests
+
+System jobs (kernel models, proof builds, memory, drivers and disks, latency, Crossdress,
+JS JIT) carry +/- lines in `scripts/ci_paths.conf`: a pull request whose changes are all
+under apps those jobs do not launch (and ledger fragments) skips them; `build` accepts the
+skip. Flakes: `docs/ci/FLAKES.md`, found with `python3 scripts/ci/flakes.py`.

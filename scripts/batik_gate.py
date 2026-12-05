@@ -150,12 +150,14 @@ def main():
             time.sleep(0.15)
 
         def control(name):
-            matches = re.findall(rf'\[batik.control\] name={name} x=(-?\d+) y=(-?\d+)', text())
+            # Whole lines only: text() ends with the line being written, and a click once
+            # went to y=1 of a half-written "y=192" (docs/ci/FLAKES.md).
+            matches = re.findall(rf'\[batik.control\] name={name} x=(-?\d+) y=(-?\d+)\n', text())
             assert matches, f'control {name} not found'
             click_at(*map(int, matches[-1]))
 
         def canvas_coords():
-            matches = re.findall(r'\[batik.canvas\] x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)', text())
+            matches = re.findall(r'\[batik.canvas\] x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)\n', text())
             assert matches, 'no canvas rect reported'
             return list(map(int, matches[-1]))
 

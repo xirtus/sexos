@@ -165,6 +165,11 @@ impl Recorders {
                 // On the slice's own clock, not when this pass came: a late pass does not
                 // push every later piece back. A pass more than a slice late gives one piece.
                 let t = r.time(now);
+                // Slices this pass covers beyond its own (a pass held up by a slow encode
+                // or a busy page): their recording goes in this one piece, and the log
+                // says how many, so a check can count slices, not passes.
+                let merged = (t - r.last_piece) / r.timeslice - 1;
+                if merged > 0 { sex_pdx::serial_record!("[web.recorder.piece.late] id={} slices={} t={}", r.id, merged, t); }
                 r.last_piece = (r.last_piece + r.timeslice).max(t.saturating_sub(r.timeslice / 2));
                 r.piece(out);
             }
