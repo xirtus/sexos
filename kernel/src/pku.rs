@@ -1,8 +1,6 @@
 pub const KERNEL: u8 = 0;
 pub const SEXDISPLAY: u8 = 1;
-pub const SEXDRIVE: u8 = 2;
 pub const SEXFILES: u8 = 3;
-pub const SILK: u8 = 4;
 pub const SHARED: u8 = 14;
 pub const UNTRUSTED: u8 = 15;
 
@@ -72,10 +70,6 @@ pub unsafe fn wrpkru(mask: u32) {
     );
 }
 
-#[inline(always)]
-pub unsafe fn set_pkru(pkru: u32) {
-    wrpkru(pkru);
-}
 
 #[inline(always)]
 pub unsafe fn get_pkru() -> u32 {
@@ -85,35 +79,7 @@ pub unsafe fn get_pkru() -> u32 {
 /// A wrapper around the PKRU register.
 pub struct Pkru(pub u32);
 
-/// The PKU Warden: reports hardware security violations.
-pub fn pku_warden(fault_addr: u64, rip: u64, error_code: u64) {
-    let pkru = unsafe { rdpkru() };
-    let current_pd = crate::core_local::CoreLocal::get().current_pd();
-    
-    crate::serial_println!("------------------------------------------------------------");
-    crate::serial_println!("🔥 HARDWARE SECURITY VIOLATION: PKU LOCK ENGAGED 🔥");
-    crate::serial_println!("FAULT ADDR: {:#x}", fault_addr);
-    crate::serial_println!("FAULT RIP:  {:#x}", rip);
-    crate::serial_println!("CURRENT PD: {}", current_pd);
-    crate::serial_println!("PKRU STATE: {:#010x}", pkru);
 
-    let is_instr_fetch = (error_code & 0x10) != 0;
-    let is_write = (error_code & 0x02) != 0;
-
-    if is_instr_fetch {
-        crate::serial_println!("VIOLATION: Illegal Domain Execute (Bit 4 set)");
-    } else if is_write {
-        crate::serial_println!("VIOLATION: ReadOnly Capability Violation (Bit 1 set)");
-    } else {
-        crate::serial_println!("VIOLATION: Access Denied (Read/Data)");
-    }
-    crate::serial_println!("------------------------------------------------------------");
-}
-
-pub fn multicast_revoke_key(_key: u8) {
-    unsafe { crate::apic::send_ipi(0, 0x40, 0b11 << 18); }
-    crate::hal::tlb_flush_local();
-}
 
 pub unsafe fn tag_virtual_address(va: u64, pkey: u8) {
     use x86_64::registers::control::Cr3;

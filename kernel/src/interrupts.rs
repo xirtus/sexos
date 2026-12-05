@@ -108,7 +108,6 @@ pub struct SyscallRegs {
     pub r10: u64, pub r8:  u64, pub r9:  u64, pub rcx: u64, pub r11: u64,
 }
 
-static SYSCALL_STUB_ENTER_RAW: [u8; 23] = *b"syscall.stub.enter.raw\n";
 
 #[no_mangle]
 pub extern "C" fn syscall_stub_after_swapgs() {
