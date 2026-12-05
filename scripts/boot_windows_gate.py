@@ -4,6 +4,8 @@ a physical machine shows only the desktop and Spindle, in the saved theme."""
 import argparse,os,re,shutil,sys
 from pathlib import Path
 from quil_autosave_gate import boot
+from install_program import install
+ROOT=Path(__file__).resolve().parents[1]
 
 def run(iso,disk,out,tag,cpu,quiet):
  os.environ['SEXOS_GATE_CPU']=cpu
@@ -20,6 +22,9 @@ def main():
  p.add_argument('--out',required=True,type=Path);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
  base=os.environ.get('SEXOS_GATE_CPU','max,+pku,+rdseed')
  disk=a.out/'metal.img';shutil.copyfile(a.source_disk,disk)
+ # The Spindle program boot opens lives in the program store, like on a real disk.
+ term=(ROOT/'iso_root/programs/spindle').read_bytes();assert term[:4]==b'\x7fELF'
+ install(disk,[('spindle',term)])
  g,timer,windows=run(a.iso,disk,a.out,'metal',base+',hypervisor=off',True)
  try:
   print(f'[boot.windows.gate] metal timer={timer[0]!r} windows={windows[0]!r}',flush=True)
