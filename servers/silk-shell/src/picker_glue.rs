@@ -27,6 +27,7 @@ static mut FLOATED: Option<(u32, bool)> = None;
 
 pub(crate) unsafe fn receive(msg: &sex_pdx::PdxMessage) -> bool {
     if msg.type_id != OP_PICKER_SHOW && msg.type_id != OP_PICKER_DONE { return false; }
+    sex_pdx::serial_record!("[shell.picker.recv] op={:#x} caller={}/{} mode={}", msg.type_id, msg.caller_pd, msg.caller_task, msg.arg2);
     // Only the run itself speaks for its window.
     if msg.arg0 != msg.caller_pd as u64 || msg.arg1 != msg.caller_task as u64 {
         sex_pdx::serial_record!("[shell.picker.ignored] why=not-self caller={}/{} says={}/{}", msg.caller_pd, msg.caller_task, msg.arg0, msg.arg1);
