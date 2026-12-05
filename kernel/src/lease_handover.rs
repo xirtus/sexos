@@ -81,7 +81,8 @@ pub fn holder_died(pd: &ProtectionDomain) {
 /// The power broker asks to cut a group's power: only while every lease in it is parked.
 pub fn power_cut(group: u8) -> bool { table(|t| t.0.power_cut(group)).unwrap_or(true) }
 /// The group's power is back and its functions answer.
-pub fn power_restored(group: u8) { table(|t| t.0.power_restored(group)); }
+/// Power is back on the group: its generation, for the driver the broker wakes.
+pub fn power_restored(group: u8) -> u32 { table(|t| t.0.power_restored(group)).unwrap_or(0) }
 /// (leases enrolled in the group, one of them held), for the broker's record.
 pub fn group_state(group: u8) -> (bool, bool) { table(|t| t.0.group_state(group)).unwrap_or((false, false)) }
 

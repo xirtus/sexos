@@ -165,6 +165,8 @@ fn scan() -> Vec<Found> {
 /// `nvidia_driven`: the boot entry started `sexgpu-nv`, which boots NVIDIA GPUs
 /// itself; those stay powered for it.
 pub fn init(nvidia_driven: bool) {
+    // `CMDLINE=gpu=dormant`: the driver runs but waits to be woken, so the GPU starts parked.
+    let nvidia_driven = nvidia_driven && !crate::boot_option("gpu=dormant");
     let Some(hhdm) = crate::HHDM_REQUEST.response().map(|r| r.offset) else { return };
     let fb = crate::FB_REQUEST.response().and_then(|r| r.framebuffers().iter().next().map(|f| (f.address() as u64).wrapping_sub(hhdm)));
     let all = scan();
@@ -404,10 +406,10 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             || (o.cold && o.cold_generation > 0 && crate::service_restart::gpu_crash_power_cut_ready()
                 && quarantined_gpu_dma_quiet())) => {
             let on = power_on(o);
-            if on { crate::lease_handover::power_restored(index as u8); }
+            let generation = if on { crate::lease_handover::power_restored(index as u8) } else { 0 };
             #[cfg(feature = "diagnostic-gpu-elf-swap")]
             if on && o.recovery_only { survivor::report(o); }
-            [w::OK, on as u64, on as u64, 0, 0]
+            [w::OK, on as u64, on as u64, generation as u64, 0]
         }
         // Admission for a power cut: refused while a driver holds a lease behind it.
         w::DGPU_PREPARE if o.on && (!o.recovery_only || crash_power_cut_qualified(o)) => {

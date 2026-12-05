@@ -79,6 +79,8 @@ pub const HDA_ROUTE_OPEN_OP: u64 = 0x4e56_4852;
 pub const HDA_ROUTE_CLOSE_OP: u64 = 0x4e56_4843;
 pub const HDA_ROUTE_READY: u64 = 0x4844_5200_0000_0000;
 pub const HDA_ROUTE_CLOSED: u64 = 0x4844_4300_0000_0000;
+/// The ACPI service's route to PD53, for `WAKE_OP` (BOOT grants it when both run).
+pub const ACPI_SLOT: u64 = 63;
 /// Power broker -> PD53 (hybrid graphics): the GPU is powered, take the lease.
 /// arg0 = WAKE_VERSION, arg1 = the generation the broker read from `lease(SLOT)`,
 /// arg2 = 0. PD53 answers one word after its `lease_claim`: WAKE_STARTED, or the

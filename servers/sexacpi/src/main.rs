@@ -678,6 +678,7 @@ fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
     }
     p.on = r[0] == w::OK && r[1] != 0;
     let restored = p.on && r[2] != 0;
+    if p.on { wake_driver(p.g.gpu, r[3]); }
     serial_println!("[gpu.power.cycle] at={} on={} restored={}", p.g.gpu, p.on as u8, restored as u8);
     serial_println!("[sexacpi.gpu] at={} name=\"{}\" action=on ok={} restored={} answers={} by={}", p.g.gpu, p.g.label,
         p.on as u8, restored as u8, answers(p.g.gpu) as u8, why);
@@ -685,6 +686,15 @@ fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
     // powered with nothing able to turn it off.
     if !p.on { let (gpu_node, port_node, _, cut) = gpu_off(aml, &p.g); p.gpu_node = gpu_node; p.port_node = port_node; p.cut = cut; }
     p.on
+}
+
+/// Hybrid graphics: the GPU is powered at `generation`; its driver, waiting dormant, takes
+/// the lease now. No route (no NVIDIA driver in this boot entry): nothing to wake.
+fn wake_driver(gpu: Bdf, generation: u64) {
+    use sex_pdx::nvidia_gpu as nv;
+    if generation == 0 { return; }
+    let answer = sex_pdx::pdx_call_checked(nv::ACPI_SLOT, nv::WAKE_OP, nv::WAKE_VERSION, generation, 0);
+    serial_println!("[sexacpi.gpu.wake] at={} generation={} answer={:?}", gpu, generation, answer);
 }
 
 /// Back to D3cold the way boot does it.

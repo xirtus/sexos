@@ -178,11 +178,21 @@ impl<const N: usize> Table<N> {
         let mut held = false;
         for r in self.rows.iter_mut().flatten().filter(|r| r.group == group && !r.lease.may_cut_power()) { (r.wanted, held) = (true, true); }
         if held { return false; }
-        for r in self.rows.iter_mut().flatten().filter(|r| r.group == group) { let _ = r.lease.power_cut(); }
+        // One new generation for the whole group, past every row's own (a holder's own
+        // reset may have moved one row ahead), so the broker can name it in one word.
+        let top = self.rows.iter().flatten().filter(|r| r.group == group).map(|r| r.lease.generation()).max().unwrap_or(0);
+        for r in self.rows.iter_mut().flatten().filter(|r| r.group == group) {
+            let _ = r.lease.power_cut();
+            r.lease.generation = match top.wrapping_add(1) { 0 => 1, g => g };
+        }
         true
     }
-    pub fn power_restored(&mut self, group: u8) {
-        for r in self.rows.iter_mut().flatten().filter(|r| r.group == group) { r.lease.power_restored(); }
+    /// Power is back: the group's generation, which the broker hands to the driver it
+    /// wakes (0: nothing enrolled in the group).
+    pub fn power_restored(&mut self, group: u8) -> u32 {
+        let mut generation = 0;
+        for r in self.rows.iter_mut().flatten().filter(|r| r.group == group) { r.lease.power_restored(); generation = r.lease.generation(); }
+        generation
     }
     /// (a lease is enrolled in the group, one of them is held).
     pub fn group_state(&self, group: u8) -> (bool, bool) {
@@ -283,9 +293,27 @@ mod tests {
         assert!(!t.find(54, 28).unwrap().1.wanted);
         assert!(t.power_cut(0));
         assert_eq!(t.claim(54, 28, 1, false), Err((Refused::Unpowered.code(), 2)));
-        t.power_restored(0);
+        assert_eq!(t.power_restored(0), 2, "the broker learns the generation to wake with");
         assert_eq!(t.claim(54, 28, 1, false), Err((Refused::Stale { current: 2 }.code(), 2)));
         assert_eq!(t.claim(54, 28, 2, false), Ok((0, 2)));
+    }
+
+    #[test]
+    fn a_power_cut_gives_the_whole_group_one_generation() {
+        let mut t: Table<4> = Table::new();
+        t.enroll(53, 16, 0, true, true);
+        t.enroll(10, 160, 0, true, true);
+        t.enroll(9, 30, 1, true, true);
+        // The GPU's driver reset its own function: its row runs ahead of the HDA's.
+        t.rows[0].as_mut().unwrap().lease.holder_reset().unwrap();
+        t.release(53, 16).unwrap();
+        t.release(10, 160).unwrap();
+        assert!(t.power_cut(0));
+        assert_eq!(t.power_restored(0), 3);
+        assert_eq!(t.claim(53, 16, 3, false), Ok((0, 3)));
+        assert_eq!(t.claim(10, 160, 3, false), Ok((1, 3)));
+        assert_eq!(t.find(9, 30).unwrap().1.lease.generation(), 1, "another group is untouched");
+        assert_eq!(t.power_restored(2), 0, "nothing enrolled");
     }
 
     #[test]
