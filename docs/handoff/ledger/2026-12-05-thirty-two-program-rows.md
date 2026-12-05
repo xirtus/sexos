@@ -6,8 +6,8 @@ them. This is the last raise the BOOT catalog allows: rows past this are made at
 launch instead of at BOOT (plan "Programs without a fixed window count", stages 4-7,
 with the kernel's program manager work).
 
-- `app_catalog::INCARNATIONS` gains Program ordinals 17-32 through a `program()`
-  helper: targets 64-79, surfaces 375-390, Shell slots 472-535 (lifecycle, close,
+- `app_catalog::INCARNATIONS` gains Program ordinals 17-32, spelled out like the
+  earlier rows because several gates parse the catalog source: targets 64-79, surfaces 375-390, Shell slots 472-535 (lifecycle, close,
   activation, route). Catalog COUNT is 61 of the 64 the presentation, text-region
   and native-pixel masks allow; the incarnation-policy gate adds three synthetic
   rows on top, so 61 is the ceiling while those masks are one `u64`.
