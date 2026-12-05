@@ -1671,6 +1671,6 @@ fn handle_event(app: &mut ChatApp, window: &mut Window, ev: Event) -> bool {
             true
         }
         Event::Pointer(p) => app.handle_pointer(window, p),
-        Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => false,
+        Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_) => false,
     }
 }

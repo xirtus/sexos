@@ -926,7 +926,7 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
             }
-            Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => continue,
+            Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_) => continue,
             Event::Resize { .. } => {}
         }
         // A menu item or toolbar button chosen above.
