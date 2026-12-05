@@ -141,6 +141,13 @@ pub mod icon {
 
     /// The icon's name, or "" for none or an unknown number.
     pub fn name(i: u8) -> &'static str { NAMES.get(i as usize).copied().unwrap_or("") }
+
+    /// The number of the icon called `name` in `icons.txt`, or [`NONE`] when the
+    /// menu set has no such icon (toolkits that name icons by text use this).
+    pub fn by_name(name: &str) -> u8 {
+        if name.is_empty() { return NONE; }
+        NAMES.iter().position(|n| *n == name).map_or(NONE, |i| i as u8)
+    }
 }
 
 /// Up to `N` bytes of UTF-8 text. Control characters become spaces; a cut never
