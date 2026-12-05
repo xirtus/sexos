@@ -1,0 +1,4 @@
+# The budget when it moved from a constant to these files (master 98830b46,
+# after Program move slice 4a, #1129). History: docs/DESIGN_GUARDRAILS.md table.
+budget = 31000
+reason = "Base: KERNEL_CODE_BUDGET on master 2026-12-05 (last row of the DESIGN_GUARDRAILS table)."

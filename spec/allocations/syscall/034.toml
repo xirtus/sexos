@@ -1,0 +1,2 @@
+name = "SYSCALL_GET_TICKS"
+note = "SYSCALL_GET_TICKS — exposes kernel TICKS counter"

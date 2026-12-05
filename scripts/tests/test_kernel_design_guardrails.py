@@ -18,9 +18,29 @@ KERNEL = ROOT / "kernel"
 # Code lines of Rust under kernel/src, counted after rustfmt lays the code out its
 # standard way. Comments and blank lines are free, and so is readable layout: joining
 # statements on one line or deleting comments does not lower the count. Raising it is
-# allowed: say why in the budget table of docs/DESIGN_GUARDRAILS.md in the same PR.
+# allowed: say why in a new file under spec/kernel_budget/ in the same PR.
 # The goal is 17,000 (half of the 2026-12-04 kernel); each shrink stage lowers it.
-KERNEL_CODE_BUDGET = 30_900
+# The budget is the base file plus one `change` file per PR, so parallel PRs that
+# move it never edit the same line (spec/kernel_budget/README.md).
+BUDGET_DIR = ROOT / "spec" / "kernel_budget"
+
+
+def budget_entries():
+    entries = []
+    for path in sorted(BUDGET_DIR.glob("*.toml")):
+        data = tomllib.loads(path.read_text())
+        entries.append((path.name, data))
+    return entries
+
+
+def kernel_code_budget():
+    total = 0
+    for name, data in budget_entries():
+        total += data.get("budget", 0) + data.get("change", 0)
+    return total
+
+
+KERNEL_CODE_BUDGET = kernel_code_budget()
 
 # Compatibility layers and userspace stacks: libraries a program links, never the kernel.
 COMPAT_CRATES = {
@@ -98,8 +118,22 @@ class KernelGuardrails(unittest.TestCase):
         lines = formatted_kernel_code_lines()
         self.assertLessEqual(lines, KERNEL_CODE_BUDGET,
                              f"kernel/src has {lines} formatted code lines; over budget. Move the feature "
-                             "to a server, or raise the budget with a reason in docs/DESIGN_GUARDRAILS.md. "
+                             "to a server, or raise the budget: add spec/kernel_budget/<date>-<topic>.toml "
+                             f"with change = {lines - KERNEL_CODE_BUDGET} (or more) and a reason. "
                              "Comments do not count, so keep them.")
+
+    def test_kernel_budget_files(self):
+        entries = budget_entries()
+        bases = [name for name, data in entries if "budget" in data]
+        self.assertEqual(len(bases), 1, f"exactly one base file with `budget =` in spec/kernel_budget, got {bases}")
+        for name, data in entries:
+            self.assertRegex(name, r"^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.toml$", name)
+            self.assertEqual(set(data) - {"budget", "change", "reason"}, set(), name)
+            self.assertIsInstance(data.get("budget", data.get("change")), int, name)
+            self.assertTrue(str(data.get("reason", "")).strip(), f"{name} needs a reason")
+            if "change" in data:
+                self.assertNotIn("budget", data, name)
+        self.assertGreater(KERNEL_CODE_BUDGET, 0)
 
     def test_code_lines_skip_comments(self):
         self.assertEqual(code_lines("// a\n\nlet x = 1; // b\n/* c\n d */\n/// e\nfn f() {}\n"), 2)

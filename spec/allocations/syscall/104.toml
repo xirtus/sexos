@@ -1,0 +1,2 @@
+name = "SYS_SCHED"
+note = "SYS_SCHED: the caller's own deadline class."

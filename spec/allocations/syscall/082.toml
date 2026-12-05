@@ -1,0 +1,2 @@
+name = "SYS_PROGRAM_CODE"
+note = "SYS_PROGRAM_CODE: self-only, the run's own heap pages become code or data."

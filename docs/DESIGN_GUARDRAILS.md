@@ -27,8 +27,11 @@ do from ring 3. When a feature needs a little ring-0 help, add the smallest mech
 - The kernel's code has a budget (`KERNEL_CODE_BUDGET` in the host test): code lines under
   `kernel/src` after rustfmt lays the code out its standard way. Comments and blank lines
   are free, and joining statements on one line does not lower the count, so write the
-  kernel to be read. Raising it is allowed, but the PR that raises it says why in this
-  file's table below. Rows before 2026-12-04 count non-blank lines as written.
+  kernel to be read. Raising it is allowed, but the PR that raises it says why. Since
+  2026-12-05 every change to the budget is one new file in `spec/kernel_budget/`
+  (`change = +N` or `-N` and a `reason`), so parallel PRs never edit the same line; the
+  table below is the history up to then. Rows before 2026-12-04 count non-blank lines as
+  written.
 - Firmware is untrusted input. Running it in ring 0 (where PKU does not apply) is a
   kernel-growth decision that needs Andreas's OK, not a default.
 

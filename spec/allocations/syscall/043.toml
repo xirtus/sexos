@@ -1,0 +1,2 @@
+name = "SYS_MAP_PCI_BAR"
+note = "Existing ABI, now an idempotent boot BAR0 view query."

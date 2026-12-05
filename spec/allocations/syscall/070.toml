@@ -1,0 +1,2 @@
+name = "PDX_WAIT_SELF_TICKS"
+note = "PDX_WAIT_SELF_TICKS: bounded delay, current BOOT task only."
