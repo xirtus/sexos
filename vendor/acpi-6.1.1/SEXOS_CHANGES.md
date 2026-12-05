@@ -69,3 +69,6 @@
   field) found the way AML finds names. `sexacpi` logs firmware state with it.
 - `aml/mod.rs`: `Interpreter::take_last_error_site()` gives the method (and byte offset in its
   code) where the last failed evaluation stopped.
+- `aml/mod.rs`: `Acquire` answers False (0) when it got the mutex and True (Ones) when it
+  timed out. Upstream answered nothing, so `Local0 = Acquire (...)` stayed Uninitialized; the
+  x17 R1's `\MDBG` debug print failed on it, and with it the RTX 3070 `PG00._ON`/`_OFF`.

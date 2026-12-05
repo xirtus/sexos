@@ -922,12 +922,21 @@ where
                         let timeout = context.next_u16()?;
 
                         // TODO: should we do something with the sync level??
-                        if mutex == self.global_lock_mutex {
-                            self.acquire_global_lock(timeout)?;
+                        let acquired = if mutex == self.global_lock_mutex {
+                            self.acquire_global_lock(timeout)
                         } else {
-                            self.handler.acquire(mutex, timeout)?;
-                        }
+                            self.handler.acquire(mutex, timeout)
+                        };
 
+                        /*
+                         * SexOS: `Acquire` answers True (Ones) when it timed out and False when it
+                         * got the mutex (ACPI 6.5 §19.6.2). Upstream answered nothing, so
+                         * `Local0 = Acquire (MUTX, 1000)` left Local0 Uninitialized: the x17 R1's
+                         * debug-print helper `\MDBG` then failed `If (Local0 == Zero)`, and with
+                         * it the RTX 3070's `PG00._ON` and `_OFF` that call it.
+                         */
+                        let value = if acquired.is_ok() { 0 } else { u64::MAX };
+                        context.contribute_arg(Argument::Object(Object::Integer(value).wrap()));
                         context.retire_op(op);
                     }
                     Opcode::Release => {

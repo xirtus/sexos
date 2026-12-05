@@ -83,6 +83,26 @@ DefinitionBlock ("", "SSDT", 2, "SEXOS", "DGPUTEST", 0x00000001)
             }
         }
 
+        // The x17's \MDBG debug-print helper: Local0 = Acquire (...), then If (Local0 == Zero).
+        Mutex (MMUT, 0x00)
+        Name (PRNT, Zero)
+        Method (MDBG, 1, Serialized)
+        {
+            Local0 = Acquire (MMUT, 0x03E8)
+            If ((Local0 == Zero))
+            {
+                PRNT = Arg0
+                Release (MMUT)
+            }
+            Return (Local0)
+        }
+
+        Method (PGOF, 0, Serialized)
+        {
+            MDBG (0x55)
+            Return (0x0B)
+        }
+
         // A Name declared in a method that returns from inside a nested call, twice.
         Method (LOCL, 1, Serialized)
         {
