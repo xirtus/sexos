@@ -15,10 +15,13 @@ pub struct Tab {
     /// Byte offset of the first line shown, and the first column.
     pub top: usize,
     pub left: usize,
+    /// Autosave's watch on this tab: (edit version seen, when it was seen, when the
+    /// first unsaved edit was seen), in milliseconds.
+    pub edited: Option<(u64, u64, u64)>,
 }
 
 impl Tab {
-    pub fn new(path: &[u8], ed: Editor) -> Tab { Tab { lang: Lang::from_path(path), ed, path: path.to_vec(), top: 0, left: 0 } }
+    pub fn new(path: &[u8], ed: Editor) -> Tab { Tab { lang: Lang::from_path(path), ed, path: path.to_vec(), top: 0, left: 0, edited: None } }
     pub fn name(&self) -> &[u8] {
         if self.path.is_empty() { return b"untitled"; }
         self.path.rsplit(|b| *b == b'/').next().unwrap_or(&self.path)

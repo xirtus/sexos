@@ -42,6 +42,12 @@ pub trait Host {
     fn log(&mut self, line: &str);
     /// Ends the program.
     fn quit(&mut self);
+    /// Replaces a document whole and keeps what it replaced as a version (revision
+    /// history); `auto` marks an autosave. None where the system keeps no versions:
+    /// Quil then writes the file as before.
+    fn save_document(&mut self, _path: &[u8], _data: &[u8], _auto: bool) -> Option<Result<(), Err>> { None }
+    /// Whether saved documents save changes on their own (on by default in SexOS).
+    fn autosave(&self) -> bool { false }
 }
 
 /// The project folder through the host, for `quil_core::project`.

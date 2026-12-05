@@ -43,6 +43,11 @@ pub use host::{Host, HostFs, Pick, Stat};
 /// Files up to this size are read into memory when opened (so undo survives saving);
 /// bigger ones stay on disk and are read a block at a time.
 pub const IN_MEMORY: u64 = 32 << 20;
+/// Autosave: this long after the last edit, or this long after the first unsaved edit
+/// while typing goes on (as `sex_app::doc::Autosave`).
+pub const AUTOSAVE_IDLE_MS: u64 = 2_000;
+pub const AUTOSAVE_MAX_MS: u64 = 30_000;
+fn fnv(data: &[u8]) -> u64 { data.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
 /// Matches are counted for the find bar only in documents up to this size.
 const COUNT_LIMIT: usize = 8 << 20;
 /// Editor text sizes: (cell width, cell height) of Geist Mono.
@@ -300,6 +305,25 @@ impl App {
         // swap, then read from the new one.
         let target = if lazy { let mut t = path.clone(); t.extend_from_slice(b".quil-save"); t } else { path.clone() };
         let i = self.tabs.active;
+        // A document that fits in memory is replaced whole and its old text kept as a version.
+        if !lazy {
+            let text = self.tabs.list[i].ed.text();
+            if let Some(done) = h.save_document(&path, &text, false) {
+                return match done {
+                    Ok(()) => {
+                        let t = self.tab();
+                        t.path = path.clone();
+                        t.lang = highlight::Lang::from_path(&path);
+                        t.ed.mark_saved();
+                        t.edited = None;
+                        h.log(&format!("[quil.code.saved] path={} bytes={} hash={:016x} version=1", lossy(&path), text.len(), fnv(&text)));
+                        self.status = format!("Saved {}", lossy(self.tab().name()));
+                        true
+                    }
+                    Err(e) => { h.log(&format!("[quil.code.save.failed] status={}", e)); self.status = h.message(e); false }
+                };
+            }
+        }
         match Self::write_buffer(&self.tabs.list[i].ed.buf, &target, h) {
             Ok((n, hash)) => {
                 if lazy {
@@ -879,6 +903,45 @@ impl App {
         let x = x.min(self.lay.w - mw - 6).max(6);
         let y = if above { y - mh } else { y }.min(self.lay.h - mh - 6).max(6);
         self.menu = Some(Menu { at: Rect::new(x, y, mw, mh), rows, hover: None, main: false });
+    }
+
+    // ---- Autosave ----
+
+    /// Saves every named, changed tab that has rested `AUTOSAVE_IDLE_MS` since its last
+    /// edit, or has had unsaved edits for `AUTOSAVE_MAX_MS` while typing on. Call it often
+    /// (Quil's loop wakes every 100 ms). Untitled tabs and big lazily read files wait for
+    /// Ctrl+S. True when something was saved (redraw the title).
+    pub fn autosave(&mut self, h: &mut dyn Host) -> bool {
+        if !h.autosave() { return false; }
+        let now = h.ticks();
+        let mut saved = false;
+        for i in 0..self.tabs.list.len() {
+            let t = &mut self.tabs.list[i];
+            if t.path.is_empty() || !t.ed.modified() || t.ed.buf.len() as u64 > IN_MEMORY { t.edited = None; continue; }
+            let v = t.ed.version();
+            let (seen, at, first) = match t.edited { Some((seen, at, first)) if seen == v => (seen, at, first), Some((_, _, first)) => (v, now, first), None => (v, now, now) };
+            t.edited = Some((seen, at, first));
+            if now.saturating_sub(at) < AUTOSAVE_IDLE_MS && now.saturating_sub(first) < AUTOSAVE_MAX_MS { continue; }
+            let text = t.ed.text();
+            let path = t.path.clone();
+            match h.save_document(&path, &text, true) {
+                Some(Ok(())) => {
+                    let t = &mut self.tabs.list[i];
+                    t.ed.mark_saved();
+                    t.edited = None;
+                    h.log(&format!("[quil.code.autosaved] path={} bytes={} hash={:016x}", lossy(&path), text.len(), fnv(&text)));
+                    saved = true;
+                }
+                Some(Err(e)) => {
+                    // Try again after the next rest rather than every frame.
+                    self.tabs.list[i].edited = Some((v, now, now));
+                    h.log(&format!("[quil.code.autosave.failed] status={}", e));
+                    self.status = format!("Could not save {}: {}", lossy(self.tabs.list[i].name()), h.message(e));
+                }
+                None => { self.tabs.list[i].edited = None; return saved; }
+            }
+        }
+        saved
     }
 
     // ---- Idle ----

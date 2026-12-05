@@ -20,6 +20,8 @@ mod restricted_load;
 mod restricted_data;
 mod fs_service;
 mod file_locks;
+mod versions;
+mod versions_plan;
 pub mod page_cache;
 pub mod ipc_v2;
 mod organize;

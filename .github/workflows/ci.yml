@@ -270,8 +270,8 @@ jobs:
       run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau -p leeloo-keychain && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau,keychain && cargo test --locked -p sex-pdx --test lock_name --test wink_advert --test wink_lock && cargo test --locked -p wink
     - name: Valentine mail (IMAP IDLE + SMTP send-then-receive fixture, MIME, threads)
       run: cargo test --locked -p sex-mail
-    - name: SexOS filesystem check and repair (injected faults)
-      run: cargo test --locked --release -p sexfs --features repair --lib
+    - name: SexOS filesystem check and repair (injected faults), versions kept on save
+      run: cargo test --locked --release -p sexfs --features repair --lib && cargo test --locked --release -p sexfs --test keep_versions && cargo test --locked -p sex-pdx --test versions
     - name: SexOS filesystem against a model (small and at scale, verify after every operation), power cuts, atomic replace and the overwrite regression (negative controls)
       run: bash scripts/sexfs_host_gate.sh
     - name: Corset disks, GPT editor, FAT32/exFAT/SexFS formatters, SMART and BDSM encryption on the host

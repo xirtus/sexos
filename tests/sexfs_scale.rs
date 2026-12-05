@@ -409,3 +409,60 @@ fn a_power_cut_while_replacing_a_file_leaves_the_old_or_the_new_whole() {
     assert!(atomic_old > 0 && atomic_new > 0, "cuts must land both before and after the rename's commit");
     assert!(in_place_broken > 0, "the in-place control never lost the file: the cut misses the window");
 }
+
+/// A save that keeps the replaced file as a version (`rename_keeping`, autosave and
+/// revision history): a power cut anywhere in it leaves either the old file at its name
+/// and no version, or the new file at its name and the old one whole as the version.
+#[test]
+fn a_power_cut_while_saving_a_version_leaves_old_or_new_and_never_loses_the_version() {
+    let (blocks, cache) = (64 * 1024u64, 256usize);
+    let (mut before, mut after) = (0, 0);
+    for seed in 1..=120u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut fs = fresh(blocks, cache, [1, 64][seed as usize % 2]);
+        fs.mkdir(b"/home", 1).unwrap();
+        fs.mkdir(b"/home/.versions", 1).unwrap();
+        fs.mkdir(b"/home/.versions/doc", 1).unwrap();
+        for i in 0..30 {
+            let p = format!("/home/n{i}");
+            let id = fs.create(p.as_bytes(), 1).unwrap();
+            write_pieces(&mut fs, id, 0, &bytes(2000 + i, r.size().min(MIB)), 64 * 1024).unwrap();
+        }
+        let old = bytes(r.next(), 50 * 1024 + r.below(2 * MIB as u64) as usize);
+        let new = bytes(r.next(), 50 * 1024 + r.below(2 * MIB as u64) as usize);
+        let id = fs.create(b"/home/doc", 1).unwrap();
+        write_pieces(&mut fs, id, 0, &old, 64 * 1024).unwrap();
+        fs.commit().unwrap();
+        let span = (new.len() / BLOCK) as u64 + 40;
+        fs.device().crash_at = Some(fs.device().writes + 1 + r.below(span));
+        fs.device().seed = r.next();
+        let _ = (|| -> Result<()> {
+            let t = fs.create(b"/home/.doc.saving", 1)?;
+            write_pieces(&mut fs, t, 0, &new, 64 * 1024)?;
+            fs.rename_keeping(b"/home/.doc.saving", b"/home/doc", b"/home/.versions/doc/v1")?;
+            fs.commit()
+        })();
+        let (mut dev, mem) = fs.into_parts();
+        dev.cut();
+        let mut fs = Fs::mount(dev, mem).expect("every cut mounts");
+        fs.verify().unwrap();
+        let read = |fs: &mut Fs<'_, _>, path: &[u8]| -> Option<Vec<u8>> {
+            let st = fs.open(path).ok()?;
+            let mut got = vec![0u8; st.size as usize];
+            fs.read(st.id, 0, &mut got).unwrap();
+            Some(got)
+        };
+        let doc = read(&mut fs, b"/home/doc").expect("the file is still there");
+        let version = read(&mut fs, b"/home/.versions/doc/v1");
+        if doc == old {
+            assert!(version.is_none(), "seed {seed}: old file in place but a version appeared");
+            before += 1;
+        } else {
+            assert!(doc == new, "seed {seed}: {} bytes at the name, neither old nor new", doc.len());
+            assert!(version.as_deref() == Some(&old[..]), "seed {seed}: new file in place but the version is not the old file");
+            after += 1;
+        }
+    }
+    eprintln!("[sexfs.keep] before={before} after={after}");
+    assert!(before > 0 && after > 0, "cuts must land both before and after the keeping save's commit");
+}

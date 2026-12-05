@@ -22,6 +22,8 @@ pub struct MemHost {
     pub log: Vec<String>,
     pub now: u64,
     pub quit: bool,
+    /// Some: the host keeps versions and autosaves; each save's (path, replaced text, auto).
+    pub versions: Option<Vec<(Vec<u8>, Vec<u8>, bool)>>,
 }
 
 impl MemHost {
@@ -83,4 +85,10 @@ impl Host for MemHost {
     fn ticks(&self) -> u64 { self.now }
     fn log(&mut self, line: &str) { self.log.push(String::from(line)); }
     fn quit(&mut self) { self.quit = true; }
+    fn save_document(&mut self, path: &[u8], data: &[u8], auto: bool) -> Option<Result<(), u8>> {
+        let kept = self.versions.as_mut()?;
+        if let Some(old) = self.files.insert(path.to_vec(), data.to_vec()) { kept.push((path.to_vec(), old, auto)); }
+        Some(Ok(()))
+    }
+    fn autosave(&self) -> bool { self.versions.is_some() }
 }

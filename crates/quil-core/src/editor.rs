@@ -63,6 +63,8 @@ impl Editor {
     pub fn text(&self) -> Vec<u8> { self.buf.to_vec() }
     pub fn modified(&self) -> bool { self.version != self.saved }
     pub fn mark_saved(&mut self) { self.saved = self.version; }
+    /// Changes with every edit (and undo/redo): what autosave watches.
+    pub fn version(&self) -> u64 { self.version }
     /// After a save that rebased the buffer on the new file, old steps point at text
     /// that is gone.
     pub fn forget_history(&mut self) { self.undo.clear(); self.redo.clear(); self.group = None; }
