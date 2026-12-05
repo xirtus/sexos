@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `std::env::current_dir` and `set_current_dir` for SexOS programs (x86_64-sex-std.json).
+//! Working-directory and PATH-list operations for SexOS programs (x86_64-sex-std.json).
 //!
 //! Not compiled in the SexOS tree: scripts/sex_std_source.py puts it in place of std's
 //! `sys/paths/hermit.rs` and has the Hermit arm take `chdir` from it. The working folder
@@ -7,10 +7,11 @@
 //! (`/`), a folder in it, or a granted folder (`@/absolute/path`) that the program which
 //! started this run handed over with `Command::current_dir`.
 
-use crate::ffi::OsStr;
+use crate::ffi::{OsStr, OsString};
 use crate::io;
-use crate::os::hermit::ffi::OsStrExt;
+use crate::os::hermit::ffi::{OsStrExt, OsStringExt};
 use crate::path::{self, PathBuf};
+use crate::{fmt, slice};
 
 // crates/sex-std/src/sys.rs.
 unsafe extern "C" {
@@ -44,3 +45,46 @@ pub fn chdir(p: &path::Path) -> io::Result<()> {
 pub fn temp_dir() -> PathBuf {
     PathBuf::from("/tmp")
 }
+
+// Rustc searches PATH and target-spec paths even for --print=sysroot. The
+// unsupported std fallback panics on split_paths; SexOS uses Unix-style ':'.
+pub struct SplitPaths<'a>(slice::Split<'a, u8, fn(&u8) -> bool>);
+
+pub fn split_paths(unparsed: &OsStr) -> SplitPaths<'_> {
+    fn separator(byte: &u8) -> bool { *byte == b':' }
+    SplitPaths(unparsed.as_bytes().split(separator as fn(&u8) -> bool))
+}
+
+impl Iterator for SplitPaths<'_> {
+    type Item = PathBuf;
+
+    fn next(&mut self) -> Option<PathBuf> {
+        self.0.next().map(|part| PathBuf::from(OsStr::from_bytes(part)))
+    }
+}
+
+#[derive(Debug)]
+pub struct JoinPathsError;
+
+pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
+where
+    I: Iterator<Item = T>,
+    T: AsRef<OsStr>,
+{
+    let mut joined = Vec::new();
+    for (index, path) in paths.enumerate() {
+        let bytes = path.as_ref().as_bytes();
+        if bytes.contains(&b':') { return Err(JoinPathsError); }
+        if index > 0 { joined.push(b':'); }
+        joined.extend_from_slice(bytes);
+    }
+    Ok(OsString::from_vec(joined))
+}
+
+impl fmt::Display for JoinPathsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        "path segment contains separator `:`".fmt(f)
+    }
+}
+
+impl crate::error::Error for JoinPathsError {}

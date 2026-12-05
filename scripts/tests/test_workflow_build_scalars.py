@@ -80,6 +80,14 @@ class WorkflowBuildScalars(unittest.TestCase):
         condition=jobs['sexbuild-parity']['if']
         self.assertIn("github.event_name == 'schedule'",condition)
         self.assertIn("github.event_name == 'workflow_dispatch'",condition)
+        # Native rustc is hours long: narrowed by its inputs, and it reuses the built image.
+        self.assertEqual(jobs['native-rustc']['needs'],['changes','image'])
+        self.assertIn("needs.changes.outputs.rustc == 'true'",jobs['native-rustc']['if'])
+        self.assertEqual(
+            [s.get('uses') for s in jobs['native-rustc']['steps']].count('./.github/actions/image'),1
+        )
+        self.assertEqual(jobs['native-cargo']['needs'],['changes','image'])
+        self.assertIn("needs.changes.outputs.cargo == 'true'",jobs['native-cargo']['if'])
         for name,job in jobs.items():
             if name in ('changes','build') or name in scheduled:continue
             with self.subTest(job=name):

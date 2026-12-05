@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "rustc_sha256": "a8bad7eb9ca543e13344f30c5f31b5745ef26c87aa461eba37400cbcab3af2fb",
+  "core_sha256": "c3c5f465d95071e95816a4eccce3403d836686207182ce6ed788de338d9c8261",
+  "builtins_sha256": "9ed664b73b00faa519192c87773f284ee60a4a3840f2ace8f56e69c93f6cafdb",
+  "source_sha256": "c94548502c3c6e0041600878af4059cd11ea24e71a9253cc4f30291bdc8fbeb3",
+  "sysroot": "/sysroot",
+  "target": 43,
+  "task": 43,
+  "exit_status": 0,
+  "object_bytes": 1096,
+  "object_fnv": "b98325f8ec035ccb",
+  "command": "run rustc --edition=2024 --crate-type=lib --emit=obj --target x86_64-sex-std -o /hello.o /hello.rs"
+}

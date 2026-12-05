@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "curl"
+version = "0.4.50"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS stand-in: native cargo is built without this C-backed crate"
+
+[features]
+http2 = []
+static-curl = []
+force-system-lib-on-osx = []

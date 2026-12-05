@@ -4,7 +4,7 @@ Self-build path B, piece B1 (docs/handoff/SELF_BUILD_PLAN_2026_11_30.md): what c
 rustc ask of `std::fs` that `x86_64-sex-std` refused. A program no longer calls
 `sex_std::fs` helpers for these; unchanged `std::fs` code works.
 
-std (the build's copy, `scripts/sex_std_source.py`): `patches/rust-std/fs_sexos.py` lists
+std (the build's copy, `scripts/sex_std_source.py`): `patches/rust-std/std_edits.json` lists
 text edits to std's Hermit file backend (each must match exactly once, so a toolchain
 bump that moves the text stops the build and names the edit). After them:
 - `fs::rename`, `File::sync_all`/`sync_data`, `File::set_len`, `File::try_clone`,

@@ -1,0 +1,283 @@
+# SexOS B6: native cargo. Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b (src/tools/cargo).
+# SexOS arms beside the unix and windows ones: terminal width, child output pumps,
+# process replacement, path bytes, file-lock errors, job setup; and the sex-std link.
+# Also: program names resolve as they are (no PATH), and children share cargo's folder.
+--- a/src/tools/cargo/Cargo.toml	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/Cargo.toml	2026-12-05 20:58:57.563024128 +0000
+@@ -238,6 +238,9 @@
+ [target.'cfg(unix)'.dependencies]
+ libc.workspace = true
+ 
++[target.'cfg(target_os = "hermit")'.dependencies]
++sex-std = { path = "../../../../sexos-repo/crates/sex-std" }
++
+ [target.'cfg(target_os = "linux")'.dependencies]
+ cargo-credential-libsecret.workspace = true
+ 
+diff -ruN a/src/tools/cargo/crates/cargo-util/src/paths.rs b/src/tools/cargo/crates/cargo-util/src/paths.rs
+--- a/src/tools/cargo/crates/cargo-util/src/paths.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/paths.rs	2026-12-05 20:58:57.571957660 +0000
+@@ -120,6 +120,12 @@
+ ///
+ /// Returns an error if it cannot be found.
+ pub fn resolve_executable(exec: &Path) -> Result<PathBuf> {
++    // SexOS finds a program by its bare name (`/bin`, then the system's program store);
++    // neither is a folder this program can search, so the name stands as it is.
++    #[cfg(target_os = "hermit")]
++    if exec.components().count() == 1 && env::var_os("PATH").is_none() {
++        return Ok(exec.into());
++    }
+     if exec.components().count() == 1 {
+         let paths = env::var_os("PATH").ok_or_else(|| anyhow::format_err!("no PATH"))?;
+         let candidates = env::split_paths(&paths).flat_map(|path| {
+@@ -396,7 +402,7 @@
+         use std::os::unix::prelude::*;
+         Ok(path.as_os_str().as_bytes())
+     }
+-    #[cfg(windows)]
++    #[cfg(any(windows, target_os = "hermit"))]
+     {
+         match path.as_os_str().to_str() {
+             Some(s) => Ok(s.as_bytes()),
+@@ -415,7 +421,7 @@
+         use std::os::unix::prelude::*;
+         Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+     }
+-    #[cfg(windows)]
++    #[cfg(any(windows, target_os = "hermit"))]
+     {
+         use std::str;
+         match str::from_utf8(bytes) {
+@@ -630,6 +636,11 @@
+         // is only used for .dSYM directories on macos, but this shouldn't be
+         // accidentally relied upon.
+         use std::os::windows::fs::symlink_dir as symlink;
++        // SexOS has no symbolic links; the caller falls back to a copy.
++        #[cfg(target_os = "hermit")]
++        fn symlink(_src: &Path, _dst: &Path) -> std::io::Result<()> {
++            Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
++        }
+ 
+         let dst_dir = dst.parent().unwrap();
+         let src = if src.starts_with(dst_dir) {
+diff -ruN a/src/tools/cargo/crates/cargo-util/src/process_builder.rs b/src/tools/cargo/crates/cargo-util/src/process_builder.rs
+--- a/src/tools/cargo/crates/cargo-util/src/process_builder.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/process_builder.rs	2026-12-05 20:58:57.571792438 +0000
+@@ -505,6 +505,10 @@
+         if let Some(cwd) = self.get_cwd() {
+             command.current_dir(cwd);
+         }
++        // SexOS: every program has its own folder as `/`. Children of a build (rustc, the
++        // linker, build scripts) must name the same files as cargo, so they share its folder.
++        #[cfg(target_os = "hermit")]
++        command.env("SEXOS_SHARE_FOLDER", "1");
+         for (k, v) in &self.env {
+             match *v {
+                 Some(ref v) => {
+@@ -620,6 +624,24 @@
+     }
+ }
+ 
++#[cfg(target_os = "hermit")]
++mod imp {
++    use super::ProcessBuilder;
++    use anyhow::Result;
++    use std::io;
++
++    /// SexOS cannot replace a running program: run the child and let the caller exit with
++    /// its status.
++    pub fn exec_replace(process_builder: &ProcessBuilder) -> Result<()> {
++        process_builder.exec()
++    }
++
++    /// Long command lines travel in `SEXOS_ARGV` (sex-std), so there is no size error to retry.
++    pub fn command_line_too_big(_err: &io::Error) -> bool {
++        false
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use super::{ProcessBuilder, ProcessError};
+diff -ruN a/src/tools/cargo/crates/cargo-util/src/process_error.rs b/src/tools/cargo/crates/cargo-util/src/process_error.rs
+--- a/src/tools/cargo/crates/cargo-util/src/process_error.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/process_error.rs	2026-12-05 20:58:57.571699173 +0000
+@@ -138,6 +138,11 @@
+         }
+     }
+ 
++    #[cfg(target_os = "hermit")]
++    fn status_to_string(status: ExitStatus) -> String {
++        status.to_string()
++    }
++
+     #[cfg(windows)]
+     fn status_to_string(status: ExitStatus) -> String {
+         use windows_sys::Win32::Foundation::*;
+diff -ruN a/src/tools/cargo/crates/cargo-util/src/read2.rs b/src/tools/cargo/crates/cargo-util/src/read2.rs
+--- a/src/tools/cargo/crates/cargo-util/src/read2.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util/src/read2.rs	2026-12-05 20:58:57.571758405 +0000
+@@ -81,6 +81,56 @@
+     }
+ }
+ 
++#[cfg(target_os = "hermit")]
++mod imp {
++    use std::io;
++    use std::io::prelude::*;
++    use std::process::{ChildStderr, ChildStdout};
++    use std::sync::mpsc;
++
++    /// SexOS has no poll over pipes: one reader thread per pipe hands chunks to the caller's
++    /// thread, which keeps the callback contract (`data(is_stdout, buffer, eof)`).
++    pub fn read2(
++        out_pipe: ChildStdout,
++        err_pipe: ChildStderr,
++        data: &mut dyn FnMut(bool, &mut Vec<u8>, bool),
++    ) -> io::Result<()> {
++        let (send, receive) = mpsc::channel::<(bool, io::Result<Vec<u8>>)>();
++        fn pump(is_out: bool, mut pipe: impl Read + Send + 'static, send: mpsc::Sender<(bool, io::Result<Vec<u8>>)>) {
++            std::thread::spawn(move || {
++                let mut chunk = [0u8; 16 * 1024];
++                loop {
++                    let message = match pipe.read(&mut chunk) {
++                        Ok(count) => Ok(chunk[..count].to_vec()),
++                        Err(ref error) if error.kind() == io::ErrorKind::Interrupted => continue,
++                        Err(error) => Err(error),
++                    };
++                    let last = !matches!(&message, Ok(bytes) if !bytes.is_empty());
++                    if send.send((is_out, message)).is_err() || last {
++                        return;
++                    }
++                }
++            });
++        }
++        pump(true, out_pipe, send.clone());
++        pump(false, err_pipe, send);
++        let (mut out, mut err) = (Vec::new(), Vec::new());
++        let mut open = 2;
++        while open > 0 {
++            let Ok((is_out, message)) = receive.recv() else { break };
++            let bytes = message?;
++            let done = bytes.is_empty();
++            let buffer = if is_out { &mut out } else { &mut err };
++            buffer.extend_from_slice(&bytes);
++            data(is_out, buffer, done);
++            if done {
++                open -= 1;
++            }
++        }
++        Ok(())
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use std::io;
+diff -ruN a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs b/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs
+--- a/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/crates/cargo-util-terminal/src/shell.rs	2026-12-05 20:58:57.573925255 +0000
+@@ -645,6 +645,23 @@
+     }
+ }
+ 
++#[cfg(target_os = "hermit")]
++mod imp {
++    use super::{Shell, TtyWidth};
++
++    /// SexOS: Spindle tells a program its width in `COLUMNS`; there is no tty ioctl.
++    pub fn stderr_width() -> TtyWidth {
++        match std::env::var("COLUMNS").ok().and_then(|columns| columns.parse::<usize>().ok()) {
++            Some(columns) if columns > 0 => TtyWidth::Known(columns),
++            _ => TtyWidth::NoTty,
++        }
++    }
++
++    pub fn err_erase_line(shell: &mut Shell) {
++        let _ = shell.output.stderr().write_all(b"\x1B[K");
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use std::{cmp, mem, ptr};
+diff -ruN a/src/tools/cargo/credential/cargo-credential/src/stdio.rs b/src/tools/cargo/credential/cargo-credential/src/stdio.rs
+--- a/src/tools/cargo/credential/cargo-credential/src/stdio.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/credential/cargo-credential/src/stdio.rs	2026-12-05 20:58:57.584079452 +0000
+@@ -79,6 +79,25 @@
+     }
+ }
+ 
++#[cfg(target_os = "hermit")]
++mod imp {
++    use super::Stdio;
++    use std::{fs::File, io::Error};
++    // SexOS has no console device file and no descriptor swapping: a credential helper
++    // keeps the stdio it was started with.
++    pub const IN_DEVICE: &str = "";
++    pub const OUT_DEVICE: &str = "";
++    pub const NULL_DEVICE: &str = "";
++
++    pub struct ReplacementGuard;
++
++    impl ReplacementGuard {
++        pub(super) fn new(_stdio: Stdio, _replacement: &mut File) -> Result<ReplacementGuard, Error> {
++            Ok(ReplacementGuard)
++        }
++    }
++}
++
+ #[cfg(unix)]
+ mod imp {
+     use super::Stdio;
+--- a/src/tools/cargo/src/bin/cargo/main.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/src/bin/cargo/main.rs	2026-12-05 20:58:57.611517338 +0000
+@@ -1,3 +1,5 @@
++#[cfg(target_os = "hermit")]
++use sex_std as _;
+ use cargo::util::{self, CargoResult, closest_msg, command_prelude};
+ use cargo::workspace::features;
+ use cargo_util::{ProcessBuilder, ProcessError};
+@@ -336,7 +338,7 @@
+         .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+         .unwrap_or(false)
+ }
+-#[cfg(windows)]
++#[cfg(any(windows, target_os = "hermit"))]
+ fn is_executable<P: AsRef<Path>>(path: P) -> bool {
+     path.as_ref().is_file()
+ }
+--- a/src/tools/cargo/src/util/job.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/src/util/job.rs	2026-12-05 20:58:57.629513810 +0000
+@@ -21,6 +21,16 @@
+     unsafe { imp::setup() }
+ }
+ 
++#[cfg(target_os = "hermit")]
++mod imp {
++    pub type Setup = ();
++
++    /// SexOS ends a program's children with it; there is nothing to set up.
++    pub unsafe fn setup() -> Option<()> {
++        Some(())
++    }
++}
++
+ #[cfg(unix)]
+ mod imp {
+     use std::env;
+--- a/src/tools/cargo/src/util/flock.rs	2026-07-21 18:42:37.000000000 +0000
++++ b/src/tools/cargo/src/util/flock.rs	2026-12-05 20:58:57.627954178 +0000
+@@ -477,6 +477,11 @@
+     }
+ }
+ 
++#[cfg(target_os = "hermit")]
++fn error_unsupported(err: &std::io::Error) -> bool {
++    err.kind() == std::io::ErrorKind::Unsupported
++}
++
+ #[cfg(windows)]
+ fn error_unsupported(err: &std::io::Error) -> bool {
+     use windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION;

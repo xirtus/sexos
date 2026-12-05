@@ -1,0 +1,13 @@
+# SexOS B3: a statically linked compiler has no driver DLL to locate.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22, SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/compiler/rustc_session/src/filesearch.rs
++++ b/compiler/rustc_session/src/filesearch.rs
+@@ -179,7 +179,7 @@
+     Ok(rustc_fs_util::fix_windows_verbatim_for_gcc(&path))
+ }
+ 
+-#[cfg(target_os = "wasi")]
++#[cfg(any(target_os = "wasi", target_os = "hermit"))]
+ fn current_dll_path() -> Result<PathBuf, String> {
+     Err("current_dll_path is not supported on WASI".to_string())
+ }

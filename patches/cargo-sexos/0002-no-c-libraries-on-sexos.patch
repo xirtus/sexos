@@ -1,0 +1,723 @@
+# SexOS B6: native cargo. Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b (src/tools/cargo).
+# No C libraries on the SexOS host: git sources, the git-index registry, package VCS
+# info, the HTTP client and the last-use database become Rust stand-ins (target_os hermit only).
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/ops/cargo_package/mod.rs b/src/tools/cargo/src/ops/cargo_package/mod.rs
+--- a/src/tools/cargo/src/ops/cargo_package/mod.rs	2026-12-05 20:45:58.501511931 +0000
++++ b/src/tools/cargo/src/ops/cargo_package/mod.rs	2026-12-05 20:45:58.571062053 +0000
+@@ -46,6 +46,7 @@
+ use tracing::debug;
+ use unicase::Ascii as UncasedAscii;
+ 
++#[cfg_attr(target_os = "hermit", path = "vcs_sexos.rs")]
+ mod vcs;
+ mod verify;
+ 
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/ops/cargo_package/vcs_sexos.rs b/src/tools/cargo/src/ops/cargo_package/vcs_sexos.rs
+--- a/src/tools/cargo/src/ops/cargo_package/vcs_sexos.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/tools/cargo/src/ops/cargo_package/vcs_sexos.rs	2026-12-05 20:45:58.571351250 +0000
+@@ -0,0 +1,33 @@
++//! SexOS: `cargo package` in the native cargo records no VCS information (no git library).
++
++use crate::CargoResult;
++use crate::ops::PackageOpts;
++use crate::sources::PathEntry;
++use crate::workspace::{Package, Workspace};
++use serde::Serialize;
++
++/// Represents the VCS information when packaging.
++#[derive(Serialize)]
++pub struct VcsInfo {
++    git: GitVcsInfo,
++    /// Path to the package within repo (empty string if root).
++    path_in_vcs: String,
++}
++
++/// Represents the Git VCS information when packaging.
++#[derive(Serialize)]
++pub struct GitVcsInfo {
++    sha1: String,
++    #[serde(skip_serializing_if = "std::ops::Not::not")]
++    dirty: bool,
++}
++
++/// Always `None`: the package folder is never treated as a git work tree here.
++pub fn check_repo_state(
++    _p: &Package,
++    _src_files: &[PathEntry],
++    _ws: &Workspace<'_>,
++    _opts: &PackageOpts<'_>,
++) -> CargoResult<Option<VcsInfo>> {
++    Ok(None)
++}
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/sources/git/mod.rs b/src/tools/cargo/src/sources/git/mod.rs
+--- a/src/tools/cargo/src/sources/git/mod.rs	2026-12-05 20:45:58.502651014 +0000
++++ b/src/tools/cargo/src/sources/git/mod.rs	2026-12-05 20:45:58.572426889 +0000
+@@ -9,14 +9,19 @@
+ 
+ pub use self::source::GitSource;
+ pub use self::utils::{GitCheckout, GitDatabase, GitRemote, fetch, resolve_ref};
++#[cfg(not(target_os = "hermit"))]
+ mod known_hosts;
++#[cfg(not(target_os = "hermit"))]
+ mod oxide;
+ mod source;
++#[cfg_attr(target_os = "hermit", path = "sexos.rs")]
+ mod utils;
+ 
+ /// For `-Zgitoxide` integration.
+ pub mod fetch {
++    #[cfg(not(target_os = "hermit"))]
+     use crate::GlobalContext;
++    #[cfg(not(target_os = "hermit"))]
+     use crate::workspace::features::GitFeatures;
+ 
+     /// The kind remote repository to fetch.
+@@ -28,6 +33,7 @@
+         Registry,
+     }
+ 
++    #[cfg(not(target_os = "hermit"))]
+     impl RemoteKind {
+         /// Obtain the kind of history we would want for a fetch from our remote knowing if the target repo is already shallow
+         /// via `repo_is_shallow` along with gitoxide-specific feature configuration via `config`.
+@@ -57,5 +63,6 @@
+         }
+     }
+ 
++    #[cfg(not(target_os = "hermit"))]
+     pub type Error = gix::env::collate::fetch::Error<gix::refspec::parse::Error>;
+ }
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/sources/git/sexos.rs b/src/tools/cargo/src/sources/git/sexos.rs
+--- a/src/tools/cargo/src/sources/git/sexos.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/tools/cargo/src/sources/git/sexos.rs	2026-12-05 20:45:58.572573842 +0000
+@@ -0,0 +1,121 @@
++//! SexOS: the native cargo is built without libgit2 and gitoxide, so git dependencies and
++//! git-index registries report that they are unavailable. Builds from path, vendored and
++//! local-registry sources never reach this module's operations.
++
++use crate::sources::git::fetch::RemoteKind;
++use crate::util::GlobalContext;
++use crate::util::errors::CargoResult;
++use crate::workspace::GitReference;
++use git2::Oid;
++use std::path::Path;
++use url::Url;
++
++fn unavailable<T>(what: &str) -> CargoResult<T> {
++    anyhow::bail!(
++        "{what}: git repositories are not available in the native SexOS cargo yet; \
++         vendor the dependency (`cargo vendor`) or use a path dependency"
++    )
++}
++
++/// A short abbreviated OID.
++pub struct GitShortID(String);
++
++impl GitShortID {
++    pub fn as_str(&self) -> &str {
++        &self.0
++    }
++}
++
++/// A remote repository.
++#[derive(PartialEq, Clone, Debug)]
++pub struct GitRemote {
++    url: String,
++}
++
++/// A local clone of a remote repository's database. Never constructed on SexOS.
++pub struct GitDatabase {
++    never: std::convert::Infallible,
++}
++
++/// A local checkout of a particular revision. Never constructed on SexOS.
++pub struct GitCheckout<'a> {
++    never: std::convert::Infallible,
++    _db: std::marker::PhantomData<&'a GitDatabase>,
++}
++
++impl GitRemote {
++    pub fn new(url: &Url) -> GitRemote {
++        GitRemote { url: url.as_str().to_owned() }
++    }
++
++    pub(super) fn new_from_str(url: String) -> GitRemote {
++        GitRemote { url }
++    }
++
++    pub fn url(&self) -> &str {
++        &self.url
++    }
++
++    pub fn checkout(
++        &self,
++        _into: &Path,
++        _db: Option<GitDatabase>,
++        _manifest_reference: &GitReference,
++        _reference: &GitReference,
++        _gctx: &GlobalContext,
++    ) -> CargoResult<(GitDatabase, Oid)> {
++        unavailable(&format!("cannot fetch `{}`", self.url))
++    }
++
++    pub fn db_at(&self, _db_path: &Path) -> CargoResult<GitDatabase> {
++        unavailable(&format!("cannot open the clone of `{}`", self.url))
++    }
++}
++
++impl GitDatabase {
++    pub fn copy_to(&self, _rev: Oid, _dest: &Path, _gctx: &GlobalContext, _quiet: bool) -> CargoResult<GitCheckout<'_>> {
++        match self.never {}
++    }
++
++    pub fn to_short_id(&self, _revision: Oid) -> CargoResult<GitShortID> {
++        match self.never {}
++    }
++
++    pub fn contains(&self, _oid: Oid) -> bool {
++        match self.never {}
++    }
++
++    pub fn resolve(&self, _r: &GitReference) -> CargoResult<Oid> {
++        match self.never {}
++    }
++}
++
++impl<'a> GitCheckout<'a> {
++    pub fn update_submodules(&self, _gctx: &GlobalContext, _quiet: bool) -> CargoResult<()> {
++        match self.never {}
++    }
++}
++
++pub fn resolve_ref(_gitref: &GitReference, _repo: &git2::Repository) -> CargoResult<Oid> {
++    unavailable("cannot resolve a git reference")
++}
++
++pub fn fetch(
++    _repo: &mut git2::Repository,
++    remote_url: &str,
++    _manifest_reference: &GitReference,
++    _locked_reference: &GitReference,
++    _gctx: &GlobalContext,
++    _remote_kind: RemoteKind,
++) -> CargoResult<()> {
++    unavailable(&format!("cannot fetch `{remote_url}`"))
++}
++
++pub(crate) fn note_github_pull_request(_url: &str) -> Option<String> {
++    None
++}
++
++/// A full hexadecimal object id, or `None`.
++pub(super) fn rev_to_oid(rev: &str) -> Option<Oid> {
++    Oid::from_str(rev).ok().filter(|oid| oid.as_bytes().len() * 2 == rev.len())
++}
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/sources/path.rs b/src/tools/cargo/src/sources/path.rs
+--- a/src/tools/cargo/src/sources/path.rs	2026-12-05 20:45:58.503164585 +0000
++++ b/src/tools/cargo/src/sources/path.rs	2026-12-05 20:45:58.573034834 +0000
+@@ -19,8 +19,11 @@
+ use anyhow::Context as _;
+ use cargo_util::paths;
+ use filetime::FileTime;
++#[cfg(not(target_os = "hermit"))]
+ use gix::bstr::{BString, ByteVec};
++#[cfg(not(target_os = "hermit"))]
+ use gix::dir::entry::Status;
++#[cfg(not(target_os = "hermit"))]
+ use gix::index::entry::Stage;
+ use ignore::gitignore::GitignoreBuilder;
+ use tracing::{debug, info, trace, warn};
+@@ -430,6 +433,7 @@
+     }
+ }
+ 
++#[cfg(not(target_os = "hermit"))]
+ impl From<gix::dir::entry::Kind> for FileType {
+     fn from(value: gix::dir::entry::Kind) -> Self {
+         use gix::dir::entry::Kind;
+@@ -570,11 +574,15 @@
+ fn _list_files(pkg: &Package, gctx: &GlobalContext) -> CargoResult<Vec<PathEntry>> {
+     let root = pkg.root();
+     let no_include_option = pkg.manifest().include().is_empty();
++    #[cfg(not(target_os = "hermit"))]
+     let git_repo = if no_include_option {
+         discover_gix_repo(root)?
+     } else {
+         None
+     };
++    // SexOS: the native cargo carries no git library; packages list by walking the folder.
++    #[cfg(target_os = "hermit")]
++    let git_repo: Option<()> = None;
+ 
+     let mut exclude_builder = GitignoreBuilder::new(root);
+     if no_include_option && git_repo.is_none() {
+@@ -625,6 +633,7 @@
+     };
+ 
+     // Attempt Git-prepopulate only if no `include` (see rust-lang/cargo#4135).
++    #[cfg(not(target_os = "hermit"))]
+     if no_include_option {
+         if let Some(repo) = git_repo {
+             return list_files_gix(pkg, &repo, &filter, gctx);
+@@ -638,6 +647,7 @@
+ /// Returns [`Some(gix::Repository)`](gix::Repository) if the discovered repository
+ /// (searched upwards from `root`) contains a tracked `<root>/Cargo.toml`.
+ /// Otherwise, the caller should fall back on full file list.
++#[cfg(not(target_os = "hermit"))]
+ fn discover_gix_repo(root: &Path) -> CargoResult<Option<gix::Repository>> {
+     let repo = match gix::ThreadSafeRepository::discover(root) {
+         Ok(repo) => repo.to_thread_local(),
+@@ -686,6 +696,7 @@
+ /// This looks into Git sub-repositories as well, resolving them to individual files.
+ /// Symlinks to directories will also be resolved, but walked as repositories if they
+ /// point to one to avoid picking up `.git` directories.
++#[cfg(not(target_os = "hermit"))]
+ fn list_files_gix(
+     pkg: &Package,
+     repo: &gix::Repository,
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/sources/registry/mod.rs b/src/tools/cargo/src/sources/registry/mod.rs
+--- a/src/tools/cargo/src/sources/registry/mod.rs	2026-12-05 20:45:58.502950114 +0000
++++ b/src/tools/cargo/src/sources/registry/mod.rs	2026-12-05 20:45:58.572808081 +0000
+@@ -402,6 +402,7 @@
+ pub(crate) mod index;
+ pub use index::IndexSummary;
+ mod local;
++#[cfg_attr(target_os = "hermit", path = "remote_sexos.rs")]
+ mod remote;
+ 
+ /// Generates a unique name for [`SourceId`] to have a unique path to put their
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/sources/registry/remote_sexos.rs b/src/tools/cargo/src/sources/registry/remote_sexos.rs
+--- a/src/tools/cargo/src/sources/registry/remote_sexos.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/tools/cargo/src/sources/registry/remote_sexos.rs	2026-12-05 20:45:58.572908436 +0000
+@@ -0,0 +1,89 @@
++//! SexOS: a git-index registry cannot be read by the native cargo (no git library).
++//! Sparse (`sparse+https://`) registries, local registries and vendored sources are the
++//! supported kinds; this stand-in reports that for every index read.
++
++use crate::sources::registry::MaybeLock;
++use crate::sources::registry::download;
++use crate::sources::registry::{LoadResponse, RegistryConfig, RegistryData};
++use crate::util::cache_lock::CacheLockMode;
++use crate::util::errors::CargoResult;
++use crate::util::interning::InternedString;
++use crate::util::{Filesystem, GlobalContext};
++use crate::workspace::{PackageId, SourceId};
++use std::fs::File;
++use std::path::Path;
++
++pub struct RemoteRegistry<'gctx> {
++    name: InternedString,
++    index_path: Filesystem,
++    cache_path: Filesystem,
++    source_id: SourceId,
++    gctx: &'gctx GlobalContext,
++}
++
++impl<'gctx> RemoteRegistry<'gctx> {
++    pub fn new(source_id: SourceId, gctx: &'gctx GlobalContext, name: &str) -> RemoteRegistry<'gctx> {
++        RemoteRegistry {
++            name: name.into(),
++            index_path: gctx.registry_index_path().join(name),
++            cache_path: gctx.registry_cache_path().join(name),
++            source_id,
++            gctx,
++        }
++    }
++
++    fn unavailable<T>(&self) -> CargoResult<T> {
++        anyhow::bail!(
++            "registry `{}` uses a git index, which the native SexOS cargo cannot read; \
++             use its sparse index (`sparse+https://...`), a local registry or vendored sources",
++            self.source_id.display_registry_name()
++        )
++    }
++}
++
++#[async_trait::async_trait(?Send)]
++impl<'gctx> RegistryData for RemoteRegistry<'gctx> {
++    fn prepare(&self) -> CargoResult<()> {
++        self.unavailable()
++    }
++
++    fn index_path(&self) -> &Filesystem {
++        &self.index_path
++    }
++
++    fn cache_path(&self) -> &Filesystem {
++        &self.cache_path
++    }
++
++    fn assert_index_locked<'a>(&self, path: &'a Filesystem) -> &'a Path {
++        self.gctx.assert_package_cache_locked(CacheLockMode::DownloadExclusive, path)
++    }
++
++    async fn load(&self, _root: &Path, _path: &Path, _index_version: Option<&str>) -> CargoResult<LoadResponse> {
++        self.unavailable()
++    }
++
++    async fn config(&self) -> CargoResult<Option<RegistryConfig>> {
++        self.unavailable()
++    }
++
++    fn invalidate_cache(&self) {}
++
++    fn set_quiet(&mut self, _quiet: bool) {}
++
++    fn is_updated(&self) -> bool {
++        self.gctx.updated_sources().contains(&self.source_id)
++    }
++
++    async fn download(&self, _pkg: PackageId, _checksum: &str) -> CargoResult<MaybeLock> {
++        self.unavailable()
++    }
++
++    async fn finish_download(&self, pkg: PackageId, checksum: &str, data: &[u8]) -> CargoResult<File> {
++        download::finish_download(&self.cache_path, &self.gctx, self.name.clone(), pkg, checksum, data)
++    }
++
++    fn is_crate_downloaded(&self, pkg: PackageId) -> bool {
++        download::is_crate_downloaded(&self.cache_path, &self.gctx, pkg)
++    }
++}
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/util/mod.rs b/src/tools/cargo/src/util/mod.rs
+--- a/src/tools/cargo/src/util/mod.rs	2026-12-05 20:45:58.503743920 +0000
++++ b/src/tools/cargo/src/util/mod.rs	2026-12-05 20:45:58.574034392 +0000
+@@ -68,6 +68,7 @@
+ pub mod rustc;
+ mod semver_eval_ext;
+ mod semver_ext;
++#[cfg(not(target_os = "hermit"))]
+ pub mod sqlite;
+ pub mod time_span;
+ mod unhashed;
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/util/network/http_async_sexos.rs b/src/tools/cargo/src/util/network/http_async_sexos.rs
+--- a/src/tools/cargo/src/util/network/http_async_sexos.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/tools/cargo/src/util/network/http_async_sexos.rs	2026-12-05 20:45:58.573362526 +0000
+@@ -0,0 +1,90 @@
++//! SexOS: the native cargo's HTTP client. libcurl is not part of the build, so until the
++//! client over `std::net` and the system TLS lands, every request reports that registry
++//! network access is unavailable. Offline builds (vendored or local-registry sources)
++//! never make a request.
++
++use std::time::Duration;
++
++use crate::util::network::http::HandleConfiguration;
++
++type Response = http::Response<Vec<u8>>;
++type Request = http::Request<Vec<u8>>;
++type HttpResult<T> = std::result::Result<T, Error>;
++
++#[derive(Debug, Clone, thiserror::Error)]
++#[non_exhaustive]
++pub enum Error {
++    #[error(transparent)]
++    Multi(#[from] curl::MultiError),
++
++    #[error(transparent)]
++    Easy(#[from] curl::Error),
++
++    #[error(
++        "transfer too slow: failed to transfer more than {low_speed_limit} bytes in {}s (transferred {transferred} bytes)",
++        timeout_dur.as_secs()
++    )]
++    TooSlow {
++        low_speed_limit: u32,
++        timeout_dur: Duration,
++        transferred: u64,
++    },
++
++    #[error("failed to convert header value of `{name}` to string: {bytes:?}")]
++    BadHeader { name: String, bytes: Vec<u8> },
++
++    #[error(
++        "cannot reach `{url}`: network registry access is not available in the native SexOS cargo yet; \
++         build with `--offline` from vendored sources or a local registry"
++    )]
++    Unavailable { url: String },
++}
++
++/// HTTP client handle.
++#[derive(Debug)]
++pub struct Client {
++    _handle_config: (),
++}
++
++impl Client {
++    pub fn new(_handle_config: HandleConfiguration) -> Client {
++        Client { _handle_config: () }
++    }
++
++    pub fn request_blocking(&self, request: Request) -> HttpResult<Response> {
++        Err(Error::Unavailable { url: request.uri().to_string() })
++    }
++
++    pub async fn request(&self, request: Request) -> HttpResult<Response> {
++        self.request_blocking(request)
++    }
++
++    pub fn bytes_pending(&self) -> u64 {
++        0
++    }
++}
++
++pub trait ResponsePartsExtensions {
++    fn client_ip(&self) -> Option<&str>;
++    fn effective_url(&self) -> Option<&str>;
++}
++
++impl ResponsePartsExtensions for http::response::Parts {
++    fn client_ip(&self) -> Option<&str> {
++        None
++    }
++
++    fn effective_url(&self) -> Option<&str> {
++        None
++    }
++}
++
++impl ResponsePartsExtensions for Response {
++    fn client_ip(&self) -> Option<&str> {
++        None
++    }
++
++    fn effective_url(&self) -> Option<&str> {
++        None
++    }
++}
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/util/network/mod.rs b/src/tools/cargo/src/util/network/mod.rs
+--- a/src/tools/cargo/src/util/network/mod.rs	2026-12-05 20:45:58.503443555 +0000
++++ b/src/tools/cargo/src/util/network/mod.rs	2026-12-05 20:45:58.573398147 +0000
+@@ -8,6 +8,7 @@
+ use std::task::Poll;
+ 
+ pub mod http;
++#[cfg_attr(target_os = "hermit", path = "http_async_sexos.rs")]
+ pub mod http_async;
+ pub mod proxy;
+ pub mod retry;
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/util/network/retry.rs b/src/tools/cargo/src/util/network/retry.rs
+--- a/src/tools/cargo/src/util/network/retry.rs	2026-12-05 20:45:58.503535437 +0000
++++ b/src/tools/cargo/src/util/network/retry.rs	2026-12-05 20:45:58.573311553 +0000
+@@ -204,6 +204,8 @@
+             http_async::Error::TooSlow { .. } => return true,
+             http_async::Error::Multi(_) => {}
+             http_async::Error::BadHeader { .. } => {}
++            #[cfg(target_os = "hermit")]
++            http_async::Error::Unavailable { .. } => {}
+         }
+     }
+     if let Some(git_err) = err.downcast_ref::<git2::Error>() {
+@@ -226,11 +228,14 @@
+         }
+     }
+ 
+-    use gix::protocol::transport::IsSpuriousError;
++    #[cfg(not(target_os = "hermit"))]
++    {
++        use gix::protocol::transport::IsSpuriousError;
+ 
+-    if let Some(err) = err.downcast_ref::<crate::sources::git::fetch::Error>() {
+-        if err.is_spurious() {
+-            return true;
++        if let Some(err) = err.downcast_ref::<crate::sources::git::fetch::Error>() {
++            if err.is_spurious() {
++                return true;
++            }
+         }
+     }
+ 
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/workspace/global_cache_tracker_sexos.rs b/src/tools/cargo/src/workspace/global_cache_tracker_sexos.rs
+--- a/src/tools/cargo/src/workspace/global_cache_tracker_sexos.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/src/tools/cargo/src/workspace/global_cache_tracker_sexos.rs	2026-12-05 20:45:58.574608502 +0000
+@@ -0,0 +1,135 @@
++//! SexOS: the native cargo keeps no last-use database (upstream stores it in SQLite, a C
++//! library). Every "used" mark is dropped and automatic cache cleaning never runs, so
++//! `$CARGO_HOME` caches are only removed by hand.
++
++use crate::ops::CleanContext;
++use crate::util::Filesystem;
++use crate::util::interning::InternedString;
++use crate::workspace::gc::GcOpts;
++use crate::{CargoResult, GlobalContext};
++use std::time::{Duration, SystemTime};
++
++type Timestamp = u64;
++
++/// The key for a registry index entry.
++#[derive(Clone, Debug, Hash, Eq, PartialEq)]
++pub struct RegistryIndex {
++    pub encoded_registry_name: InternedString,
++}
++
++/// The key for a registry `.crate` entry.
++#[derive(Clone, Debug, Hash, Eq, PartialEq)]
++pub struct RegistryCrate {
++    pub encoded_registry_name: InternedString,
++    pub crate_filename: InternedString,
++    pub size: u64,
++}
++
++/// The key for a registry src directory entry.
++#[derive(Clone, Debug, Hash, Eq, PartialEq)]
++pub struct RegistrySrc {
++    pub encoded_registry_name: InternedString,
++    pub package_dir: InternedString,
++    pub size: Option<u64>,
++}
++
++/// The key for a git db entry.
++#[derive(Clone, Debug, Hash, Eq, PartialEq)]
++pub struct GitDb {
++    pub encoded_git_name: InternedString,
++}
++
++/// The key for a git checkout entry.
++#[derive(Clone, Debug, Hash, Eq, PartialEq)]
++pub struct GitCheckout {
++    pub encoded_git_name: InternedString,
++    pub short_name: InternedString,
++    pub size: Option<u64>,
++}
++
++/// Tracking for the global shared cache: empty on SexOS.
++#[derive(Debug)]
++pub struct GlobalCacheTracker(());
++
++impl GlobalCacheTracker {
++    pub fn new(_gctx: &GlobalContext) -> CargoResult<GlobalCacheTracker> {
++        Ok(GlobalCacheTracker(()))
++    }
++
++    pub fn db_path(gctx: &GlobalContext) -> Filesystem {
++        gctx.home().join(".global-cache")
++    }
++
++    pub fn registry_index_all(&self) -> CargoResult<Vec<(RegistryIndex, Timestamp)>> {
++        Ok(Vec::new())
++    }
++
++    pub fn registry_crate_all(&self) -> CargoResult<Vec<(RegistryCrate, Timestamp)>> {
++        Ok(Vec::new())
++    }
++
++    pub fn registry_src_all(&self) -> CargoResult<Vec<(RegistrySrc, Timestamp)>> {
++        Ok(Vec::new())
++    }
++
++    pub fn git_db_all(&self) -> CargoResult<Vec<(GitDb, Timestamp)>> {
++        Ok(Vec::new())
++    }
++
++    pub fn git_checkout_all(&self) -> CargoResult<Vec<(GitCheckout, Timestamp)>> {
++        Ok(Vec::new())
++    }
++
++    pub fn should_run_auto_gc(&mut self, _frequency: Duration) -> CargoResult<bool> {
++        Ok(false)
++    }
++
++    pub fn set_last_auto_gc(&self) -> CargoResult<()> {
++        Ok(())
++    }
++
++    pub fn clean(&mut self, _clean_ctx: &mut CleanContext<'_>, _gc_opts: &GcOpts) -> CargoResult<()> {
++        Ok(())
++    }
++}
++
++/// Last-use marks collected during a run: dropped on SexOS.
++#[derive(Debug)]
++pub struct DeferredGlobalLastUse(());
++
++impl DeferredGlobalLastUse {
++    pub fn new() -> DeferredGlobalLastUse {
++        DeferredGlobalLastUse(())
++    }
++
++    pub fn is_empty(&self) -> bool {
++        true
++    }
++
++    pub fn mark_registry_index_used(&mut self, _registry_index: RegistryIndex) {}
++
++    pub fn mark_registry_crate_used(&mut self, _registry_crate: RegistryCrate) {}
++
++    pub fn mark_registry_src_used(&mut self, _registry_src: RegistrySrc) {}
++
++    pub fn mark_git_checkout_used(&mut self, _git_checkout: GitCheckout) {}
++
++    pub fn mark_registry_index_used_stamp(&mut self, _registry_index: RegistryIndex, _timestamp: Option<&SystemTime>) {}
++
++    pub fn mark_registry_crate_used_stamp(&mut self, _registry_crate: RegistryCrate, _timestamp: Option<&SystemTime>) {}
++
++    pub fn mark_registry_src_used_stamp(&mut self, _registry_src: RegistrySrc, _timestamp: Option<&SystemTime>) {}
++
++    pub fn mark_git_checkout_used_stamp(&mut self, _git_checkout: GitCheckout, _timestamp: Option<&SystemTime>) {}
++
++    pub fn save(&mut self, _tracker: &mut GlobalCacheTracker) -> CargoResult<()> {
++        Ok(())
++    }
++
++    pub fn save_no_error(&mut self, _gctx: &GlobalContext) {}
++}
++
++/// No database errors exist to silence.
++pub fn is_silent_error(_e: &anyhow::Error) -> bool {
++    false
++}
+diff -ruN -x main.rs -x job.rs -x flock.rs a/src/tools/cargo/src/workspace/mod.rs b/src/tools/cargo/src/workspace/mod.rs
+--- a/src/tools/cargo/src/workspace/mod.rs	2026-12-05 20:45:58.504681135 +0000
++++ b/src/tools/cargo/src/workspace/mod.rs	2026-12-05 20:45:58.574657167 +0000
+@@ -18,6 +18,7 @@
+ pub mod editor;
+ pub mod features;
+ pub mod gc;
++#[cfg_attr(target_os = "hermit", path = "global_cache_tracker_sexos.rs")]
+ pub mod global_cache_tracker;
+ pub mod manifest;
+ pub mod package;
+--- a/src/tools/cargo/src/bin/cargo/cli.rs	2026-12-05 20:53:46.230912849 +0000
++++ b/src/tools/cargo/src/bin/cargo/cli.rs	2026-12-05 20:53:46.247357717 +0000
+@@ -214,14 +214,21 @@
+             version_string.push_str(&format!("commit-date: {}\n", ci.commit_date));
+         }
+         writeln!(version_string, "host: {}", env!("RUST_HOST_TARGET")).unwrap();
+-        add_libgit2(&mut version_string);
+-        add_curl(&mut version_string);
+-        add_ssl(&mut version_string);
+-        writeln!(version_string, "os: {}", os_info::get()).unwrap();
++        // SexOS: the native cargo links no libgit2, libcurl or OpenSSL.
++        #[cfg(not(target_os = "hermit"))]
++        {
++            add_libgit2(&mut version_string);
++            add_curl(&mut version_string);
++            add_ssl(&mut version_string);
++            writeln!(version_string, "os: {}", os_info::get()).unwrap();
++        }
++        #[cfg(target_os = "hermit")]
++        version_string.push_str("libgit2: none\nlibcurl: none\nos: SexOS\n");
+     }
+     version_string
+ }
+ 
++#[cfg(not(target_os = "hermit"))]
+ fn add_libgit2(version_string: &mut String) {
+     let git2_v = git2::Version::get();
+     let lib_v = git2_v.libgit2_version();
+@@ -242,6 +249,7 @@
+     .unwrap();
+ }
+ 
++#[cfg(not(target_os = "hermit"))]
+ fn add_curl(version_string: &mut String) {
+     let curl_v = curl::Version::get();
+     let vendored = if curl_v.vendored() {
+@@ -260,6 +268,7 @@
+     .unwrap();
+ }
+ 
++#[cfg(not(target_os = "hermit"))]
+ fn add_ssl(version_string: &mut String) {
+     #[cfg(feature = "openssl")]
+     {

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "gix"
+version = "0.85.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS stand-in: native cargo is built without this C-backed crate"
+
+[features]
+sha1 = []
+progress-tree = []
+parallel = []
+dirwalk = []
+status = []
+revision = []
+blocking-http-transport-curl = []
+blocking-http-transport-reqwest = []

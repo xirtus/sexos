@@ -1,0 +1,14 @@
+# SexOS B3: include C memory builtins in the custom std sysroot.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/src/bootstrap/src/lib.rs
++++ b/src/bootstrap/src/lib.rs
+@@ -844,7 +844,7 @@
+         }
+ 
+         // If zkvm target, generate memcpy, etc.
+-        if target.contains("zkvm") {
++        if target.contains("zkvm") || target.triple == "x86_64-sex-std" {
+             features.insert("compiler-builtins-mem");
+         }
+ 
