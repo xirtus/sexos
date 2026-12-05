@@ -1,0 +1,17 @@
+[package]
+name = "memmap2"
+version = "0.9.900"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "memmap2 for [patch.crates-io]: its API over sex_std::mmap on SexOS, crates.io's memmap2 re-exported everywhere else"
+
+[lib]
+name = "memmap2"
+
+[target.'cfg(target_os = "hermit")'.dependencies]
+sex-std = { path = "../sex-std" }
+
+# The real crate, for every other system. The range stops below this package's own
+# version so the patch never resolves to itself.
+[target.'cfg(not(target_os = "hermit"))'.dependencies]
+upstream = { package = "memmap2", version = ">=0.9.0, <0.9.900" }

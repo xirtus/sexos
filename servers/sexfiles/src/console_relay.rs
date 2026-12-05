@@ -52,16 +52,18 @@ impl Relay {
 struct Rings {
     input: c::Ring<{ c::INPUT_BYTES }>,
     output: c::Ring<{ c::OUTPUT_BYTES }>,
-    /// A pipe run's stderr, its environment block and working folder (`@/absolute/path`).
+    /// A pipe run's stderr, its environment block and working folder (`@/absolute/path`,
+    /// or `/path` from the folder it shares with its starter).
     error: c::Ring<{ c::ERROR_BYTES }>,
-    env: [u8; c::ENV_BYTES],
-    env_len: usize,
+    /// From the heap, for as long as the run is prepared or runs: most runs hand over
+    /// little, a build tool's compiler up to `c::ENV_BYTES`.
+    env: alloc::vec::Vec<u8>,
     cwd: [u8; w::PATH_BYTES + 1],
     cwd_len: usize,
 }
 impl Rings {
-    const fn new() -> Rings { Rings { input: c::Ring::new(), output: c::Ring::new(), error: c::Ring::new(), env: [0; c::ENV_BYTES], env_len: 0, cwd: [0; w::PATH_BYTES + 1], cwd_len: 0 } }
-    fn clear(&mut self) { self.input.clear(); self.output.clear(); self.error.clear(); self.env_len = 0; self.cwd_len = 0; }
+    const fn new() -> Rings { Rings { input: c::Ring::new(), output: c::Ring::new(), error: c::Ring::new(), env: alloc::vec::Vec::new(), cwd: [0; w::PATH_BYTES + 1], cwd_len: 0 } }
+    fn clear(&mut self) { self.input.clear(); self.output.clear(); self.error.clear(); self.env = alloc::vec::Vec::new(); self.cwd_len = 0; }
 }
 static mut RELAYS: [Relay; RELAYS_N] = [const { Relay::new() }; RELAYS_N];
 static mut RINGS: [Rings; ROWS] = [const { Rings::new() }; ROWS];
@@ -105,6 +107,25 @@ fn reset(id: usize) {
     *r = Relay::new();
     r.size = size;
     if id >= RELAYS_N { meta(id - RELAYS_N).name = 0; }
+}
+/// The program row whose folder relay `id`'s pipe run shares (`c::SHARE_FOLDER`): the
+/// row that prepared it.
+pub fn shares_folder_of(id: usize) -> Option<usize> {
+    let r = relays().get(id)?;
+    r.pipe.filter(|word| word & c::SHARE_FOLDER != 0 && r.rings.is_some()).map(|_| id / c::SLOTS)
+}
+/// The working folder of relay `id`'s run is inside the folder it shares, `root`: the
+/// run is told it as a path from that folder (`/sub/dir`, or nothing for the folder
+/// itself), the way it names every other file there. True if it was.
+pub fn cwd_in_shared(id: usize, root: &[u8]) -> bool {
+    let Some(i) = relays().get(id).and_then(|r| r.rings) else { return false };
+    let ring = rings(i);
+    let Some(rest) = ring.cwd[..ring.cwd_len].strip_prefix(b"@").and_then(|abs| abs.strip_prefix(root)) else { return false };
+    if !(rest.is_empty() || rest[0] == b'/') { return false; }
+    let (at, n) = (ring.cwd_len - rest.len(), rest.len());
+    ring.cwd.copy_within(at..at + n, 0);
+    ring.cwd_len = n;
+    true
 }
 
 /// Whether relay `id` may prepare a run: none is attached to it now (`PENDING` if one
@@ -306,7 +327,7 @@ pub fn handle(k: usize, launcher: bool, remote: bool, r: w::Request, slot: u64, 
                 }
                 c::ENV => {
                     if relay.pipe.is_none() { return w::reply(r.seq, w::UNSUPPORTED, 0); }
-                    let n = c::env_block(&ring.cwd[..ring.cwd_len], &ring.env[..ring.env_len], r.length as usize, data);
+                    let n = c::env_block(&ring.cwd[..ring.cwd_len], &ring.env, r.length as usize, data);
                     w::reply(r.seq, w::OK, n as u32)
                 }
                 c::READ => {
@@ -393,11 +414,11 @@ pub fn handle(k: usize, launcher: bool, remote: bool, r: w::Request, slot: u64, 
                     let Some(ri) = relay.rings else { return w::reply(r.seq, w::NOT_FOUND, 0) };
                     let ring = rings(ri);
                     if op == c::SET_ENV {
-                        if r.length as usize > data.len() || ring.env_len + r.length as usize > c::ENV_BYTES { return w::reply(r.seq, w::INVALID, 0); }
                         let n = r.length as usize;
-                        ring.env[ring.env_len..ring.env_len + n].copy_from_slice(&data[..n]);
-                        ring.env_len += n;
-                        return w::reply(r.seq, w::OK, ring.env_len as u32);
+                        if n > data.len() || ring.env.len() + n > c::ENV_BYTES { return w::reply(r.seq, w::INVALID, 0); }
+                        if ring.env.try_reserve_exact(n).is_err() { return w::reply(r.seq, w::NO_SPACE, 0); }
+                        ring.env.extend_from_slice(&data[..n]);
+                        return w::reply(r.seq, w::OK, ring.env.len() as u32);
                     }
                     let n = (r.length as usize).min(w::PATH_BYTES);
                     let mut asked = [0u8; w::PATH_BYTES];
