@@ -19,10 +19,11 @@ localization layer.
 | G3 | `sexgate-core` SFTP | Low (DoS) | Out-of-order write chunks were capped at 16 MiB per upload, and a channel may hold 64 uploads: 1 GiB of server memory per channel. | Fixed here: 16 MiB per channel. |
 | G4 | `sexgate-core` X9 staging | Low (DoS) | A stream could start any number of staged uploads, each an open upload. | Fixed here: 64 per stream. |
 | L1 | `sex-l10n` Fluent formatting | Medium (DoS) | Message references multiplied text without bound: `x = {x}{x}{x}{x}{x}{x}{x}{x}abcdefgh` (37 bytes) formatted to 287 MB in one second; ten references, or a chain of tenfold references, run out of memory. A bad language pack could freeze every app that shows a string. | Fixed here (with the languages thread's OK): a formatted message stops at 64 KiB. |
-| W1 | `sex-wifi-rtw` firmware parser (`fw.rs`) | Low | `sec.mssc * SECURITY_SIGLEN` takes the whole 32-bit section word from the firmware file and overflows (`sig * idx` has the same shape): a bad firmware file gives a wrong section trailer in release builds. Reads stay bounds-checked. | Sent to the A14 drivers thread (owner) with the repro. |
+| W1 | `sex-wifi-rtw` firmware parser (`fw.rs`) | Low | `sec.mssc * SECURITY_SIGLEN` takes the whole 32-bit section word from the firmware file and overflows (`sig * idx` has the same shape): a bad firmware file gives a wrong section trailer in release builds. Reads stay bounds-checked. | Fixed by the A14 drivers thread in PR #1157 (Linux wraps here too; we refuse the file). |
 | Q1 | `spindle-shell` parser | Low | A list or record that failed part way inside `( ... )` left the paren depth at 0, so the closing `-= 1` underflowed (panic in debug builds, wrong newline handling in release). | Fixed here: depth saved and restored. |
+| Q2 | `spindle-shell` error rendering | Low-medium | An error whose span ended inside a multi-byte character (any mistyped command with non-ASCII text) panicked while rendering the message: Spindle, Whorl and the xsh shell could be crashed by input. | Fixed here: spans snap to character boundaries. |
 
-Fuzz repros for G1, L1 and Q1 are in `fuzz/repros/security-round2/` (replay with
+Fuzz repros for G1, L1, Q1 and Q2 are in `fuzz/repros/security-round2/` (replay with
 `cargo fuzz run -O --debug-assertions TARGET FILE` in `fuzz/`).
 
 ## Reviewed, no finding

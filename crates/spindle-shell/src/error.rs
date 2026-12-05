@@ -62,12 +62,15 @@ impl ShellError {
         let (red, bold, reset) = if color { ("\x1b[31m", "\x1b[1;31m", "\x1b[0m") } else { ("", "", "") };
         let mut out = format!("{}error:{} {}\n", bold, reset, self.message);
         if let Some(span) = self.span {
-            let start = span.start.min(source.len());
+            // Spans are byte offsets; one inside a multi-byte character (found by
+            // fuzz_sexgate_shell) must not panic the terminal, so snap to a boundary.
+            let floor = |mut i: usize| { i = i.min(source.len()); while !source.is_char_boundary(i) { i -= 1; } i };
+            let start = floor(span.start);
             let line_start = source[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
             let line_end = source[start..].find('\n').map(|i| start + i).unwrap_or(source.len());
             let line = &source[line_start..line_end];
             let lead = width::str_width(&source[line_start..start]);
-            let end = span.end.clamp(start, line_end);
+            let end = floor(span.end.clamp(start, line_end));
             let carets = width::str_width(&source[start..end]).max(1);
             out.push_str("  ");
             out.push_str(line);
