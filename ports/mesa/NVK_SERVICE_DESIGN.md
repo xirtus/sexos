@@ -114,3 +114,14 @@ retries, and reports no device if the user's choice for this app is Intel.
    GPFIFO), and whether the upload context can be a second channel in the same address space.
 4. Kernel asks you see in this (I count two: `lend_client` for a watched caller at GiB scale,
    and nothing else); I will write them up for the kernel train once you agree.
+
+## 5. Agreed 2026-12-05 (RTX driver thread, 20:29Z)
+
+A to D are agreed with these conditions, which are now part of the contract:
+
+- **Memory.** GPU PTEs for pinned program pages are SYSTEM_COHERENT (snooped, no flush), writable only where Mesa asks. The kernel refuses to free or remap a pinned page and points it at the sink page when the run ends.
+- **Kick race.** The program writes its record, then a release fence, then reads "awake". The service clears "awake" and then checks the ring head again before it sleeps.
+- **Trust.** The service copies each record once. A pushbuffer can write any address in its own GPU address space, so isolation is **one GPU address space per program**. After each Exec the service appends its own semaphore release into a page that is not mapped in the program's GPU address space, and decides unpin and retire only from that. The `completed[]` words the program reads may be GPU semaphore releases into the status page, used for the program's own waits only.
+- **GPU addresses.** Offered now: `[0x1_2000_0000, 1<<38)` (about 251 GiB). Later also `[0x0200_0000, 0x1_0000_0000)`, once the diagnostic command, scratch and GR windows move into the service's reserved area. Holes: below `0x0200_0000` and the R535 reserved PDE `[0x1_0000_0000, 0x1_2000_0000)`. Replay heap `[1<<38, 1<<39)` as Mesa expects. The address space limit today is `1<<40`.
+- **Channels.** One C56F channel with C597, C7C0 and C7B5 objects, as Nouveau does, is right in principle but has not run on the x17 (only separate compute, graphics and copy channels have). That is the RTX thread's next proof. The upload context is a second channel in the same address space.
+- **Kernel asks** (this thread writes them up for the kernel train): `lend_client` for a watched caller at GiB scale (IOMMU table frames: 572 of 1024 used at boot, 1 GiB of 4 KiB pages needs about 512 more, so raise the cap or lend 2 MiB pages), and pins that survive the holder's run.
