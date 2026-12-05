@@ -979,7 +979,8 @@ pub fn init_font_pack(display: u32, shell: u32) {
         let Some(pd) = DOMAIN_REGISTRY.get(target) else { continue };
         if target == 0 || pd.find_capability(f::SLOT as u32).is_some() { continue; }
         let va = alias(pd, virt - hhdm, length, false, false);
-        grant(pd, f::SLOT, RegionGrant::view(f::REGION_ID, va, length, QUERY_VIEW | READ));
+        grant(pd, f::SLOT, RegionGrant { region_id: f::REGION_ID, virtual_base: va, length,
+            rights: QUERY_VIEW | READ, dma_base: None, peer_pd: None });
         n += 1;
     }
     crate::serial_println!("[boot.fonts] bytes={} domains={} copies=1", len, n);
