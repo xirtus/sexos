@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The dialog for each document command: which fields it asks for, and the words the
 //! command reads (`Book`'s parsers) built from them.
-use crate::form::{Field, Form};
+use sex_office::form::{Field, Form};
 use crate::ui::Ask;
 
 /// The dialog for `ask`, and how to wrap its words back into the command. `pages` is the

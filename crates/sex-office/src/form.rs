@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Assuit's dialogs: a centred card with labelled text boxes and segmented choices,
-//! Cancel and OK, drawn like the system's other sheets. Each dialog fills in one of the
-//! document commands (`Ask`) and hands the window the words that command reads, so the
-//! dialog and the command's checks stay one path. Up/Down or a click moves between
-//! fields, Left/Right picks a choice, Enter is OK and Esc is Cancel.
-use sex_office::{Canvas, Pen};
-use sex_std::sex_app::{self, Nav};
-use sex_std::sex_pdx::app_key::Key;
-use sex_std::sex_pdx::app_pointer::{Kind, Pointer};
+//! The office apps' dialogs: a centred card with labelled text boxes and segmented
+//! choices, Cancel and OK, drawn like the system's other sheets. An app's dialog fills
+//! in one of its commands and hands back the words that command reads (`compose`), so
+//! the dialog and the command's own checks stay one path. Up/Down/Tab or a click moves
+//! between fields, Left/Right picks a choice, Enter is OK and Esc is Cancel.
+use crate::{nav, Canvas, Nav, Pen};
+use alloc::string::String;
+use alloc::vec::Vec;
+use sex_pdx::app_key::Key;
+use sex_pdx::app_pointer::{Kind, Pointer};
 
 const W: i32 = 500;
 const PAD: i32 = 20;
@@ -80,21 +81,21 @@ impl Form {
         const ESC: u8 = 0x01; const ENTER: u8 = 0x1C; const BACKSPACE: u8 = 0x0E; const TAB: u8 = 0x0F;
         let visible = self.visible();
         let pos = visible.iter().position(|&i| i == self.focus).unwrap_or(0);
-        match (key.code, sex_app::nav(key)) {
+        match (key.code, nav(key)) {
             (ESC, _) => return Done::Cancel,
             (ENTER, _) => return self.submit(),
             (TAB, _) if key.shift => self.focus = visible[(pos + visible.len() - 1) % visible.len()],
             (TAB, _) | (_, Some(Nav::Down)) => self.focus = visible[(pos + 1) % visible.len()],
             (_, Some(Nav::Up)) => self.focus = visible[(pos + visible.len() - 1) % visible.len()],
             (_, Some(Nav::Left | Nav::Right)) => {
-                let right = sex_app::nav(key) == Some(Nav::Right);
+                let right = nav(key) == Some(Nav::Right);
                 if let Field::Choice { options, at, .. } = &mut self.fields[self.focus].0 {
                     *at = if right { (*at + 1) % options.len() } else { (*at + options.len() - 1) % options.len() };
                 }
             }
             (BACKSPACE, _) => if let Field::Text { value, .. } = &mut self.fields[self.focus].0 { value.pop(); },
             _ if key.control && key.code == 0x1E => if let Field::Text { value, .. } = &mut self.fields[self.focus].0 { value.clear(); },
-            _ => if let (Field::Text { value, .. }, Some(ch)) = (&mut self.fields[self.focus].0, sex_app::text(key)) {
+            _ => if let (Field::Text { value, .. }, Some(ch)) = (&mut self.fields[self.focus].0, key.char()) {
                 if !ch.is_control() && value.chars().count() < 400 { value.push(ch); }
             },
         }

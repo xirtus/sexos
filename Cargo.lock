@@ -7970,6 +7970,8 @@ name = "sex-office"
 version = "0.1.0"
 dependencies = [
  "sex-font",
+ "sex-icons",
+ "sex-pdx",
 ]
 
 [[package]]
