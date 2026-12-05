@@ -405,8 +405,8 @@ pub(crate) mod held {
 /// Direct reads (`w::READ_DIRECT`): the drive writes a file's blocks straight into the
 /// asking program's own memory. Files lends the program's buffer to SexDrive's IOMMU
 /// domain while the program waits for this answer (syscall 90 `OP_LEND_CLIENT`), sends
-/// one BLOCK_READ_DEVICE per run of side-by-side blocks (4 MiB each, 32 NVMe commands in
-/// flight), takes the loan back, and hands the program the blocks' checksums to check.
+/// one BLOCK_READ_DEVICE per run of side-by-side blocks (up to the whole 32 MiB, with 32
+/// NVMe commands kept in flight throughout), takes the loan back, and hands the program the blocks' checksums to check.
 /// No copy in Files, none through the shared region, and one call per 32 MiB.
 pub(crate) mod direct {
     use super::{DiskFs, Fs, BLOCK};
@@ -458,7 +458,7 @@ pub(crate) mod direct {
             }
         };
         let t2 = tsc();
-        let run_max = (sex_pdx::BLOCK_MAX_RUN / block) as usize;
+        let run_max = (sex_pdx::fs::DEVICE_RUN / block) as usize;
         let (mut k, mut status) = (0usize, 0u64);
         while k < n && status == 0 {
             let mut end = k + 1;

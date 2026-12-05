@@ -79,10 +79,13 @@ pub fn boot(devices: &[PciDevice]) {
         let child = l.children().first().copied().unwrap_or(l.port);
         // What the hardware kept (ASPM control bits, port then device).
         let readback = |f: Bdf| sex_pcipm::pcie(&mut Hw, f).map_or(0xFF, |(at, _)| Hw.read(f, at + sex_pcipm::reg::EXP_LNKCTL) & 3);
-        serial_println!("[pci.aspm] link={}->{} id={:04x}:{:04x} support={} before={} after={} l12_threshold_us={} skip={} lnkctl={}/{}",
+        // Trained speed (GT/s generation) and width against what the device can do: a
+        // link that trained low caps every transfer, whatever the driver does.
+        let (cap, sta) = sex_pcipm::pcie(&mut Hw, child).map_or((0, 0), |(at, _)| (Hw.read(child, at + sex_pcipm::reg::EXP_LNKCAP), Hw.read(child, at + sex_pcipm::reg::EXP_LNKCTL) >> 16));
+        serial_println!("[pci.aspm] link={}->{} id={:04x}:{:04x} support={} before={} after={} l12_threshold_us={} skip={} lnkctl={}/{} gen={}/{} width={}/{}",
             l.port, child, l.vendor(), l.device(), aspm::describe(l.support, &mut a),
             aspm::describe(l.before, &mut b), aspm::describe(l.after, &mut c), l.threshold_us, l.skip.map_or("none", |s| s.name()),
-            readback(l.port), readback(child));
+            readback(l.port), readback(child), sta & 0xF, cap & 0xF, (sta >> 4) & 0x3F, (cap >> 4) & 0x3F);
     }
     serial_println!("[pci.aspm.summary] links={} changed={} ltr_enabled={} ltr_already={} ecam_pages={} fadt_no_aspm={} dropped={}",
         r.count, changed, r.ltr_enabled, r.ltr_already, ecam, forbidden as u8, r.dropped);
