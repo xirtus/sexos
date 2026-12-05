@@ -34,6 +34,10 @@ pub const HOME_ZONE: u8 = 27;
 pub const SNOOZE: u8 = 28;
 pub const SHORTCUTS: u8 = 29;
 pub const OPEN_DAY: u8 = 30;
+pub const WAVE: u8 = 31;
+pub const ROUND: u8 = 32;
+pub const COUNT: u8 = 33;
+pub const MAYA_LAYER: u8 = 34;
 
 const FILE: &[Item] = &[
     Some(("New Event…", "Ctrl+N", Act::App(NEW_EVENT))),
@@ -59,8 +63,13 @@ const VIEW: &[Item] = &[
     Some(("Month", "M", Act::App(MONTH))),
     Some(("Week", "W", Act::App(WEEK))),
     Some(("Day", "D", Act::App(DAY))),
+    Some(("Wave Spell", "V", Act::App(WAVE))),
+    Some(("260 Kin", "K", Act::App(ROUND))),
+    Some(("Long Count", "O", Act::App(COUNT))),
     Some(("Clock", "C", Act::App(CLOCK))),
     Some(("Calendars", "L", Act::App(CALENDARS))),
+    None,
+    Some(("Maya Count on Every Day", "Y", Act::App(MAYA_LAYER))),
     None,
     Some(("Today", "T", Act::App(TODAY))),
     Some(("Previous", "Page Up", Act::App(PREVIOUS))),
@@ -105,6 +114,6 @@ pub const BUTTONS: &[Button] = &[
 ];
 
 /// The shortcuts card (F1).
-pub const SHORTCUT_TEXT: &str = "Views: M month, W week, D day, C clock, L calendars. T or Home today, Page Up/Down previous and next, Ctrl+G go to a date, Enter shows the day's events. \
+pub const SHORTCUT_TEXT: &str = "Views: M month, W week, D day, V wave spell, K the 260 kin, O Long Count, C clock, L calendars (or 1 to 8). Y shows or hides the Maya count on the month and week days. T or Home today, Page Up/Down previous and next, Ctrl+G go to a date, Enter shows the day's events. \
 Events: Ctrl+N new, F2 edit, Del delete, Ctrl+Shift+C copy to a date, Ctrl+Shift+M move to a date, Ctrl+D duplicate to tomorrow, A accept and X decline an invitation. \
 Ctrl+Z undo, Ctrl+Y redo. Ctrl+S save, Ctrl+E export .ics, S sync. Clock: Shift+S snoozes what rang for 5 minutes. F10 opens the menus.";
