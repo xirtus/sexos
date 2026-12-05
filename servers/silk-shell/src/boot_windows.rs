@@ -30,6 +30,10 @@ pub(super) unsafe fn initialize() {
     SPINDLE_PENDING = true;
 }
 
+/// While boot still owes Spindle, the Shell's idle wait wakes every 100 ms to try
+/// again: a free program row or the settings can come without any message to the Shell.
+pub(super) unsafe fn next_wake() -> Option<u64> { SPINDLE_PENDING.then_some(100) }
+
 /// A running Spindle program (the terminal, not Whorl), if any.
 unsafe fn spindle_running() -> bool {
     APP_CUSTODY.iter().flatten().any(|entry| !entry.dead && !entry.retired && !entry.close_pending
@@ -68,6 +72,9 @@ pub(super) unsafe fn poll() {
     } else if now.wrapping_sub(SPINDLE_SINCE) >= SPINDLE_GIVE_UP_TICKS && open_spindle_in_active_scene() {
         SPINDLE_PENDING = false;
         sex_pdx::serial_record!("[shell.boot.spindle] open=1 program=whorl reason=spindle_did_not_start surface={}", SURFACE_ID_SPINDLE);
+    } else if now.wrapping_sub(SPINDLE_SINCE) >= 3 * SPINDLE_GIVE_UP_TICKS {
+        SPINDLE_PENDING = false;
+        sex_pdx::serial_record!("[shell.boot.spindle] open=0 reason=gave_up");
     }
 }
 

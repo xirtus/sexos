@@ -27771,6 +27771,7 @@ pub extern "C" fn _start() -> ! {
                 if let Some(t)=unsafe{autofill_routes::wake()}{let _=sex_pdx::sys_wait_self_ticks(t);continue;}
                 if let Some(t)=unsafe{tray_wake()}{let _=sex_pdx::sys_wait_self_ticks(t);continue;}
                 if let Some(t) = lock::next_wake() { let _ = sex_pdx::sys_wait_self_ticks(t.min(60_000) + 1); continue; }
+                if let Some(t) = unsafe { boot_windows::next_wake() } { let _ = sex_pdx::sys_wait_self_ticks(t); continue; }
                 pdx_listen_raw(0)
             }
         };

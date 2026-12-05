@@ -31,8 +31,9 @@ def main():
   # Boot opens Spindle, the terminal program; Whorl (the recovery console) stays hidden.
   try:g['wait'](r'\[shell.boot.spindle\] open=1 program=spindle ',0,90)
   except TimeoutError:
-   noisy=r'\[(?:silkbar\.(?:loop|stall)|sched\.donation|app\.exit\.notice|boot\.app\.|boot\.service|perf\.noise|bootgraph\.cap)'
-   print('--- metal: serial without the noisy lines (last 250) ---',*[l for l in g['text']().splitlines() if not re.search(noisy,l)][-250:],sep='\n',file=sys.stderr);raise
+   noisy=r'\[(?:silkbar\.|silk\.de\.|sched\.|scheduler\.|sexdisplay\.|display\.(?:batch|frame|run|heartbeat|civil)|clock\.|app\.exit\.notice|boot\.app\.|boot\.service|perf\.noise|bootgraph\.cap)'
+   log=g['text']();log=log[max(0,log.find('[shell.boot.quiet]')):]
+   print('--- metal: serial from Shell start, without the noisy lines (first 400) ---',*[l for l in log.splitlines() if not re.search(noisy,l)][:400],sep='\n',file=sys.stderr);raise
   g['wait'](r'\[term\.ready\] target=\d+ task=\d+ ',0,240)
   log=g['text']()
   assert re.search(r'\[launcher\.action\] target=12 [^\n]*frame=153 [^\n]*focused=1',log) is None,'Whorl opened at boot'
