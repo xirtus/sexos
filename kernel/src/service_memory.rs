@@ -63,6 +63,14 @@ fn grow_in(arena: &mut Arena, want: u64) -> Result<[u64; 3], u64> {
     Ok([m::OK, arena.base, arena.grown as u64])
 }
 
+/// The frame behind page `va` of `pd`'s own arena, when it holds one (`app_resources::lend`).
+pub fn frame(pd_id: u32, va: u64) -> Option<u64> {
+    let a = ARENAS.lock().iter().flatten().find(|a| a.pd == pd_id).copied()?;
+    if va & 0xFFF != 0 || va < a.base || va >= a.base + a.grown as u64 * 4096 { return None; }
+    let entry = unsafe { core::ptr::read_volatile(crate::boot_memory::existing_leaf_address(va)? as *const u64) };
+    (entry & 1 != 0).then_some(entry & crate::app_resource_state::PHYSICAL_MASK)
+}
+
 /// A page of `pd`'s arena below its mark: its frame goes back (`fill` false), or a hole
 /// gets a fresh zeroed frame (`fill` true). The pages stay the service's to refill.
 pub fn hole(pd_id: u32, va: u64, fill: bool) -> u64 {
@@ -78,7 +86,14 @@ pub fn hole(pd_id: u32, va: u64, fill: bool) -> u64 {
         unsafe { core::ptr::write_volatile(leaf as *mut u64, frame | 7 | ((a.key as u64) << 59) | (1 << 63)); }
         x86_64::instructions::tlb::flush(VirtAddr::new(va));
     } else {
-        unsafe { core::ptr::write_volatile(leaf as *mut u64, 0); }
+        // A page a program still sees keeps its frame: the service takes it back first.
+        // The leaf is cleared before the check and `lend` counts before it reads the
+        // leaf, so one of the two always sees the other.
+        unsafe { (*(leaf as *const core::sync::atomic::AtomicU64)).store(0, core::sync::atomic::Ordering::SeqCst); }
+        if crate::app_resources::lent(pd_id, old & crate::app_resource_state::PHYSICAL_MASK) != Some(false) {
+            unsafe { core::ptr::write_volatile(leaf as *mut u64, old); }
+            return m::DENIED;
+        }
         crate::smp::tlb::flush(va);
         crate::program_frames::give(old & crate::app_resource_state::PHYSICAL_MASK);
     }
