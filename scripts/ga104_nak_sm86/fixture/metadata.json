@@ -1,0 +1,23 @@
+{
+  "sm": 86,
+  "code_size": 192,
+  "num_instrs": 12,
+  "num_gprs": 19,
+  "num_control_barriers": 0,
+  "slm_size_bytes_per_lane": 0,
+  "crs_size_bytes_per_warp": 0,
+  "local_size": [1, 1, 1],
+  "smem_size_bytes": 0,
+  "compiler_3d_header_size": 128,
+  "compute_upload_header_size": 0,
+  "compute_entry_offset": 0,
+  "compute_entry_alignment": 128,
+  "root_table_size": 2048,
+  "root_table_set0_offset": 296,
+  "set0_binding0_offset": 0,
+  "set0_size": 16,
+  "cbuf_map": [
+    {"index": 0, "type": 1, "desc_set": 0, "dynamic_idx": 0, "desc_offset": 0},
+    {"index": 1, "type": 3, "desc_set": 0, "dynamic_idx": 0, "desc_offset": 0}
+  ]
+}

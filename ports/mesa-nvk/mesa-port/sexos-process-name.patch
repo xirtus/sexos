@@ -1,0 +1,5 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1472 +1472 @@
+-if cc.has_header_symbol('errno.h', 'program_invocation_name',
++if host_machine.system() != 'sexos' and cc.has_header_symbol('errno.h', 'program_invocation_name',

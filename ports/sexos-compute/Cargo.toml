@@ -1,0 +1,10 @@
+[package]
+name = "sexos-compute"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+sex-pdx = { path = "../../crates/sex-pdx" }
+
+[workspace]

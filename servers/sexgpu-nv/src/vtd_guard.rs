@@ -57,6 +57,16 @@ impl GuardClock {
 
     pub(super) fn pause_for(&self, ticks: u64) -> Result<(), Error> {
         reject_unimplemented_requests();
+        self.wait_for(ticks)
+    }
+
+    /// The active NVK dispatcher owns PD53 while waiting for completion.
+    #[cfg(any(feature = "nvk-submit-service", feature = "nvk-resource-v2-plan"))]
+    pub(super) fn wait(&self) -> Result<(), Error> {
+        self.wait_for(TIMER_SLICE_MS)
+    }
+
+    fn wait_for(&self, ticks: u64) -> Result<(), Error> {
         sex_pdx::sys_wait_self_ticks(ticks).map_err(|_| Error::Gsp("GPU diagnostic timer failed"))?;
         self.check()
     }

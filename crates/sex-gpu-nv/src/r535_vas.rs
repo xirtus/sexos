@@ -147,7 +147,7 @@ impl<'a> R535Vas<'a> {
 
     /// Physical root descriptor from the retained, acknowledged handoff.
     /// The descriptor alone does not attest the installed channel PDB.
-    pub(crate) fn attached_root(&self) -> Option<u64> {
+    pub fn attached_root(&self) -> Option<u64> {
         self.attached_identity()?;
         self.directories[0].map(|directory| directory.level.physical)
     }

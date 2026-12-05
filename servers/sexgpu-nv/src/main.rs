@@ -67,6 +67,16 @@ compile_error!("fresh golden C56F-only and promotion diagnostics are mutually ex
 
 #[cfg(all(feature = "diagnostic-graphics-gr-fresh-c797", feature = "diagnostic-compute-gr-fresh-c7c0"))]
 compile_error!("fresh C797 and C7C0 allocation diagnostics are mutually exclusive");
+#[cfg(all(feature = "diagnostic-compute-gr-vram-add-one", any(
+    feature = "diagnostic-compute-gr-mesa-add-one",
+    feature = "diagnostic-compute-gr-fresh-control",
+)))]
+compile_error!("VRAM add-one requires its own fresh shader diagnostic");
+
+#[cfg(all(feature = "diagnostic-compute-gr-mesa-add-one", feature = "diagnostic-compute-gr-fresh-control"))]
+compile_error!("Mesa add-one and shader-free C7C0 controls require separate fresh GPU epochs");
+#[cfg(all(feature = "diagnostic-nvk-execution-preflight", any(feature = "nvk-resource-service", feature = "nvk-submit-service")))]
+compile_error!("NVK execution preflight requires a standalone diagnostic without NVK services");
 
 extern crate alloc;
 mod hdmi_probe;
@@ -87,6 +97,7 @@ mod compute_smoke;
 #[cfg(any(feature = "diagnostic-vram-roundtrip", feature = "diagnostic-hdmi-desktop-ce2"))]
 mod copy_preflight;
 mod inventory;
+mod nvk_device_info;
 #[cfg(feature = "diagnostic-gr-preflight")]
 mod graphics_smoke;
 #[cfg(feature = "diagnostic-gr-golden")]
@@ -107,11 +118,30 @@ mod compute_child;
 mod boot_vtd;
 #[cfg(feature = "diagnostic-vram-alloc")]
 mod vram_alloc;
-#[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
+#[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip",
+    feature = "diagnostic-nvk-execution-preflight", feature = "diagnostic-compute-gr-vram-add-one"))]
 mod vram_memlist;
+#[cfg(any(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+mod nvk_inbox;
+#[cfg(feature = "nvk-resource-service")]
+mod nvk_backing;
+#[cfg(all(feature = "nvk-resource-service", feature = "nvk-submit-service"))]
+mod nvk_dispatch;
+#[cfg(feature = "diagnostic-nvk-execution-preflight")]
+mod nvk_execution_preflight;
 #[cfg(feature = "nvk-resource-service")]
 mod nvk_resource;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback", feature = "diagnostic-hdmi-i2c-402c-ports", feature = "diagnostic-hdmi-i2c-402c-read"))]
+#[cfg(feature = "nvk-resource-v2-plan")]
+mod nvk_resource_v2;
+#[cfg(feature = "nvk-resource-v2-plan")]
+mod nvk_resource_v2_inbox;
+#[cfg(feature = "nvk-resource-v2-plan")]
+mod nvk_v2_r535;
+#[cfg(feature = "nvk-resource-v2-plan")]
+mod nvk_v2_startup_batch;
+#[cfg(feature = "nvk-submit-service")]
+mod nvk_submit;
+#[cfg(any(feature = "nvk-resource-v2-plan", feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare", feature = "diagnostic-hdmi-scdc-readback", feature = "diagnostic-hdmi-i2c-402c-ports", feature = "diagnostic-hdmi-i2c-402c-read"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
@@ -192,10 +222,29 @@ fn observe_sor_bank(bar: &mut Bar0, phase: &str) {
         phase, intr_before, bar.read(0x120058));
 }
 
+static NVK_DEVICE_INFO: nvk_device_info::Store = nvk_device_info::Store::new();
+
+fn nvk_info_epochs() -> Option<nvk_device_info::Epochs> {
+    Some(nvk_device_info::Epochs {
+        service: sex_pdx::crash_log::self_epoch().ok()?,
+        device: n::current_epoch(n::SLOT).ok()?,
+    })
+}
+
 // Snapshot of PCI lease and BOOT0 observations made in this service lifetime.
 static NVK_IDENTITY: AtomicU64 = AtomicU64::new(0);
 
 fn reply_or_reject(message: sex_pdx::PdxMessage) {
+    if message.type_id == nvk_device_info::OP {
+        let reply = NVK_DEVICE_INFO.reply(
+            (message.caller_pd, message.caller_task),
+            (message.arg0, message.arg1, message.arg2),
+            nvk_info_epochs,
+        );
+        let _ = sex_pdx::pdx_reply(message.caller_pd, reply);
+        return;
+    }
+
     if message.type_id == n::NVK_CAPABILITY_OP {
         let epoch = if NVK_IDENTITY.load(Ordering::Relaxed) != 0 {
             sex_pdx::crash_log::self_epoch().ok()
@@ -204,6 +253,10 @@ fn reply_or_reject(message: sex_pdx::PdxMessage) {
         };
         let reply = n::nvk_capability_reply(message.arg0, message.arg1, message.arg2, epoch);
         let _ = sex_pdx::pdx_reply(message.caller_pd, reply);
+        return;
+    }
+    if message.type_id == n::submit::OP {
+        let _ = sex_pdx::pdx_reply(message.caller_pd, n::submit::UNAVAILABLE);
         return;
     }
     if message.type_id == n::resource::OP {
@@ -541,6 +594,7 @@ pub extern "C" fn _start() -> ! {
     unsafe { ALLOCATOR.lock().init(core::ptr::addr_of_mut!(HEAP) as *mut u8, HEAP_BYTES); }
     log!("[sexgpu-nv.start] firmware={}", boot::FW_VERSION);
     log!("[nvidia.driver.epoch] pd={} epoch={:?}", n::GPU_PD, sex_pdx::crash_log::self_epoch());
+    let info_boot_epochs = nvk_info_epochs();
     let Ok(id) = sex_pdx::device_identity(n::SLOT) else { log!("[sexgpu-nv.idle] gpu=none"); park() };
     let bars = n::bars(n::SLOT);
     let Some(view) = region(n::SLOT, QUERY_VIEW | READ | WRITE).filter(|v| v.dma_address.is_none() && v.length >= n::REGISTER_BYTES) else {
@@ -730,6 +784,24 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    if let (Some(epochs), Some((session, info))) = (info_boot_epochs, session.as_ref()) {
+        if report.init_done
+            && !report.boot_fault_seen
+            && session.first_fault().is_none()
+            && report.boot0 == boot0
+            && report.chipset == chip.chipset
+            && matches!(nvk_info_epochs(), Some(now)
+                if now.service == epochs.service && now.device == epochs.device)
+        {
+            let boot_bytes = if report.fb_size == report.layout.fb_size { report.fb_size } else { 0 };
+            if let Some(snapshot) = nvk_device_info::Snapshot::from_ga104(
+                epochs, id.vendor, id.product, chip.chipset, boot_bytes, info.fb_length,
+            ) {
+                NVK_DEVICE_INFO.publish(snapshot);
+            }
+        }
+    }
+
     #[cfg(feature = "diagnostic-hdmi-i2c-402c-ports")]
     {
         if let Some((mut session, _)) = session {

@@ -1,0 +1,12 @@
+--- a/include/drm-uapi/drm_fourcc.h
++++ b/include/drm-uapi/drm_fourcc.h
+@@ -27 +27,8 @@
+-#include "drm.h"
++#ifdef __sexos__
++/* FourCC codes and modifiers need only these two unsigned ABI types. */
++#include <stdint.h>
++typedef uint32_t __u32;
++typedef uint64_t __u64;
++#else
++#include "drm.h"
++#endif

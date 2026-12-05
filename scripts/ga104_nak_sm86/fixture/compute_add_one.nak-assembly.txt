@@ -1,0 +1,14 @@
+block.u 0 L0 [] -> {
+ ur0 = ldc.b32 c[0x1][+0x0]                        // delay=1 wr:0
+ ur1 = ldc.b32 c[0x1][+0x4]                        // delay=11 wr:1
+ r0  = mov ur0                                     // delay=1 wt=000001
+ r1  = mov ur1                                     // delay=6 wt=000010
+ r0  = ld.global.a64.strong.sys.b32 [r0..2]        // delay=6 wr:0
+ ur2 = r2ur r0                                     // delay=12 wt=000001 wr:0
+ ur2 = iadd3 ur2 0x1 rZ                            // delay=10 wt=000001
+ r0  = mov ur0                                     // delay=1
+ r1  = mov ur1                                     // delay=1
+ r2  = mov ur2                                     // delay=6
+       st.global.a64.strong.sys.b32 [r0..2+0x4] r2 // delay=2 rd:0
+       exit                                        // delay=1 wt=000001
+} -> []

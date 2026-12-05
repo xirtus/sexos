@@ -218,11 +218,21 @@ pub struct GrVramReservation {
 }
 
 impl GrVramReservation {
+    #[cfg(test)]
+    pub(crate) fn modeled(addr: u64, size: u64) -> Self {
+        Self { extent: Range { addr, size }, slot: 0 }
+    }
+
     pub fn extent(&self) -> Range { self.extent }
     pub fn slot(&self) -> usize { self.slot }
 }
 
 impl CopyVramReservation {
+    #[cfg(test)]
+    pub(crate) fn modeled(addr: u64, size: u64) -> Self {
+        Self { extent: Range { addr, size } }
+    }
+
     pub fn extent(&self) -> Range { self.extent }
 }
 
