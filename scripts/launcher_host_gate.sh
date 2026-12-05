@@ -13,7 +13,8 @@ rustc --edition=2021 --test "$ROOT_DIR/tests/launcher.rs" -o "$TEST_DIR/tests"
 python3 - "$ROOT_DIR" "$TEST_DIR/production.rs" <<'PY'
 from pathlib import Path
 import sys,re
-s=(Path(sys.argv[1])/'servers/silk-shell/src/main.rs').read_text()
+sys.path.insert(0,str(Path(sys.argv[1])/'scripts'));import shell_source
+s=shell_source.flat(sys.argv[1])
 parts=re.findall(r'^fn native_launcher_status\b.*?^}',s,re.M|re.S)
 assert len(parts)==1
 Path(sys.argv[2]).write_text(parts[0])
