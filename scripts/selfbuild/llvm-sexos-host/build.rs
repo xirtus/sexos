@@ -18,6 +18,7 @@ fn main() {
         "CLANG_CXX",
         "LLVM_AR",
         "SEX_LAYOUT_SEED",
+        "SEXOS_LLVM_SYMBOL_ORDER",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
@@ -31,6 +32,12 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=--gc-sections");
     println!("cargo:rustc-link-arg-bins=--icf=all");
     println!("cargo:rustc-link-arg-bins=--no-dependent-libraries");
+
+    if let Ok(order) = env::var("SEXOS_LLVM_SYMBOL_ORDER") {
+        println!("cargo:rerun-if-changed={order}");
+        println!("cargo:rustc-link-arg-bins=--symbol-ordering-file={order}");
+        println!("cargo:rustc-link-arg-bins=--no-warn-symbol-ordering");
+    }
 
     if let Some(seed) = env::var("SEX_LAYOUT_SEED")
         .ok()

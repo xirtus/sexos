@@ -1,0 +1,1 @@
+<!DOCTYPE foo [<!ENTITY xxe 'bar'>]><D:multistatus xmlns:D='DAV:'>&xxe;</D:multistatus>

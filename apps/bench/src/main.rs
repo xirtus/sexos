@@ -11,8 +11,10 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 use sex_app::{files, Event, Window};
 use sex_pdx::program_memory as memory;
+mod idle;
 mod ipc2;
 mod large_read;
+mod tcp;
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
@@ -89,6 +91,18 @@ fn run(window: &mut Window, r: &mut Report) -> Result<(), &'static str> {
     // change must never leave an old answer behind.
     files::write(window, FILE, &data[..4096]).map_err(|_| "rewrite failed")?;
     if files::size(window, FILE) != Ok(4096) { return Err("stale size after a write"); }
+    // File create latency: 64 empty files created via Files, then cleaned up outside the timer.
+    let n = 64u64;
+    let t = tsc();
+    for i in 0..n {
+        let name = [b'c', b'0' + ((i / 10) as u8), b'0' + ((i % 10) as u8)];
+        files::create(window, &name).map_err(|_| "create failed")?;
+    }
+    r.add("file_create", n, tsc() - t, "call");
+    for i in 0..n {
+        let name = [b'c', b'0' + ((i / 10) as u8), b'0' + ((i % 10) as u8)];
+        let _ = files::remove(window, &name);
+    }
 
     // A call to a service and its reply (Files answers PING at once): the IPC round
     // trip, against a Linux pipe round trip between two processes. After the file
@@ -123,6 +137,46 @@ pub extern "C" fn _start() -> ! {
             }
         };
         window.show(report.as_bytes());
+        loop { if let Event::Close = window.next() { window.close() } }
+    }
+    if args == b"tcp" {
+        let text = match tcp::run(&mut window) {
+            Ok((cycles, ms, mib_s_x100)) => {
+                sex_pdx::serial_record!("[bench.tcp.done] target={} task={}", window.target, window.task);
+                alloc::format!(
+                    "Loopback TCP: {}.{:02} MiB/s ({} ms, {} cycles/MiB). F11 closes.\n",
+                    mib_s_x100 / 100,
+                    mib_s_x100 % 100,
+                    ms,
+                    cycles
+                )
+            }
+            Err(why) => {
+                sex_pdx::serial_record!("[bench.tcp.fail] target={} task={} why={}", window.target, window.task, why);
+                alloc::format!("Loopback TCP failed: {}\nF11 closes.\n", why)
+            }
+        };
+        window.show(text.as_bytes());
+        loop { if let Event::Close = window.next() { window.close() } }
+    }
+    if args == b"idle" {
+        let text = match idle::run(&mut window) {
+            Ok((ms, cores, idle_pct_x10)) => {
+                sex_pdx::serial_record!("[bench.idle.done] target={} task={}", window.target, window.task);
+                alloc::format!(
+                    "Idle ({} ms, {} cores): {}.{}% idle. F11 closes.\n",
+                    ms,
+                    cores,
+                    idle_pct_x10 / 10,
+                    idle_pct_x10 % 10
+                )
+            }
+            Err(why) => {
+                sex_pdx::serial_record!("[bench.idle.fail] target={} task={} why={}", window.target, window.task, why);
+                alloc::format!("Idle probe failed: {}\nF11 closes.\n", why)
+            }
+        };
+        window.show(text.as_bytes());
         loop { if let Event::Close = window.next() { window.close() } }
     }
     if args == b"ipc2" {
