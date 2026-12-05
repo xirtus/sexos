@@ -52,3 +52,9 @@ Each stage is proven on the x17 before the next.
 
 x17 proof: boot reaches Spindle with no Linen domain, Files opens Loom, no
 `[linen.` records. Then stage 2 (Quil).
+
+## Quil menu Load erases the menu
+
+The connected-desktop gate now reopens the saved document through Quil's menu
+Load. Load already closed the menu but left its picture on screen under the
+loaded text; Quil now erases the panel the way Esc does.

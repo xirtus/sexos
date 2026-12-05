@@ -542,8 +542,7 @@ def run_boot(root,iso,binding,seed,out,c,model,resolution_text,recovery=False,ex
   if key('esc',pattern=r'\[quil\.palette\.action\] kind=esc (clear|toggle_on)=1')[1]=='clear':key('esc',pattern=r'\[quil\.palette\.action\] kind=esc toggle_on=1')
   key('down',pattern=r'\[quil\.palette\.selected\] row=1');key('down',pattern=r'\[quil\.palette\.selected\] row=2')
   key('ret',pattern=rf'\[quil.persist.load.ok\] bytes={len(FINAL)} hash={hex(fnv(FINAL))} doc={doc["object"]}(?=\s|$)');focus(201)
-  # Load leaves the menu open; close it so the frame shows only the document.
-  key('esc',pattern=r'\[quil\.palette\.action\] kind=esc clear=1')
+  # Load closes Quil's menu and erases its panel.
   key('ctrl','end',pattern=rf'\[quil.cursor.move\] old=\d+ new={len(FINAL)} len={len(FINAL)} dir=doc_end ok=1')
  def wheel(name,delta,before):
   tile,_=http.wheel_viewport(text());x,y=tile['x']+tile['w']-24,tile['y']+64;pointer=len(text());launch.pointer_move(q,x,y,resolution,text,wait,lambda row:actions.append(dict(row,kind='move')));after=http.wheel_move(http.reader_geometry(text(),BODY,c['wheel'],before),delta)[0];row=dict(name=name,wheel=delta,target='body',before=before,after=after,x=x,y=y,pointer_start=pointer,serial_start=len(text()),host_start=time.monotonic(),transport='input-send-event',events=http.wheel_events(delta));evidence['wheel'].append(row);q.cmd('input-send-event',{'events':row['events']});row.update(serial_qmp_return=len(text()),host_qmp_return=time.monotonic());deadline=time.monotonic()+30;error='no actual wheel'
