@@ -100,6 +100,7 @@ mod service_memory{pub fn present(_:u32)->u64{0}
  /// Services' own pages in this double: (service, its address) to frame.
  pub static PAGES:crate::Mutex<Vec<(u32,u64,u64)>>=crate::Mutex::new(Vec::new());
  pub fn frame(pd:u32,va:u64)->Option<u64>{PAGES.lock().iter().find(|p|p.0==pd&&p.1==va).map(|p|p.2)}}
+mod pixel_pages{pub fn release(_:u32){}}
 pub static ALLOCATOR:HeapLock=HeapLock;pub struct HeapLock;impl HeapLock{pub fn lock(&self)->Heap{Heap}}pub struct Heap;impl Heap{pub fn used(&self)->usize{0}}
 mod boot_memory{
  pub type ImageCopy=Vec<u8>;

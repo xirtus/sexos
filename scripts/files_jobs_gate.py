@@ -52,13 +52,13 @@ def main():
    m=expect(f'fetch http://10.0.2.2:{PORT}/{name} {dest}',r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',600);assert m[1].startswith('Saved'),m[1]
    result[f'fetch_{name}_s']=round(time.monotonic()-began,1)
   s=len(t());line('files');m=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60);fa_target,fa_sid=m[1],int(m[3])
-  g['wait'](r'\[files.app.ready\] target=\d+ task=\d+ root=/ portal=1',s,60);g['wait'](rf'\[display.text.committed\] target={fa_target} ',s,60);time.sleep(1)
+  g['wait'](r'\[files.app.ready\] target=\d+ task=\d+ root=/ portal=1',s,60);g['wait'](rf'\[display.app.pixels\] target={fa_target} ',s,60);time.sleep(1)
   g['focus'](fa_sid);time.sleep(.5)
   # 0gate sorts first in /.
   step(lambda:ctrl('h'),r'\[files.app.list\] dir=/ count=')
   step(lambda:q.key('ret'),r'\[files.app.list\] dir=/0gate count=1\b')
   ctrl('c');time.sleep(.5)
-  step(lambda:ctrl('n'),r'\[display.text.committed\]');keys('dst')
+  step(lambda:ctrl('n'),r'\[display.app.pixels\]');keys('dst')
   step(lambda:q.key('ret'),r'\[files.app.list\] dir=/0gate count=2\b')
   step(lambda:q.key('ret'),r'\[files.app.list\] dir=/0gate/dst count=0\b')
   # 1. Copy and stop it part way: nothing may be left in dst.

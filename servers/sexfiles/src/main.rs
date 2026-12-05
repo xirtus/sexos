@@ -30,6 +30,8 @@ mod page_cache;
 #[allow(dead_code)]
 mod ipc_v2;
 mod organize;
+mod layout;
+mod layout_core;
 mod recording_role;
 mod recording_image;
 mod recording_journal;
@@ -51,6 +53,7 @@ mod config_store;
 mod password_store;
 mod account_store;
 mod trousseau_store;
+mod keychain_store;
 mod bt_bonds;
 mod wink_adverts;
 mod gate_ping;

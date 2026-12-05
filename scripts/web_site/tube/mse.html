@@ -118,8 +118,12 @@ function seeking() {
   el.addEventListener('timeupdate', async () => {
     if (asked || el.currentTime < 1) return;
     asked = true;
+    // Where it was when it seeked: a busy machine hears timeupdate late, and the
+    // pictures shown before the seek count from there.
+    const from = el.currentTime;
     el.currentTime = 6;
     say('seek asked', el.seeking, ranges(vsb.buffered));
+    say('seek from', from.toFixed(2));
     await new Promise(go => setTimeout(go, 500));
     say('seek still', el.seeking);
     vsb.timestampOffset = 4;

@@ -431,8 +431,21 @@ def mirror(n="mirror"):
     art(n, "ffffffaa", P().poly([(34, 34), (44, 24), (48, 26), (36, 38)]))
 
 
+def sexport(n="sexport"):
+    # A game controller: two grips, a cross pad cut out of the body, and four
+    # buttons in warm colours.
+    body = P().M(30, 26).L(66, 26).Q(82, 26, 85, 46).L(88, 66).Q(89, 78, 79, 78).Q(72, 78, 66, 68).L(62, 62)
+    body.L(34, 62).L(30, 68).Q(24, 78, 17, 78).Q(7, 78, 8, 66).L(11, 46).Q(14, 26, 30, 26).Z()
+    art(n, "light", body)
+    art(n, "shade", P().M(85, 46).L(88, 66).Q(89, 78, 79, 78).Q(84, 70, 82, 58).Q(80, 50, 85, 46).Z())
+    art(n, "cut", P().rrect(23, 40, 6, 18, 2).rrect(17, 46, 18, 6, 2))
+    for (x, y), tone in (((66, 38), "f5b942"), ((74, 45), "e8583e"), ((58, 45), "38bdf8"), ((66, 52), "34d399")):
+        art(n, tone, P().circle(x, y, 4.2))
+    art(n, "shade", P().rrect(40, 40, 6, 3.5, 1.7).rrect(50, 40, 6, 3.5, 1.7))
+
+
 DRAW = [spindle, loom, moan, voyeur, jot, vellum, splicy, tatami, assuit, quil, kaleidoscope, qupid, abacus, bell, flirt,
-        spreadeagle, mesh, gaze, gestalt, sexshop, polyamour, mirror]
+        spreadeagle, mesh, gaze, gestalt, sexshop, polyamour, mirror, sexport]
 
 
 def main():

@@ -130,6 +130,20 @@ fn main() {
         if name == "capability_table" { text.push_str(LOOM_TABLE); }
         fs::write(out.join(format!("loom_{name}.rs")), text).unwrap();
     }
+    // The inbox for Kani's proofs with ids free in every bit: the same code with room
+    // for 4 callers, 4 requests and 2 answers. At full size a symbolic caller writes its
+    // entry through a symbolic offset into 14 KiB of state, and CBMC runs a 16 GiB
+    // runner out of memory within two minutes.
+    let path = root.join("kernel/src/ipc_v2/inbox.rs");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let mut text = fs::read_to_string(&path).unwrap();
+    for (from, to) in [("pub const MESSAGES: usize = 256;", "pub const MESSAGES: usize = 4;"),
+                       ("pub const REPLIES: usize = 16;", "pub const REPLIES: usize = 2;"),
+                       ("pub const CALLERS: usize = 128;", "pub const CALLERS: usize = 4;")] {
+        assert!(text.contains(from), "inbox: kernel source changed, `{from}` not found; update fuzz/models/build.rs");
+        text = text.replace(from, to);
+    }
+    fs::write(out.join("kani_inbox.rs"), text.lines().map(|l| l.replacen("//!", "//", 1)).collect::<Vec<_>>().join("\n")).unwrap();
 }
 
 /// Copy a whole top-level function, whose closing brace is unindented. Its

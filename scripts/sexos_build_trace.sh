@@ -212,6 +212,31 @@ run_stage() {
         || echo "[nvidia.firmware] note: fetch incomplete; the pack is empty"
       python3 scripts/make_nvidia_firmware_pack.py --firmware target/nvidia-firmware --out iso_root/firmware/NVGSP.PAK
       ;;
+    splicy_studio)
+      # SEXOS_SPLICY_STUDIO names a prebuilt binary; otherwise build it when the submodule is
+      # checked out (its own cargo target, target/splicy-studio, rides the target cache).
+      local studio="${SEXOS_SPLICY_STUDIO:-}"
+      if [[ -z "$studio" && -f apps/splicy-studio/Cargo.toml ]]; then
+        CARGO_TARGET_DIR="${SEXOS_SPLICY_STUDIO_TARGET_DIR:-$PWD/target/splicy-studio}" bash scripts/build_splicy_studio.sh
+        studio="${SEXOS_SPLICY_STUDIO_TARGET_DIR:-$PWD/target/splicy-studio}/x86_64-sex-std/release/splicy-studio"
+      fi
+      if [[ -n "$studio" && -f "$studio" ]]; then
+        cp "$studio" iso_root/programs/splicy-studio
+        echo "[splicy.studio] staged $(stat -c %s iso_root/programs/splicy-studio 2>/dev/null || stat -f %z iso_root/programs/splicy-studio) bytes"
+      else
+        rm -f iso_root/programs/splicy-studio
+        echo "[splicy.studio] note: apps/splicy-studio not checked out; /bin/splicy-studio left out"
+      fi
+      ;;
+    sof_firmware)
+      # Intel-signed Sound Open Firmware for Tiger Lake's audio DSP (pinned sof-bin,
+      # SHA-256 checked) as one pack BOOT gives Bell beside a cAVS lease. An offline build
+      # packs nothing; Bell then reports the DSP firmware absent. Intel's licence goes in
+      # the pack beside the images it covers.
+      bash scripts/fetch_sof_firmware.sh target/sof-firmware \
+        || echo "[sof.firmware] note: fetch incomplete; the pack is empty"
+      python3 scripts/make_sof_firmware_pack.py --firmware target/sof-firmware --out iso_root/firmware/sof.pack
+      ;;
     boot_image)
       if [[ "${SEXOS_RECORDER:-0}" == "1" ]]; then
         # Never silently use decoder-only libraries for a capture profile.

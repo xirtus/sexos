@@ -38,5 +38,5 @@ SexOS store (#9, 97 GiB, holding /bin and /data) as "replaceable", and the A/B s
 locked only by the 1.5 GiB size rule. Replacing was already refused at plan time (a SexOS
 disk plans as `Exists`), but the listing and Tatami offered it. Now SexOS's own partitions
 are protected like the ESP and MSR: listed as `LOCKED (SexOS system or store)`, refused by
-`plan` with `Invalid`, and not selectable in Tatami. Host test:
+`plan` with `Invalid` (before the "SexOS is already here" check, so the lock message wins), and not selectable in Tatami. Host test:
 crates/sex-disk installs_beside_windows_without_touching_it.
