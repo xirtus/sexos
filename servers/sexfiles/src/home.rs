@@ -276,7 +276,7 @@ fn run_here(main: &mut Fs<'static, FsDisk>, r: w::Request, path: &[u8], data: &m
     let strip = |p: &[u8]| -> alloc::vec::Vec<u8> { let i = &p[h::HOME.len().min(p.len())..]; if i.is_empty() { b"/".to_vec() } else { i.to_vec() } };
     // A rename's two halves both lose the prefix.
     let inner = match path.iter().position(|b| *b == 0) {
-        Some(i) if r.kind == w::RENAME => { let mut v = strip(&path[..i]); v.push(0); v.extend_from_slice(&strip(&path[i + 1..])); v }
+        Some(i) if matches!(r.kind, w::RENAME | w::SAVE_VERSION) => { let mut v = strip(&path[..i]); v.push(0); v.extend_from_slice(&strip(&path[i + 1..])); v }
         _ => strip(path),
     };
     let inner = &inner[..];
@@ -289,7 +289,7 @@ fn run_here(main: &mut Fs<'static, FsDisk>, r: w::Request, path: &[u8], data: &m
         };
     };
     if matches!(r.kind, w::REMOVE | w::RENAME) && inner == b"/" { return Err(w::DENIED); }
-    let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ | w::STATFS);
+    let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ | w::STATFS | w::VERSIONS | w::VERSION_READ);
     let result = lend(main, || crate::fs_service::run_on(fs, r, inner, data));
     match result {
         // Writes wait for home's next commit, which the system's batching drives.
