@@ -82,9 +82,9 @@ for name,s,irq,boot in controls:
 # Actual production helper mutation, exact selected runtime regression. A
 # missing mutation or compile failure is an infrastructure failure, never PASS.
 fixture=(root/'tests/self_wait.rs').read_text()
-for capacity,test in [(32,'all_64_registered_pointers_are_visited_once_in_slot_order'),(65,'boot_main_capacity_is_literal_64')]:
+for capacity,test in [(64,'all_128_registered_pointers_are_visited_once_in_slot_order'),(129,'boot_main_capacity_is_literal_128')]:
     name='capacity-'+str(capacity)
-    altered,n=re.subn(r'pub const BOOT_MAIN_CAPACITY\s*:\s*usize\s*=\s*64\s*;',f'pub const BOOT_MAIN_CAPACITY:usize={capacity};',helper)
+    altered,n=re.subn(r'pub const BOOT_MAIN_CAPACITY\s*:\s*usize\s*=\s*128\s*;',f'pub const BOOT_MAIN_CAPACITY:usize={capacity};',helper)
     if n!=1:raise ValueError('missing actual capacity mutation')
     module=out/(name+'-production.rs');module.write_text(altered)
     source=fixture.replace('"../kernel/src/self_wait.rs"',json.dumps(str(module.resolve()))).replace('"../kernel/src/task_ownership.rs"',json.dumps(str(root/'kernel/src/task_ownership.rs')))
@@ -95,7 +95,7 @@ for capacity,test in [(32,'all_64_registered_pointers_are_visited_once_in_slot_o
     result=subprocess.run([str(binary),'--exact',test],capture_output=True,text=True,timeout=30)
     log=result.stdout+result.stderr;(out/(name+'.log')).write_text(log)
     if result.returncode!=101 or 'running 1 test'not in log or f'test {test} ... FAILED'not in log:raise ValueError(name+' escaped exact runtime negative control')
-report=dict(ok=True,capacity=64,compiled_capacity_mutants_rejected=2,source_wiring_controls_rejected=len(controls),scope='actual atomic helpers and source wiring; no new BOOT tasks, x86 timer, stack pivot, SMP or latency proof')
+report=dict(ok=True,capacity=128,compiled_capacity_mutants_rejected=2,source_wiring_controls_rejected=len(controls),scope='actual atomic helpers and source wiring; no new BOOT tasks, x86 timer, stack pivot, SMP or latency proof')
 (out/'result.json').write_text(json.dumps(report,indent=2)+'\n')
 print('[gate.self_wait_host.controls] '+json.dumps(report,sort_keys=True))
 PY

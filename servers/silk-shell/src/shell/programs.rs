@@ -117,6 +117,7 @@ pub(crate) struct LaunchRun{pub(crate) parent:u32,pub(crate) parent_task:u32,pub
 /// How long an ended child's status may still arrive: its last word can reach Shell
 /// after the kernel's notice that it ended.
 const LAUNCH_STATUS_GRACE:u64=250;
+const _:()=assert!(sex_pdx::launch::MAX_RUNS==app_catalog::count(app_catalog::App::Program));
 pub(crate) static mut LAUNCH_RUNS:[Option<LaunchRun>;sex_pdx::launch::MAX_RUNS]=[None;sex_pdx::launch::MAX_RUNS];
 /// The program whose run is being read now: (row, task, cookie).
 pub(crate) static mut LAUNCH_ASKER:Option<(u32,u32,u32)>=None;
@@ -292,7 +293,7 @@ pub(crate) unsafe fn shell_launch_message(msg:&sex_pdx::PdxMessage)->bool{
 pub(crate) static mut PROGRAM_LAUNCHER: Option<(u32,u32)> = None;
 /// Runs a terminal started attached to it (`sex_pdx::console_relay`): (run target, run
 /// task, terminal target, terminal task). Only that terminal may stop the run.
-pub(crate) static mut ATTACHED_RUNS: [Option<(u32,u32,u32,u32)>;16] = [None;16];
+pub(crate) static mut ATTACHED_RUNS: [Option<(u32,u32,u32,u32)>;sex_pdx::launch::MAX_RUNS] = [None;sex_pdx::launch::MAX_RUNS];
 /// The task `target`'s row runs now, if it runs.
 pub(crate) fn running_task(target:u32)->Option<u32>{
     let row=app_catalog::by_target(target)?;

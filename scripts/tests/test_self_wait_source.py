@@ -14,7 +14,7 @@ from check_self_wait import inspect,source_contract,APPROVED_TIMED_WAIT_SOURCES,
 BASE='''[kernel.spawn.sexnet] id=13 path=/servers/sexnet
 [smp.online] cores=1 present=1
 [smp.core.first_task] core=0 pd=1 tsc=100
-[boot.self_wait.sealed] tasks=31 capacity=64 max_ticks=64 runtime_registration=0
+[boot.self_wait.sealed] tasks=31 capacity=128 max_ticks=64 runtime_registration=0
 [sexnet.wait.authority] invalid_intervals=3 spare_arguments=4 ok=1
 [scheduler.self_wait.park] task=2 ticks=1 deadline=50 count=1
 '''

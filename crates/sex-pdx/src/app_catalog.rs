@@ -43,7 +43,7 @@ const fn quil(ordinal: u8, target: u32, surface: u64, shell_surface: Option<u64>
 }
 
 /// Every BOOT-reserved app incarnation, in activation order per app.
-pub const INCARNATIONS: [Incarnation; 45] = [
+pub const INCARNATIONS: [Incarnation; 61] = [
     quil(0, 9, 156, Some(201), 38, 41, None, 11),
     Incarnation { app: App::Spindle, ordinal: 0, target: 12, surface: 154, shell_surface: Some(153), lifecycle_slot: 39, close_slot: 42, activation_slot: None, route_slot: 14, children: &[160, 161, 162] },
     // Browser's document notices share its BOOT close route.
@@ -92,6 +92,25 @@ pub const INCARNATIONS: [Incarnation; 45] = [
     Incarnation { app: App::Program, ordinal: 14, target: 61, surface: 372, shell_surface: None, lifecycle_slot: 460, close_slot: 461, activation_slot: Some(462), route_slot: 463, children: &[] },
     Incarnation { app: App::Program, ordinal: 15, target: 62, surface: 373, shell_surface: None, lifecycle_slot: 464, close_slot: 465, activation_slot: Some(466), route_slot: 467, children: &[] },
     Incarnation { app: App::Program, ordinal: 16, target: 63, surface: 374, shell_surface: None, lifecycle_slot: 468, close_slot: 469, activation_slot: Some(470), route_slot: 471, children: &[] },
+    // Rows 17 to 32 (targets 64 to 79): as many BOOT program rows as the catalog's 64-bit
+    // masks allow, leaving room for the expansion gate's synthetic rows. Past this,
+    // program domains are made at launch instead of at BOOT.
+    Incarnation { app: App::Program, ordinal: 17, target: 64, surface: 375, shell_surface: None, lifecycle_slot: 472, close_slot: 473, activation_slot: Some(474), route_slot: 475, children: &[] },
+    Incarnation { app: App::Program, ordinal: 18, target: 65, surface: 376, shell_surface: None, lifecycle_slot: 476, close_slot: 477, activation_slot: Some(478), route_slot: 479, children: &[] },
+    Incarnation { app: App::Program, ordinal: 19, target: 66, surface: 377, shell_surface: None, lifecycle_slot: 480, close_slot: 481, activation_slot: Some(482), route_slot: 483, children: &[] },
+    Incarnation { app: App::Program, ordinal: 20, target: 67, surface: 378, shell_surface: None, lifecycle_slot: 484, close_slot: 485, activation_slot: Some(486), route_slot: 487, children: &[] },
+    Incarnation { app: App::Program, ordinal: 21, target: 68, surface: 379, shell_surface: None, lifecycle_slot: 488, close_slot: 489, activation_slot: Some(490), route_slot: 491, children: &[] },
+    Incarnation { app: App::Program, ordinal: 22, target: 69, surface: 380, shell_surface: None, lifecycle_slot: 492, close_slot: 493, activation_slot: Some(494), route_slot: 495, children: &[] },
+    Incarnation { app: App::Program, ordinal: 23, target: 70, surface: 381, shell_surface: None, lifecycle_slot: 496, close_slot: 497, activation_slot: Some(498), route_slot: 499, children: &[] },
+    Incarnation { app: App::Program, ordinal: 24, target: 71, surface: 382, shell_surface: None, lifecycle_slot: 500, close_slot: 501, activation_slot: Some(502), route_slot: 503, children: &[] },
+    Incarnation { app: App::Program, ordinal: 25, target: 72, surface: 383, shell_surface: None, lifecycle_slot: 504, close_slot: 505, activation_slot: Some(506), route_slot: 507, children: &[] },
+    Incarnation { app: App::Program, ordinal: 26, target: 73, surface: 384, shell_surface: None, lifecycle_slot: 508, close_slot: 509, activation_slot: Some(510), route_slot: 511, children: &[] },
+    Incarnation { app: App::Program, ordinal: 27, target: 74, surface: 385, shell_surface: None, lifecycle_slot: 512, close_slot: 513, activation_slot: Some(514), route_slot: 515, children: &[] },
+    Incarnation { app: App::Program, ordinal: 28, target: 75, surface: 386, shell_surface: None, lifecycle_slot: 516, close_slot: 517, activation_slot: Some(518), route_slot: 519, children: &[] },
+    Incarnation { app: App::Program, ordinal: 29, target: 76, surface: 387, shell_surface: None, lifecycle_slot: 520, close_slot: 521, activation_slot: Some(522), route_slot: 523, children: &[] },
+    Incarnation { app: App::Program, ordinal: 30, target: 77, surface: 388, shell_surface: None, lifecycle_slot: 524, close_slot: 525, activation_slot: Some(526), route_slot: 527, children: &[] },
+    Incarnation { app: App::Program, ordinal: 31, target: 78, surface: 389, shell_surface: None, lifecycle_slot: 528, close_slot: 529, activation_slot: Some(530), route_slot: 531, children: &[] },
+    Incarnation { app: App::Program, ordinal: 32, target: 79, surface: 390, shell_surface: None, lifecycle_slot: 532, close_slot: 533, activation_slot: Some(534), route_slot: 535, children: &[] },
 ];
 
 /// Compile-time storage sizing; descriptive catalog data never grants authority.

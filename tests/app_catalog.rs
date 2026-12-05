@@ -10,13 +10,13 @@ use app_catalog::{by_surface, by_target, is_document_app, App, INCARNATIONS};
 fn catalog_slots_equal_the_lifecycle_protocol_constants() {
     let lifecycle: Vec<usize> = INCARNATIONS.iter().map(|i| i.lifecycle_slot).collect();
     assert_eq!(lifecycle, app_lifecycle::SLOTS.to_vec());
-    assert_eq!(lifecycle, [38,39,40,45,50,54,110,114,118,122,126,130,134,138,142,146,150,154,158,162,166,170,174,178,182,186,190,194,240,244,248,252,420,424,428,432,436,440,444,448,452,456,460,464,468]);
+    assert_eq!(lifecycle, [38,39,40,45,50,54,110,114,118,122,126,130,134,138,142,146,150,154,158,162,166,170,174,178,182,186,190,194,240,244,248,252,420,424,428,432,436,440,444,448,452,456,460,464,468,472,476,480,484,488,492,496,500,504,508,512,516,520,524,528,532]);
     let closes: Vec<u64> = INCARNATIONS.iter().map(|i| i.close_slot).collect();
     assert_eq!(&closes[..3], &app_lifecycle::CLOSE_SLOTS.map(|s| s as u64));
     assert_eq!(closes[3..6], [app_lifecycle::SUCCESSOR_CLOSE_SLOT, app_lifecycle::SPINDLE_CLOSE_SLOT, app_lifecycle::QUIL_THIRD_CLOSE_SLOT]);
-    assert_eq!(closes[6..], [111, 115, 119, 123, 127, 131, 135, 139, 143, 147, 151,155,159,163,167,171,175,179,183,187,191,195,241,245,249,253,421,425,429,433,437,441,445,449,453,457,461,465,469]);
+    assert_eq!(closes[6..], [111, 115, 119, 123, 127, 131, 135, 139, 143, 147, 151,155,159,163,167,171,175,179,183,187,191,195,241,245,249,253,421,425,429,433,437,441,445,449,453,457,461,465,469,473,477,481,485,489,493,497,501,505,509,513,517,521,525,529,533]);
     let activations: Vec<Option<usize>> = INCARNATIONS.iter().map(|i| i.activation_slot).collect();
-    assert_eq!(activations, [None, None, None, Some(app_lifecycle::ACTIVATION_SLOT), Some(app_lifecycle::SPINDLE_ACTIVATION_SLOT), Some(app_lifecycle::QUIL_THIRD_ACTIVATION_SLOT), Some(112), Some(116), Some(120), Some(124), Some(128), Some(132), Some(136), Some(140), Some(144), Some(148), Some(152),Some(156),Some(160),Some(164),Some(168),Some(172),Some(176),Some(180),Some(184),Some(188),Some(192),Some(196), None, Some(246), Some(250), Some(254), Some(422), Some(426), Some(430), Some(434), Some(438), Some(442), Some(446), Some(450), Some(454), Some(458), Some(462), Some(466), Some(470)]);
+    assert_eq!(activations, [None, None, None, Some(app_lifecycle::ACTIVATION_SLOT), Some(app_lifecycle::SPINDLE_ACTIVATION_SLOT), Some(app_lifecycle::QUIL_THIRD_ACTIVATION_SLOT), Some(112), Some(116), Some(120), Some(124), Some(128), Some(132), Some(136), Some(140), Some(144), Some(148), Some(152),Some(156),Some(160),Some(164),Some(168),Some(172),Some(176),Some(180),Some(184),Some(188),Some(192),Some(196), None, Some(246), Some(250), Some(254), Some(422), Some(426), Some(430), Some(434), Some(438), Some(442), Some(446), Some(450), Some(454), Some(458), Some(462), Some(466), Some(470), Some(474), Some(478), Some(482), Some(486), Some(490), Some(494), Some(498), Some(502), Some(506), Some(510), Some(514), Some(518), Some(522), Some(526), Some(530), Some(534)]);
     assert_eq!(app_lifecycle::QUIL_THIRD_LIFECYCLE_SLOT, INCARNATIONS[5].lifecycle_slot);
     assert_eq!(app_lifecycle::SPINDLE_LIFECYCLE_SLOT, INCARNATIONS[4].lifecycle_slot);
 }
@@ -34,10 +34,10 @@ fn kernel_boot_plan_is_built_from_the_catalog() {
     for stale in ["Some(16),16,9", "Some(17),17,12", "Some(18),18,9", "SUCCESSOR_CLOSE_SLOT", "QUIL_THIRD_ACTIVATION_SLOT"] {
         assert!(!init.contains(stale), "{stale}");
     }
-    assert_eq!(app_catalog::TARGETS, [9, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,56,57,58,59,60,61,62,63]);
-    assert_eq!(app_catalog::CONTENT, [(9,156), (12,154), (15,300), (16,301), (17,302), (18,307), (19,308), (20,309), (21,310), (22,311), (23,312), (24,313), (25,318), (26,323), (27,328), (28,333), (29,338),(30,343),(31,344),(32,345),(33,346),(34,347),(35,348),(36,349),(37,350),(38,351),(39,352),(40,353),(41,358),(42,359),(43,360),(44,361),(45,362),(46,363),(47,364),(48,365),(49,366),(56,367),(57,368),(58,369),(59,370),(60,371),(61,372),(62,373),(63,374)]);
+    assert_eq!(app_catalog::TARGETS, [9, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79]);
+    assert_eq!(app_catalog::CONTENT, [(9,156), (12,154), (15,300), (16,301), (17,302), (18,307), (19,308), (20,309), (21,310), (22,311), (23,312), (24,313), (25,318), (26,323), (27,328), (28,333), (29,338),(30,343),(31,344),(32,345),(33,346),(34,347),(35,348),(36,349),(37,350),(38,351),(39,352),(40,353),(41,358),(42,359),(43,360),(44,361),(45,362),(46,363),(47,364),(48,365),(49,366),(56,367),(57,368),(58,369),(59,370),(60,371),(61,372),(62,373),(63,374),(64,375),(65,376),(66,377),(67,378),(68,379),(69,380),(70,381),(71,382),(72,383),(73,384),(74,385),(75,386),(76,387),(77,388),(78,389),(79,390)]);
     let chain: Vec<(u32, u32)> = INCARNATIONS.iter().filter(|i| i.ordinal != 0).map(|i| (app_catalog::predecessor(i).unwrap().target, i.target)).collect();
-    assert_eq!(chain, [(9, 16), (12, 17), (16, 18), (18, 19), (19, 20), (20, 21), (21, 22), (22, 23), (17, 24), (24,25), (25,26), (26,27), (27,28), (28,29),(15,30),(30,31),(23,32),(32,33),(33,34),(34,35),(35,36),(36,37),(37,38),(38,39),(29,40),(41,42),(42,43),(43,44),(44,45),(45,46),(46,47),(47,48),(48,49),(49,56),(56,57),(57,58),(58,59),(59,60),(60,61),(61,62),(62,63)]);
+    assert_eq!(chain, [(9, 16), (12, 17), (16, 18), (18, 19), (19, 20), (20, 21), (21, 22), (22, 23), (17, 24), (24,25), (25,26), (26,27), (27,28), (28,29),(15,30),(30,31),(23,32),(32,33),(33,34),(34,35),(35,36),(36,37),(37,38),(38,39),(29,40),(41,42),(42,43),(43,44),(44,45),(45,46),(46,47),(47,48),(48,49),(49,56),(56,57),(57,58),(58,59),(59,60),(60,61),(61,62),(62,63),(63,64),(64,65),(65,66),(66,67),(67,68),(68,69),(69,70),(70,71),(71,72),(72,73),(73,74),(74,75),(75,76),(76,77),(77,78),(78,79)]);
 }
 
 #[test]
@@ -137,9 +137,9 @@ fn exact_new_reserve_rows_and_last_identity_have_no_aliases() {
 }
 
 #[test]fn app_surface_inventory_covers_all_frames_content_and_panes_once(){
- assert_eq!(app_catalog::APP_SURFACE_COUNT,82);
- assert_eq!(1+app_catalog::APP_SURFACE_COUNT,83);
- assert_eq!(app_catalog::APP_SURFACES,[201,153,300,301,306,307,308,309,310,311,312,314,319,324,329,334,339,343,344,345,346,347,348,349,350,351,352,354,358,359,360,361,362,363,364,365,366,367,368,369,370,371,372,373,374,156,154,160,161,162,302,303,304,305,313,315,316,317,318,320,321,322,323,325,326,327,328,330,331,332,333,335,336,337,338,340,341,342,353,355,356,357]);
+ assert_eq!(app_catalog::APP_SURFACE_COUNT,98);
+ assert_eq!(1+app_catalog::APP_SURFACE_COUNT,99);
+ assert_eq!(app_catalog::APP_SURFACES,[201,153,300,301,306,307,308,309,310,311,312,314,319,324,329,334,339,343,344,345,346,347,348,349,350,351,352,354,358,359,360,361,362,363,364,365,366,367,368,369,370,371,372,373,374,375,376,377,378,379,380,381,382,383,384,385,386,387,388,389,390,156,154,160,161,162,302,303,304,305,313,315,316,317,318,320,321,322,323,325,326,327,328,330,331,332,333,335,336,337,338,340,341,342,353,355,356,357]);
  for(i,sid)in app_catalog::APP_SURFACES.iter().enumerate(){assert!(!app_catalog::APP_SURFACES[..i].contains(sid));}
 }
 
@@ -202,7 +202,7 @@ fn eight_spindle_chain_has_exact_independent_groups_and_last_bit() {
     }
     const LAST:u64=app_catalog::native_pixel_bit(29,342);
     assert_eq!(LAST,1<<16);
-    assert_eq!(INCARNATIONS.len(),45);
+    assert_eq!(INCARNATIONS.len(),61);
     assert!(by_target(50).is_none());
 }
 
@@ -252,8 +252,8 @@ fn sixteen_quil_nine_spindle_append_exact_rows_without_reusing_old_slots_or_bits
     // The 17 original Shell metadata entries include original Quil/Spindle.
     // Every later reserve and original Browser retains one additional entry.
     let retained:Vec<_>=INCARNATIONS.iter().filter(|r|r.ordinal>0||matches!(r.app,App::Browser|App::Program)).map(|r|r.frame()).collect();
-    assert_eq!(retained,[300,301,306,307,308,309,310,311,312,314,319,324,329,334,339,343,344,345,346,347,348,349,350,351,352,354,358,359,360,361,362,363,364,365,366,367,368,369,370,371,372,373,374]);
-    assert_eq!(17+retained.len(),60);
+    assert_eq!(retained,[300,301,306,307,308,309,310,311,312,314,319,324,329,334,339,343,344,345,346,347,348,349,350,351,352,354,358,359,360,361,362,363,364,365,366,367,368,369,370,371,372,373,374,375,376,377,378,379,380,381,382,383,384,385,386,387,388,389,390]);
+    assert_eq!(17+retained.len(),76);
     let mut slots=std::collections::HashMap::new();
     for r in INCARNATIONS {
         for slot in [Some(r.lifecycle_slot as u64),Some(r.close_slot),r.activation_slot.map(|s|s as u64),Some(r.route_slot)].into_iter().flatten() {

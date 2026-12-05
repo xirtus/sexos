@@ -93,7 +93,7 @@ class FocusTests(unittest.TestCase):
             keys.append(args); stream += receipt(200, 200)
         with self.assertRaisesRegex(RuntimeError, 'bounded focus traversal'):
             focus_surface(201, lambda: stream, key)
-        self.assertEqual(len(keys), 24)
+        self.assertEqual(len(keys), 64)
 
     def test_pending_needle_autofocus_cannot_ack_queued_tab_or_skip_release(self):
         stream = '[shell.focus.set] id=201\n'; keys = []; release_pending = False

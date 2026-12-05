@@ -6,7 +6,7 @@ import shell_source
 
 # Independent qualification bound. A larger logged value cannot authorize a
 # larger BOOT inventory; changing this profile needs an explicit checker change.
-EXPECTED_BOOT_MAIN_CAPACITY=64
+EXPECTED_BOOT_MAIN_CAPACITY=128
 
 # Reviewed causal implementations, not hashes inferred from the trace. Known
 # variants include reviewed keyboard-log/SDK plumbing and c20934ae's BOOT
@@ -419,7 +419,7 @@ PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d65
  'kernel/src/app_resources.rs': '07c6edd1631581aa75f28cefe923087a9078a1a74b28e6b690d4f6d4bc0fb04c',  # exit watch and lent pages (no observer change), 2026-12-04  # retire returns lazy pixel pages (no observer change), 2026-12-03  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/service_restart.rs': '17ac2f68f0f6c6bd0f72bf6655a0aaa6168b6a69e07ddff0d1d8e22d4ff3a3c4',  # MAX_PAGES 2048 -> 4096, a whole 16 MiB slot (no observer change), 2026-12-05  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
+ 'crates/sex-pdx/src/app_catalog.rs': '3079d8432443bcd46212ae535e4fe5a83a13e06e435e6b170faceff6d58b3fcd'}  # program rows 17-32 (no observer change), 2026-12-05  # program rows 9-16, 2026-11-28
 
 
 def passive_observer_source(root,core):
@@ -511,7 +511,7 @@ def inspect(text,active=True,*,browser_tasks=(15,),source_root=None):
  selected=tuple(browser_tasks)if valid_browser_tasks else()
  if not valid_browser_tasks:errors.append('invalid explicit Browser task IDs: require 1..64 unique positive u32 identities')
  markers=list(re.finditer(re.escape('[boot.self_wait.sealed'),text))
- seals=list(re.finditer(r'^\[boot.self_wait.sealed\] tasks=([1-9][0-9]?) capacity='+str(EXPECTED_BOOT_MAIN_CAPACITY)+r' max_ticks=64 runtime_registration=0\r?\n',text,re.M))
+ seals=list(re.finditer(r'^\[boot.self_wait.sealed\] tasks=([1-9][0-9]{0,2}) capacity='+str(EXPECTED_BOOT_MAIN_CAPACITY)+r' max_ticks=64 runtime_registration=0\r?\n',text,re.M))
  authority=list(re.finditer(r'\[sexnet.wait.authority\] invalid_intervals=3 spare_arguments=4 ok=1',text))
  parks=list(re.finditer(r'\[scheduler.self_wait.park\] task=(\d+) ticks=(\d+) deadline=(\d+) count=(\d+)(?: task_count=(\d+))?',text))
  expiries=list(re.finditer(r'\[scheduler.self_wait.expired\] task=(\d+) deadline=(\d+) now=(\d+) count=(\d+)(?: task_count=(\d+))?',text))

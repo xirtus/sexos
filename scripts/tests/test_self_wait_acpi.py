@@ -53,7 +53,7 @@ class AuxiliaryAcpi(unittest.TestCase):
     def test_asset_caller_selects_only_its_exact_observed_boot_browser(self):
         spawn='[kernel.spawn.kaleidoscope] id=15 domain_id=15\n'
         handoff='[bootgraph.boot.handoff] target=kaleidoscope id=15 entry=0x40001234\n'
-        seal='[boot.self_wait.sealed] tasks=50 capacity=64 max_ticks=64 runtime_registration=0\n'
+        seal='[boot.self_wait.sealed] tasks=50 capacity=128 max_ticks=64 runtime_registration=0\n'
         self.assertEqual(browser_wait_tasks(spawn+seal+handoff),(15,))
         for trace in (handoff+seal,spawn+seal,spawn+spawn+seal+handoff,spawn+seal+handoff+handoff,
                       seal+spawn+handoff,spawn+handoff+seal,spawn+seal+handoff+handoff.replace('id=15','id=16'),

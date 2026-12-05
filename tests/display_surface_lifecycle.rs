@@ -167,7 +167,8 @@ fn create(l:&Lifecycle,s:&mut[Surface],caller:u32,sid:u64)->bool {
  for (slot,pd,sid) in [(162,32,345),(166,33,346),(170,34,347),(174,35,348),(178,36,349),(182,37,350),(186,38,351),(190,39,352),(194,40,353)] {assert!(l.register(catalog(slot,pd,sid)));}
  for (slot,pd,sid) in [(240,41,358),(244,42,359),(248,43,360),(252,44,361),(420,45,362),(424,46,363),(428,47,364),(432,48,365),(436,49,366)] {assert!(l.register(catalog(slot,pd,sid)));}
  for o in 9..=16usize {assert!(l.register(catalog(440+4*(o-9),(55+o-8) as u32,(366+o-8) as u64)));}
- assert!(!l.register(catalog(472,64,375)));
+ for o in 17..=32usize {assert!(l.register(catalog(472+4*(o-17),(64+o-17) as u32,(375+o-17) as u64)));}
+ assert!(!l.register(catalog(536,80,391)));
  let mut surfaces=[SURFACE_EMPTY;16];assert!(create(&l,&mut surfaces,18,307));
  assert!(!create(&l,&mut surfaces,16,307));assert!(!create(&l,&mut surfaces,18,301));
  assert_eq!(native_pixel_bit(18,307),32);assert_eq!(native_pixel_bit(16,307),0);
