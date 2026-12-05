@@ -671,6 +671,14 @@ fn memory() -> Memory<'static> {
         }
     }
 }
+/// Whether the encrypted home is set up and locked (the lock screen's phone sign-in
+/// cannot open it yet: its key needs the password).
+pub fn home_locked() -> bool {
+    let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    if matches!(state, State::Untried) { *state = bring_up(); }
+    let State::Ready(fs) = state else { return false };
+    crate::home::control(fs, sex_pdx::home_lock::STATE, 0, &[]) == Ok(sex_pdx::home_lock::STATE_LOCKED)
+}
 /// The lock screen's password, tried on the encrypted home if it is locked: OK, or
 /// why not. None when there is no filesystem or no locked home.
 pub fn home_unlock_from_lock_screen(password: &[u8]) -> Option<u8> {

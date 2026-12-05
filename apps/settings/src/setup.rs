@@ -48,12 +48,10 @@ pub enum Field { Name, Password, Confirm }
 /// The longest account name (`sex_config::account::NAME_MAX`).
 pub const NAME_MAX: usize = sex_config::account::NAME_MAX;
 
-/// How an account step is signed in. `Multipass` is the hook for Leeloo
-/// Multipass (scan a QR code with the phone); until its sign-in service exists
-/// `multipass_ready()` is false and the assistant shows it as coming.
+/// How an account step is signed in: a password here, or (also) the phone's passkey
+/// through Leeloo Multipass's Wink, added with "Add Phone..." on the account step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignIn { Local, Multipass }
-pub fn multipass_ready() -> bool { false }
 
 /// What on the current step still needs the person (drawn highlighted).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

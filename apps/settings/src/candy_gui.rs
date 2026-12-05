@@ -4354,10 +4354,28 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 fill_rounded_rect(buf, w, h, fx + 3, fy + 3, f - 6, f - 6, 2, pal.control);
             }
             let tx = qx + q + 16;
-            draw_sans_bold(buf, w, h, g, tx, ry + 14, pw - q - 40, 14, tr("setup-phone-title").as_bytes(), pal.text);
-            let line = tr(if setup::multipass_ready() { "setup-phone-ready" } else { "setup-phone-soon" });
-            draw_sans_sm(buf, w, h, g, tx, ry + 38, pw - q - 40, line.as_bytes(), pal.text_dim);
-            draw_sans_sm(buf, w, h, g, tx, ry + 58, pw - q - 40, tr("setup-phone-later").as_bytes(), pal.text_dim);
+            // "Add Phone..." (Wink): the phone's passkey then signs in on the lock screen.
+            let bw = 128;
+            let text_w = pw - q - 40 - if gui.account.phone { 0 } else { bw + 12 };
+            draw_sans_bold(buf, w, h, g, tx, ry + 14, text_w, 14, b"Sign in with your phone", pal.text);
+            let (line, more): (&[u8], &[u8]) = if gui.account.phone {
+                (b"Your phone is added. Pick Sign In with Phone on the lock screen.", b"Add another one later in Users & Accounts.")
+            } else {
+                (b"Scan a code with your phone's camera to add its passkey.", b"Optional: you can add it later in Users & Accounts.")
+            };
+            draw_sans_sm(buf, w, h, g, tx, ry + 38, text_w, line, pal.text_dim);
+            draw_sans_sm(buf, w, h, g, tx, ry + 58, text_w, more, pal.text_dim);
+            if gui.account.phone {
+                panes::draw_check(buf, w, h, px + pw - 30, ry + 16, pal.mint);
+            } else {
+                let act = UiAction::WinkAddPhone;
+                let (bx, byy) = (px + pw - bw - 14, ry + (card_h - 28) / 2);
+                draw_candy_button(buf, w, h, bx, byy, bw, 28, 7, ButtonStyle::Primary, gui.btn_state(act), &pal);
+                let lbl: &[u8] = b"Add Phone...";
+                let lw = g.measure(1, 11, lbl);
+                draw_sans_bold(buf, w, h, g, bx + bw / 2 - lw / 2, byy + 8, bw - 8, 11, lbl, pal.text_on_accent);
+                gui.push_hit(bx, byy, bw, 28, act);
+            }
         }
         Step::Idle => {
             for (i, (label, ..)) in setup::IDLE.iter().enumerate() {
@@ -4434,6 +4452,11 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
     if rtl {
         g.end_mirror(buf, w, h, 0, wi);
         for hit in gui.hits[..gui.hit_count].iter_mut().flatten() { hit.x = wi - hit.x - hit.w; }
+    }
+    // "Add Phone..." from the account step: the same Wink sheet as Users & Accounts.
+    if gui.wink.is_some() {
+        gui.clear_hits();
+        render_wink_sheet(buf, w, h, g, gui, &pal);
     }
 }
 
