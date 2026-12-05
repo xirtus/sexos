@@ -1599,7 +1599,10 @@ fn top_bar_menu_fg_at(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSna
         let tw = glyphs::ui_width(lbl, scale as u32).unwrap_or(lbl.len() * 6 * scale);
         let lx = r.0 + r.2.saturating_sub(tw) / 2;
         let ly = r.1 + r.3.saturating_sub(line_h) / 2;
-        if x >= lx && x < lx + tw && y >= ly && y < ly + line_h {
+        // Bound by the last glyph's ink, not its advance, so a final "w" that
+        // overhangs its advance keeps its edge; the pill rect still clips.
+        let ink_w = glyphs::ui_ink_end(lbl, scale as u32).map_or(tw, |e| tw.max(e.max(0) as usize));
+        if x >= lx && x < lx + ink_w && y >= ly && y < ly + line_h {
             return ui_label_at_scaled(lbl, x - lx, y - ly, background, scene.metrics.scale());
         }
     }

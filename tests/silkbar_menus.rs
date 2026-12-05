@@ -48,8 +48,21 @@ fn top_bar_menu_rects_preserve_virtio_gpu_gate_pixel_300_14() {
         assert_eq!(rects[3].0, TopBarTrigger::Window);
         for &(_, r) in &rects {
             assert!(r.2 > 0 && r.3 > 0);
-            // Strictly left of 290*s so (300*s, 14*s) stays pure frosted bar glass.
-            assert!(r.0 + r.2 <= 290 * s, "rect {:?} crossed 290*{}", r, s);
+            // Left of 300*s so (300*s, 14*s) stays pure frosted bar glass.
+            assert!(r.0 + r.2 <= 300 * s, "rect {:?} crossed 300*{}", r, s);
+            assert!(!rect_contains(r, 300 * s, 14 * s));
+        }
+    }
+}
+
+#[test]
+fn top_bar_menus_all_fit_after_the_longest_app_pill() {
+    // The app pill ends at most at 128*s, so menus start at 132*s at worst.
+    for scale in 1..=3u32 {
+        let s = scale as usize;
+        let rects = top_bar_menu_rects(28 * s, scale, 128 * s, 583 * s);
+        for &(trig, r) in &rects {
+            assert!(r.2 > 0, "{:?} dropped at scale {}", trig, s);
             assert!(!rect_contains(r, 300 * s, 14 * s));
         }
     }

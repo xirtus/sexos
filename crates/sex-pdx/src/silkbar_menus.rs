@@ -579,9 +579,25 @@ pub const fn rect_contains(r: Rect, x: usize, y: usize) -> bool {
     x >= r.0 && y >= r.1 && x - r.0 < r.2 && y - r.1 < r.3
 }
 
+/// Logical (1x) width of each top-bar menu pill: the title's Geist SemiBold 13 px
+/// advance (File 23, Edit 25, View 31, Window 51) plus 4 px each side, so no title
+/// is cut at its pill edge. `tests/silkbar_menu_labels.rs` in sex-font re-measures
+/// the titles against these widths at every scale.
+pub const TOP_BAR_MENU_W: [(TopBarTrigger, usize); 4] = [
+    (TopBarTrigger::File, 31),
+    (TopBarTrigger::Edit, 33),
+    (TopBarTrigger::View, 39),
+    (TopBarTrigger::Window, 59),
+];
+
+/// Right edge (1x) the menu pills never cross, so `(300*s, 14*s)` in
+/// `virtio_gpu_gate.py` stays untouched bar glass. The longest app pill ends at
+/// 128 px, so all four pills (168 px with gaps) always fit from 132 px.
+pub const TOP_BAR_MENU_MAX_RIGHT: usize = 300;
+
 /// Computes the 4 top-bar contextual menu pill rects (`File`, `Edit`, `View`, `Window`)
-/// immediately to the right of the active window badge, while keeping strictly left of
-/// `290 * scale` (so pixel `(300, 14)` in `virtio_gpu_gate.py` remains untouched bar glass).
+/// immediately to the right of the active window badge, while keeping left of
+/// `TOP_BAR_MENU_MAX_RIGHT * scale`.
 pub fn top_bar_menu_rects(
     bar_h: usize,
     scale: u32,
@@ -589,26 +605,21 @@ pub fn top_bar_menu_rects(
     ws0_x: usize,
 ) -> [(TopBarTrigger, Rect); 4] {
     let s = scale.clamp(1, 3) as usize;
-    let max_right = ws0_x.saturating_sub(8 * s).min(290 * s);
+    let max_right = ws0_x.saturating_sub(8 * s).min(TOP_BAR_MENU_MAX_RIGHT * s);
     let y = 3 * s;
     let h = bar_h.saturating_sub(6 * s);
-    let specs: [(TopBarTrigger, usize); 4] = [
-        (TopBarTrigger::File, 32 * s),
-        (TopBarTrigger::Edit, 32 * s),
-        (TopBarTrigger::View, 34 * s),
-        (TopBarTrigger::Window, 48 * s),
-    ];
     let gap = 2 * s;
-    // Start just after the active app pill, clamped so all 4 fit before max_right if possible.
-    let total_w: usize = 32 * s + 32 * s + 34 * s + 48 * s + 3 * gap;
     let min_start = 114 * s;
+    let total_w: usize = TOP_BAR_MENU_W.iter().map(|&(_, w)| w * s).sum::<usize>() + 3 * gap;
     let mut x = app_pill_right.saturating_add(4 * s).max(min_start);
     if x + total_w > max_right {
-        // Still keep menus strictly < max_right; drop trailing items if narrow.
+        // Narrow bar: start right after the app pill instead of at min_start.
         x = app_pill_right.saturating_add(4 * s);
     }
     let mut out = [(TopBarTrigger::File, (0, 0, 0, 0)); 4];
-    for (i, &(trig, w)) in specs.iter().enumerate() {
+    for (i, &(trig, w1)) in TOP_BAR_MENU_W.iter().enumerate() {
+        let w = w1 * s;
+        // Keep menus strictly within max_right; drop trailing items if narrow.
         if x + w <= max_right && h > 0 {
             out[i] = (trig, (x, y, w, h));
             x += w + gap;
