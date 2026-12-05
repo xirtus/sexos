@@ -24,16 +24,20 @@
 #
 #   MUSL_INCLUDE   musl's include directory (default: found below)
 #   LLVM_SRC       an llvm-project checkout (default: cloned at LLVM_TAG, runtimes only)
+#   LLVM_TAG       the LLVM release (default llvmorg-18.1.8); with SEXOS_LIBCXX and
+#                  SEXOS_CLANG/SEXOS_CLANGXX a second, newer C++ runtime can sit beside
+#                  the default one (WebKit needs libc++ 20 and clang 20)
+#   SEXOS_LIBCXX   where to install (default target/libcxx)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 LLVM_TAG=${LLVM_TAG:-llvmorg-18.1.8}
-OUT=$ROOT/target/libcxx
+OUT=${SEXOS_LIBCXX:-$ROOT/target/libcxx}
 WORK=$OUT/work
 # An install from this exact script is reused; any other (an older script's, restored
 # from a cache) is rebuilt, so no program links a libc++ built with other options.
 STAMP=$(sha256sum "$0" 2>/dev/null || shasum -a 256 "$0")
-STAMP=${STAMP%% *}
+STAMP=${STAMP%% *}-$LLVM_TAG
 if [[ -f $OUT/lib/libc++abi.a && "$(cat "$OUT/lib/build-stamp" 2>/dev/null)" == "$STAMP" ]]; then
   echo "libc++ for SexOS programs is up to date: $OUT/lib"
   exit 0
@@ -59,7 +63,11 @@ INC=$OUT/include-c
 rm -rf "$INC" && mkdir -p "$INC"
 cp -rL "$MUSL_INCLUDE"/. "$INC"/ && chmod -R u+w "$INC"
 
-RES=$(clang -print-resource-dir)/include
+# SEXOS_CLANG / SEXOS_CLANGXX choose the compiler (as the sysroot wrappers do): a
+# newer libc++ (LLVM_TAG) needs a clang at least as new.
+CLANG=${SEXOS_CLANG:-clang}
+CLANGXX=${SEXOS_CLANGXX:-clang++}
+RES=$("$CLANG" -print-resource-dir)/include
 FLAGS="--target=x86_64-unknown-none-elf -nostdinc -isystem $RES -isystem $INC \
  -fPIC -mno-red-zone -fno-stack-protector -ffunction-sections -fdata-sections -D_GNU_SOURCE"
 
@@ -67,7 +75,7 @@ BUILD=$WORK/build
 rm -rf "$BUILD"
 cmake -G Ninja -S "$LLVM_SRC/runtimes" -B "$BUILD" \
   -DLLVM_ENABLE_RUNTIMES="libunwind;libcxx;libcxxabi" -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
   -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
   -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" -DCMAKE_INSTALL_PREFIX="$OUT" \
   -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXX_HAS_MUSL_LIBC=ON \
@@ -80,7 +88,9 @@ cmake -G Ninja -S "$LLVM_SRC/runtimes" -B "$BUILD" \
   -DLIBUNWIND_IS_BAREMETAL=OFF -DLIBUNWIND_USE_COMPILER_RT=OFF \
   -DLIBCXXABI_USE_LLVM_UNWINDER=ON -DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON \
   -DLIBCXXABI_STATICALLY_LINK_UNWINDER_IN_STATIC_LIBRARY=ON \
-  -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
+  -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
+  -DLIBUNWIND_SHARED_OUTPUT_NAME=unwind-shared -DLIBCXX_SHARED_OUTPUT_NAME=c++-shared \
+  -DLIBCXXABI_SHARED_OUTPUT_NAME=c++abi-shared
 ninja -C "$BUILD" install-unwind install-cxx install-cxxabi
 echo "$STAMP" > "$OUT/lib/build-stamp"
 echo "libc++ for SexOS programs: $OUT/lib"
