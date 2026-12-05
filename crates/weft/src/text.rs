@@ -71,6 +71,9 @@ impl Default for Fonts {
     fn default() -> Self { Self::new() }
 }
 
+/// Font ids from here up are faces of the shared stack (`sex_font::stack`).
+const STACK: u8 = 200;
+
 impl Fonts {
     pub fn new() -> Fonts {
         Fonts {
@@ -129,6 +132,7 @@ impl Fonts {
     fn font(&self, id: u8) -> Option<&Font<'static>> {
         match id {
             0..=7 => Some(&self.geist[id as usize]),
+            STACK.. => sex_font::stack::picked(id - STACK),
             #[cfg(feature = "fallback-fonts")]
             n => self.fallback.as_ref().and_then(|f| f.font(n - 10)),
             #[cfg(not(feature = "fallback-fonts"))]
@@ -147,11 +151,22 @@ impl Fonts {
         if let Some(fb) = &self.fallback {
             if let Some((id, f)) = fb.outline(c as u32) { return f.glyph(c as u32).map(|g| (10 + id, g)); }
         }
-        None
+        // Colour emoji come before the stack's symbol face (as in sex_font::fallback),
+        // so a heart is the emoji, not Symbols 2's outline.
+        #[cfg(feature = "color-emoji")]
+        if self.emoji.as_ref().is_some_and(|e| e.has(c as u32)) { return None; }
+        // The program's shared stack (font pack): Georgian, Greek, Hebrew, Han and
+        // Hangul in the reader's shapes.
+        let bold = face.style.bold;
+        let primary = self.primary(face);
+        match sex_font::stack::pick(primary, c, bold) {
+            Some((_, g, n)) if n > 0 => Some((STACK + n, g)),
+            _ => None,
+        }
     }
 
     /// The synthetic style font `id` needs to draw `face`: none for Geist.
-    fn synth(id: u8, face: Face) -> Synthetic { if id < 8 { Synthetic::NONE } else { Synthetic::for_style(face.style) } }
+    fn synth(id: u8, face: Face) -> Synthetic { if id < 8 || id >= STACK { Synthetic::NONE } else { Synthetic::for_style(face.style) } }
 
     /// Size in sex-font's units (1/64 pixel per em) for `px` pixels.
     fn units(px: f32) -> u32 { (px * 64.0 + 0.5).max(64.0) as u32 }

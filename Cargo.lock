@@ -7614,7 +7614,10 @@ dependencies = [
  "sex-config",
  "sex-fetch",
  "sex-font",
+ "sex-keymap",
+ "sex-l10n",
  "sex-pdx",
+ "sex-shape",
  "sex-theme",
 ]
 

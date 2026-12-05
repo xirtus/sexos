@@ -945,6 +945,38 @@ fn firmware_pack(pd_id:u32, slot:u64, region_id:u32){
     module_region(pd_id, slot, region_id, sex_pdx::pci_command::WIFI_FIRMWARE_MODULE)
 }
 
+/// The system font pack (`sex_pdx::fonts`), one read-only copy mapped into Display, the
+/// Shell, Spindle and every program row. The kernel never looks inside.
+pub fn init_font_pack(display: u32, shell: u32) {
+    use sex_pdx::fonts as f;
+    require_boot();
+    let Some(module) = crate::MODULE_REQUEST.response().and_then(|m| m.modules().iter().find(|m| m.path().ends_with(f::MODULE))) else {
+        crate::serial_println!("[boot.fonts.absent]"); return
+    };
+    let hhdm = crate::HHDM_REQUEST.response().expect("BOOT_FONTS_NO_HHDM").offset;
+    let (virt, len) = (module.data().as_ptr() as u64, module.data().len() as u64);
+    let length = len.next_multiple_of(4096);
+    if virt % 4096 != 0 || length == 0 { return; }
+    // Display, the Shell and every app row: Quil, Kaleidoscope, Spindle and programs.
+    let apps = sex_pdx::app_catalog::INCARNATIONS.iter().map(|i| i.target);
+    let mut n = 0;
+    for target in [display, shell].into_iter().chain(apps) {
+        let Some(pd) = DOMAIN_REGISTRY.get(target) else { continue };
+        if target == 0 { continue; }
+        if let Some(held) = pd.find_capability(f::SLOT as u32) {
+            if !matches!(held.data, CapabilityData::Region(g) if g.region_id == f::REGION_ID) {
+                crate::serial_println!("[boot.fonts.slot_taken] pd={}", target);
+            }
+            continue;
+        }
+        let va = alias(pd, virt - hhdm, length, false, false);
+        grant(pd, f::SLOT, RegionGrant::view(f::REGION_ID, va, length, QUERY_VIEW | READ));
+        if pd.find_capability(f::SLOT as u32).is_none() { crate::serial_println!("[boot.fonts.ungranted] pd={}", target); continue; }
+        n += 1;
+    }
+    crate::serial_println!("[boot.fonts] bytes={} domains={} copies=1", len, n);
+}
+
 /// A boot module as a read-only region of one driver (Wi-Fi and Bluetooth firmware,
 /// NVIDIA's GSP firmware). The kernel never looks inside; the driver checks each file.
 fn module_region(pd_id:u32, slot:u64, region_id:u32, name:&str){

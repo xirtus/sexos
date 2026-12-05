@@ -51,6 +51,31 @@ fn a_good_program_is_laid_out_within_its_window() {
     let (at, value) = relocation(&elf(), &image, 0, 0x4000_0000).expect("relocation");
     assert_eq!((at, value), (0x1180, 0x4000_0040));
 }
+/// One loader for programs, records and replaced services: the file's bytes land at
+/// their window offsets, the relocation is applied on top, and a page with no memory
+/// stops the load at the step that needed it.
+#[test]
+fn fill_writes_the_file_then_its_relocations() {
+    use program_image::{fill, Fill};
+    let mut file = elf();
+    file[0x1000] = 0xC3;
+    let image = parse(&file, WINDOW).expect("valid");
+    assert_eq!(image.pages(), 5);
+    assert!(image.executable(0) && !image.executable(1) && !image.executable(5));
+    let mut window = vec![0u8; 0x5000];
+    fill(&file, &image, 0x4000_0000, |page, inside, bytes| {
+        assert!(inside + bytes.len() <= 4096);
+        put(&mut window, page as usize * 4096 + inside, bytes);
+        true
+    }).expect("filled");
+    assert_eq!(window[0], 0xC3);
+    assert_eq!(window[0x1180..0x1188], 0x4000_0040u64.to_le_bytes());
+    assert_eq!(fill(&file, &image, 0, |page, _, _| page != 0), Err(Fill::Segment));
+    // The data page takes the file's bytes once and refuses the relocation's write.
+    let mut data = 0;
+    assert_eq!(fill(&file, &image, 0, |page, _, _| page == 0 || { data += 1; data == 1 }), Err(Fill::Relocation));
+    assert_eq!(fill(&file[..0x1000], &image, 0, |_, _, _| true), Err(Fill::Segment));
+}
 #[test]
 fn the_requested_stack_size_is_read() {
     let mut b = elf();

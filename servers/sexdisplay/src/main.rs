@@ -5055,7 +5055,8 @@ pub extern "C" fn _start() -> ! {
             Err(reason)=>sex_pdx::serial_record!("[display.amd.takeover] takeover=0 reason={}",reason),
         }
     }
-    glyphs::warm();
+    let (pack, faces) = glyphs::warm();
+    sex_pdx::serial_record!("[display.fonts] pack={} faces={}", pack as u8, faces);
     // Private frames are packed; publication steps rows at the scanout pitch.
     let frame_layout=sex_pdx::display_frames::Layout::new(geometry.width as u64,geometry.height as u64,geometry.width as u64*4)
         .expect("DISPLAY_FRAME_LAYOUT");
