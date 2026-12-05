@@ -279,6 +279,21 @@ fn system_face(face: Face) -> Option<&'static Font<'static>> {
     unsafe { (*core::ptr::addr_of!(SYSTEM)).assume_init_ref().get(face) }
 }
 
+/// One `w` x `h` grid cell of `ch` from the stack, the glyph fitted into the cell (for
+/// drawers of one font on a grid, such as Quil's editor, when that font lacks `ch`).
+/// False when no face has it.
+pub fn draw_cell(ch: char, w: usize, h: usize, acc: &mut [i32], out: &mut [u8]) -> bool {
+    use crate::raster::FX;
+    let Some(Some((face, glyph))) = with_system(|s| s.pick(ch, false)) else { return false };
+    let Some(font) = system_face(face) else { return false };
+    let px = (w as i64 * 64).min(h as i64 * 64 * 85 / 100).max(64) as u32;
+    let advance = font.advance(glyph, px).min(w as i32 * FX);
+    let x = (w as i32 * FX - advance) / 2;
+    let (asc, desc) = (font.ascender(px), font.descender(px));
+    let baseline = (h as i32 * FX - (asc - desc)) / 2 + asc;
+    font.draw(glyph, px, x, baseline, w, h, acc, out)
+}
+
 /// Parses every face now (Display does this at start, while its stack is shallow).
 /// Returns whether a font pack is in use and how many faces parsed.
 pub fn warm_all() -> (bool, u32) { with_system(|s| { for f in ALL { s.face(f); } (s.has_pack(), s.parsed()) }).unwrap_or((false, 0)) }
@@ -310,6 +325,16 @@ fn embedded(_: Face) -> Option<&'static [u8]> { None }
 #[cfg(all(test, feature = "bundled-fonts"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grid_cell_draws_hangul_from_the_stack() {
+        let (w, h) = (12, 18);
+        let (mut acc, mut out) = ([0i32; 1024], [0u8; 12 * 18]);
+        let n = crate::raster::scratch_len(w, h);
+        assert!(n <= acc.len());
+        assert!(draw_cell('가', w, h, &mut acc[..n], &mut out));
+        assert!(out.iter().filter(|&&c| c > 128).count() > 10, "the syllable has ink");
+    }
 
     #[test]
     fn every_language_draws_with_its_own_face() {
