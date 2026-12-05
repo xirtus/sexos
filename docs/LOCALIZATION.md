@@ -105,6 +105,40 @@ and is being checked by native speakers" in that language. A native speaker revi
 file, and the status becomes `reviewed` in both places. Translations never invent ids,
 drop variables or change which names (terms) a message uses. The tests check that too.
 
+## The 70 waiting languages
+
+`sex_l10n::MORE` (`crates/sex-l10n/src/more.rs`) lists 70 further languages with the same
+facts as the first 20: names, script, direction, keyboards, a time zone and the culture's
+formats. Their text is in `crates/sex-l10n/catalogs/more/<tag>.ftl`.
+
+They are **waiting**, which means three things:
+
+- They are not in `LANGUAGES`, `TAGS` or the `sex_config` lists, so no picker offers them
+  and stored settings keep their meaning (the setting is an index into those lists, and
+  they only ever grow at the end).
+- No program embeds their text. Embedding all of it would add about half a megabyte to
+  every program, and many of their scripts cannot be drawn yet.
+- A catalogue may cover less than English. 52 are complete; 15 are a *first-run core*
+  (language choice, start of setup, app names: ha yo ig zu so ps ckb ug si or as lo km my
+  am) whose header says so; 3 are variants that hold only the lines that differ from the
+  catalogue that serves them (es-419 from es, fr-CA from fr, en-GB from en). English fills
+  whatever is missing. `tests/more.rs` checks every file (ids, variables, plural
+  categories, short-slot widths, punctuation, same English same translation) and prints
+  the coverage.
+
+**Promoting a language** (one script at a time): append its row to `LANGUAGES` and to
+the `sex_config` language and format lists, add its keyboards to `LANGUAGE_KEYBOARDS`,
+move its file up into `catalogs/` and into `catalogs::SYSTEM`, cut or add the font face
+for its script, and finish the catalogue. Arabic, Devanagari and Thai faces are already
+in the font stack; Armenian, Ethiopic and most Indic and South-East Asian faces are not.
+How unbundled catalogues reach a machine (a language pack next to the spelling packs, or
+a file in the image) is not designed yet.
+
+Formats that came with them (`Conventions`): `percent_first` (Turkish and Basque write
+%50), `time_sep` (Finnish, Danish and Indonesian write 14.05), `group_lakh` (12,34,567 in
+South Asia) and `digits` (Persian, Pashto, Sorani, Bengali, Assamese, Marathi, Nepali and
+Burmese digits). Plural rules were added for every language that needs its own.
+
 ## Stages
 
 1. **Shared layer** (this change): `sex-l10n`, the 19-language list and conventions,
