@@ -31,7 +31,7 @@ def main():
   # Boot opens Spindle, the terminal program; Whorl (the recovery console) stays hidden.
   try:g['wait'](r'\[shell.boot.spindle\] open=1 program=spindle ',0,90)
   except TimeoutError:
-   print(*[l for l in g['text']().splitlines() if re.search(r'\[(?:shell\.boot|shell\.lock|files\.config|config)',l)][-40:],sep='\n',file=sys.stderr);raise
+   print(*[l for l in g['text']().splitlines() if re.search(r'\[(?:shell\.(?:boot|lock|program|session|setup|restart)|files\.(?:config|program)|crash|[a-z._]*panic|[a-z._]*restart)',l)][-80:],sep='\n',file=sys.stderr);raise
   g['wait'](r'\[term\.ready\] target=\d+ task=\d+ ',0,240)
   log=g['text']()
   assert re.search(r'\[launcher\.action\] target=12 [^\n]*frame=153 [^\n]*focused=1',log) is None,'Whorl opened at boot'
