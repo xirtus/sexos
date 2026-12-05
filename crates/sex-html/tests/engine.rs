@@ -672,3 +672,32 @@ fn visibility_inherit_replaces_an_earlier_hidden_declaration() {
     }).collect();
     assert_eq!(sources, ["ready.png"]);
 }
+
+#[test]
+fn grid_template_areas_place_items_by_name_and_span_rows() {
+    // The page shell of Wikipedia's Vector 2022 skin, reduced: a side column next to
+    // the content, a full-width footer, and inside the content a panel spanning rows.
+    let html = "<style>
+        body { margin: 0 }
+        .page { display: grid; grid-template: min-content 1fr min-content / 200px minmax(0, 1fr);
+                grid-template-areas: 'notice notice' 'side content' 'footer footer'; }
+        .notice { grid-area: notice; height: 10px } .side { grid-area: side; height: 300px }
+        .content { grid-area: content; display: grid; grid-template-columns: minmax(0, 1fr) 100px;
+                   grid-template-areas: 'title panel' 'tools panel' 'text panel'; }
+        .footer { grid-area: footer; height: 20px }
+        .title { grid-area: title; height: 30px } .tools { grid-area: tools; height: 15px }
+        .text { grid-area: text; height: 500px } .panel { grid-area: panel; height: 100px }
+      </style>
+      <div class=page><div class=content><div class=panel id=panel></div><div class=title id=title></div>
+        <div class=tools id=tools></div><div class=text id=text></div></div>
+        <div class=side id=side></div><div class=notice id=notice></div><div class=footer id=footer></div></div>";
+    let page = render(html, 1000, 600, &Fixed);
+    let rect = |id: &str| page.anchors.iter().find(|(name, _)| name == id).map(|(_, y)| *y).unwrap_or_else(|| panic!("no #{id}"));
+    assert_eq!(rect("notice"), 0);
+    assert_eq!(rect("side"), 10);
+    assert_eq!(rect("title"), 10);
+    assert_eq!(rect("panel"), 10, "the panel starts beside the title and spans the rows");
+    assert_eq!(rect("tools"), 40);
+    assert_eq!(rect("text"), 55);
+    assert_eq!(rect("footer"), 555, "the footer is below the taller of side and content");
+}

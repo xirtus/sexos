@@ -164,6 +164,11 @@ pub struct Style {
     /// `repeat(auto-fill | auto-fit, track)`: the track, and whether empty tracks collapse.
     pub grid_auto: Option<(Track, bool)>,
     pub grid_column: GridPlace,
+    /// `grid-template-areas` of a grid container: each named area's cells as
+    /// (name, first row, first column, rows, columns), 0-based.
+    pub grid_areas: Vec<(String, [usize; 4])>,
+    /// `grid-area: name` of a grid item.
+    pub grid_area: Option<String>,
     pub box_sizing_border: bool,
     pub letter_spacing: i32,
     pub vertical_super: i8,
@@ -247,6 +252,8 @@ impl Style {
             grid_columns: Vec::new(),
             grid_auto: None,
             grid_column: GridPlace::default(),
+            grid_areas: Vec::new(),
+            grid_area: None,
             box_sizing_border: false,
             letter_spacing: 0,
             vars: Default::default(),
@@ -887,6 +894,32 @@ fn sides<T: Copy>(values: &[T]) -> Option<[T; 4]> {
 }
 
 /// Splits a value on top-level whitespace (keeping `rgb(1, 2, 3)` whole).
+/// `grid-template-areas`: one quoted string per row, one name per column, `.` for an
+/// empty cell. Each name's cells are taken as the rectangle that holds them all.
+fn grid_areas(v: &str) -> Vec<(String, [usize; 4])> {
+    let mut found: Vec<(String, [usize; 4])> = Vec::new();
+    let mut row = 0;
+    let mut rest = v;
+    while let Some(open) = rest.find(['\'', '"']) {
+        let quote = rest.as_bytes()[open] as char;
+        let Some(len) = rest[open + 1..].find(quote) else { break };
+        for (col, name) in rest[open + 1..open + 1 + len].split_ascii_whitespace().enumerate() {
+            if name.starts_with('.') { continue; }
+            match found.iter_mut().find(|(n, _)| n == name) {
+                Some((_, [r0, c0, rows, cols])) => {
+                    let (r1, c1) = ((*r0 + *rows).max(row + 1), (*c0 + *cols).max(col + 1));
+                    *r0 = (*r0).min(row); *c0 = (*c0).min(col);
+                    *rows = r1 - *r0; *cols = c1 - *c0;
+                }
+                None => found.push((String::from(name), [row, col, 1, 1])),
+            }
+        }
+        row += 1;
+        rest = &rest[open + len + 2..];
+    }
+    found
+}
+
 /// `grid-column-start`/`-end` value: a line number or `span N`.
 fn grid_line(v: &str, g: &mut GridPlace, start: bool) {
     let v = v.trim();
@@ -1655,7 +1688,14 @@ fn apply(s: &mut Style, d: &Declaration, ctx: &Ctx, font_only: bool) {
         "row-gap" | "grid-row-gap" => if let Some(Len::Px(p)) = parse_len(v, s, ctx) { s.row_gap = p },
         "grid-template-columns" => { let (t, a) = grid_tracks(v, s, ctx); s.grid_columns = t; s.grid_auto = a; }
         "grid-template" => if let Some((_, cols)) = v.split_once('/') { let (t, a) = grid_tracks(cols, s, ctx); s.grid_columns = t; s.grid_auto = a; },
+        "grid-template-areas" => s.grid_areas = grid_areas(v),
+        "grid-area" if !v.contains('/') && !v.trim().is_empty() && !v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '-') && !v.trim().starts_with("span ") => {
+            // A named area of the container's `grid-template-areas`.
+            s.grid_area = (lv != "auto").then(|| String::from(v.trim()));
+            s.grid_column = GridPlace::default();
+        }
         "grid-column" | "grid-area" => {
+            if d.name == "grid-area" { s.grid_area = None; }
             // grid-area is row-start / column-start / row-end / column-end.
             let parts: Vec<&str> = v.split('/').map(str::trim).collect();
             let (a, b) = if d.name == "grid-area" { (parts.get(1).copied().unwrap_or(""), parts.get(3).copied().unwrap_or("")) } else { (parts[0], parts.get(1).copied().unwrap_or("")) };

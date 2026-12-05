@@ -1755,16 +1755,27 @@ impl<'a> Layout<'a> {
     fn grid(&mut self, n: NodeId, cx: i32, cy: i32, cw: i32) -> (i32, Option<i32>) {
         let s = self.style(n).unwrap();
         let mut items: Vec<(NodeId, style::GridPlace)> = Vec::new();
+        let mut areas: Vec<Option<[usize; 4]>> = Vec::new();
         for c in self.flat_children(n) {
             match &self.dom.nodes[c].kind {
                 Kind::Text(t) if t.trim().is_empty() => continue,
                 Kind::Element { .. } if self.display(c) == Display::None => continue,
                 Kind::Element { .. } if self.out_of_flow(c) => { self.abs.push((c, cx, cy)); continue; }
-                Kind::Element { .. } => items.push((c, self.style(c).unwrap().grid_column)),
-                _ => items.push((c, style::GridPlace::default())),
+                Kind::Element { .. } => {
+                    let cs = self.style(c).unwrap();
+                    // An item in a named area takes that area's columns.
+                    let area = cs.grid_area.as_ref().and_then(|name| s.grid_areas.iter().find(|(n, _)| n == name)).map(|(_, a)| *a);
+                    areas.push(area);
+                    items.push((c, match area {
+                        Some([_, c0, _, cols]) => style::GridPlace { start: c0 as i32 + 1, end: (c0 + cols) as i32 + 1, span: 0 },
+                        None => cs.grid_column,
+                    }));
+                }
+                _ => { areas.push(None); items.push((c, style::GridPlace::default())); }
             }
         }
         let cols = self.grid_tracks(s, cw, &items);
+        if !s.grid_areas.is_empty() && !cols.is_empty() { return self.grid_by_areas(n, cx, cy, cw, &cols, &items, &areas); }
         let n_cols = cols.len();
         let mut xs = Vec::with_capacity(n_cols + 1);
         let mut x = cx;
@@ -1810,6 +1821,56 @@ impl<'a> Layout<'a> {
                 self.grid_row(n, &row, &xs, y, cw, Some((&heights, row_h)), &mut first);
             }
             y += row_h;
+        }
+        (y - cy, first)
+    }
+
+    /// A grid with `grid-template-areas`: items that name an area go to its cells (and
+    /// may span rows), the others fill the cells no area claims, row by row. Rows are
+    /// as tall as their content; an item spanning rows adds what it still needs to its
+    /// last row.
+    fn grid_by_areas(&mut self, n: NodeId, cx: i32, cy: i32, cw: i32, cols: &[i32], items: &[(NodeId, style::GridPlace)], areas: &[Option<[usize; 4]>]) -> (i32, Option<i32>) {
+        let s = self.style(n).unwrap();
+        let n_cols = cols.len();
+        let mut xs = Vec::with_capacity(n_cols + 1);
+        let mut x = cx;
+        for w in cols { xs.push(x); x += w + s.gap; }
+        xs.push(x);
+        // Cells that belong to a named area are not for the unnamed items.
+        let mut taken: Vec<Vec<bool>> = Vec::new();
+        let mut claim = |taken: &mut Vec<Vec<bool>>, r0: usize, c0: usize, rows: usize, span: usize| {
+            while taken.len() < r0 + rows { taken.push(alloc::vec![false; n_cols]); }
+            for row in &mut taken[r0..r0 + rows] { for cell in &mut row[c0..c0 + span] { *cell = true; } }
+        };
+        let fit = |a: [usize; 4]| { let c0 = a[1].min(n_cols - 1); [a[0], c0, a[2].max(1), a[3].clamp(1, n_cols - c0)] };
+        for (_, a) in &s.grid_areas { let [r0, c0, rows, span] = fit(*a); claim(&mut taken, r0, c0, rows, span); }
+        // (node, first row, first column, rows, columns), in document order.
+        let mut placed: Vec<(NodeId, usize, usize, usize, usize)> = Vec::with_capacity(items.len());
+        let mut next = (0usize, 0usize);
+        for ((c, _), area) in items.iter().zip(areas) {
+            let [r0, c0, rows, span] = match area {
+                Some(a) => fit(*a),
+                None => loop {
+                    let (r, col) = next;
+                    next = if col + 1 >= n_cols { (r + 1, 0) } else { (r, col + 1) };
+                    if taken.get(r).is_none_or(|row| !row[col]) { claim(&mut taken, r, col, 1, 1); break [r, col, 1, 1]; }
+                },
+            };
+            placed.push((*c, r0, c0, rows, span));
+        }
+        let rows = placed.iter().map(|p| p.1 + p.3).max().unwrap_or(0);
+        let mut heights = alloc::vec![0; placed.len()];
+        let mut row_y = Vec::with_capacity(rows);
+        let (mut y, mut first) = (cy, None);
+        for r in 0..rows {
+            row_y.push(y);
+            let mut row_h = 0;
+            for (k, &(c, r0, c0, span_rows, span)) in placed.iter().enumerate() {
+                if r0 == r { heights[k] = self.grid_row(n, &[(c, c0, span)], &xs, y, cw, None, &mut first)[0]; }
+                if r0 + span_rows - 1 == r { row_h = row_h.max(heights[k] - (y - row_y[r0])); }
+            }
+            y += row_h;
+            if row_h > 0 && r + 1 < rows { y += s.row_gap; }
         }
         (y - cy, first)
     }
