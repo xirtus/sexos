@@ -6035,6 +6035,8 @@ dependencies = [
  "sex-image",
  "sex-office",
  "sex-std",
+ "sex-theme",
+ "unicode-segmentation",
  "vellum-edit",
 ]
 
@@ -10809,6 +10811,8 @@ dependencies = [
  "hayro",
  "lopdf",
  "miniz_oxide 0.9.1",
+ "p256",
+ "sha2 0.10.9",
 ]
 
 [[package]]
