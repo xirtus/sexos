@@ -85,10 +85,12 @@ const _: () = {
     assert!(gpu_bar0_window::KERNEL_MMIO_VA_START == crate::memory::va_allocator::SHARED_VA_START);
     assert!(gpu_bar0_window::KERNEL_MMIO_VA_END == crate::memory::va_allocator::SHARED_VA_END);
 };
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-recovery"))]
+#[path = "../gpu-recovery/bar0_boot_adapter.rs"]
 mod gpu_bar0_boot_adapter;
 pub(crate) mod nic_boot;
 #[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar3-page"))]
+#[path = "../gpu-recovery/bar3_page.rs"]
 mod gpu_bar3_page;
 pub(crate) mod device_lease;
 pub mod device_irq;

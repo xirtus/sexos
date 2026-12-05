@@ -20,7 +20,7 @@ KERNEL = ROOT / "kernel"
 # statements on one line or deleting comments does not lower the count. Raising it is
 # allowed: say why in the budget table of docs/DESIGN_GUARDRAILS.md in the same PR.
 # The goal is 17,000 (half of the 2026-12-04 kernel); each shrink stage lowers it.
-KERNEL_CODE_BUDGET = 39_700  # x17 test image v323 only: carries the GPU branch kernel code
+KERNEL_CODE_BUDGET = 35_100  # this branch still carries the GPU work's live kernel code
 
 # Compatibility layers and userspace stacks: libraries a program links, never the kernel.
 COMPAT_CRATES = {
@@ -73,6 +73,18 @@ def formatted_kernel_code_lines():
 
 
 class KernelGuardrails(unittest.TestCase):
+    def test_gpu_recovery_code_is_only_in_diagnostic_kernels(self):
+        """kernel/gpu-recovery is not counted by the budget, so it must never be in an
+        ordinary kernel: every file there is pulled in by a `#[path]` module that sits
+        directly under a `diagnostic-gpu-*` feature gate, and no default feature exists."""
+        manifest = (KERNEL / "Cargo.toml").read_text()
+        self.assertNotRegex(manifest, r"(?m)^default\s*=", "the kernel must have no default features")
+        sources = "\n".join(p.read_text(errors="replace") for p in kernel_sources() if p.suffix == ".rs")
+        for path in sorted((KERNEL / "gpu-recovery").glob("*.rs")):
+            uses = re.findall(r'(#\[cfg\([^\n]*\)\]\n)\s*#\[path = "[./]*gpu-recovery/%s"\]' % re.escape(path.name), sources)
+            self.assertEqual(len(uses), 1, f"{path.name} must be included exactly once, under a cfg gate")
+            self.assertIn('feature = "diagnostic-gpu-', uses[0], f"{path.name} is not behind a diagnostic feature")
+
     def test_kernel_does_not_depend_on_compat_layers(self):
         manifest = tomllib.loads((KERNEL / "Cargo.toml").read_text())
         names = set()

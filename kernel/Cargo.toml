@@ -10,9 +10,12 @@ arm64 = []
 # Phase 6: fail-closed halt if S1POE absent (default off: dev banner +
 # continue with isolation=none). x86 builds never enable it.
 arm64-require-poe = []
+# The discrete GPU's reset, fresh-epoch and ELF-swap chain (kernel/gpu-recovery/). No
+# shipped image uses it; every diagnostic-gpu-* feature below turns it on.
+diagnostic-gpu-recovery = []
 # Opt-in diagnostic: map and PTE-verify the 4 GA104 BAR0 postflight pages at BOOT
 # (default off; performs zero GPU MMIO reads, no FLR, and no quarantine release).
-diagnostic-gpu-bar0-boot-window = []
+diagnostic-gpu-bar0-boot-window = ["diagnostic-gpu-recovery"]
 # One PD1-only frame for the opt-in discrete GPU desktop snapshot.
 diagnostic-nvidia-desktop-snapshot = []
 # Opt-in PD 53 read-only BAR0 receipt after cooperative GSP unload and BM off.
