@@ -23,7 +23,7 @@ const FILES: &[&str] = &[
     "thread/SDL_thread.c", "thread/pthread/SDL_systhread.c", "thread/pthread/SDL_sysmutex.c",
     "thread/pthread/SDL_syscond.c", "thread/pthread/SDL_systls.c", "thread/generic/SDL_syssem.c",
 ];
-const BACKENDS: &[&str] = &["SDL_sexosvideo.c", "SDL_sexosaudio.c", "SDL_sexosstubs.c"];
+const BACKENDS: &[&str] = &["SDL_sexosvideo.c", "SDL_sexosaudio.c"];
 
 fn c_files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path()))

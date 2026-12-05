@@ -33,3 +33,9 @@ sysroot instead of each port thread patching `sex-libc`. Interface: `docs/sdk/C_
   `double` (wrong ABI for those calls); `errno` is one per program, not per thread;
   no `pipe`, `epoll`, `eventfd`, `regex.h`, `strptime`; JavaScriptCore's signal-based
   thread suspension needs a SexOS path. List: `<sysroot>/lib/sexos-libc-missing.txt`.
+
+Follow-up in the same PR: sex-libc now defines the signal-mask and scheduling
+calls itself, so crates/sex-sdl/c/SDL_sexosstubs.c is gone (it clashed at link
+time in sdltest), and the native LLVM glue (scripts/selfbuild/llvm-sexos-host)
+no longer defines logb, feclearexcept, fetestexcept, gethostname, getsid and
+strsignal.
