@@ -339,7 +339,9 @@ fn fw_pci(arg: u64, mode: u64, value: u64) -> [u64; 5] {
     let Some(width) = width_ok(mode & 0xFF).filter(|w| *w <= 4) else { return [w::INVALID, 0, 0, 0, 0] };
     let offset = (arg & 0xFFF) as u16;
     if offset as u32 + width as u32 > 4096 || offset % width as u16 != 0 { return [w::INVALID, 0, 0, 0, 0]; }
-    if write && w::pci_write_reserved(offset, width) { return [w::DENIED, 0, 0, 0, 0]; }
+    // BARs, bridge buses and windows: only below a hot-plug port, where the ACPI service
+    // numbers and places what arrives (`crate::hotplug`).
+    if write && w::pci_write_reserved(offset, width) && !(arg >> 32 == 0 && crate::hotplug::below((arg >> 24) as u8)) { return [w::DENIED, 0, 0, 0, 0]; }
     let a = PciAddress::new((arg >> 32) as u16, (arg >> 24) as u8, ((arg >> 19) & 31) as u8, ((arg >> 16) & 7) as u8);
     if write { pci_write(a, offset, width, value as u32); [w::OK, 0, 0, 0, 0] } else { [w::OK, pci_read(a, offset, width) as u64, 0, 0, 0] }
 }
@@ -868,6 +870,7 @@ pub fn invoke(pd: &crate::capability::ProtectionDomain, slot: u64, op: u64, arg:
         w::FW_INVENTORY if has(w::FIRMWARE) => fw_inventory(arg, arg2, arg3),
         w::FW_IDLE if has(w::FIRMWARE) => fw_idle(arg),
         w::FW_DGPU if has(w::FIRMWARE) => super::dgpu::firmware_op(arg, arg2, arg3),
+        w::FW_HOTPLUG if has(w::FIRMWARE) => crate::hotplug::port(arg).map_or([w::INVALID, 0, 0, 0, 0], |p| [w::OK, p as u64, 0, 0, 0]),
         w::FW_SENSORS if has(w::FIRMWARE) => {
             let first = SENSOR_WORDS.lock().replace([arg, arg2, arg3]).is_none();
             if first { serial_println!("[acpi.firmware.sensors] first=1 words={:#x},{:#x},{:#x}", arg, arg2, arg3); }
@@ -875,7 +878,7 @@ pub fn invoke(pd: &crate::capability::ProtectionDomain, slot: u64, op: u64, arg:
             [w::OK, 0, 0, 0, 0]
         }
         w::OFF | w::RESTART | w::READY | w::SENSORS | w::CONTROL => denied,
-        w::FW_TABLE | w::FW_IO | w::FW_MEM | w::FW_PCI | w::FW_INVENTORY | w::FW_IDLE | w::FW_SENSORS | w::FW_DGPU | w::FW_CONTROL => denied,
+        w::FW_TABLE | w::FW_IO | w::FW_MEM | w::FW_PCI | w::FW_INVENTORY | w::FW_IDLE | w::FW_SENSORS | w::FW_DGPU | w::FW_CONTROL | w::FW_HOTPLUG => denied,
         _ => [w::INVALID, 0, 0, 0, 0],
     }
 }
