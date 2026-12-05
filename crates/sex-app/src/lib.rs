@@ -1274,7 +1274,7 @@ pub mod files {
     /// C library) that have none to hand. Keys and closes that arrive meanwhile wait in
     /// the mailbox, where `Window::next` finds them.
     pub mod direct {
-        use super::{exchange, w, Error, Hold};
+        use super::{exchange, exchange_tries, w, Error, Hold};
 
         /// Epoch-bound immutable offline jobs; never uses ordinary launch tickets.
         pub mod restricted { include!("restricted_files.rs"); }
@@ -1312,7 +1312,9 @@ pub mod files {
         /// Whole blocks from `offset` straight into `out` (page-aligned, as long as the
         /// file reads), the drive writing this program's memory; each block's checksum is
         /// checked here. None: read through the region instead.
-        fn read_direct(hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
+        /// `at`: 0 for a path, `w::AT` when `path` is a handle's area (a refusal there
+        /// stands, so it is asked once).
+        fn read_direct(hold: Hold, at: u8, path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
             use core::sync::atomic::Ordering::Relaxed;
             let want = (out.len() as u64).min(w::DIRECT_MAX) & !4095;
             let va = out.as_ptr() as u64;
@@ -1328,7 +1330,7 @@ pub mod files {
                 }
                 return None;
             }
-            let answer = exchange(hold, w::READ_DIRECT, path, offset, want, |d| d[..8].copy_from_slice(&va.to_le_bytes()), |n, d| {
+            let answer = ask_files(hold, at, w::READ_DIRECT, path, offset, want, |d| d[..8].copy_from_slice(&va.to_le_bytes()), |n, d| {
                 let word = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap_or([0; 8]));
                 if word(0) != w::DIRECT_DONE {
                     // Answered as an ordinary READ: the bytes are in the region.
@@ -1357,26 +1359,37 @@ pub mod files {
                 Err(_) => None,
             }
         }
+        /// A request by path (`at` 0, asked again while another program's lock refuses
+        /// it) or by handle (`at` = `w::AT`, asked once).
+        #[allow(clippy::too_many_arguments)]
+        fn ask_files<R>(hold: Hold, at: u8, kind: u8, path: &[u8], offset: u64, length: u64,
+                        fill: impl Fn(&mut [u8]), take: impl FnOnce(u32, &[u8]) -> R) -> Result<R, Error> {
+            exchange_tries(hold, kind | at, path, offset, length, if at == 0 { 50 } else { 0 }, fill, take)
+        }
         pub(super) fn read_at_held(hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+            read_long(hold, 0, path, offset, out)
+        }
+        /// As `read_at_held`, `at` as for `ask_files`: handle reads go direct too.
+        fn read_long(hold: Hold, at: u8, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
             // A long read says where its time went: one line per read of 64 MiB or more.
-            if out.len() < 64 << 20 { return read_pieces(hold, path, offset, out); }
+            if out.len() < 64 << 20 { return read_pieces(hold, at, path, offset, out); }
             use core::sync::atomic::Ordering::Relaxed;
             let before = SPENT.each_ref().map(|c| c.load(Relaxed));
             let (t, ticks) = (tsc(), sex_pdx::get_ticks());
-            let got = read_pieces(hold, path, offset, out);
+            let got = read_pieces(hold, at, path, offset, out);
             let k = |i: usize| SPENT[i].load(Relaxed).wrapping_sub(before[i]) >> 20;
             sex_pdx::serial_record!("[app.read.long] bytes={} got={} ticks={} mcycles={} offer={} files={} sums={} plain={}",
                 out.len(), got.unwrap_or(0), sex_pdx::get_ticks().wrapping_sub(ticks), tsc().wrapping_sub(t) >> 20, k(0), k(1), k(2), k(3));
             got
         }
-        fn read_pieces(mut hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+        fn read_pieces(mut hold: Hold, at_flag: u8, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
             let mut done = 0;
             while done < out.len() {
                 let at = offset + done as u64;
                 let rest = &mut out[done..];
                 let direct = rest.len() >= DIRECT_MIN && DIRECT_OFF.load(core::sync::atomic::Ordering::Relaxed) < 3;
                 if direct && at % 4096 == 0 && rest.as_ptr() as u64 % 4096 == 0 {
-                    if let Some(got) = read_direct(hold.as_deref_mut(), path, at, rest) {
+                    if let Some(got) = read_direct(hold.as_deref_mut(), at_flag, path, at, rest) {
                         if got == 0 { break; }
                         done += got;
                         continue;
@@ -1388,7 +1401,7 @@ pub mod files {
                 let want = if lined { skew as usize } else { (out.len() - done).min(w::IO_MAX) };
                 let piece = &mut out[done..done + want];
                 let t = tsc();
-                let got = exchange(hold.as_deref_mut(), w::READ, path, offset + done as u64, want as u64, |_| {}, |n, d| {
+                let got = ask_files(hold.as_deref_mut(), at_flag, w::READ, path, offset + done as u64, want as u64, |_| {}, |n, d| {
                     let n = (n as usize).min(want);
                     piece[..n].copy_from_slice(&d[..n]);
                     n
@@ -1693,21 +1706,9 @@ pub mod files {
                 /// Everything in this folder, or in the folder `rel` inside it.
                 pub fn list_at(&self, rel: &[u8]) -> Result<alloc::vec::Vec<Entry>, Error> { list_request(w::LIST | w::AT, &area(self.0, rel), 0) }
                 /// Reads this file from byte `offset`; fewer bytes than asked at its end.
+                /// Long page-aligned reads go straight from the drive, as path reads do.
                 pub fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
-                    let a = area(self.0, b"");
-                    let mut done = 0;
-                    while done < out.len() {
-                        let want = (out.len() - done).min(w::IO_MAX);
-                        let piece = &mut out[done..done + want];
-                        let got = ask(w::READ | w::AT, &a, offset + done as u64, want as u64, |_| {}, |n, d| {
-                            let n = (n as usize).min(want);
-                            piece[..n].copy_from_slice(&d[..n]);
-                            n
-                        })?;
-                        done += got;
-                        if got < want { break; }
-                    }
-                    Ok(done)
+                    super::read_long(None, w::AT, &area(self.0, b""), offset, out)
                 }
                 /// Writes at byte `offset`; less than all only when the disk is full.
                 pub fn write_at(&self, offset: u64, data: &[u8]) -> Result<usize, Error> {

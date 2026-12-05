@@ -1298,8 +1298,10 @@ pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -
     let Some(mut r) = w::Request::decode(a, offset, length) else { return w::reply((a & 0xFF_FFFF) as u32, w::INVALID, 0) };
     // A direct read is a READ in every check; only the sexfs READ below may answer it
     // directly (`direct`), every other place answers it as a READ.
-    direct::ask((r.kind == w::READ_DIRECT).then_some(caller));
-    if r.kind == w::READ_DIRECT { r.kind = w::READ; }
+    // By path or by handle (`w::AT`): a handle's READ reaches the same sexfs READ.
+    let direct_read = r.kind & !w::AT == w::READ_DIRECT;
+    direct::ask(direct_read.then_some(caller));
+    if direct_read { r.kind = w::READ | (r.kind & w::AT); }
     let program = program_index(caller);
     if program.is_some() && (w::ORGANIZE_STATE..=w::ORGANIZE_LOG).contains(&r.kind) {
         return w::reply(r.seq, w::DENIED, 0);
