@@ -84,7 +84,7 @@
           "anchor": "pub fn activation("
         },
         {
-          "path": "kernel/src/app_resource_state.rs",
+          "path": "crates/sex-program-rules/src/app_resource_state.rs",
           "anchor": "pub struct ActivationGrant"
         },
         {

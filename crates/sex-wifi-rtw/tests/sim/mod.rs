@@ -3,7 +3,10 @@
 //! behaviours the driver depends on (power-ready bits, the self-clearing
 //! MAC-on request, the XTAL SI side channel, the self-clearing CAM resets and
 //! init-done bits of the MAC init, the RF registers behind the serial
-//! interface: masked writes and reads). Grows with each driver stage.
+//! interface: masked writes and reads, the RF calibrations' "done" bits and
+//! result registers), and the running firmware's side of the host interface:
+//! acks (C2H packets on RXQ) for the host commands that ask for them, the
+//! capability report over the H2C/C2H registers. Grows with each driver stage.
 #![allow(dead_code)]
 use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::init_regs as ir;
@@ -77,9 +80,40 @@ pub struct SimChip {
     /// Status reads before a SWSI read reports its data; None = never.
     pub swsi_read_reads: Option<u32>,
     swsi_read: Option<(u32, u32)>,
+    /// The RC calibration: the code each path reports (RF 0x1b bits 14:10)
+    /// once triggered (0x00240 written to RF 0x1b), with "done" (RF 0x1c
+    /// bit 3). None: the calibration never answers.
+    pub rck_code: Option<[u8; 2]>,
+    /// The RX DC calibration reports done (RF 0x93 bit 5) while its
+    /// trigger (RF 0x92 bit 0) is high.
+    pub rx_dck_ok: bool,
+    /// RX DCK table entries: (path, gain entry in RF 0x00 bits 14:10) ->
+    /// the (I, Q) values RF 0x92 / 0x93 show in bits 15:9.
+    pub rx_dck_tia: BTreeMap<(u8, u8), (u8, u8)>,
+    /// The DAC calibration's MSBK values per path, I/Q, entry: read in
+    /// bits 31:24 of BB 0xc05c / 0xc080 (path A) and 0xc15c / 0xc180
+    /// (path B), for the entry selected in bits 4:1 of BB 0xc000 / 0xc020 /
+    /// 0xc100 / 0xc120.
+    pub dack_msbk: Option<[[[u8; 16]; 2]; 2]>,
     /// Public flow-control pages the chip's accounting comes up short by
     /// (0 = group 0 used + group 1 used + available adds up to the public max).
     pub hfc_lost_pages: u32,
+    /// The running firmware answers host commands with the acks they ask
+    /// for (C2H packets on RXQ).
+    pub fw_acks: bool,
+    /// Return code of the done ack for a command (class, function); 0 when
+    /// not listed.
+    pub h2c_reject: BTreeMap<(u8, u8), u8>,
+    /// Acks delivered, and acks lost because RXQ was full.
+    pub c2h_sent: u32,
+    pub c2h_dropped: u32,
+    /// The firmware's capability report (the four C2H data registers);
+    /// None: the firmware never answers a register message.
+    pub phycap: Option<[u32; 4]>,
+    /// The firmware never clears the H2C register trigger.
+    pub h2creg_stuck: bool,
+    /// Register messages taken: the four H2C data registers.
+    pub h2creg: Vec<[u32; 4]>,
 }
 
 /// The two efuses. The main one ("DDV", 2048 cells behind EFUSE_CTRL's 11
@@ -147,8 +181,41 @@ impl SimChip {
             busy: BTreeMap::new(), ch12_budget: None,
             cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new(),
             swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0, rf: [[0; 256]; 2], rf_log: Vec::new(),
-            swsi_read_reads: Some(0), swsi_read: None, hfc_lost_pages: 0 }
+            swsi_read_reads: Some(0), swsi_read: None, rck_code: None, rx_dck_ok: false, rx_dck_tia: BTreeMap::new(),
+            dack_msbk: None, hfc_lost_pages: 0, fw_acks: false, h2c_reject: BTreeMap::new(), c2h_sent: 0,
+            c2h_dropped: 0, phycap: None, h2creg_stuck: false, h2creg: Vec::new() }
     }
+
+    /// A chip whose RF calibrations answer: DRCK done with code 0x15, the
+    /// ADC DC calibrations done with results, the DAC calibrations done
+    /// with bias/DC values and a recognisable MSBK pattern
+    /// (`SimChip::msbk`), the RC calibration with codes 0x15 / 0x0a, the
+    /// RX DCK done.
+    pub fn rfk_ready(&mut self) {
+        let bb = 0x1_0000;
+        self.regs.insert(bb + 0xc0c8, 1 << 3 | 0x15 << 15);
+        self.regs.insert(bb + 0xc0fc, 0x155 << 10 | 0x0ab);
+        self.regs.insert(bb + 0xc1fc, 0x2aa << 10 | 0x155);
+        for (i, base) in [0xc000u32, 0xc100].into_iter().enumerate() {
+            let i = i as u32;
+            self.regs.insert(bb + base + 0x40, 1 << 31);
+            self.regs.insert(bb + base + 0x64, 1 << 31);
+            self.regs.insert(bb + base + 0x5c, 1 << 2);
+            self.regs.insert(bb + base + 0x80, 1 << 2);
+            self.regs.insert(bb + base + 0x48, (0x101 + i) << 2);
+            self.regs.insert(bb + base + 0x6c, (0x111 + i) << 2);
+            self.regs.insert(bb + base + 0x60, (0x61 + i) << 24);
+            self.regs.insert(bb + base + 0x84, (0x71 + i) << 24);
+        }
+        let mut msbk = [[[0u8; 16]; 2]; 2];
+        for p in 0..2 { for iq in 0..2 { for i in 0..16 { msbk[p][iq][i] = Self::msbk(p, iq, i); } } }
+        self.dack_msbk = Some(msbk);
+        self.rck_code = Some([0x15, 0x0a]);
+        self.rx_dck_ok = true;
+    }
+
+    /// The MSBK pattern of `rfk_ready`.
+    pub fn msbk(path: usize, iq: usize, entry: usize) -> u8 { (0x10 * (2 * path + iq + 1) + entry) as u8 }
 
     pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
 
@@ -263,11 +330,59 @@ impl SimChip {
             hw = (hw + 1) % len;
         }
         drop(m);
+        self.regs.insert(t.idx, (hw as u32) << 16 | host as u32);
         for i in before..self.fwcmds.len() {
             let (w0, p) = self.fwcmds[i].clone();
             self.rom_take(w0, &p);
+            self.fw_take(w0, &p);
         }
-        self.regs.insert(t.idx, (hw as u32) << 16 | host as u32);
+    }
+
+    /// The firmware reported "init ready".
+    pub fn fw_ready(&self) -> bool { (self.reg(r::WCPU_FW_CTRL) & r::FWDL_STS_MASK) >> r::FWDL_STS_SHIFT == 7 }
+
+    /// What the running firmware does with one host command: the acks its
+    /// header asks for, receive ack first.
+    fn fw_take(&mut self, w0: u32, payload: &[u8]) {
+        use sex_wifi_rtw::c2h::{self, Acked};
+        if !self.fw_acks || !self.fw_ready() || w0 >> 24 != 13 || payload.len() < 8 { return; }
+        let (hdr, _) = sex_wifi_rtw::h2c::Header::decode(payload[..8].try_into().unwrap());
+        let cmd = Acked { cat: hdr.cat, class: hdr.class, func: hdr.func, seq: hdr.seq };
+        if hdr.rec_ack { self.deliver_c2h(&c2h::rec_ack_packet(cmd)); }
+        if hdr.done_ack {
+            let ret = self.h2c_reject.get(&(hdr.class, hdr.func)).copied().unwrap_or(0);
+            self.deliver_c2h(&c2h::done_ack_packet(cmd, ret));
+        }
+    }
+
+    /// A short RX descriptor (16 bytes): packet length in word 0 bits 13:0,
+    /// packet type in bits 27:24.
+    pub fn rx_desc(pkt_type: u8, len: usize) -> [u8; 16] {
+        let mut d = [0u8; 16];
+        d[..4].copy_from_slice(&(len as u32 | (pkt_type as u32) << 24).to_le_bytes());
+        d
+    }
+
+    /// One whole packet of this type into RX queue `q`, behind a short
+    /// descriptor. False when the ring is full.
+    pub fn deliver_packet(&mut self, q: usize, pkt_type: u8, payload: &[u8]) -> bool {
+        let mut b = Self::rx_desc(pkt_type, payload.len()).to_vec();
+        b.extend_from_slice(payload);
+        self.deliver(q, true, true, &b)
+    }
+
+    /// A firmware event (packet type 10) into RXQ.
+    pub fn deliver_c2h(&mut self, c2h: &[u8]) -> bool {
+        let ok = self.deliver_packet(pcie::RXQ, 10, c2h);
+        if ok { self.c2h_sent += 1; } else { self.c2h_dropped += 1; }
+        ok
+    }
+
+    /// The firmware log event (MAC / INFO / C2H_LOG) with this text.
+    pub fn deliver_log(&mut self, text: &[u8]) -> bool {
+        let mut b = sex_wifi_rtw::c2h::Header { category: 1, class: 0, func: 2, len: (8 + text.len()) as u16 }.encode().to_vec();
+        b.extend_from_slice(text);
+        self.deliver_c2h(&b)
     }
 
     /// The chip writes one packet into RX queue `q` (info word + bytes), if the
@@ -288,7 +403,8 @@ impl SimChip {
         let bus = ((opt as u64 >> 6) & 0xff) << 32 | u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u64;
         assert!(bytes.len() + 4 <= size, "packet larger than the posted buffer");
         let off = (bus - BUS_BASE) as usize;
-        let info = bytes.len() as u32 | if first { 1 << 15 } else { 0 } | if last { 1 << 14 } else { 0 } | (hw as u32) << 16;
+        // The write size counts the info word itself (rtw89_pci_rxbd_info).
+        let info = (bytes.len() as u32 + 4) | if first { 1 << 15 } else { 0 } | if last { 1 << 14 } else { 0 } | (hw as u32) << 16;
         m[off..off + 4].copy_from_slice(&info.to_le_bytes());
         m[off + 4..off + 4 + bytes.len()].copy_from_slice(bytes);
         drop(m);
@@ -359,6 +475,22 @@ impl SimChip {
                 self.regs.insert(o, hw | (value & 0xffff));
             }
             pcie::HAXI_DMA_STOP1 => { self.regs.insert(off, value); self.run_ch12(); }
+            // H2C register trigger (R_AX_H2CREG_CTRL_V1 bit 0): the firmware
+            // takes the four data registers, clears the trigger, and
+            // answers "get feature" (function 3) with the capability report
+            // in the C2H data registers and the C2H ready byte.
+            0x7160 if value & 1 != 0 && self.reg(off) & 1 == 0 => {
+                self.regs.insert(off, value);
+                if self.fw_ready() && !self.h2creg_stuck {
+                    let data = [self.reg(0x7140), self.reg(0x7144), self.reg(0x7148), self.reg(0x714c)];
+                    self.h2creg.push(data);
+                    self.regs.insert(off, value & !1);
+                    if let (3, Some(cap)) = (data[0] & 0x7f, self.phycap) {
+                        for (i, w) in cap.iter().enumerate() { self.regs.insert(0x7150 + 4 * i as u32, *w); }
+                        self.regs.insert(0x7164, self.reg(0x7164) | 1);
+                    }
+                }
+            }
             r::PLATFORM_ENABLE => {
                 let before = self.reg(off);
                 self.regs.insert(off, value);
@@ -404,6 +536,17 @@ impl SimChip {
                 self.rf_log.push((false, path, addr, mask, data));
                 if let Some(regs) = self.rf.get_mut(path as usize) {
                     regs[addr as usize] = (regs[addr as usize] & !mask) | (data & mask);
+                    // RC calibration: the trigger word brings the code and "done".
+                    if addr == 0x1b && mask == 0xfffff && data == 0x240 {
+                        if let Some(code) = self.rck_code {
+                            regs[0x1b] = (regs[0x1b] & !(0x1f << 10)) | (code[path as usize] as u32 & 0x1f) << 10;
+                            regs[0x1c] |= 1 << 3;
+                        }
+                    }
+                    // RX DCK: "done" follows the trigger level.
+                    if addr == 0x92 && mask & 1 != 0 {
+                        if data & 1 != 0 && self.rx_dck_ok { regs[0x93] |= 1 << 5; } else if data & 1 == 0 { regs[0x93] &= !(1 << 5); }
+                    }
                 }
                 self.swsi_left = self.swsi_busy_reads;
                 self.regs.insert(off, value);
@@ -412,7 +555,13 @@ impl SimChip {
             // The value shows up in the status word with "read data done".
             0x1_0378 => {
                 let (path, addr) = (((value >> 8) & 7) as u8, value as u8);
-                let v = self.rf.get(path as usize).map(|regs| regs[addr as usize]).unwrap_or(0);
+                let mut v = self.rf.get(path as usize).map(|regs| regs[addr as usize]).unwrap_or(0);
+                if addr == 0x92 || addr == 0x93 {
+                    let gain = self.rf.get(path as usize).map(|regs| (regs[0] >> 10) & 0x1f).unwrap_or(0) as u8;
+                    if let Some(&(i, q)) = self.rx_dck_tia.get(&(path, gain)) {
+                        v = (v & !(0x7f << 9)) | ((if addr == 0x92 { i } else { q }) as u32 & 0x7f) << 9;
+                    }
+                }
                 self.rf_log.push((true, path, addr, 0xfffff, v));
                 self.swsi_read = Some((v, self.swsi_read_reads.unwrap_or(u32::MAX)));
                 self.regs.insert(off, value);
@@ -464,6 +613,17 @@ impl Mmio for SimChip {
                 None => self.reg(off),
             },
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
+            // DAC calibration read-back: the MSBK entry selected for this path and I/Q.
+            0x1_c05c | 0x1_c080 | 0x1_c15c | 0x1_c180 if self.dack_msbk.is_some() => {
+                let (p, iq, sel) = match off {
+                    0x1_c05c => (0, 0, 0x1_c000),
+                    0x1_c080 => (0, 1, 0x1_c020),
+                    0x1_c15c => (1, 0, 0x1_c100),
+                    _ => (1, 1, 0x1_c120),
+                };
+                let entry = ((self.reg(sel) >> 1) & 0xf) as usize;
+                (self.reg(off) & 0x00ff_ffff) | (self.dack_msbk.unwrap()[p][iq][entry] as u32) << 24
+            }
             r::EFUSE_CTRL => {
                 if let Some((addr, left)) = self.efuse.ddv_pending {
                     if left == 0 {

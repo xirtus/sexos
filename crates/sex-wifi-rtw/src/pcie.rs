@@ -340,7 +340,9 @@ pub struct RxRing {
     pub wp: u16,
 }
 
-/// What the chip wrote at the start of an RX buffer.
+/// What the chip wrote at the start of an RX buffer (Linux
+/// `rtw89_pci_rxbd_info`): `len` is everything the chip wrote into the
+/// buffer, these four bytes included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RxInfo {
     pub len: u16,
@@ -353,6 +355,9 @@ pub fn rx_info(word: u32) -> RxInfo {
     RxInfo { len: (word & 0x3fff) as u16, first: word & (1 << 15) != 0, last: word & (1 << 14) != 0, tag: ((word >> 16) & 0x1fff) as u16 }
 }
 
+/// The 4-byte info word in front of everything in an RX buffer.
+pub const RX_INFO_BYTES: usize = 4;
+
 impl RxRing {
     pub fn new(l: &Layout, q: usize) -> Self { Self { q, len: l.rx_len[q], wp: 0 } }
 
@@ -363,7 +368,9 @@ impl RxRing {
     }
 
     /// Reads up to `max` filled buffers, giving `visit` each one's info word and
-    /// contents (after the 4-byte info word), then returns them to the chip.
+    /// contents (after the 4-byte info word, which the info word's length
+    /// counts), then returns them to the chip. Raw buffers: `rx::RxQueue`
+    /// puts packets together and reads their descriptors.
     pub fn drain(&mut self, m: &mut impl Mmio, dma: &mut impl Dma, l: &Layout, scratch: &mut [u8], max: u16,
         mut visit: impl FnMut(RxInfo, &[u8])) -> u16
     {
@@ -374,7 +381,8 @@ impl RxRing {
             let mut w = [0u8; 4];
             dma.read(off, &mut w);
             let info = rx_info(u32::from_le_bytes(w));
-            let len = (info.len as usize).min(scratch.len()).min(l.rx_buf_bytes[self.q] as usize - 4);
+            let len = (info.len as usize).saturating_sub(RX_INFO_BYTES).min(scratch.len())
+                .min(l.rx_buf_bytes[self.q] as usize - RX_INFO_BYTES);
             dma.read(off + 4, &mut scratch[..len]);
             visit(info, &scratch[..len]);
         }
