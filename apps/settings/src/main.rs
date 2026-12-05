@@ -1246,6 +1246,9 @@ pub extern "C" fn _start() -> ! {
                                 if v == SidebarView::Install && !gui.install.loaded {
                                     refresh_install_parts(&mut window, gui, &mut m);
                                 } else if v == SidebarView::Languages {
+                                    // The region's own spelling is marked "Suggested", never grafted by itself.
+                                    let zone = m.values.value(sex_config::id::ZONE);
+                                    gui.languages.suggested = sex_config::ZONES.get(zone.max(0) as usize).and_then(|z| sex_langpacks::suggested_for_zone(z));
                                     lang_packs::refresh(&mut window, &mut gui.languages);
                                 } else if v == SidebarView::Wifi {
                                     if !gui.wifi.loaded {

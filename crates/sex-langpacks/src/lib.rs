@@ -5,9 +5,10 @@
 //! and Settings › Languages is the one place that grafts and prunes them.
 //!
 //! The packs are WordCraft's Language packs (storytold/craft-i18n release
-//! `language-packs-2`): each a `.tar.zst` holding one language's Hunspell dictionary, its
-//! hyphenation patterns and its upstream licence texts, pinned here by SHA-256, so a pack
-//! that does not match byte for byte is never unpacked.
+//! `language-packs-2`) plus SexOS's own UK, Canadian and Australian English (SCOWL, built by
+//! scripts/build_scowl_packs.py): each a `.tar.zst` holding one language's Hunspell
+//! dictionary, its hyphenation patterns and its upstream licence texts, pinned here by
+//! SHA-256, so a pack that does not match byte for byte is never unpacked.
 //!
 //! ```text
 //! /Machine/LanguagePacks/<locale>/pack.toml        locale, name, licence, sources
@@ -18,8 +19,8 @@
 //! ```
 //!
 //! Every program may read that folder (Files grants it read-only to all, spelled
-//! [`SPELLED_DIR`]); only Settings may change it. English is built into the apps (SCOWL),
-//! so it is never a pack. Japanese and Chinese are written without spaces between words and
+//! [`SPELLED_DIR`]); only Settings may change it. American English is built into the apps
+//! (SCOWL); the other Englishes are packs. Japanese and Chinese are written without spaces between words and
 //! are typed through an input method, so they have no spelling list; they are listed with
 //! that said instead of a checkbox.
 //!
@@ -40,8 +41,6 @@ pub use catalog::{INDEX_SHA256, PACKS, RELEASE};
 pub const DIR: &str = "/Machine/LanguagePacks";
 /// How a program spells [`DIR`] (a path outside its own folder, granted to every run).
 pub const SPELLED_DIR: &str = "@/Machine/LanguagePacks";
-/// Packs download from here: `<URL_BASE><RELEASE>/<locale>.tar.zst`.
-pub const URL_BASE: &str = "https://github.com/storytold/craft-i18n/releases/download/";
 /// Largest download accepted (the largest published pack is under 2 MB).
 pub const MAX_DOWNLOAD: usize = 4 << 20;
 /// Largest file unpacked from a pack (Korean's affix file is about 11 MB).
@@ -70,16 +69,16 @@ pub struct Pack {
     pub hyphenation: bool,
     /// Where the dictionary comes from upstream (a pinned LibreOffice or project commit).
     pub source: &'static str,
+    /// The folder the pack downloads from: `<base><locale>.tar.zst`. WordCraft's release
+    /// for most; SexOS's own (UK, Canadian, Australian English) from the commit that added them.
+    pub base: &'static str,
 }
 
 impl Pack {
-    /// The download address, in three parts to join: base, release, `/<locale>.tar.zst`.
-    pub fn url_parts(&self) -> [&'static str; 4] { [URL_BASE, RELEASE, "/", self.locale] }
-
     /// Writes the download address into `out`; its length, or `None` when it does not fit.
     pub fn url(&self, out: &mut [u8]) -> Option<usize> {
         let mut n = 0;
-        for part in self.url_parts().iter().chain([".tar.zst"].iter()) {
+        for part in [self.base, self.locale, ".tar.zst"] {
             let b = part.as_bytes();
             out.get_mut(n..n + b.len())?.copy_from_slice(b);
             n += b.len();
@@ -171,6 +170,9 @@ macro_rules! key {
 /// Chinese (PRC) and Chinese (Taiwan).
 pub const KEY: &[Language] = &[
     Language { locale: "en", name: "English", english: "English", source: Source::BuiltIn },
+    key!("en-gb"),
+    key!("en-ca"),
+    key!("en-au"),
     key!("es"),
     key!("es-mx"),
     key!("pt-br"),
@@ -194,6 +196,29 @@ pub const KEY: &[Language] = &[
     Language { locale: "zh-cn", name: "简体中文", english: "Chinese (PRC)", source: Source::NoSpelling },
     Language { locale: "zh-tw", name: "繁體中文", english: "Chinese (Taiwan)", source: Source::NoSpelling },
 ];
+
+/// The pack a time zone's region writes in, where it differs from built-in American
+/// English: Settings marks it "Suggested" and never grafts it by itself.
+const SUGGESTED: &[(&str, &str)] = &[
+    ("Europe/London", "en-gb"), ("Europe/Dublin", "en-gb"), ("Pacific/Auckland", "en-gb"),
+    ("America/Toronto", "en-ca"), ("America/Vancouver", "en-ca"),
+    ("Europe/Lisbon", "pt-pt"), ("Europe/Paris", "fr"), ("Europe/Berlin", "de"),
+    ("Europe/Madrid", "es"), ("Europe/Rome", "it"), ("Europe/Amsterdam", "nl"),
+    ("Europe/Stockholm", "sv"), ("Europe/Oslo", "nb"), ("Europe/Copenhagen", "da"),
+    ("Europe/Warsaw", "pl"), ("Europe/Prague", "cs"), ("Europe/Vienna", "de-at"),
+    ("Europe/Zurich", "de-ch"), ("Europe/Athens", "el"), ("Europe/Istanbul", "tr"),
+    ("Europe/Moscow", "ru"), ("America/Mexico_City", "es-mx"), ("America/Sao_Paulo", "pt-br"),
+    ("America/Buenos_Aires", "es-ar"), ("America/Bogota", "es-co"), ("America/Santiago", "es-cl"),
+    ("Asia/Seoul", "ko"), ("Asia/Jakarta", "id"), ("Asia/Tehran", "fa"),
+    ("Asia/Jerusalem", "he"), ("Africa/Cairo", "ar"),
+];
+
+/// The pack suggested for a time zone (`Europe/London` gives `en-gb`; every `Australia/`
+/// zone gives `en-au`), or `None`.
+pub fn suggested_for_zone(zone: &str) -> Option<&'static str> {
+    if zone.starts_with("Australia/") { return Some("en-au"); }
+    SUGGESTED.iter().find(|(z, _)| *z == zone).map(|(_, l)| *l)
+}
 
 /// Every language: [`KEY`] first, then every other pack by locale.
 pub fn languages() -> impl Iterator<Item = Language> {
@@ -237,6 +262,8 @@ pub fn is_pack_folder(name: &str) -> bool { find(name).is_some() }
 /// SPDX identifiers whose terms allow combining into a GPL-3 program.
 const GPL3_OK: &[&str] = &[
     "MIT",
+    // SCOWL's licence (LICENCE-SCOWL.txt): copyright notices kept, otherwise free use; MIT-like.
+    "LicenseRef-SCOWL",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "LicenseRef-BSD-Lebedev",

@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn catalog_is_pinned_and_sorted() {
-    assert_eq!(PACKS.len(), 75);
+    assert_eq!(PACKS.len(), 78, "75 WordCraft packs and SexOS's 3 Englishes");
     assert!(PACKS.windows(2).all(|w| w[0].locale < w[1].locale));
     for p in PACKS {
         assert_eq!(p.sha256.len(), 64, "{}", p.locale);
@@ -26,6 +26,33 @@ fn url_and_digest() {
     assert_eq!(ko.digest()[0], 0xc9);
     assert_eq!(ko.digest()[31], 0x74);
     assert!(ko.url(&mut [0u8; 10]).is_none());
+    let gb = find("en-gb").unwrap();
+    let n = gb.url(&mut buf).unwrap();
+    let url = core::str::from_utf8(&buf[..n]).unwrap();
+    assert!(url.starts_with("https://raw.githubusercontent.com/Xaebia/sexos/"), "{url}");
+    assert!(url.ends_with("/assets/language-packs/scowl/en-gb.tar.zst"), "{url}");
+    for p in PACKS {
+        assert!(p.url(&mut buf).is_some(), "Settings' 160-byte address fits {}", p.locale);
+    }
+}
+
+#[test]
+fn other_englishes_follow_english_and_are_suggested_by_region() {
+    let locs: [&str; 4] = core::array::from_fn(|i| KEY[i].locale);
+    assert_eq!(locs, ["en", "en-gb", "en-ca", "en-au"]);
+    for l in ["en-gb", "en-ca", "en-au"] {
+        let p = find(l).unwrap();
+        assert_eq!(p.licence, "LicenseRef-SCOWL");
+        assert!(p.gpl3_compatible());
+    }
+    assert_eq!(suggested_for_zone("Europe/London"), Some("en-gb"));
+    assert_eq!(suggested_for_zone("America/Toronto"), Some("en-ca"));
+    assert_eq!(suggested_for_zone("Australia/Perth"), Some("en-au"));
+    assert_eq!(suggested_for_zone("America/New_York"), None);
+    assert_eq!(suggested_for_zone("UTC"), None);
+    for (_, l) in SUGGESTED {
+        assert!(find(l).is_some(), "suggested {l} is a pack");
+    }
 }
 
 #[test]
@@ -117,6 +144,21 @@ mod unpacking {
         assert_eq!(verify(ko, b"short"), Err(Refused::Size));
         let wrong = alloc::vec![0u8; ko.bytes as usize];
         assert_eq!(verify(ko, &wrong), Err(Refused::Digest));
+    }
+
+    /// SexOS's own packs, from the repository: pinned bytes, and a pack craft-proof reads.
+    #[test]
+    fn own_english_packs_unpack() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/language-packs/scowl");
+        for l in ["en-gb", "en-ca", "en-au"] {
+            let bytes = std::fs::read(dir.join(alloc::format!("{l}.tar.zst"))).unwrap();
+            verify(find(l).unwrap(), &bytes).unwrap();
+            let m = members(bytes).unwrap();
+            let toml = core::str::from_utf8(&m.last().unwrap().data).unwrap();
+            assert!(toml.contains(&alloc::format!("locale = \"{l}\"")), "{toml}");
+            assert!(m.iter().any(|m| m.name == "spelling.dic" && m.data.len() > 500_000));
+            assert!(m.iter().any(|m| m.name == "LICENCES/LICENCE-SCOWL.txt"));
+        }
     }
 
     /// A real published pack, when one has been downloaded beside the tests
