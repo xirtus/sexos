@@ -676,6 +676,9 @@ impl Player {
 
     /// Media time now, in ms.
     pub fn time_ms(&mut self) -> i64 {
+        // The ring is deliberately paused while priming. A clock query from
+        // script or paint must not treat that pause as a failed sound device.
+        if self.priming { return self.clock.last_ms; }
         let (at, silence) = self.clock.now(&mut self.sound);
         if silence.is_some() { self.silence = silence; }
         at
@@ -872,7 +875,6 @@ impl Player {
                 return Step::Picture { n: self.shown - 1, at_ms: p.due };
             }
             let sound_waits = self.left.0 < self.left.1 || self.pad > 0;
-            let full = self.queue.len() >= self.cap;
             if self.eof && self.queue.is_empty() && !sound_waits {
                 // Let the last sound play out before calling it ended.
                 let pending = self.sound.as_ref().map_or(0, |s| s.written_total().saturating_sub(s.played_total()));
@@ -882,15 +884,17 @@ impl Player {
                 }
                 return Step::Wait { ms: 10 };
             }
-            let starved = self.next_part().is_none();
             // Sound running low gets a longer turn: a gap is worse than a late picture.
-            let low = self.sound.as_ref().is_some_and(|s| s.written_total().saturating_sub(s.played_total()) < LOW_FRAMES);
+            let lead = self.sound.as_ref().map_or(u64::MAX, Sound::pending);
+            let low = lead < LOW_FRAMES;
+            let full = self.queue.len() >= self.cap;
+            let part = self.next_part(full, lead < PRIME_FRAMES);
             let budget = if low && !self.priming { LOW_BUDGET_MS } else { STEP_BUDGET_MS };
-            if self.eof || full || sound_waits || starved || sex_pdx::get_ticks() - begun >= budget {
+            if self.eof || sound_waits || part.is_none() || sex_pdx::get_ticks() - begun >= budget {
                 let until = self.queue.front().map_or(10, |p| (p.due - now).clamp(1, 16) as u64);
-                return Step::Wait { ms: if sound_waits || starved { until.min(5) } else { until } };
+                return Step::Wait { ms: if sound_waits || (!full && part.is_none()) { until.min(5) } else { until } };
             }
-            self.decode();
+            if let Some(second) = part { self.decode(second); }
         }
     }
 
@@ -914,7 +918,7 @@ impl Player {
 
     /// Decode one thing. False when it gave nothing to queue (sound, or a dropped
     /// picture), so the caller may go on.
-    fn decode(&mut self) -> bool {
+    fn decode(&mut self, second: bool) -> bool {
         let (w, h) = (self.w, self.h);
         let mut px = match self.free.pop() {
             Some(px) => px,
@@ -931,7 +935,6 @@ impl Player {
         if self.pcm.is_empty() {
             self.pcm = alloc::vec![[0; 2]; PCM_CAP];
         }
-        let Some(second) = self.next_part() else { self.free.push(px); return false };
         let dec = if second { self.audio.as_mut().unwrap() } else { &mut self.dec };
         let got = dec.next(&mut px, w, h, &mut self.pcm);
         match &got {
@@ -1001,12 +1004,17 @@ impl Player {
 
     /// Which stream to decode from next: Some(false) the main one, Some(true) the
     /// separate sound, None when neither has enough here to go on.
-    fn next_part(&self) -> Option<bool> {
-        let main = !self.ended_parts.0 && self.dec.ready();
+    fn next_part(&self, full: bool, refill_audio: bool) -> Option<bool> {
+        let main = !full && !self.ended_parts.0 && self.dec.ready();
         let Some(a) = self.audio.as_ref() else { return main.then_some(false) };
-        let second = !self.ended_parts.1 && a.ready();
+        // An audio-only stream needs no picture slot. A multiplexed stream does.
+        let second = (!full || (refill_audio && a.info.width == 0)) && !self.ended_parts.1 && a.ready();
         match (main, second) {
-            (true, true) => Some(self.last_at.1 < self.last_at.0),
+            (true, true) => {
+                // MSE audio has its own decoder. Give the audio clock enough lead
+                // before spending this turn on potentially expensive video frames.
+                Some(refill_audio || self.last_at.1 < self.last_at.0)
+            }
             (true, false) => Some(false),
             (false, true) => Some(true),
             (false, false) => None,

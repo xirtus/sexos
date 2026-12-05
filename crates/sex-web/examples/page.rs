@@ -24,16 +24,14 @@ fn serve(script: &mut sex_js::Script<sex_js::Document>, base: &std::path::Path) 
 }
 
 /// Runs timers, animation frames and fetches until the page has none left.
-fn settle(script: &mut sex_js::Script<sex_js::Document>, canvases: &mut sex_web::canvas::Canvases, fonts: &mut Fonts, base: &std::path::Path) {
+fn settle(script: &mut sex_js::Script<sex_js::Document>, canvases: &mut sex_web::canvas::PageCanvases, fonts: &mut Fonts, base: &std::path::Path) {
     for _ in 0..1000 {
         while serve(script, base) {}
-        let queue = std::mem::take(&mut script.page_mut().canvas_queue);
-        canvases.run_queue(fonts, &script.page().dom, queue);
+        canvases.present(fonts, script.page_mut());
         sex_web::canvas::present_gl(fonts, &mut script.page_mut().gl);
         let next = script.dispatch("tick").unwrap();
         if next < 0 && script.page().fetches.is_empty() {
-            let queue = std::mem::take(&mut script.page_mut().canvas_queue);
-            canvases.run_queue(fonts, &script.page().dom, queue);
+            canvases.present(fonts, script.page_mut());
             sex_web::canvas::present_gl(fonts, &mut script.page_mut().gl);
             return;
         }
@@ -64,7 +62,8 @@ fn main() {
     let mut doc = sex_js::Document::new(dom, "", (w, h - bar_h), clock);
     doc.measure = sex_web::canvas::measure_css;
     doc.pictures = fonts.images.clone();
-    let mut canvases = sex_web::canvas::Canvases::new();
+    let mut canvases = sex_web::canvas::PageCanvases::new();
+    canvases.connect(&mut doc);
     let lay = |doc: &sex_js::Document, fonts: &mut Fonts| {
         let at_ms = std::env::var("PAGE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         let styles = sex_html::styles_at(&doc.dom, &sheet_refs, w, h - bar_h, at_ms, &mut sex_html::Timeline::starting_at(0)).0;

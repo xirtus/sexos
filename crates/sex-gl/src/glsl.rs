@@ -286,6 +286,92 @@ fn array_len(rest: &[Tok]) -> Option<u32> {
     }
 }
 
+/// Function declarations and definitions have a return type and a name before
+/// the first parenthesis. Array initializers and layout qualifiers do not.
+fn function_name(stmt: &[Tok]) -> Option<(usize, &str)> {
+    let open = stmt.iter().position(|t| *t == Tok::P(Punct::LeftParen))?;
+    if open < 2 || !stmt[..open].iter().all(|t| matches!(t, Tok::Id(_))) {
+        return None;
+    }
+    match &stmt[open - 1] { Tok::Id(name) => Some((open, name)), _ => None }
+}
+
+/// GLSL ES passes a combined sampler through user helpers. Naga represents
+/// the image and sampler as separate opaque parameters, including at nested
+/// calls. Keep the parameter names local to their containing function.
+fn lower_sampler_parameters(
+    stmt: &[Tok], open: usize, functions: &alloc::collections::BTreeSet<&str>,
+    globals: &BTreeMap<String, (SamplerKind, &'static str)>,
+) -> Vec<Tok> {
+    let mut params = BTreeMap::new();
+    let mut result = stmt[..=open].to_vec();
+    let mut i = open + 1;
+    while i < stmt.len() && stmt[i] != Tok::P(Punct::RightParen) {
+        if let Tok::Id(ty) = &stmt[i] {
+            if let Some((kind, prefix)) = sampler_kind(ty) {
+                let (texture, sampler, _) = sampler_glsl(kind, prefix);
+                let named = matches!(stmt.get(i + 1), Some(Tok::Id(_)));
+                let name = if let Some(Tok::Id(n)) = stmt.get(i + 1) { n.as_str() } else { "" };
+                let mut end = i + 1 + usize::from(named);
+                while end < stmt.len() && !matches!(stmt[end], Tok::P(Punct::Comma | Punct::RightParen)) { end += 1; }
+                let mut suffix = String::new();
+                text(&stmt[i + 1 + usize::from(named)..end], &mut suffix);
+                if named {
+                    params.insert(name, (kind, prefix));
+                    result.push(Tok::Id(format!("{texture} {name}_sxt{suffix}, {sampler} {name}_sxs{suffix}")));
+                } else {
+                    result.push(Tok::Id(format!("{texture}{suffix}, {sampler}{suffix}")));
+                }
+                i = end;
+                continue;
+            }
+        }
+        result.push(stmt[i].clone());
+        i += 1;
+    }
+    // Each call or parenthesized expression has its own argument context.
+    let mut calls = Vec::new();
+    while i < stmt.len() {
+        match &stmt[i] {
+            Tok::P(Punct::LeftParen) => calls.push(matches!(i.checked_sub(1).and_then(|j| stmt.get(j)),
+                Some(Tok::Id(name)) if functions.contains(name.as_str()))),
+            Tok::P(Punct::RightParen) => { calls.pop(); }
+            Tok::Id(name) if i > 0 && stmt[i - 1] != Tok::P(Punct::Dot) => {
+                let local = params.get(name.as_str());
+                let forwarded = calls.last() == Some(&true);
+                if let Some(&(kind, prefix)) = local.or_else(|| globals.get(name).filter(|_| forwarded)) {
+                    let mut end = i + 1;
+                    if stmt.get(end) == Some(&Tok::P(Punct::LeftBracket)) {
+                        let mut depth = 0;
+                        while end < stmt.len() {
+                            match stmt[end] {
+                                Tok::P(Punct::LeftBracket) => depth += 1,
+                                Tok::P(Punct::RightBracket) => depth -= 1,
+                                _ => {}
+                            }
+                            end += 1;
+                            if depth == 0 { break; }
+                        }
+                    }
+                    let mut index = String::new();
+                    text(&stmt[i + 1..end], &mut index);
+                    let pair = format!("{name}_sxt{index}, {name}_sxs{index}");
+                    let expr = if forwarded { pair } else {
+                        format!("{}({pair})", sampler_glsl(kind, prefix).2)
+                    };
+                    result.push(Tok::Id(expr));
+                    i = end;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        result.push(stmt[i].clone());
+        i += 1;
+    }
+    result
+}
+
 /// Translates one stage. `varyings` is shared by the two stages of a program and gives each
 /// varying name its location.
 pub fn translate(src: &str, stage: Stage, varyings: &mut Vec<String>) -> Result<Translated, String> {
@@ -322,7 +408,14 @@ pub fn translate(src: &str, stage: Stage, varyings: &mut Vec<String>) -> Result<
         }
     };
 
-    for stmt in statements(&toks) {
+    let statements = statements(&toks);
+    let functions = statements.iter().filter_map(|s| function_name(s).map(|(_, n)| n)).collect();
+    for stmt in statements {
+        if let Some((open, _)) = function_name(stmt) {
+            let lowered = lower_sampler_parameters(stmt, open, &functions, &samplers);
+            body.extend(lowered.iter().filter(|t| !matches!(t, Tok::Id(s) if s == "lowp" || s == "mediump" || s == "highp")).map(rename));
+            continue;
+        }
         if stmt.is_empty() { continue; }
         if is(&stmt[0], "precision") { continue; }
         if is(&stmt[0], "invariant") && stmt.len() <= 3 { continue; }

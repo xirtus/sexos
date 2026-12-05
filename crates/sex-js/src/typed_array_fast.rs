@@ -742,7 +742,7 @@ mod tests {
         // JS-style clamped negative indices
         assert_eq!(view.subarray_clamped(-2, None).as_slice(), &[40.0, 50.0]);
         assert_eq!(view.subarray_clamped(-100, Some(2)).as_slice(), &[10.0, 20.0]);
-        assert_eq!(view.subarray_clamped(3, Some(1)).as_slice(), &[]);
+        assert_eq!(view.subarray_clamped(3, Some(1)).as_slice(), &[] as &[f32]);
 
         // Mutable subarray + bulk set
         let mut mut_view = TypedSliceMut::new(&mut backing);
