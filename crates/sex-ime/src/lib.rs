@@ -8,11 +8,16 @@
 //! string with no word for all of it offers words for its first syllables and
 //! keeps the rest in the pre-edit.
 //!
-//! No allocation and no IPC: Shell owns one [`Pinyin`] and feeds it keys.
+//! [`hangul::Hangul`]: Korean by the 2-set keyboard. [`telex::Telex`]: Vietnamese
+//! by Telex.
+//!
+//! No allocation and no IPC: Shell owns one of each and feeds it keys.
 #![no_std]
 
 mod dict;
+pub mod hangul;
 pub mod syllables;
+pub mod telex;
 
 pub use dict::lookup;
 

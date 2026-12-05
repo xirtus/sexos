@@ -32,7 +32,7 @@ const US_R2: &str = "aA sS dD fF gG hH jJ kK lL ;: '\" \\|";
 const US_R3: &str = "<> zZ xX cC vV bB nN mM ,< .> /?";
 const NORDIC_R3: &str = "<>| zZ xX cC vV bB nN mMµ ,; .: -_";
 
-pub static ALL: [Def; 16] = [
+pub static ALL: [Def; 24] = [
     Def { name: "us", label: "US", title: "English (US)", rows: [US_R0, US_R1, US_R2, US_R3] },
     Def {
         name: "us-intl", label: "USI", title: "English (US, international)",
@@ -162,6 +162,68 @@ pub static ALL: [Def; 16] = [
             "/| яЯ чЧ сС мМ иИ тТ ьЬ бБ юЮ .,",
         ],
     },
+    // The layouts of the languages SexOS speaks (sex-l10n), from each national standard.
+    Def {
+        name: "ua", label: "UA", title: "Ukrainian",
+        rows: [
+            "'₴ 1! 2\" 3№ 4; 5% 6: 7? 8* 9( 0) -_ =+",
+            "йЙ цЦ уУ кК еЕ нН гГ шШ щЩ зЗ хХ їЇ",
+            "фФ іІ вВ аА пП рР оО лЛ дД жЖ єЄ ґҐ",
+            "/| яЯ чЧ сС мМ иИ тТ ьЬ бБ юЮ .,",
+        ],
+    },
+    // Polish (programmers): the US keys, AltGr for the Polish letters.
+    Def {
+        name: "pl", label: "PL", title: "Polish",
+        rows: [
+            US_R0,
+            "qQ wW eEęĘ rR tT yY uU iI oOóÓ pP [{ ]}",
+            "aAąĄ sSśŚ dD fF gG hH jJ kK lLłŁ ;: '\" \\|",
+            "<> zZżŻ xXźŹ cCćĆ vV bB nNńŃ mM ,< .> /?",
+        ],
+    },
+    Def {
+        name: "tr", label: "TR", title: "Turkish (Q)",
+        rows: [
+            "\"é 1! 2' 3^ 4+ 5% 6& 7/ 8( 9) 0= *? -_",
+            "qQ wW eE€ rR tT yY uU ıI oO pP ğĞ üÜ",
+            "aA sS dD fF gG hH jJ kK lL şŞ iİ ,;",
+            "<> zZ xX cC vV bB nN mM öÖ çÇ .:",
+        ],
+    },
+    // Greek: the tonos and dialytika key is dead (´ then α gives ά).
+    Def {
+        name: "gr", label: "GR", title: "Greek",
+        rows: [
+            US_R0,
+            ";: ςΣ εΕ ρΡ τΤ υΥ θΘ ιΙ οΟ πΠ [{ ]}",
+            "αΑ σΣ δΔ φΦ γΓ ηΗ ξΞ κΚ λΛ \u{301}\u{308} '\" \\|",
+            "<> ζΖ χΧ ψΨ ωΩ βΒ νΝ μΜ ,< .> /?",
+        ],
+    },
+    // Hebrew (SI-1452): Shift types the Latin capitals.
+    Def {
+        name: "il", label: "HE", title: "Hebrew",
+        rows: [
+            ";~ 1! 2@ 3# 4$ 5% 6^ 7& 8* 9( 0) -_ =+",
+            "/Q 'W קE רR אT טY וU ןI םO פP ]} [{",
+            "שA דS גD כF עG יH חJ לK ךL ף: ,\" \\|",
+            "<> זZ סX בC הV נB מN צM ת> ץ< .?",
+        ],
+    },
+    // Georgian: the letters on their Latin namesakes, Shift for the others.
+    Def {
+        name: "ge", label: "KA", title: "Georgian",
+        rows: [
+            US_R0,
+            "ქQ წჭ ეE რღ ტთ ყY უU იI ოO პP [{ ]}",
+            "აA სშ დD ფF გG ჰH ჯჟ კK ლL ;: '\" \\|",
+            "<> ზძ ხX ცჩ ვV ბB ნN მM ,< .> /?",
+        ],
+    },
+    // Korean and Vietnamese: the US keys, with Shell's input methods composing.
+    Def { name: "ko-2set", label: "KO", title: "Korean (2-set)", rows: [US_R0, US_R1, US_R2, US_R3] },
+    Def { name: "vi-telex", label: "VI", title: "Vietnamese (Telex)", rows: [US_R0, US_R1, US_R2, US_R3] },
 ];
 
 /// The key code that types `letter` (a-z) on a US keyboard.

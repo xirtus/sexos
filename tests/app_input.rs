@@ -21,6 +21,8 @@ pub const EV_WHEEL:u64=app_scroll::CLASS;
 #[path = "../servers/silk-shell/src/browser_input.rs"] mod browser_input;
 // Built with `--extern sex_keymap=...` (scripts/clipboard_host_gate.sh).
 #[path = "../servers/silk-shell/src/keyboard_layout.rs"] mod keyboard_layout;
+/// The Shell's settings copy: not walked yet, so keyboard_layout keeps its defaults.
+mod config_watch { pub fn current() -> bool { false } pub fn value(_: u16) -> i32 { 0 } }
 #[path = "../servers/silk-shell/src/key_repeat.rs"] mod key_repeat;
 use app_input::{Input, Intake, Item, Queue, CAPACITY, INTAKE_DEFER_TURNS};
 use app_key::{Key, Modifiers};

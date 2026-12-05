@@ -95,16 +95,16 @@ impl NoirFont {
         let mut pen = 0i32;
         let mut prev = None;
         for ch in text.chars() {
-            let Some(id) = f.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&f, ch, false) else {
                 pen += (px_h as i32 / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += f.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            pen += f.advance(id, size);
-            prev = Some(id);
+            pen += gf.advance(id, size);
+            prev = (gn == 0).then_some(id);
         }
         pen / FX
     }
@@ -166,19 +166,20 @@ impl NoirFont {
             if pen / FX >= limit {
                 break;
             }
-            let (id, kern) = {
+            let (id, kern, gn) = {
                 let f = self.font(face);
-                let Some(id) = f.glyph(ch as u32) else {
+                let Some((gf, id, gn)) = sex_font::stack::pick(&f, ch, false) else {
                     pen += (px as i32 / 2) * FX;
                     prev = None;
                     continue;
                 };
-                let kern = prev.map_or(0, |p| f.kerning(p, id, size));
-                (id, kern)
+                let kern = prev.map_or(0, |p| (if gn == 0 { gf.kerning(p, id, size) } else { 0 }));
+                (id, kern, gn)
             };
             pen += kern;
             let key = CacheKey {
-                face: face as u8,
+                // Stack faces (gn > 0) keep apart from Geist glyphs with the same id.
+                face: face as u8 + gn * 4,
                 px: px as u16,
                 glyph: id.0,
                 dark_ink,
@@ -192,14 +193,15 @@ impl NoirFont {
                     FaceKind::SansBold => &self.sans_bold,
                     FaceKind::Mono => &self.mono,
                 };
-                let adv = f.advance(id, size);
+                let gf = if gn == 0 { f } else { sex_font::stack::picked(gn).unwrap_or(f) };
+                let adv = gf.advance(id, size);
                 let gw = ((adv / FX).max(0) as usize + 2 * pad + 3).min(64);
                 let slen = scratch_len(gw, line_h);
                 if self.acc.len() < slen {
                     self.acc.resize(slen, 0);
                 }
                 let mut cov = vec![0u8; gw * line_h];
-                f.draw_rendered(
+                gf.draw_rendered(
                     id,
                     size,
                     (pad as i32) * FX,
@@ -235,7 +237,7 @@ impl NoirFont {
                 }
             }
             pen += g.adv;
-            prev = Some(id);
+            prev = (gn == 0).then_some(id);
         }
         pen / FX
     }
