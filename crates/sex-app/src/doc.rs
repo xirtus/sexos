@@ -130,3 +130,31 @@ pub fn unsaved_key(k: Key) -> Option<Answer> {
         _ => None,
     }
 }
+
+/// Whether documents save changes on their own (autosave, with revision history keeping
+/// what each save replaces). On by default; Tatami's Documents switch comes with the
+/// Versions browser.
+pub fn autosave_on() -> bool { true }
+
+/// When a document program should autosave: `IDLE_MS` after the last edit, or
+/// `MAX_MS` after the first unsaved edit while editing goes on. Only documents that
+/// already have a file save themselves; an untitled one waits for Save As. Save with
+/// `files::save_document(.., files::Saved::Auto)`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Autosave { seen: Option<(u64, u64, u64)> }
+impl Autosave {
+    pub const IDLE_MS: u64 = 2_000;
+    pub const MAX_MS: u64 = 30_000;
+    pub const fn new() -> Self { Self { seen: None } }
+    /// `version` changes with every edit; `dirty` says the document differs from its
+    /// file; `now` in milliseconds. True when it should save now.
+    pub fn due(&mut self, now: u64, version: u64, dirty: bool) -> bool {
+        if !dirty || !autosave_on() { self.seen = None; return false; }
+        let (at, first) = match self.seen { Some((v, at, first)) if v == version => (at, first), Some((_, _, first)) => (now, first), None => (now, now) };
+        self.seen = Some((version, at, first));
+        now.saturating_sub(at) >= Self::IDLE_MS || now.saturating_sub(first) >= Self::MAX_MS
+    }
+    /// After any save (by hand or auto); a failed autosave calls this too so it waits for
+    /// the next rest instead of trying every frame.
+    pub fn saved(&mut self) { self.seen = None; }
+}

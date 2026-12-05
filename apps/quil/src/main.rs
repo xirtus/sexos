@@ -72,6 +72,11 @@ impl Host for Sys<'_> {
         sex_pdx::serial_record!("[quil.code.closed] target={} task={}", self.window.target, self.window.task);
         sex_pdx::task_finish(0);
     }
+    fn save_document(&mut self, path: &[u8], data: &[u8], auto: bool) -> Option<Result<(), u8>> {
+        let how = if auto { files::Saved::Auto } else { files::Saved::ByHand };
+        Some(files::save_document(self.window, path, data, how))
+    }
+    fn autosave(&self) -> bool { sex_app::doc::autosave_on() }
 }
 
 /// A SexOS key as Quil sees it. `sup` is the Super key held (Mac-style Cmd chords).
@@ -217,7 +222,9 @@ extern "C" fn main() -> ! {
             }
             None => app.idle(),
         };
-        if redraw { paint(&mut app, &mut window, &mut title); }
+        // Named documents save themselves after a rest (revision history keeps the old text).
+        let saved = app.autosave(&mut Sys { window: &mut window });
+        if redraw || saved { paint(&mut app, &mut window, &mut title); }
     }
 }
 

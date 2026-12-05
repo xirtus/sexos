@@ -315,3 +315,46 @@ fn window_close_with_unsaved_work_asks_first() {
     assert!(h.quit, "S saves through the Save As dialog, then closes");
     assert_eq!(h.files.get(b"draft.txt".as_slice()).map(|v| v.as_slice()), Some(b"draft".as_slice()));
 }
+
+#[test]
+fn autosave_saves_named_documents_after_a_rest_and_keeps_versions() {
+    let (mut a, mut h, _px) = app_with(&[("notes.txt", "one\n")]);
+    h.versions = Some(Vec::new());
+    a.open(b"notes.txt", &mut h);
+    typed(&mut a, &mut h, "x");
+    assert!(!a.autosave(&mut h), "just typed: not yet");
+    h.now += AUTOSAVE_IDLE_MS - 1;
+    assert!(!a.autosave(&mut h));
+    h.now += 1;
+    assert!(a.autosave(&mut h), "two seconds of rest");
+    assert_eq!(h.files[&b"notes.txt".to_vec()], b"xone\n");
+    assert!(!a.tabs.list[a.tabs.active].ed.modified(), "nothing left to save: closing will not ask");
+    assert_eq!(h.versions.as_ref().unwrap()[..], [(b"notes.txt".to_vec(), b"one\n".to_vec(), true)]);
+    // Typing without a pause still saves every 30 seconds.
+    for _ in 0..40 { typed(&mut a, &mut h, "y"); h.now += 1000; a.autosave(&mut h); }
+    assert!(h.versions.as_ref().unwrap().len() >= 2);
+    // Ctrl+S is a version by hand.
+    typed(&mut a, &mut h, "z");
+    a.key(KeyIn::ctrl('s'), &mut h);
+    assert_eq!(h.versions.as_ref().unwrap().last().unwrap().2, false);
+    // An untitled document waits for Ctrl+S.
+    a.key(KeyIn::ctrl('n'), &mut h);
+    typed(&mut a, &mut h, "draft");
+    h.now += 60_000;
+    let before = h.versions.as_ref().unwrap().len();
+    a.autosave(&mut h);
+    assert!(a.tabs.list[a.tabs.active].ed.modified());
+    assert_eq!(h.versions.as_ref().unwrap().len(), before);
+}
+
+#[test]
+fn without_versions_saving_writes_as_before_and_nothing_autosaves() {
+    let (mut a, mut h, _px) = app_with(&[("notes.txt", "one\n")]);
+    a.open(b"notes.txt", &mut h);
+    typed(&mut a, &mut h, "x");
+    h.now += 60_000;
+    assert!(!a.autosave(&mut h));
+    assert!(a.tabs.list[a.tabs.active].ed.modified());
+    a.key(KeyIn::ctrl('s'), &mut h);
+    assert_eq!(h.files[&b"notes.txt".to_vec()], b"xone\n");
+}
