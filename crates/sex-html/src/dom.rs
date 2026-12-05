@@ -34,7 +34,36 @@ pub struct Dom {
     /// What `:scope` is while a script's `querySelector`/`matches` runs: the element
     /// it was called on. `None` (style sheets) makes `:scope` the root element.
     pub scope: core::cell::Cell<Option<NodeId>>,
+    /// Class keys and an ancestor filter per node, held only while a styling pass
+    /// runs (the tree cannot change under it); selector matching uses it to turn
+    /// most class tests and ancestor walks into a few integer compares.
+    match_index: core::cell::RefCell<Option<MatchIndex>>,
 }
+
+/// See [`Dom::match_index`]. `filter[n]` has a bit for the tag, id and every class of
+/// each ancestor of `n`: a selector part whose bits are not all there has no ancestor
+/// to match, so the walk up the tree is skipped.
+struct MatchIndex {
+    /// `class_at[n]..class_at[n + 1]` are node n's class keys in `class_keys`.
+    class_at: Vec<u32>,
+    class_keys: Vec<u32>,
+    filter: Vec<[u64; MatchIndex::WORDS]>,
+    /// Nodes in the document when the index was made; others take the slow way.
+    known: Vec<bool>,
+}
+
+impl MatchIndex {
+    const WORDS: usize = 8;
+    fn key(kind: u8, text: &str) -> u32 {
+        text.bytes().fold(0x811c9dc5u32 ^ kind as u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193))
+    }
+    fn set(bits: &mut [u64; Self::WORDS], key: u32) { bits[(key as usize >> 6) % Self::WORDS] |= 1 << (key & 63); }
+    fn has(bits: &[u64; Self::WORDS], key: u32) -> bool { bits[(key as usize >> 6) % Self::WORDS] & (1 << (key & 63)) != 0 }
+}
+
+/// Drops the styling pass's match index when the pass ends.
+pub struct MatchIndexGuard<'a>(&'a Dom);
+impl Drop for MatchIndexGuard<'_> { fn drop(&mut self) { *self.0.match_index.borrow_mut() = None; } }
 
 impl Dom {
     pub const ROOT: NodeId = 0;
@@ -67,7 +96,7 @@ impl Dom {
     }
 
     pub fn new() -> Self {
-        Self { query_cache: Default::default(), adopted_styles: Default::default(), nodes: alloc::vec![Node { kind: Kind::Document, parent: None, children: Vec::new() }], clickable: Default::default(), values: Default::default(), caret: None, hover: None, scope: Default::default() }
+        Self { match_index: Default::default(), query_cache: Default::default(), adopted_styles: Default::default(), nodes: alloc::vec![Node { kind: Kind::Document, parent: None, children: Vec::new() }], clickable: Default::default(), values: Default::default(), caret: None, hover: None, scope: Default::default() }
     }
 
     pub fn style_scope(&self, mut node: NodeId) -> NodeId {
@@ -126,7 +155,60 @@ impl Dom {
     }
 
     pub fn has_class(&self, id: NodeId, class: &str) -> bool {
+        if let Some(ix) = &*self.match_index.borrow() {
+            if ix.known.get(id).copied().unwrap_or(false) {
+                let key = MatchIndex::key(b'.', class);
+                if !ix.class_keys[ix.class_at[id] as usize..ix.class_at[id + 1] as usize].contains(&key) { return false; }
+            }
+        }
         self.attr(id, "class").map_or(false, |c| c.split_ascii_whitespace().any(|c| c == class))
+    }
+
+    /// Builds the match index for a styling pass over `order` (the document's nodes,
+    /// parents before children). It lives until the guard is dropped; the tree must
+    /// not change meanwhile.
+    pub fn index_for_matching(&self, order: &[NodeId]) -> MatchIndexGuard<'_> {
+        let n = self.nodes.len();
+        let mut ix = MatchIndex { class_at: alloc::vec![0; n + 1], class_keys: Vec::new(), filter: alloc::vec![[0; MatchIndex::WORDS]; n], known: alloc::vec![false; n] };
+        let mut own: Vec<Vec<u32>> = alloc::vec![Vec::new(); n];
+        for &id in order {
+            if let Kind::Element { attrs, .. } = &self.nodes[id].kind {
+                for (name, value) in attrs.iter() {
+                    if name == "class" { own[id].extend(value.split_ascii_whitespace().map(|c| MatchIndex::key(b'.', c))); }
+                }
+            }
+        }
+        for id in 0..n {
+            ix.class_at[id] = ix.class_keys.len() as u32;
+            ix.class_keys.extend_from_slice(&own[id]);
+        }
+        ix.class_at[n] = ix.class_keys.len() as u32;
+        ix.known[Self::ROOT] = true;
+        for &id in order {
+            ix.known[id] = true;
+            let Some(p) = self.nodes[id].parent else { continue };
+            let mut bits = ix.filter[p];
+            if let Kind::Element { tag, .. } = &self.nodes[p].kind {
+                MatchIndex::set(&mut bits, MatchIndex::key(b't', tag));
+                if let Some(v) = self.attr(p, "id") { MatchIndex::set(&mut bits, MatchIndex::key(b'#', v)); }
+                for &k in &own[p] { MatchIndex::set(&mut bits, k); }
+            }
+            ix.filter[id] = bits;
+        }
+        *self.match_index.borrow_mut() = Some(ix);
+        MatchIndexGuard(self)
+    }
+
+    /// True when no ancestor of `id` can match a selector part with this tag, id and
+    /// classes (only ever true inside a styling pass; false means "look").
+    pub fn no_ancestor_has(&self, id: NodeId, tag: Option<&str>, elem_id: Option<&str>, classes: &[alloc::string::String]) -> bool {
+        let guard = self.match_index.borrow();
+        let Some(ix) = &*guard else { return false };
+        if !ix.known.get(id).copied().unwrap_or(false) { return false; }
+        let bits = &ix.filter[id];
+        tag.is_some_and(|t| !MatchIndex::has(bits, MatchIndex::key(b't', t)))
+            || elem_id.is_some_and(|v| !MatchIndex::has(bits, MatchIndex::key(b'#', v)))
+            || classes.iter().any(|c| !MatchIndex::has(bits, MatchIndex::key(b'.', c)))
     }
 
     /// Element children only, in order.

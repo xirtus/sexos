@@ -95,6 +95,31 @@ const FETCH_BUDGET_MS: u64 = 4;
 /// How often a running CSS animation is drawn (about 30 a second).
 const ANIMATION_FRAME_MS: u64 = 33;
 
+/// Frames put on screen, counted for the `[web.pace]` line.
+static FRAMES_SHOWN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How smoothly the window ran: once a second with any work in it, one `[web.pace]`
+/// line says how many frames were shown, how long the loop was busy, and the longest
+/// single stretch spent on an input event and on a timer tick. Input waits behind
+/// whichever is running, so the worst stretch is the worst delay a key or click saw.
+#[derive(Default)]
+struct Pace { since: u64, busy: u64, worst_event: u64, worst_tick: u64, events: u32, ticks: u32 }
+
+impl Pace {
+    fn event(&mut self, began: u64) { let d = sex_pdx::get_ticks() - began; self.busy += d; self.worst_event = self.worst_event.max(d); self.events += 1; self.report(); }
+    fn tick(&mut self, began: u64) { let d = sex_pdx::get_ticks() - began; self.busy += d; self.worst_tick = self.worst_tick.max(d); self.ticks += 1; self.report(); }
+    fn report(&mut self) {
+        let now = sex_pdx::get_ticks();
+        if self.since == 0 { self.since = now; }
+        if now - self.since < 1000 { return; }
+        let frames = FRAMES_SHOWN.swap(0, core::sync::atomic::Ordering::Relaxed);
+        if frames > 0 || self.busy > 0 {
+            sex_pdx::serial_record!("[web.pace] ms={} frames={} busy_ms={} events={} worst_event_ms={} ticks={} worst_tick_ms={}", now - self.since, frames, self.busy, self.events, self.worst_event, self.ticks, self.worst_tick);
+        }
+        *self = Pace { since: now, ..Default::default() };
+    }
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     sex_pdx::serial_record!("[web.fatal] {}", info);
@@ -903,7 +928,7 @@ impl Browser {
             let bar_h = self.bar_h();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if let Some(mut t) = sex_web::column_below(pixels, self.surface.w, self.surface.h, self.scroll, x, w, bar_h) { sex_web::paint(&self.page, &mut self.fonts, &mut t, None); }
-            self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+            { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
             return;
         }
         let start = sex_pdx::get_ticks();
@@ -950,7 +975,7 @@ impl Browser {
         sex_web::frame_with(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, self.focus, &chrome);
         self.paint_frames();
         self.paint_agent_frame();
-        self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+        { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
         self.full_redraw = false;
         sex_pdx::serial_record!("[web.shown] w={} h={} scroll={} focus={} items={} ticks={}", self.surface.w, self.surface.h, self.scroll, self.focus.map_or(-1, |f| f as i64), self.page.items.len(), sex_pdx::get_ticks() - start);
     }
@@ -1686,7 +1711,7 @@ impl Browser {
             let (px, pw) = self.pane();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &names) {
-                self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
                 sex_pdx::serial_record!("[web.shown] w={} h={} scroll={} focus={} items={} ticks={} canvases={}", self.surface.w, self.surface.h, self.scroll, self.focus.map_or(-1, |f| f as i64), self.page.items.len(), sex_pdx::get_ticks() - start, names.len());
                 return true;
             }
@@ -1860,7 +1885,7 @@ impl Browser {
             let (px, pw) = self.pane();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if !self.full_redraw && self.in_frame.is_none() && !self.surface.empty() && sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &changed) {
-                self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
             } else {
                 self.draw();
             }
@@ -1980,7 +2005,7 @@ impl Browser {
                 let (px, pw) = self.pane();
                 let pixels = &mut self.window.pixels()[..self.surface.pixels];
                 if !self.full_redraw && self.in_frame.is_none() && !self.surface.empty() && sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &changed) {
-                    self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                    { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
                 } else {
                     self.draw();
                 }
@@ -2105,7 +2130,7 @@ impl Browser {
             let (px, pw) = self.pane();
             let pixels = &mut self.window.pixels()[..self.surface.pixels];
             if !self.full_redraw && self.in_frame.is_none() && !self.surface.empty() && sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &changed) {
-                self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                { FRAMES_SHOWN.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
             } else {
                 self.draw();
             }
@@ -3158,6 +3183,7 @@ pub extern "C" fn _start() -> ! {
     sex_pdx::serial_record!("[web.ready] target={} task={}", b.window.target, b.window.task);
     sex_pdx::serial_record!("[web.voyeur.register] sent={}", registered as u8);
     let mut queued: Option<Event> = None;
+    let mut pace = Pace::default();
     loop {
         b.settle();
         // Blocking resource calls can fill the bounded held-event queue. Window
@@ -3177,12 +3203,13 @@ pub extern "C" fn _start() -> ! {
                 let capped = b.agent.on() && due > now && due - now > look;
                 match if capped { b.window.next_within(look) } else if due > now { b.window.next_within(due - now) } else { b.window.poll() } {
                     Some(e) => e,
-                    None => { if !capped { b.tick_all(); } continue; }
+                    None => { if !capped { let began = sex_pdx::get_ticks(); b.tick_all(); pace.tick(began); } continue; }
                 }
             }
             // Idle: wake now and then for Voyeur's questions.
             None => match b.window.next_within(look) { Some(e) => e, None => continue },
         } };
+        let began = sex_pdx::get_ticks();
         match event {
             Event::Close => b.quit(),
             Event::Key(key) => b.key(key),
@@ -3203,6 +3230,7 @@ pub extern "C" fn _start() -> ! {
             }
             Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => {}
         }
+        pace.event(began);
     }
 }
 
