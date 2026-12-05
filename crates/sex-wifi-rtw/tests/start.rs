@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! The start sequence (`start`) on the simulated chip, from a finished
 //! firmware boot: it runs every stage in Linux `rtw89_core_start`'s order,
-//! stops at the missing PHY dm init until told to go on, leaves the
+//! runs the PHY dm init as far as it exists (in Linux's order) and stops at
+//! its missing end until told to go on, leaves the
 //! registers at Linux's values, sends the host commands byte for byte as
 //! the Linux structs lay them out, refuses out-of-order use, and names the
 //! step a stuck chip stopped at.
 mod sim;
 use sex_wifi_rtw::boot::Boot;
+use sex_wifi_rtw::dm::{self, Part};
+use sex_wifi_rtw::dm_regs as d;
 use sex_wifi_rtw::efuse;
 use sex_wifi_rtw::fw::Image;
 use sex_wifi_rtw::h2c::{self, Header};
@@ -22,6 +25,9 @@ use sim::{Memory, SimChip, BUS_BASE};
 
 const REGION: u64 = 8 << 20;
 const CFG: Config = Config { ltr_enabled: true, fw_log: false };
+/// What the dm init takes from the efuse: crystal capacitance 0x3a, thermal
+/// trims (path A "8 off, negative", path B plain), PA bias trims.
+const DM_INPUTS: dm::Inputs = dm::Inputs { xtal_cap: 0x3a, thermal_trim: Some([0x1b, 0x06]), pa_bias_trim: Some([0xa5, 0x3c]) };
 
 fn image_bytes() -> Vec<u8> {
     let mut v = vec![0u8; 32];
@@ -66,7 +72,7 @@ fn booted_with(layout: Layout, cfg: Config) -> Rig {
         }
     }
     let ch = b.channel().expect("boot finished");
-    let start = Start::with_channel(ch, 1, Tables::builtin_8852c(), 1, cfg);
+    let start = Start::with_channel(ch, 1, DM_INPUTS, Tables::builtin_8852c(), 1, cfg);
     let boot_cmds = chip.fwcmds.len();
     Rig { chip, mem, start, store: Box::new(Store::new()), now, boot_cmds, marks: vec![(Stage::MacInit, 0)] }
 }
@@ -211,11 +217,49 @@ fn start_runs_every_stage_in_linux_order() {
     assert_eq!(reset.iter().filter(|w| w.0 == r::WLAN_XTAL_SI_CTRL).count(), 5);
     // Tables: BB window writes only between the reset and the dm init; RF after BB.
     let bb = &c.writes[stage_at(Stage::BbTables)..stage_at(Stage::RfTables)];
-    assert!(bb.len() > 1000 && bb.iter().all(is_bb));
+    // (rtw8852c_init_txpwr_unit, between the BB table and the gain table, writes the MAC's TX power block.)
+    let is_txpwr = |w: &(u32, u32, u8)| (0xd200..0xe000).contains(&w.0);
+    assert!(bb.len() > 1000 && bb.iter().all(|w| is_bb(w) || is_txpwr(w)));
+    assert_eq!(bb.iter().filter(|w| is_txpwr(w)).count(), dm::INIT_TXPWR_UNIT.len());
+    let unit = bb.iter().position(is_txpwr).unwrap();
+    assert!(bb[unit..unit + dm::INIT_TXPWR_UNIT.len()].iter().all(is_txpwr), "in one block");
+    assert_eq!(bb[unit + dm::INIT_TXPWR_UNIT.len()].0, 0x1_1200, "the BB reset follows (the gain table writes nothing)");
     assert!(!c.writes[..stage_at(Stage::BbTables)].iter().any(is_bb), "no BB write before the BB/RF reset is done");
-    // NCTL (the one piece of dm init there is) sits in the DmInit stage.
-    let nctl = c.writes.iter().position(|w| w.0 == 0x1_8080).unwrap();
-    assert!(nctl >= stage_at(Stage::DmInit) && nctl < stage_at(Stage::MacBands));
+    // The dm init, in rtw89_phy_dm_init's order: the plain parts up to
+    // EDCCA, then NCTL (pre-init, readiness poll, table), then the TX power
+    // reference and the trims. (rtw89_chip_rfk_init would sit after NCTL.)
+    let (dm0, dm1) = (stage_at(Stage::DmInit), stage_at(Stage::MacBands));
+    let in_dm = |f: &dyn Fn(&(u32, u32, u8)) -> bool| dm0 + c.writes[dm0..dm1].iter().position(f).expect("in the dm init");
+    let last_in_dm = |f: &dyn Fn(&(u32, u32, u8)) -> bool| dm0 + c.writes[dm0..dm1].iter().rposition(f).expect("in the dm init");
+    let rf_write = |addr: u32| move |w: &(u32, u32, u8)| w.0 == 0x1_0370 && (w.1 >> 20) & 0xff == addr;
+    let thermal = in_dm(&rf_write(d::RR_TM));
+    let sethw = in_dm(&|w| w.0 == 0x1_0a10);
+    let env = in_dm(&|w| w.0 == 0x1_0c00);
+    let physts = in_dm(&|w| w.0 == 0x1_0738);
+    let dig = in_dm(&|w| w.0 == 0x1_481c);
+    let xtal = in_dm(&|w| w.0 == r::WLAN_XTAL_SI_CTRL);
+    let edcca = in_dm(&|w| w.0 == 0x1_0c70);
+    let nctl_pre = in_dm(&|w| w.0 == 0x1_0c60);
+    let nctl = in_dm(&|w| w.0 == 0x1_8080);
+    let nctl_end = last_in_dm(&|w| (0x1_8000..0x1_c000).contains(&w.0));
+    let txpwr_ref = in_dm(&|w| w.0 == d::R_AX_PWR_RATE_CTRL);
+    let trim = in_dm(&rf_write(d::RR_TM2));
+    let bias = last_in_dm(&rf_write(d::RR_BIASA));
+    let order = [dm0, thermal, sethw, env, physts, dig, xtal, edcca, nctl_pre, nctl, nctl_end, txpwr_ref, trim, bias];
+    assert!(order.windows(2).all(|p| p[0] <= p[1]) && thermal < sethw, "dm init order {order:?}");
+    assert_eq!(bias, dm1 - 1, "the PA bias trim is the last write of the dm init");
+    assert!(!c.writes[..dm0].iter().any(|w| w.0 == r::WLAN_XTAL_SI_CTRL && w.1 & 0xff == 0x05), "no crystal write before the dm init");
+    // Where it stopped, and what it stepped over.
+    assert_eq!(rig.start.dm().part(), Part::CfgTxrxPath);
+    assert!(rig.start.report.rfk_init_missing);
+    // What it left: the efuse's crystal capacitance in both registers, the
+    // trims in the RF registers, the TX power reference.
+    assert_eq!([c.xtal[0x05], c.xtal[0x04]], [0x3a, 0x3a]);
+    assert_eq!(rig.start.dm().state.cfo.crystal_cap, 0x3a);
+    assert_eq!([c.rf[0][0x43] >> 16, c.rf[1][0x43] >> 16], [0xd, 0x3]);
+    assert_eq!([c.rf[0][0x60] >> 12, c.rf[1][0x60] >> 12], [0xa5, 0x3c]);
+    assert_eq!(c.reg(0x1_5804) & 0x7ff_ffff, 0x02b2_7000);
+    assert_eq!(rig.start.dm().report, dm::Report { sc_xo: 0x3a, sc_xi: 0x3a, trim_writes: 6, ..Default::default() });
     // MAC bands, then the interrupt masks in rtw89_pci_enable_intr_v1's order, then nothing but host commands.
     let bands: Vec<(u32, u8)> = c.writes[stage_at(Stage::MacBands)..stage_at(Stage::HciStart)].iter().map(|w| (w.0, w.2)).collect();
     assert_eq!(bands, vec![(sr::PPDU_STAT, 4), (sr::HW_RPT_FWD, 4), (sr::AGG_LEN_HT_0, 2), (sr::AGG_LEN_HT_0, 2)]);
@@ -296,7 +340,11 @@ fn refuses_out_of_order_use() {
     let raw = image_bytes();
     let img = Image::parse(&raw, None).unwrap();
     let l = Layout::standard(REGION).unwrap();
-    let info = efuse::Info { rfe_type: 1, ..efuse::parse_logical(&[0xff; efuse::LOGICAL_SIZE]) };
+    let info = efuse::Efuse {
+        autoload_ok: true,
+        info: efuse::Info { rfe_type: 1, ..efuse::parse_logical(&[0xff; efuse::LOGICAL_SIZE]) },
+        phycap: efuse::parse_phycap(&[0xff; efuse::PHYCAP_SIZE]),
+    };
     // No firmware yet: no start.
     let cold = Boot::new(&img, 2020, l, BUS_BASE, 1);
     assert_eq!(Start::new(&cold, Some(&info), Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Boot)));
