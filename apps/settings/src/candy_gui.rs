@@ -4058,11 +4058,12 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
         Step::Layout => (b"Welcome to SexOS", b"A few quick choices and the desktop is yours. First, your keyboard layout."),
         Step::Zone => (b"Choose Your Time Zone", b"Type a city or region to narrow the list, then pick yours."),
         Step::Account => (b"Create Your Account", b"Your name greets you on the lock screen; a password locks it and protects your files."),
+        Step::Windows => (b"How Should Windows Behave?", b"Switch any time in Tatami or from the Super launcher's Control Hub."),
         Step::Idle => (b"Screen & Lock", b"What the computer does when you step away."),
         Step::Done => (b"You're All Set", b"Everything here can be changed later in Tatami."),
     };
     if !rail {
-        let n = [b'1' + s.index().min(3) as u8];
+        let n = [b'1' + s.index().min(setup::STEPS.len() - 1) as u8];
         draw_sans_sm(buf, w, h, g, px, cy + 18, 120, if s.step == Step::Done { b"Done" } else { &n }, pal.accent);
     }
     draw_sans_bold(buf, w, h, g, px, cy + 36, pw, 20, title, pal.text);
@@ -4203,6 +4204,33 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let lw = g.measure(1, 11, lbl);
                 draw_sans_bold(buf, w, h, g, bx + bw / 2 - lw / 2, byy + 8, bw - 8, 11, lbl, pal.text_on_accent);
                 gui.push_hit(bx, byy, bw, 28, act);
+            }
+        }
+        Step::Windows => {
+            for (i, (title, about)) in setup::ARRANGE.iter().enumerate() {
+                let sel = i == s.arrange;
+                let act = UiAction::SetupPick(i);
+                let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
+                let card_h = 76;
+                fill_rounded_rect(buf, w, h, px, ry, pw, card_h, 10, fill);
+                // A small picture of the arrangement: tiles, or overlapping windows.
+                let (ix, iy, iw, ih) = (px + 14, ry + 14, 72, 48);
+                fill_rounded_rect(buf, w, h, ix, iy, iw, ih, 6, pal.control);
+                let ink = if sel { pal.accent } else { pal.text_dim };
+                if i == 0 {
+                    fill_rounded_rect(buf, w, h, ix + 4, iy + 4, 32, ih - 8, 3, ink);
+                    fill_rounded_rect(buf, w, h, ix + 40, iy + 4, 28, (ih - 12) / 2, 3, ink);
+                    fill_rounded_rect(buf, w, h, ix + 40, iy + 8 + (ih - 12) / 2, 28, (ih - 12) / 2, 3, ink);
+                } else {
+                    fill_rounded_rect(buf, w, h, ix + 6, iy + 6, 38, 26, 3, pal.text_dim);
+                    fill_rounded_rect(buf, w, h, ix + 26, iy + 16, 40, 26, 3, ink);
+                }
+                let tx = ix + iw + 16;
+                draw_sans_bold(buf, w, h, g, tx, ry + 18, pw - (tx - px) - 40, 14, title.as_bytes(), pal.text);
+                draw_sans_sm(buf, w, h, g, tx, ry + 44, pw - (tx - px) - 40, about.as_bytes(), if sel { pal.text } else { pal.text_dim });
+                if sel { panes::draw_check(buf, w, h, px + pw - 28, ry + 18, pal.accent); }
+                gui.push_hit(px, ry, pw, card_h, act);
+                ry += card_h + 10;
             }
         }
         Step::Idle => {

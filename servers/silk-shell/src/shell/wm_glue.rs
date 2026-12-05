@@ -8,7 +8,7 @@ static mut KEY_REPEATING: bool = false;
 // Policy and arithmetic live in wm.rs (host-tested); this is the glue to the
 // shell's frames, scenes and focus.
 pub(crate) static mut WM_CHORDS: wm::Chords = wm::Chords::with(shortcuts_glue::binding);
-pub(crate) static mut WM_TILING: [wm::Tiling; ATLAS_MAX_SCENES] = [wm::Tiling::DEFAULT; ATLAS_MAX_SCENES];
+pub(crate) static mut WM_TILING: [wm::Tiling; ATLAS_MAX_SCENES] = [wm::Tiling::STARTING; ATLAS_MAX_SCENES];
 
 /// After a workspace switch: the window last focused there, else the first one.
 pub(crate) unsafe fn wm_restore_scene_focus() {

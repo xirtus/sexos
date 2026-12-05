@@ -122,6 +122,8 @@ unsafe fn refresh_state(force_sensors: bool) {
         return;
     }
 
+    g.state.tiling = crate::tile_drag::automatic();
+
     // Audio & media playback status
     if (*core::ptr::addr_of!(crate::TRAY_OWED_VOLUME)).is_none() {
         g.state.volume_pct = crate::TRAY.volume.min(100);
@@ -589,6 +591,13 @@ pub unsafe fn press(px: i32, py: i32) -> bool {
             refresh_state(false);
             sync_display(true);
             sex_pdx::serial_record!("[shell.meta_hub.theme] mode={} ok={}", crate::config_watch::value(id::THEME), ok as u8);
+        }
+        HitTarget::BtnTiling | HitTarget::BtnFreely => {
+            let tiling = hit == HitTarget::BtnTiling;
+            crate::tile_drag::set_automatic(tiling);
+            refresh_state(false);
+            sync_display(true);
+            sex_pdx::serial_record!("[shell.meta_hub.windows] tiling={}", tiling as u8);
         }
         HitTarget::TileDnd => {
             let next = !g.state.dnd_enabled;

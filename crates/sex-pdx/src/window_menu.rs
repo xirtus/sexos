@@ -111,7 +111,7 @@ impl Menu {
         ];
         match item {
             Item::Maximise => if self.maximised { "Restore" } else { "Maximise" },
-            Item::Float => if self.floating { "Tile" } else { "Float" },
+            Item::Float => if self.floating { "Tile Again" } else { "Don't Tile" },
             Item::Ungroup => "Ungroup",
             Item::Workspace(n) => MOVE.get(n as usize).copied().unwrap_or("Move"),
             Item::Close => "Close",

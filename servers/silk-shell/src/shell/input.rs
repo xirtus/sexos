@@ -897,14 +897,18 @@ pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                         }
                         DRAG_PENDING_ACTIVE = false;
                         silk_drag_end_mark(surface_id);
-                        let _ = try_snap_on_drag_release(surface_id, POINTER_X, POINTER_Y);
-                        retile_around_floating(surface_id);
+                        if tile_drag::drag_end(surface_id, POINTER_X, POINTER_Y) {
+                            space_slide_glue::clear_snap_preview();
+                        } else {
+                            let _ = try_snap_on_drag_release(surface_id, POINTER_X, POINTER_Y);
+                            retile_around_floating(surface_id);
+                        }
                         try_transition(InteractionState::Idle);
                     }
                     InteractionState::Resizing { surface_id, edge, pending_dx, pending_dy, .. } => {
                         serial_println!("[silk.resize.end] sid={} edge={:?} x={} y={} dx={} dy={}",
                             surface_id, edge, POINTER_X, POINTER_Y, pending_dx, pending_dy);
-                        retile_around_floating(surface_id);
+                        if !tile_drag::resize_end(surface_id, edge) { retile_around_floating(surface_id); }
                         try_transition(InteractionState::Idle);
                     }
                     InteractionState::TabDragging { frame_id, start_tab, current_tab, .. } => {

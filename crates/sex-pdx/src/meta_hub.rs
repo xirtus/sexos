@@ -111,6 +111,10 @@ pub enum HitTarget {
     QuickLaunch5 = 24,
     /// Sun/moon button on the Accent tile: flips Light and Dark.
     BtnTheme = 25,
+    /// Windows row: arrange windows by tiling (`desktop.arrange` automatic).
+    BtnTiling = 26,
+    /// Windows row: place windows freely.
+    BtnFreely = 27,
 }
 
 impl HitTarget {
@@ -141,6 +145,8 @@ impl HitTarget {
             23 => Self::QuickLaunch4,
             24 => Self::QuickLaunch5,
             25 => Self::BtnTheme,
+            26 => Self::BtnTiling,
+            27 => Self::BtnFreely,
             _ => Self::Outside,
         }
     }
@@ -200,6 +206,8 @@ pub struct MetaHubState {
     pub night_light_level: u8,
     pub noir_accent: u8,
     pub dnd_enabled: bool,
+    /// Windows tile automatically (`desktop.arrange`), else they are placed freely.
+    pub tiling: bool,
     pub active_space: u8,
     pub open_windows: u8,
     pub parked_apps: u8,
@@ -233,6 +241,7 @@ impl MetaHubState {
         night_light_level: 0,
         noir_accent: 0,
         dnd_enabled: false,
+        tiling: true,
         active_space: 0,
         open_windows: 0,
         parked_apps: 0,
@@ -318,7 +327,8 @@ impl MetaHubState {
             | ((self.media_playing as u64) << 41)
             | (((self.hover_target & 0x3F) as u64) << 42)
             | (((self.active_drag_slider as u64) & 0x7) << 48)
-            | ((self.bt_available as u64) << 51);
+            | ((self.bt_available as u64) << 51)
+            | ((self.tiling as u64) << 52);
         (w, 0, 0)
     }
 }
@@ -380,7 +390,7 @@ impl Receiver {
                     self.current.active_drag_slider = DragSlider::None;
                     return Some(prev.visible);
                 }
-                if (arg0 >> 52) != 0 || (arg0 & 1) == 0 || arg1 != 0 || arg2 != 0 {
+                if (arg0 >> 53) != 0 || (arg0 & 1) == 0 || arg1 != 0 || arg2 != 0 {
                     return None;
                 }
                 let drag = ((arg0 >> 48) & 0x7) as u8;
@@ -393,7 +403,7 @@ impl Receiver {
                 let bars = ((arg0 >> 27) & 0x7) as u8;
                 let space = ((arg0 >> 38) & 0x7) as u8;
                 let hover = ((arg0 >> 42) & 0x3F) as u8;
-                if bright > 100 || vol > 100 || mic > 100 || bars > 4 || space > 4 || hover > 25 {
+                if bright > 100 || vol > 100 || mic > 100 || bars > 4 || space > 4 || hover > 27 {
                     return None;
                 }
                 self.current.visible = true;
@@ -411,6 +421,7 @@ impl Receiver {
                 self.current.night_light_level = ((arg0 >> 33) & 0x3) as u8;
                 self.current.noir_accent = ((arg0 >> 35) & 0x3) as u8;
                 self.current.dnd_enabled = ((arg0 >> 37) & 1) != 0;
+                self.current.tiling = ((arg0 >> 52) & 1) != 0;
                 self.current.active_space = space;
                 self.current.media_playing = ((arg0 >> 41) & 1) != 0;
                 self.current.hover_target = hover;
@@ -437,6 +448,10 @@ pub struct Layout {
     pub btn_theme: Rect,
     pub btn_lock: Rect,
     pub btn_shot: Rect,
+    /// The Windows row (Tiling | Freely) under the tiles, and its two halves.
+    pub windows_row: Rect,
+    pub btn_tiling: Rect,
+    pub btn_freely: Rect,
     pub slider_brightness: Rect,
     pub volume_pill: Rect,
     pub btn_speaker_mute: Rect,
@@ -560,7 +575,8 @@ impl Layout {
         let slider_h = if ph < 380 * s { 28 * s } else { 34 * s };
         let media_h = if ph < 380 * s { 34 * s } else { 42 * s };
         let dock_h = if ph < 380 * s { 40 * s } else { 48 * s };
-        let fixed_sum = pad_y * 2 + hdr_h + gap_y * 6 + tile_gap * 2 + slider_h * 2 + media_h + dock_h;
+        let windows_h = if ph < 380 * s { 24 * s } else { 30 * s };
+        let fixed_sum = pad_y * 2 + hdr_h + gap_y * 7 + tile_gap * 2 + slider_h * 2 + windows_h + media_h + dock_h;
         let rem_for_tiles = ph.saturating_sub(fixed_sum);
         // Taller tiles when docked to Spotlight's full height, so the column has no empty foot.
         let tile_h = (rem_for_tiles / 3).clamp(36 * s, 76 * s);
@@ -629,6 +645,16 @@ impl Layout {
 
         cy += tile_h * 3 + tile_gap * 2 + gap_y;
 
+        // Windows row: "Windows" on the left, then Tiling | Freely.
+        let windows_row = (inner_x, cy, inner_w, windows_h);
+        let seg_w = (inner_w * 2 / 3) / 2;
+        let seg_pad = 3 * s;
+        let seg_h = windows_h.saturating_sub(seg_pad * 2);
+        let freely_x = inner_x + inner_w.saturating_sub(seg_w + seg_pad);
+        let btn_freely = (freely_x, cy + seg_pad, seg_w, seg_h);
+        let btn_tiling = (freely_x.saturating_sub(seg_w), cy + seg_pad, seg_w, seg_h);
+        cy += windows_h + gap_y;
+
         // Display Brightness Pill Slider.
         let slider_brightness = (inner_x, cy, inner_w, slider_h);
         cy += slider_h + gap_y;
@@ -678,6 +704,9 @@ impl Layout {
             btn_theme,
             btn_lock,
             btn_shot,
+            windows_row,
+            btn_tiling,
+            btn_freely,
             slider_brightness,
             volume_pill,
             btn_speaker_mute,
@@ -732,6 +761,12 @@ impl Layout {
         }
         if rect_contains(self.tile_dnd_toggle, ux, uy) || rect_contains(self.tiles[5], ux, uy) {
             return HitTarget::TileDnd;
+        }
+        if rect_contains(self.btn_tiling, ux, uy) {
+            return HitTarget::BtnTiling;
+        }
+        if rect_contains(self.btn_freely, ux, uy) {
+            return HitTarget::BtnFreely;
         }
         if rect_contains(self.slider_brightness, ux, uy) {
             return HitTarget::SliderBrightness;

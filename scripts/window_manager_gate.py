@@ -35,9 +35,9 @@ def main():
   metrics=chrome_metrics(t());ui=metrics['scale']
   assert q1[0]>=8*ui and q1[1]>=metrics['bar']+8*ui,('no outer gap',q1,metrics)
   assert h1[0]-(q1[0]+q1[2])>0 or q1[0]-(h1[0]+h1[2])>0,('no inner gap',q1,h1)
-  shot('01-master-stack')
-  # Super+Space: the next layout.
-  r=chord(['meta_l','spc'],'CycleLayout');assert r['done'] and r['layout']=='dwindle',r;results['layout']=r['layout']
+  # Windows tile automatically, Hyprland's dwindle first (desktop.arrange, desktop.tile_layout).
+  assert re.search(r'\[shell.wm.layout\] scene=0 layout=dwindle',t()),'workspaces do not start in dwindle';results['layout']='dwindle'
+  shot('01-dwindle')
   r=chord(['meta_l','m'],'ToggleMonocle');assert r['layout']=='monocle',r
   shot('02-monocle')
   r=chord(['meta_l','m'],'ToggleMonocle');assert r['layout']=='dwindle',r

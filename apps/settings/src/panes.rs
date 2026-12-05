@@ -113,6 +113,10 @@ pub const DISPLAY: &[Group] = &[
 ];
 
 pub const DESKTOP: &[Group] = &[
+    Group { title: "Windows", note: "Tiling puts every new window beside the others, like Hyprland. Right-click a title bar and choose Don't Tile to keep one floating.", rows: &[
+        row(id::ARRANGE, "Arrange windows", "Also in the Super launcher's Control Hub", Ctl::Seg(&["Tiling", "Freely"])),
+        row(id::TILE_LAYOUT, "Tiling layout", "How the screen is shared between windows", Ctl::Seg(&["Dwindle", "Master", "Grid"])),
+    ] },
     Group { title: "Wallpaper & Widgets", note: "", rows: &[
         row(id::WALLPAPER, "Wallpaper", "", Ctl::Menu),
         row(id::WIDGETS, "Desktop widgets", "Clock, weather and system widgets", Ctl::Toggle),

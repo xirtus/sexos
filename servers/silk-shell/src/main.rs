@@ -51,6 +51,7 @@ mod tray_items;
 mod tray_items_glue;
 mod layouts;
 mod layouts_glue;
+mod tile_drag;
 mod animations;
 mod silk_ctl;
 mod silk_ctl_glue;
@@ -1514,16 +1515,21 @@ pub extern "C" fn _start() -> ! {
                                 InteractionState::Dragging { surface_id, .. } => {
                                     serial_println!("[shell.interact.drag.end] sid={} x={} y={}", surface_id, POINTER_X, POINTER_Y);
                                     silk_drag_end_mark(surface_id);
-                                    if try_snap_on_drag_release(surface_id, POINTER_X, POINTER_Y) {
+                                    if tile_drag::drag_end(surface_id, POINTER_X, POINTER_Y) {
+                                        space_slide_glue::clear_snap_preview();
                                         mutated = true;
+                                    } else {
+                                        if try_snap_on_drag_release(surface_id, POINTER_X, POINTER_Y) {
+                                            mutated = true;
+                                        }
+                                        retile_around_floating(surface_id);
                                     }
-                                    retile_around_floating(surface_id);
                                     try_transition(InteractionState::Idle);
                                 }
                                 InteractionState::Resizing { surface_id, edge, pending_dx, pending_dy, .. } => {
                                     serial_println!("[silk.resize.end] sid={} edge={:?} x={} y={} dx={} dy={}",
                                         surface_id, edge, POINTER_X, POINTER_Y, pending_dx, pending_dy);
-                                    retile_around_floating(surface_id);
+                                    if !tile_drag::resize_end(surface_id, edge) { retile_around_floating(surface_id); }
                                     try_transition(InteractionState::Idle);
                                 }
                                 _ => {}
@@ -2859,7 +2865,7 @@ pub extern "C" fn _start() -> ! {
                                 if dist >= 6 && (POINTER_BUTTONS & 0x01) != 0 && frame_tab_count(TAB_DRAG_PENDING_FRAME_ID) <= 1 {
                                     // One tab: its title bar moves the window, which then floats.
                                     if let Some(sid) = active_surface_for_frame(TAB_DRAG_PENDING_FRAME_ID).filter(|s| surface_is_alive(*s)) {
-                                        set_frame_floating(TAB_DRAG_PENDING_FRAME_ID, true);
+                                        if !tile_drag::drag_begin(TAB_DRAG_PENDING_FRAME_ID) { set_frame_floating(TAB_DRAG_PENDING_FRAME_ID, true); }
                                         try_transition(InteractionState::Dragging { surface_id: sid, current_x: POINTER_X, current_y: POINTER_Y });
                                         silk_drag_begin_mark(sid, POINTER_X, POINTER_Y);
                                         serial_println!("[shell.window.float] frame={} sid={} x={} y={}", TAB_DRAG_PENDING_FRAME_ID, sid, POINTER_X, POINTER_Y);
@@ -2986,7 +2992,7 @@ pub extern "C" fn _start() -> ! {
                                 if dist >= 6 && (POINTER_BUTTONS & 0x01) != 0 && frame_tab_count(TAB_DRAG_PENDING_FRAME_ID) <= 1 {
                                     // One tab: its title bar moves the window, which then floats.
                                     if let Some(sid) = active_surface_for_frame(TAB_DRAG_PENDING_FRAME_ID).filter(|s| surface_is_alive(*s)) {
-                                        set_frame_floating(TAB_DRAG_PENDING_FRAME_ID, true);
+                                        if !tile_drag::drag_begin(TAB_DRAG_PENDING_FRAME_ID) { set_frame_floating(TAB_DRAG_PENDING_FRAME_ID, true); }
                                         try_transition(InteractionState::Dragging { surface_id: sid, current_x: POINTER_X, current_y: POINTER_Y });
                                         silk_drag_begin_mark(sid, POINTER_X, POINTER_Y);
                                         serial_println!("[shell.window.float] frame={} sid={} x={} y={}", TAB_DRAG_PENDING_FRAME_ID, sid, POINTER_X, POINTER_Y);

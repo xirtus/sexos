@@ -251,3 +251,8 @@ unsafe fn step(by: i8) -> bool {
 /// Super+Shift+H/J/K/L swapped two windows' places in tiling order; in
 /// dwindle their tiles swap too.
 pub unsafe fn swapped(a: u32, b: u32) { desk().tree(scene()).swap(a, b); }
+/// A tiled window's edge was dragged to `at`: the dwindle split with that border moves.
+pub unsafe fn resize(fid: u32, side: wm::Dir, at: i32) -> bool {
+    let t = crate::wm_tiling();
+    desk().tree(scene()).resize(crate::wm_work_area(), t.gap_outer, fid, side, at)
+}
