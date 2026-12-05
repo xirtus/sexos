@@ -224,7 +224,7 @@ fn display_registers_lease(dev: &crate::hal::pci::PciDevice, pd: &ProtectionDoma
 /// One line per device naming it, the service that owns its kind, and how far that
 /// support goes, so a first boot on new hardware says what works. Description only:
 /// leases are decided below, never by the table.
-pub(crate) fn census_line(census: &mut sex_hwdb::Census, dev: &crate::hal::pci::PciDevice) {
+fn census_line(census: &mut sex_hwdb::Census, dev: &crate::hal::pci::PciDevice) {
     let id = sex_hwdb::Id { vendor: dev.vendor_id, device: dev.device_id, class: dev.class_id, subclass: dev.subclass_id, prog_if: dev.prog_if };
     let d = census.add(id);
     let model = if d.model.is_empty() { sex_hwdb::class_name(id.class, id.subclass, id.prog_if) } else { d.model };

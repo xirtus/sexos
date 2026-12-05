@@ -247,7 +247,9 @@ ACPI_AUX_COHORTS=(
  # A14 batch: ASUS WMI controls merged with x17 hotkeys + RTX 3070 wake/park (wait loop unchanged), 2026-12-05
  ('1f3075ce80d961df883ad356392134131982b46aef4f4afa5bda716dd383f701','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
  # #1092 on master: A14 ASUS WMI + megawave sexacpi helper mod lines (#1069) + x17 hotkeys/RTX wake (wait loop unchanged), 2026-12-05
- ('cab9ae75fa4d241e872cc65fff63450ad616f813b4d8fd62167a2cc6b4289d66','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
+ ('cab9ae75fa4d241e872cc65fff63450ad616f813b4d8fd62167a2cc6b4289d66','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # PCIe hot-plug looks run from the service loop, FW_HOTPLUG added to power.rs (64-tick wait unchanged), 2026-12-05
+ ('fe8b04b29a140c484d591a797ea83c732b327a8d982b238fc9777042a2c8dd59','6b42bc196926dd3d97bd2319d3673b0aebf899b145877b38b349289a28fd28fd'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
