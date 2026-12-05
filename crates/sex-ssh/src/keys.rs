@@ -77,7 +77,8 @@ pub fn unbase64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// An Ed25519 user key.
+/// An Ed25519 key (a user's, or a server's host key).
+#[derive(Clone)]
 pub struct Ed25519 { key: ed25519_compact::KeyPair, pub comment: String }
 
 impl Ed25519 {

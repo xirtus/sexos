@@ -187,6 +187,8 @@ mod amd;
 static mut GPU: Option<virtio_gpu::Gpu> = None;
 /// Intel display engine taken over from firmware: Display's own buffers, flipped at vblank.
 static mut INTEL: Option<intel::Intel> = None;
+/// Display's own buffers on an AMD APU (slice A3), when it took the panel over.
+static mut AMD: Option<amd::Amd> = None;
 mod screen_capture;
 mod recording_capture;
 mod recording_indicator;
@@ -2752,12 +2754,18 @@ fn write_access_view(fb:*mut u32,w:usize,h:usize,pitch:usize,pixels:&[u32],night
 
 /// Display scans out from its own virtio-gpu resource (slice L2) or its own
 /// Intel buffers (slice L3).
-fn gpu_scanout_active()->bool{unsafe{(*core::ptr::addr_of!(GPU)).is_some()||(*core::ptr::addr_of!(INTEL)).is_some()}}
+fn gpu_scanout_active()->bool{unsafe{(*core::ptr::addr_of!(GPU)).is_some()||(*core::ptr::addr_of!(INTEL)).is_some()||(*core::ptr::addr_of!(AMD)).is_some()}}
 
 /// Where this publication writes. Intel: the back buffer, once the last flip
 /// latched (so at most one frame per refresh, never into the shown buffer).
 /// If the engine stops answering, the panel goes back to the firmware plane.
 fn gpu_back_buffer(fb:*mut u32)->*mut u32{
+    if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(AMD)).as_mut()}{
+        return match gpu.back(){
+            Ok(address)=>{unsafe{FB_PTR=address;}address as *mut u32}
+            Err(reason)=>{amd_fallback(reason);(unsafe{FB_PTR}) as *mut u32}
+        };
+    }
     let Some(gpu)=(unsafe{(*core::ptr::addr_of_mut!(INTEL)).as_mut()})else{return fb};
     match gpu.back(){
         Ok(address)=>{unsafe{FB_PTR=address;}address as *mut u32}
@@ -2778,8 +2786,24 @@ fn intel_fallback(reason:&str){
     unsafe{FB_PTR=boot;FB_PITCH=BOOT_FB_PITCH;CURSOR_UNDER_VALID=false;}
 }
 
+/// AMD's fallback: the same as Intel's, from Display's AMD buffers.
+fn amd_fallback(reason:&str){
+    let Some(mut gpu)=(unsafe{(*core::ptr::addr_of_mut!(AMD)).take()})else{return};
+    let (boot,boot_pitch)=unsafe{(BOOT_FB_PTR,BOOT_FB_PITCH as usize)};
+    let (front,pitch)=(gpu.front_address(),gpu.pitch());
+    let (w,h)=unsafe{(FB_W as usize,FB_H as usize)};
+    for y in 0..h{unsafe{core::ptr::copy_nonoverlapping((front+(y*pitch*4) as u64) as *const u32,(boot+(y*boot_pitch*4) as u64) as *mut u32,w);}}
+    gpu.hide_cursor();
+    gpu.release(reason);
+    unsafe{FB_PTR=boot;FB_PITCH=BOOT_FB_PITCH;CURSOR_UNDER_VALID=false;}
+}
+
 /// Show rows `first..end` of the scanout buffer: one fenced flip. True without a GPU.
 fn gpu_present(first:usize,end:usize)->bool{
+    if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(AMD)).as_mut()}{
+        if let Err(reason)=gpu.present(first,end){amd_fallback(reason);return false;}
+        return true;
+    }
     if let Some(gpu)=unsafe{(*core::ptr::addr_of_mut!(INTEL)).as_mut()}{
         if let Err(reason)=gpu.present(first,end){intel_fallback(reason);return false;}
         return true;
@@ -3769,6 +3793,15 @@ fn draw_cursor_z_top(fb: *mut u32, w: usize, h: usize, total_pixels: usize, save
 /// into the frame (no plane, magnifier zooming it, screen off shading it).
 fn hw_cursor(x: usize, y: usize, scale: usize) -> bool {
     unsafe { HW_CURSOR_SCALE = 0; }
+    if let Some(gpu) = unsafe { (*core::ptr::addr_of_mut!(AMD)).as_mut() } {
+        if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
+            gpu.hide_cursor();
+            return false;
+        }
+        let shown = gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR);
+        if shown { unsafe { HW_CURSOR_SCALE = scale; } }
+        return shown;
+    }
     let Some(gpu) = (unsafe { (*core::ptr::addr_of_mut!(INTEL)).as_mut() }) else { return false };
     if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
         gpu.hide_cursor();
@@ -4984,6 +5017,8 @@ fn finish_display_transactions(lifecycle: &mut surface_lifecycle::Lifecycle, pub
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    let quiet_desktop = sex_pdx::display_boot::quiet_desktop();
+    if quiet_desktop { unsafe { FRAME_GROUPS.begin_quiet_boot(); } }
     // Declare 60 Hz frame deadline class explicitly from userspace (syscall 104).
     let _ = sex_pdx::sched::deadline(16_000);
     let mut restriction=sex_pdx::restricted_helper_provider::Provider::new();
@@ -5014,7 +5049,12 @@ pub extern "C" fn _start() -> ! {
         }
     }
     // AMD display engine: the same receipt for Ryzen APUs and Radeon (slice A2).
-    let _=amd::report();
+    if amd::report()&&amd::TAKEOVER&&unsafe{(*core::ptr::addr_of!(GPU)).is_none()&&(*core::ptr::addr_of!(INTEL)).is_none()}{
+        match amd::take_over(geometry.width,geometry.height,address,geometry.pitch/4){
+            Ok(gpu)=>unsafe{FB_PTR=gpu.front_address();FB_PITCH=gpu.pitch() as u32;AMD=Some(gpu);},
+            Err(reason)=>sex_pdx::serial_record!("[display.amd.takeover] takeover=0 reason={}",reason),
+        }
+    }
     glyphs::warm();
     // Private frames are packed; publication steps rows at the scanout pitch.
     let frame_layout=sex_pdx::display_frames::Layout::new(geometry.width as u64,geometry.height as u64,geometry.width as u64*4)
@@ -5093,10 +5133,17 @@ pub extern "C" fn _start() -> ! {
     let mut primary_receipt_pending=false;
     let mut scale_receipts=sex_pdx::desktop_style::chrome::ScalePublisher::new();
 
-    // Publish the BOOT-owned prepared frame before declaring first paint.
-    assert!(unsafe { render(FB_PTR as *mut u32, FB_W as usize, FB_H as usize, &bar) },
-        "DISPLAY_FIRST_FRAME_PUBLICATION");
-    serial_println!("[boot.firstpaint.display_surface] ok=1");
+    // Keep the firmware frame up while Shell reads the saved appearance. Both
+    // services keep draining IPC, including readiness and any early damage.
+    // Unavailable storage or a failed Shell must still leave a usable display.
+    const SETTINGS_WAIT_TICKS: u64 = 10_000;
+    let mut first_paint_wait = quiet_desktop.then(sex_pdx::get_ticks);
+    let mut settings_current = false;
+    if !quiet_desktop {
+        assert!(unsafe { render(FB_PTR as *mut u32, FB_W as usize, FB_H as usize, &bar) },
+            "DISPLAY_FIRST_FRAME_PUBLICATION");
+        serial_println!("[boot.firstpaint.display_surface] ok=1");
+    }
     // ── Silk glass safe color pass markers ──────────────────────────────
     serial_println!("[silk.glass.color] name=focus_surface argb=0x0089B4FA ok=1");
     serial_println!("[silk.glass.color] name=frame_rim argb=0x00B4BEFE ok=1");
@@ -5179,6 +5226,8 @@ pub extern "C" fn _start() -> ! {
                 HEARTBEAT_TICK = now;
                 sex_pdx::serial_record!("[display.heartbeat] ticks={} loops={} last_op={:#x} last_caller={}", now, display_loop_counter, DISPLAY_LAST_OP, DISPLAY_LAST_CALLER);
             }
+            static mut HOTPLUG_TICK: u64 = 0;
+            if now.wrapping_sub(HOTPLUG_TICK) >= 1000 { HOTPLUG_TICK = now; amd::poll_hotplug(); }
         }
         // ── Per-cycle flags ──
         unsafe { REPAINT_SEEN=0; REPAINT_DRAINED=0; REPAINT_UPSERTS=0; REPAINT_FITTED_NOOPS=0; }
@@ -5605,7 +5654,10 @@ pub extern "C" fn _start() -> ! {
                 }
                 sex_pdx::desktop_look::OP_DESKTOP_LOOK => {
                     // Only the Shell picks the wallpaper, night light and theme.
-                    if msg.caller_pd == 3 && sex_pdx::desktop_look::set_look(msg.arg0, msg.arg1, msg.arg2) {
+                    use sex_pdx::desktop_look as look;
+                    let theme = msg.arg2 & !look::SETTINGS_CURRENT;
+                    if msg.caller_pd == 3 && look::set_look(msg.arg0, msg.arg1, theme) {
+                        settings_current |= theme != 0 && msg.arg2 & look::SETTINGS_CURRENT != 0;
                         needs_full_redraw = true;
                         sex_pdx::serial_record!("[display.look] wallpaper={} night={}", msg.arg0, msg.arg1);
                         // A new theme: bar, chrome, menus and cards all repaint in it.
@@ -6335,6 +6387,12 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                sex_pdx::display_boot::OP_REVEAL_BOOT_FRAME => {
+                    if msg.caller_pd == 3 && DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire) == 3 {
+                        unsafe { FRAME_GROUPS.reveal_boot_frame(msg.arg0); }
+                        needs_surface_redraw = true;
+                    }
+                }
                 0xED => {
                     // OP_SET_FOCUS: arg0=surface_id (0 clears focus). Owner or registered WM only.
                     if !fb_live { continue; }
@@ -6858,6 +6916,14 @@ pub extern "C" fn _start() -> ! {
         if let Some(rect)=hover_bands.bounds(){pending_paint.request_damage(rect,w,h,bar_height());}
         damage::sparse_set(bands_alone.then_some(hover_bands));
         if !hover_bands.is_empty(){run_stats().hover+=1;run_stats().hover_px+=if bands_alone{hover_bands.pixels()}else{0} as u32;}
+        // A quiet boot holds every paint until the saved look is current (or the
+        // wait runs out); then the first paint is Full. Held work stays pending.
+        let paint_allowed = first_paint_wait.is_none_or(|started| {
+            settings_current || render_ms_start.wrapping_sub(started) >= SETTINGS_WAIT_TICKS
+        });
+        if first_paint_wait.is_some() && paint_allowed { pending_paint.request_full(); }
+        // Held: nothing publishes, so the plan stays pending.
+        let fb_live = fb_live && paint_allowed;
         if needs_top_strip_redraw{pending_paint.request_strip();}
         if typed_completion_needs_publication(){join_pending_text(&mut pending_paint,w,h);}
         let plan=pending_paint.plan(w,h);
@@ -6868,6 +6934,11 @@ pub extern "C" fn _start() -> ! {
         // Only this completed publication discharges the retained requirements.
         // The service performs no intake during prepare/publish/receipt handling.
         pending_paint.complete(published.is_some());
+        if published.is_some() && first_paint_wait.take().is_some() {
+            let (mode, _) = sex_pdx::desktop_look::theme();
+            sex_pdx::serial_record!("[boot.firstpaint.display_surface] ok=1 settings={} mode={}",
+                if settings_current { "current" } else { "timeout" }, sex_pdx::desktop_look::theme_name(mode));
+        }
         let render_cycles=decor::cycles_now().wrapping_sub(render_start);
         let render_ms=sex_pdx::get_ticks().saturating_sub(render_ms_start);
         if published.is_some() {
@@ -6941,7 +7012,7 @@ pub extern "C" fn _start() -> ! {
         loop_iter = loop_iter.wrapping_add(1);
         // Nothing arrived and nothing was painted: sleep until a message or the
         // next clock check, so an idle desktop does not spin.
-        if drained==0 && plan.is_empty() { let _=sex_pdx::sys_wait_self_ticks(if animating { pacer.wait(sex_pdx::get_ticks()).clamp(1, 8) } else { 8 }); }
+        if drained==0 && (plan.is_empty() || !paint_allowed) { let _=sex_pdx::sys_wait_self_ticks(if animating { pacer.wait(sex_pdx::get_ticks()).clamp(1, 8) } else { 8 }); }
         else { sex_pdx::sys_yield(); }
     }
 }

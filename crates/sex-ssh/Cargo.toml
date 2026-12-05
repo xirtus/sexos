@@ -11,3 +11,5 @@ sha2 = { version = "=0.10.9", default-features = false }
 ed25519-compact = { version = "2.6", default-features = false, features = ["x25519"] }
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"] }
 rsa = { version = "=0.9.8", default-features = false, features = ["sha2"] }
+# Post-quantum half of the hybrid key exchange (RustCrypto ML-KEM, FIPS 203).
+ml-kem = { version = "0.3.4", default-features = false }

@@ -139,9 +139,10 @@ impl ReportMap {
             match (prefix >> 2 & 3, prefix >> 4) {
                 (1, 0) => g.page = raw,
                 (1, 1) => g.min = signed,
-                (1, 7) => g.size = raw,
+                // Clamped: a hostile map must not overflow the bit arithmetic below.
+                (1, 7) => g.size = raw.min(32),
                 (1, 8) => g.id = raw as u8,
-                (1, 9) => g.count = raw,
+                (1, 9) => g.count = raw.min(4096),
                 (1, 10) => stack.push(g),
                 (1, 11) => { if let Some(s) = stack.pop() { g = s; } }
                 (2, 0) => usages.push(usage(raw)),
@@ -155,7 +156,7 @@ impl ReportMap {
                         None => { out.push(Layout { id: g.id, ..Layout::default() }); out.len() - 1 }
                     };
                     let l = &mut out[at];
-                    let field = |n: u32| Field { bit: base + (n * g.size) as u16, size: g.size as u8, signed: g.min < 0 };
+                    let field = |n: u32| Field { bit: base.saturating_add((n * g.size).min(u16::MAX as u32) as u16), size: g.size as u8, signed: g.min < 0 };
                     let usage_of = |n: u32| match (umin, umax) {
                         (Some(a), Some(b)) => a.checked_add(n).filter(|u| *u <= b),
                         _ => usages.get((n as usize).min(usages.len().saturating_sub(1))).copied(),
@@ -171,7 +172,7 @@ impl ReportMap {
                                 0x0007_00E0 if g.size == 1 => l.modifiers = Field { bit: field(n).bit, size: 8, signed: false },
                                 0x0007_00E1..=0x0007_00E7 => {}
                                 0x0009_0001 if g.size == 1 => {
-                                    let span = match (umin, umax) { (Some(a), Some(b)) => (b - a + 1).min(g.count), _ => 1 };
+                                    let span = match (umin, umax) { (Some(a), Some(b)) => b.saturating_sub(a).saturating_add(1).min(g.count), _ => 1 };
                                     l.buttons = Field { bit: field(n).bit, size: span.min(8) as u8, signed: false };
                                 }
                                 0x0001_0030 if relative => l.x = field(n),
@@ -181,7 +182,7 @@ impl ReportMap {
                             }
                         }
                     }
-                    offsets[g.id as usize] = base.saturating_add((g.size * g.count) as u16);
+                    offsets[g.id as usize] = base.saturating_add((g.size * g.count).min(u16::MAX as u32) as u16);
                 }
                 _ => {}
             }

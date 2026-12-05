@@ -25,6 +25,7 @@
   relay ticket (DENIED) and Term reports the refusal."""
 import argparse,hashlib,json,os,re,shutil,time
 from pathlib import Path
+import shell_source
 from install_program import install
 # A network to refuse: a run Term starts never gets it (chello checks connect is EACCES).
 os.environ.setdefault('SEXOS_GATE_NIC','-netdev user,id=n0 -device e1000e,netdev=n0')
@@ -42,7 +43,7 @@ def denial_sources(root):
  """
  paths=('servers/sexfiles/src/fs_service.rs','crates/sex-app/src/lib.rs',
         'servers/silk-shell/src/main.rs','servers/sexfiles/src/trampoline.rs')
- source={name:(root/name).read_text()for name in paths}
+ source={name:(root/name).read_text()for name in paths};source[paths[2]]=shell_source.flat(root) # the Shell as one text; hashed per file below
  def compact(text):
   # Preserve normal string literals; comment-only copies cannot satisfy a guard.
   text=re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',
@@ -70,8 +71,9 @@ def denial_sources(root):
   ('stamped live prepare', 'bound_task!=0&&program_live(target,bound_task)&&(!preparing||(sender_task!=0&&sender_task==bound_task))' in sender and
    'bound_sender(caller,caller_task,b.task,r.kind==w::PREPARE)' in front and
    'crate::fs_service::handle(caller,msg.caller_task,msg.arg0,msg.arg1,msg.arg2)' in compact(trampoline)),
-  ('live exact catalog task', 'c.is_subject(target,row.surface,3)&&c.task_id==task' in live and
-   'sex_pdx::app_lifecycle::info(row.lifecycle_slot)==Err(sex_pdx::app_lifecycle::LIVE)' in live),
+  ('live exact catalog task', 'program_status(target,task)==Ok(true)' in live and
+   'Err(life::LIVE)=>{}' in live and 'Ok(_)=>returnOk(false),' in live and
+   'Ok(catalog.is_subject(target,row.surface,3)&&catalog.task_id==task)' in live),
   ('current live task owner', '(binding.task!=0&&program_live(target,binding.task)).then_some(TicketOwner{target,task:binding.task})' in owner),
   ('grant-specific relay prepare',
    'letrelay=!matches!(r.offset&0xFF,w::PREPARE_LAUNCH|w::PREPARE_PIPED);' in front and
@@ -97,7 +99,7 @@ def denial_sources(root):
    stamped in legacy and forwarded in legacy and legacy.index(stamped)<legacy.index(forwarded)),
  ]
  if not all(ok for _,ok in facts):raise ValueError('legacy relay source contract changed: '+str(facts))
- return {name:hashlib.sha256((root/name).read_bytes()).hexdigest()for name in paths}
+ return {name:hashlib.sha256((root/name).read_bytes()).hexdigest()for name in dict.fromkeys((*paths,*shell_source.files(root)))}
 
 def downstream_denial(trace,launch_start,action_start,end,target,task,source_hashes):
  """Exact negative action window; an enqueue receipt is never launch success."""
@@ -164,7 +166,7 @@ def main():
   s=len(t());term_line('stdhello alpha beta')
   g['wait'](r'\[term\.native\.start\] name=stdhello',s,60)
   g['wait'](r'\[files\.console\.attached\] ',s,240)
-  m=g['wait'](r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',s,600);assert m[1]=='ok',m[0]
+  m=g['wait'](r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',s,600);assert m[1]=='ok',m[0]+''.join(l+'\n' for l in t()[s:].split('\n') if re.search(r'\[stdhello\.(failed|detail)\]|\[std\.dl\.',l))[-6000:]
   ran('stdhello',0,s)
   screen=snapshot();assert 'Hello from Rust std on SexOS.' in screen and 'alpha' in screen,screen
   q.cmd('screendump',{'filename':str(a.out/'term-native-std.ppm')})

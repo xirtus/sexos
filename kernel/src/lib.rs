@@ -98,7 +98,6 @@ pub mod scheduler;
 #[cfg(target_arch = "x86_64")]
 pub mod elf;
 #[cfg(target_arch = "x86_64")]
-pub mod initrd;
 #[cfg(target_arch = "x86_64")]
 pub mod loader;
 #[cfg(target_arch = "x86_64")]

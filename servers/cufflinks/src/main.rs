@@ -39,6 +39,8 @@ extern crate alloc;
 
 mod audio;
 mod pairing;
+#[allow(dead_code)]
+mod reconnect;
 mod remote;
 mod store;
 mod ui;
@@ -296,6 +298,19 @@ fn push_input(ring: &Shared, input: HidInput) {
 /// advertise from a new private address each time), otherwise the one it used.
 fn canon(h: &Host, addr: Addr) -> Addr { h.bonds.le_for(&addr).map(|b| b.addr).unwrap_or(addr) }
 
+/// Longest a reconnect page may stay unanswered before it counts as failed (ms).
+const RECONNECT_PAGE_MS: u64 = 15_000;
+
+/// Map a Bluetooth panel device kind to a `reconnect::DeviceClass`.
+fn reconnect_class(kind: u8) -> reconnect::DeviceClass {
+    match kind {
+        u::HEADPHONES => reconnect::DeviceClass::AudioHeadphones,
+        u::KEYBOARD | u::INPUT => reconnect::DeviceClass::Keyboard,
+        u::MOUSE => reconnect::DeviceClass::Mouse,
+        _ => reconnect::DeviceClass::Other,
+    }
+}
+
 /// The panel's PAIRED marks follow the bonds (paired, forgotten, unplugged).
 fn sync_bonds(h: &Host, desk: &mut ui::Desk) {
     let mut changed = false;
@@ -325,6 +340,10 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
     let mut sound = audio::Audio::new();
     let mut buttons = remote::Remote::new();
     let mut mic = voice::Voice::new();
+    let mut reconnect = reconnect::ReconnectManager::new();
+    // The classic page a reconnect started, and when; it ends in Connected or
+    // ConnectFailed, or in a refused CREATE_CONNECTION, or times out.
+    let mut reconnect_paging: Option<([u8; 6], u64)> = None;
     ring.set_sco_wanted(0);
     // Whether the headset applies the master volume itself, as last told to Bell.
     let mut headset_volume = false;
@@ -393,6 +412,7 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                 Command::Forget(a) => {
                     log!("[cufflinks.ui.forget] addr={}", Addr(a));
                     h.forget(Addr(a));
+                    reconnect.remove(&a);
                     requests.done(&a);
                     tried.retain(|t| t.0 != a && canon(&h, *t).0 != a);
                     desk.set(&a, u::PAIRED | u::CONNECTED | u::IN_USE | u::PAIRING, false);
@@ -422,6 +442,14 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     log!("[cufflinks.pairing] bonds={} window_s={} prompt={}", h.bonds.len(), policy.window_seconds(now), desk.prompt() as u8);
                     desk.phase(u::READY);
                     sync_bonds(&h, desk);
+                    for b in h.bonds.classic.iter() {
+                        let cls = desk.snap.find(&b.addr.0).map_or(reconnect::DeviceClass::Other, |d| reconnect_class(d.kind));
+                        reconnect.register_paired(b.addr.0, cls, false, now);
+                    }
+                    // LE bonds are not listed: the host connects them back itself when
+                    // their advert is seen (sex_bt::host `found`), which needs no page.
+                    let armed = reconnect.on_wake(now);
+                    if armed > 0 { log!("[cufflinks.reconnect.wake] armed={}", armed); }
                     h.scan(8);
                     desk.scan_until = now + 8 * 1280 + 500;
                 }
@@ -439,7 +467,9 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                         f.addr, if f.transport == Transport::Le { "le" } else { "classic" }, f.name.as_deref().unwrap_or(""),
                         f.rssi.unwrap_or(127), f.class.unwrap_or(0), f.appearance.unwrap_or(0));
                     let listed = canon(&h, f.addr);
-                    desk.put(listed.0, u::kind_of(f.class, f.appearance), f.name.as_deref().map(str::as_bytes), f.rssi, f.transport == Transport::Le);
+                    let kind = u::kind_of(f.class, f.appearance);
+                    desk.put(listed.0, kind, f.name.as_deref().map(str::as_bytes), f.rssi, f.transport == Transport::Le);
+                    reconnect.set_class(&listed.0, reconnect_class(kind));
                     // A new device: the user pairs it from the panel; without a panel,
                     // only inside the first-setup window (see pairing.rs).
                     let new = h.bonds.le_for(&f.addr).is_none() && h.bonds.classic_for(&f.addr).is_none();
@@ -472,11 +502,15 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     links.push((handle, listed));
                     if desk.snap.find(&listed.0).is_none() { desk.put(listed.0, u::OTHER, None, None, le); }
                     desk.set(&listed.0, u::CONNECTED, true);
+                    reconnect.on_connected(listed.0, now);
+                    if reconnect_paging.is_some_and(|p| p.0 == listed.0) { reconnect_paging = None; }
                 }
                 Note::ConnectFailed { addr, status } => {
                     log!("[cufflinks.connect.failed] addr={} status={:#04x}", addr, status);
                     let listed = canon(&h, addr);
                     desk.set(&listed.0, u::PAIRING, false);
+                    reconnect.on_connect_failed(listed.0, now);
+                    if reconnect_paging.is_some_and(|p| p.0 == listed.0) { reconnect_paging = None; }
                     if requests.done(&listed.0) { desk.outcome(listed.0, false, status); }
                 }
                 Note::Disconnected { handle, reason } => {
@@ -488,6 +522,7 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     if let Some(at) = links.iter().position(|l| l.0 == handle) {
                         let a = links.remove(at).1;
                         desk.set(&a.0, u::CONNECTED | u::IN_USE | u::PAIRING, false);
+                        reconnect.on_disconnect(a.0, now);
                         if requests.done(&a.0) { desk.outcome(a.0, false, reason); }
                     }
                     if pending.is_some_and(|p| p.handle == handle) { pending = None; desk.settle(); }
@@ -531,6 +566,8 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     requests.done(&listed.0);
                     if pending.is_some_and(|p| p.addr == listed.0) { pending = None; desk.settle(); }
                     desk.set(&listed.0, u::PAIRED, true);
+                    let cls = desk.snap.find(&listed.0).map_or(reconnect::DeviceClass::Other, |d| reconnect_class(d.kind));
+                    reconnect.register_paired(listed.0, cls, true, now);
                     desk.outcome(listed.0, true, 0);
                 }
                 Note::PairingFailed { addr, reason } => {
@@ -541,7 +578,13 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     desk.outcome(listed.0, false, reason);
                 }
                 Note::Encrypted { handle } => log!("[cufflinks.encrypted] handle={:#06x}", handle),
-                Note::Refused { opcode, status } => log!("[cufflinks.refused] opcode={:#06x} status={:#04x}", opcode, status),
+                Note::Refused { opcode, status } => {
+                    log!("[cufflinks.refused] opcode={:#06x} status={:#04x}", opcode, status);
+                    // The controller refused the page outright: no ConnectFailed follows.
+                    if opcode == hci::op::CREATE_CONNECTION {
+                        if let Some((addr, _)) = reconnect_paging.take() { reconnect.on_connect_failed(addr, now); }
+                    }
+                }
                 Note::Failed(e) => { log!("[cufflinks.failed] step=bringup reason={:?}", e); return End::Gone; }
                 Note::BondsChanged => { store::save(&h.bonds); sync_bonds(&h, desk); }
                 Note::HidReady { handle, addr, le, keyboard, pointer, boot } => {
@@ -553,6 +596,8 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     requests.done(&listed.0);
                     desk.set(&listed.0, u::PAIRING, false);
                     desk.set(&listed.0, u::CONNECTED | u::IN_USE, true);
+                    let cls = if keyboard { reconnect::DeviceClass::Keyboard } else if pointer { reconnect::DeviceClass::Mouse } else { reconnect::DeviceClass::Other };
+                    reconnect.register_paired(listed.0, cls, true, now);
                 }
                 Note::HidFailed { handle, code } => {
                     log!("[cufflinks.hid.failed] handle={:#06x} code={:#04x}", handle, code);
@@ -571,6 +616,7 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     requests.done(&listed.0);
                     desk.set(&listed.0, u::PAIRING, false);
                     desk.set(&listed.0, u::CONNECTED | u::IN_USE, true);
+                    reconnect.register_paired(listed.0, reconnect::DeviceClass::AudioHeadphones, true, now);
                 }
                 Note::AudioStreaming { handle } => { log!("[cufflinks.audio.streaming] handle={:#06x}", handle); sound.streaming(handle); }
                 Note::AudioSuspended { handle } => log!("[cufflinks.audio.suspended] handle={:#06x}", handle),
@@ -637,6 +683,36 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
             }
         }
         desk.pump(now);
+        // Priority auto-reconnect for bonded devices (audio & HID first, exponential backoff).
+        // Classic only, one page at a time; LE bonds reconnect from their adverts.
+        if let Some((addr, since)) = reconnect_paging {
+            // Pages time out in about 5 s; a page that never reports (the host
+            // skipped it, or a note was lost) must not hold the device forever.
+            if now.saturating_sub(since) > RECONNECT_PAGE_MS {
+                log!("[cufflinks.reconnect.timeout] addr={}", Addr(addr));
+                reconnect_paging = None;
+                reconnect.on_connect_failed(addr, now);
+            }
+        }
+        if h.ready() && stopping.is_none() && reconnect_paging.is_none() {
+            if let Some(cand) = reconnect.next_due(now) {
+                moved = true;
+                let found = h.devices().iter().find(|f| f.addr.0 == cand.addr || canon(&h, f.addr).0 == cand.addr).cloned();
+                match found {
+                    Some(f) if f.transport == Transport::Le => { reconnect.remove(&cand.addr); }
+                    Some(f) if Host::is_hid(&f) || Host::is_audio(&f) => {
+                        log!("[cufflinks.reconnect] addr={} class={} attempt={}", f.addr, cand.class.as_str(), cand.failed_attempts);
+                        reconnect_paging = Some((cand.addr, now));
+                        if Host::is_hid(&f) && !(cand.class == reconnect::DeviceClass::AudioHeadphones && Host::is_audio(&f)) {
+                            h.connect_hid(&f);
+                        } else {
+                            h.connect_audio(&f);
+                        }
+                    }
+                    _ => { reconnect.on_connect_failed(cand.addr, now); }
+                }
+            }
+        }
         // A bonded headset that paged us and opened AVDTP without setting a stream up.
         quiet.retain_mut(|q| {
             let (handle, since, open) = *q;

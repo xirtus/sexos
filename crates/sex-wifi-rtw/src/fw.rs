@@ -133,6 +133,75 @@ impl<'a> Container<'a> {
     }
 }
 
+/// Elements start on this boundary after the last image.
+pub const ELEMENT_ALIGN: usize = 16;
+/// An element's fixed header (id, size, version, aid, reserved) plus the
+/// 8-byte prefix every element body starts with; `size` counts what follows.
+const ELEMENT_HDR: usize = 32;
+/// Where the element-specific part (the union) starts in an element.
+const ELEMENT_UNION: usize = 24;
+
+/// Element ids (Linux `enum rtw89_fw_element_id`) this driver reads.
+pub mod element {
+    pub const BB_REG: u32 = 2;
+    pub const BB_GAIN: u32 = 3;
+    pub const RADIO_A: u32 = 4;
+    pub const RADIO_B: u32 = 5;
+    pub const RF_NCTL: u32 = 8;
+}
+
+/// A data element appended to a container after its images (parameter
+/// tables, power limits, ...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Element<'a> {
+    pub id: u32,
+    pub version: [u8; 4],
+    /// Chip variant this element is for; 0 means any.
+    pub aid: u16,
+    /// From the element's union on: an 8-byte prefix, then `size` bytes.
+    pub body: &'a [u8],
+}
+
+/// Walks the elements the way rtw89 does: from the end of the last image
+/// (aligned to 16) while a whole header still fits, stopping at an element
+/// whose size runs to or past the end of the file.
+#[derive(Clone, Debug)]
+pub struct Elements<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Iterator for Elements<'a> {
+    type Item = Element<'a>;
+    fn next(&mut self) -> Option<Element<'a>> {
+        let d = self.data;
+        if self.at == 0 || self.at.checked_add(ELEMENT_HDR)? >= d.len() { return None; }
+        let id = le32(d, self.at).ok()?;
+        let size = le32(d, self.at + 4).ok()? as usize;
+        if self.at.checked_add(size)? >= d.len() { self.at = 0; return None; }
+        // Linux would read on past the file here; we stop instead.
+        let Some(body) = d.get(self.at + ELEMENT_UNION..self.at + ELEMENT_HDR + size) else { self.at = 0; return None };
+        let e = Element {
+            id,
+            version: [d[self.at + 8], d[self.at + 9], d[self.at + 10], d[self.at + 11]],
+            aid: le16(d, self.at + 12).ok()?,
+            body,
+        };
+        self.at = (self.at + ELEMENT_HDR + size).next_multiple_of(ELEMENT_ALIGN);
+        Some(e)
+    }
+}
+
+impl<'a> Container<'a> {
+    /// The elements after the images. A legacy file has none.
+    pub fn elements(&self) -> Elements<'a> {
+        if self.is_legacy() { return Elements { data: self.data, at: 0 }; }
+        let last = self.entries().last();
+        let at = last.map_or(0, |e| (e.offset as usize + e.size as usize).next_multiple_of(ELEMENT_ALIGN));
+        Elements { data: self.data, at }
+    }
+}
+
 /// What the efuse says about secure boot. `None` (blank efuse) on most retail
 /// parts; the service fills this from the efuse map once that reader exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -283,7 +352,7 @@ fn security<'a>(fw: &'a [u8], at: usize, len: u32, sec: &mut Section<'a>, secure
                 sec.ignore = true;
                 return Ok(trailer);
             }
-            let rmp = &fw[pool + MSS_POOL_HDR..][..table as usize];
+            let rmp = fw.get(pool + MSS_POOL_HDR..pool + MSS_POOL_HDR + table as usize).ok_or(Error::Truncated)?;
             let sel = if s.dev_type_is_default {
                 if !defen { sec.ignore = true; return Ok(trailer); }
                 s.cust_idx * key_max + s.key_num

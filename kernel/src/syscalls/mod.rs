@@ -1,9 +1,8 @@
 
 use crate::interrupts::SyscallRegs;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
 use x86_64::VirtAddr;
 
-const SNAPSHOT_MAX: usize = 64;
 const RAW_PRINT_MAX: usize = 4096;
 
 /// Reject addresses whose high bits do not match bit 47 (x86_64 canonical form).
@@ -101,52 +100,6 @@ pub(crate) fn validate_user_bytes(start: u64, len: usize, writable: bool) -> boo
         };
     }
     true
-}
-
-static mut SNAP_RING: [sex_pdx::SceneSnapshot; SNAPSHOT_MAX] = [sex_pdx::SceneSnapshot {
-    layers_ptr: 0, layers_len: 0, cursor_x: 0, cursor_y: 0,
-    is_incremental: 0, damage_rects_ptr: 0, damage_rects_len: 0,
-}; SNAPSHOT_MAX];
-
-static SNAP_IDX: AtomicUsize = AtomicUsize::new(0);
-static mut SNAP_GEN: [u32; SNAPSHOT_MAX] = [0u32; SNAPSHOT_MAX];
-
-// SNAPSHOT_HANDLE = (gen << 32 | idx)
-// prevents stale slot reuse attacks after ring wrap
-unsafe fn snapshot_ingest(src: *const sex_pdx::SceneSnapshot) -> Result<u64, u64> {
-    let size = core::mem::size_of::<sex_pdx::SceneSnapshot>();
-    if src.is_null()
-        || (src as usize) % core::mem::align_of::<sex_pdx::SceneSnapshot>() != 0
-        || !validate_user_bytes(src as u64, size, false)
-    {
-        return Err(sex_pdx::ERR_CAP_INVALID);
-    }
-    let idx = SNAP_IDX.fetch_add(1, Ordering::AcqRel) % SNAPSHOT_MAX;
-    SNAP_GEN[idx] = SNAP_GEN[idx].wrapping_add(1);
-    let slot = &mut SNAP_RING[idx];
-    crate::smap::user(|| core::ptr::copy_nonoverlapping(src, slot, 1));
-    Ok(((SNAP_GEN[idx] as u64) << 32) | (idx as u64))
-}
-
-// Single-path: validate → copy → return status. One unsafe block.
-fn snapshot_resolve(handle: u64, out_ptr: *mut sex_pdx::SceneSnapshot) -> u64 {
-    let idx = (handle & 0xFFFF_FFFF) as usize;
-    let gen = (handle >> 32) as u32;
-    let size = core::mem::size_of::<sex_pdx::SceneSnapshot>();
-    if idx >= SNAPSHOT_MAX
-        || out_ptr.is_null()
-        || !validate_user_bytes(out_ptr as u64, size, true)
-    {
-        return sex_pdx::ERR_CAP_INVALID;
-    }
-    unsafe {
-        if SNAP_GEN[idx] != gen {
-            return sex_pdx::ERR_CAP_INVALID; // stale handle
-        }
-        let snap = &SNAP_RING[idx];
-        crate::smap::user(|| core::ptr::copy_nonoverlapping(snap, out_ptr, 1));
-    }
-    0u64
 }
 
 /// Syscall 28's registers for one inbox event: rax type, rsi caller_pd, rdx r10 r8 the
@@ -413,12 +366,22 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
         },
         63 => {
             let pd=crate::core_local::CoreLocal::get().current_pd_ref();
+            if rdi==sex_pdx::app_lifecycle::WATCHER {
+                use sex_pdx::app_lifecycle as l;
+                let reply=match rdx {
+                    l::WATCH => crate::app_resources::watch(pd,rsi),
+                    l::LEND|l::LEND_WRITE => crate::app_resources::lend(pd,rsi,r10,rdx==l::LEND_WRITE),
+                    l::TAKE_BACK => [crate::app_resources::take_back(pd,rsi,r10),0],
+                    _ => [l::INVALID,0],
+                };
+                regs.rdx=reply[1]; return reply[0];
+            }
             let reply=crate::app_resources::status(pd,rdi,rsi);
             regs.rsi=reply[1]; regs.rdx=reply[2]; regs.r10=reply[3]; regs.r8=reply[4]; reply[0]
         },
         64 => {
             let pd=crate::core_local::CoreLocal::get().current_pd_ref();
-            crate::app_resources::ack(pd,rdi,rsi)
+            if rdi==sex_pdx::app_lifecycle::WATCHER { crate::app_resources::unwatch(pd,rsi,rdx) } else { crate::app_resources::ack(pd,rdi,rsi) }
         },
         65 => {
             let pd=crate::core_local::CoreLocal::get().current_pd_ref();

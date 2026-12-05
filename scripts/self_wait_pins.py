@@ -308,6 +308,12 @@ PINS = (
 
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
 
+    ('timed', 'kernel/src/init.rs', 'fn-v1:17fb2a31d0ff957c25dc90c2b53f193ffec0add85eb104e7f398d072ffee7d95'),  # fixed service routes moved to the sex_pdx::boot_routes table; the Shell's SLOT_NET grant is a table row, sexnet_id feeds the ids array (no wait change), 2026-12-04
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:b7f592c9b2afb7124ead9f7f0b856d79bd17f0ce95ccbf88c93e59f4739a15d4'),  # dead memory-lend wrappers 50/51 removed (wait wrappers unchanged), 2026-12-04
+    ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:e3305e01ef309bd8957176f4264cc01f3bcb15be25b582546c35436b2e381630'),  # 50/51 wrappers removed, merged with master (wait wrappers unchanged), 2026-12-05
+    ('timed', 'kernel/src/init.rs', 'fn-v1:c862b3b3ee47fc1abe012db4ebecb41c7952164767db0580a2d7764ab5da23f0'),  # route table merged with master's init changes (no wait change), 2026-12-05
+
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:aefb24b15d2e2e6f42690238d02a6fbdd6ef1410b988c003744be5a6b936790a'),  # the trap line of a page Denim holds is logged sparsely (no wait change), 2026-12-03
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:a31c89b600a7497bff6aa2f84153b81e33aab589c919903e866d6d17e5182883'),  # backlog image: lazy pixel pages (#943) + sparse Denim trap log (#1027) together; no wait change, 2026-12-04
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:e40aa09785910d81c490735277b78a1a9c5e379016b2ecf5e89ba93432659417'),  # hot-plug slot looks left the timer tick for the ACPI service (tick does less; wait path unchanged), 2026-12-05
 )

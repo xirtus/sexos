@@ -42,6 +42,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      llvm: ${{ steps.scope.outputs.llvm }}
     steps:
     - uses: actions/checkout@v4
       with:
@@ -52,6 +53,10 @@ jobs:
         scope="$(bash scripts/ci_scope.sh "${{ github.event_name }}")"
         echo "scope=$scope" >> "$GITHUB_OUTPUT"
         echo "CI scope: **$scope**" >> "$GITHUB_STEP_SUMMARY"
+        # Heavy jobs with narrow inputs run on pull requests only when an input changed.
+        llvm="$(bash scripts/ci_paths.sh llvm-sexos "${{ github.event_name }}")"
+        echo "llvm=$llvm" >> "$GITHUB_OUTPUT"
+        echo "Native LLVM cross-build: **$llvm**" >> "$GITHUB_STEP_SUMMARY"
     - name: Enforce root allowlist (documents-only changes)
       if: steps.scope.outputs.scope == 'docs'
       run: bash scripts/dev/check_root_allowlist.sh --strict
@@ -93,6 +98,8 @@ jobs:
       run: bash scripts/ipc_fastpath_ci_gate.sh
     - name: Display model (KMS, EDID), Intel Gen12 and AMD DCN display engines on the host
       run: bash scripts/kms_host_gate.sh
+    - name: Radeon acceleration (PSP firmware loading, SMU messages; simulated Strix Halo) on the host
+      run: bash scripts/amd_accel_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
     - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
@@ -107,6 +114,8 @@ jobs:
       run: bash scripts/hwdb_host_gate.sh
     - name: Intel audio DSP (SOF) boot, IPC3 and DMIC graph on the host
       run: bash scripts/sof_host_gate.sh
+    - name: AMD audio coprocessor (ACP) power-up, PDM microphones and SoundWire on the host
+      run: bash scripts/acp_host_gate.sh
     - name: Intel audio DSP lease (sex_pdx::audio_dsp slots, regions, firmware names) on the host
       run: cargo test --locked -p sex-pdx --test audio_dsp
     - name: Driver SDK (Harness), its edu template driver, fuzz hooks and the hardware list on the host
@@ -117,8 +126,12 @@ jobs:
       run: bash scripts/rtc_host_gate.sh
     - name: Rounded window corners and soft shadows (Display decoration pass) on the host
       run: bash scripts/display_decor_host_gate.sh
+    - name: Display library modules (damage regions, cursor plane, glass, pacing, colour) and SilkBar status pills on the host
+      run: bash scripts/display_modules_host_gate.sh
     - name: Deadline scheduling class (earliest first, share of each window) on the host
       run: bash scripts/scheduler_deadline_host_gate.sh
+    - name: SilkBar idle-wake planner (stretched quiet sleeps, clock cadence credit) on the host
+      run: rustc --edition=2021 --test servers/silkbar/src/idle_wake.rs -o "$RUNNER_TEMP/silkbar_idle_wake" && "$RUNNER_TEMP/silkbar_idle_wake"
     - name: Velvet game rules and Weft input integration
       run: cargo test --locked -p velvet --no-default-features
     - name: Moan Weft app and project editing
@@ -135,6 +148,8 @@ jobs:
       run: bash scripts/moan_host_gate.sh
     - name: Bell sound rate conversion on the host
       run: bash scripts/sound_host_gate.sh
+    - name: Input gesture, keymap-layer and pointer modules on the host
+      run: bash scripts/input_modules_host_gate.sh
     - name: Qupid keep-watching logic (episodes, skip and up-next cards) on the host
       run: bash scripts/qupid_host_gate.sh
     - name: Qupid Kodi repositories (addons.xml, versions, dependencies, checksums, addon zips) on the host
@@ -224,7 +239,7 @@ jobs:
         cargo test --locked -p sex-pdx --test speech_voice
         cargo test --locked -p sex-pdx --test a11y
     - name: Screen sharing wire, picker layout, bank and Shell custody on the host
-      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image
+      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image && cargo test --locked -p sex-pdx --test boot_routes
     - name: Tatami settings pages and pointer settings wire on the host
       run: cargo test --locked -p settings && cargo test --locked -p sex-pdx --test pointer_settings
     - name: Denim page compression (compressed RAM codec)
@@ -279,6 +294,9 @@ jobs:
         sudo usermod -p '*' "$USER"
         cargo test --locked -p sex-wg
         cargo test --locked -p sex-ssh
+        # sexgate: the real OpenSSH sftp and ssh clients against the daemon core, and
+        # the xsh client core against its xsh server.
+        cargo test --locked -p sexgate-core
     - name: Loom network places (SFTP via real OpenSSH, WebDAV, S3 with SigV4) on the host
       run: |
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server openssh-sftp-server
@@ -347,8 +365,8 @@ jobs:
       run: cargo test --locked -p sex-laptop
     - name: Touchpad model (I2C HID, report descriptors, contacts, gestures)
       run: cargo test --locked -p sex-hid-touch
-    - name: DesignWare I2C bus (simulated controller)
-      run: cargo test --locked -p sex-i2c-dw
+    - name: DesignWare I2C bus (simulated controller) and the touchpad hand-off wire
+      run: cargo test --locked -p sex-i2c-dw && cargo test --locked -p sex-pdx --test touchpad_found
     - name: PCIe power management (ASPM, L1 substates, LTR, D-states on a simulated config space)
       run: cargo test --locked -p sex-pcipm
     - name: CPU idle states (which MWAIT C-state an idle core enters)
@@ -461,6 +479,39 @@ jobs:
         path: ${{ runner.temp }}/sexbuild-runtime
         if-no-files-found: ignore
 
+  editions:
+    # docs/EDITIONS.md: every edition is cut from the image job's build, same kernel.
+    name: Editions (Ultralight boots at 2 GiB, Server at 1 GiB, every edition within budget)
+    runs-on: ubuntu-latest
+    needs: image
+    if: needs.image.outputs.full == 'true'
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Every edition composes within its budget
+      run: python3 scripts/compose_edition.py --report
+    - name: Compose the Ultralight image
+      run: python3 scripts/compose_edition.py ultralight --out "$RUNNER_TEMP/editions/ultralight" --iso
+    - name: Ultralight boots to the desktop with 2 GiB of RAM
+      run: python3 scripts/ram_sizes_gate.py --iso "$RUNNER_TEMP/editions/ultralight/sexos-ultralight.iso" --sizes 2G --panels '' --out "$RUNNER_TEMP/editions/ram"
+    - name: Compose the Server image
+      run: python3 scripts/compose_edition.py server --out "$RUNNER_TEMP/editions/server" --iso
+    - name: Server boots to its console with 1 GiB of RAM
+      run: python3 scripts/ram_sizes_gate.py --iso "$RUNNER_TEMP/editions/server/sexos-server.iso" --sizes 1G --panels '' --out "$RUNNER_TEMP/editions/ram-server"
+    - uses: actions/upload-artifact@v4
+      if: ${{ !cancelled() }}
+      with:
+        name: sexos-editions
+        path: |
+          ${{ runner.temp }}/editions/ultralight/sexos-ultralight.iso
+          ${{ runner.temp }}/editions/ram
+          ${{ runner.temp }}/editions/server/sexos-server.iso
+          ${{ runner.temp }}/editions/ram-server
+        if-no-files-found: ignore
+        retention-days: 2
+
   boot:
     name: Boot and runtime gates
     runs-on: ubuntu-latest
@@ -497,6 +548,8 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/blank-programs.img"
         python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/programs-std"
+    - name: sexgate serves SFTP to the real OpenSSH client and xsh to the real xsh client, held to the key's caps
+      run: python3 scripts/sexgate_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/sexgate"
     - name: Zebra LLM engine (pull over the network, info, OpenAI API serve)
       run: |
         # Zebra's tiny-llama test model, made by Zebra's own fixture script at the pinned commit.
@@ -579,14 +632,26 @@ jobs:
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/program_avx_gate.py --copies 4 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/avx-kvm-4"
         out="$RUNNER_TEMP/sexos-runtime/kvm-bench"
         for run in 1 2 3; do
-          python3 scripts/program_bench_gate.py --accel kvm --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku-$run"
+          python3 scripts/program_bench_gate.py --accel kvm --scoreboard-extras --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku-$run"
           python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-nopku-$run"
           SEXOS_GATE_CORES=4 python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/4core-nopku-$run"
         done
-        python3 scripts/bench_median.py "$out"
+        # App launch to first frame on KVM (3 runs of jot).
+        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host python3 scripts/program_start_gate.py --programs jot --runs 3 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/start-kvm"
         # IPC v2 endpoints on the real CPU (kernel pass 2, K1a): 1 core with PKU, 4 cores.
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-1"
         SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_CORES=4 python3 scripts/ipc_v2_runtime_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-4"
+        # Ubuntu Linux baseline on the same KVM machine (-cpu host, 1 and 4 cores, median of 3).
+        sudo chmod a+r /boot/vmlinuz-* 2>/dev/null || true
+        python3 tools/bench/linux/run_kvm.py --accel kvm --runs 3 --cores 1,4 --out "$out"
+        python3 scripts/bench_median.py "$out" \
+          --boot-times "$RUNNER_TEMP/sexos-runtime/boot-time-kvm-4/boot-times.json" \
+          --start-times "$out/start-kvm/start-times.json" \
+          --ipc2-1core "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-1/ipc2.json" \
+          --ipc2-4core "$RUNNER_TEMP/sexos-runtime/ipc2-kvm-4/ipc2.json" \
+          --scoreboard-md "$out/SCOREBOARD.md" \
+          --scoreboard-md docs/perf/SCOREBOARD.md \
+          --summary
     - name: Preserve runtime evidence
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v4
@@ -1351,7 +1416,8 @@ jobs:
   llvm-sexos:
     name: Native LLVM tools cross-build (host proof)
     needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    # Pull requests run it only when one of its inputs changed (scripts/ci_paths.conf).
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.llvm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -1484,7 +1550,7 @@ jobs:
 
   build:
     if: ${{ !cancelled() }}
-    needs: [changes, host, truth, image, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
+    needs: [changes, host, truth, image, editions, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
@@ -1497,6 +1563,8 @@ jobs:
         print('scope', scope, r)
         ok = r.pop('changes') == 'success' and scope in ('full', 'smoke', 'docs')
         needed = {'full': set(r), 'smoke': {'image'}, 'docs': set()}.get(scope, set(r))
+        # Narrowed heavy jobs (scripts/ci_paths.conf) may be skipped when their inputs did not change.
+        if '${{ needs.changes.outputs.llvm }}' != 'true': needed.discard('llvm-sexos')
         ok = ok and all(v == 'success' or (v == 'skipped' and k not in needed) for k, v in r.items())
         sys.exit(not ok)"
 

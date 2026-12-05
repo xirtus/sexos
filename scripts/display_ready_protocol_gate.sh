@@ -23,8 +23,11 @@ assert contract['reserved_arg1'] == contract['reserved_arg2'] == 0
 assert contract['scope'] == 'boot-only'
 print('[display.ready.contract] PASS')
 display = Path('servers/sexdisplay/src/main.rs').read_text()
-shell_source = Path('servers/silk-shell/src/main.rs').read_text()
-shell = shell_source.split('pub extern "C" fn _start()', 1)[1]
+import sys
+sys.path.insert(0, 'scripts')
+import shell_source as shell_files
+shell_text = shell_files.flat('.')
+shell = shell_text.split('pub extern "C" fn _start()', 1)[1]
 bar = Path('servers/silkbar/src/main.rs').read_text()
 init = Path('kernel/src/init.rs').read_text()
 assert display.index('[sexdisplay.ready]') < display.index('ready_publisher.poll()')
@@ -38,12 +41,12 @@ guard_end = shell.index('} // End startup backlog bypass.')
 assert guard < shell.index('linen_paint_surface();') < guard_end
 receive = re.search(r'let (?:mut )?msg = match pop_startup_message\(\)\.or_else\(\|\| pdx_try_listen_raw\(0\)\)', shell)
 assert receive is not None and guard_end < receive.start()
-paint = shell_source.split('unsafe fn linen_paint_surface() {', 1)[1].split('\n}', 1)[0]
+paint = shell_text.split('unsafe fn linen_paint_surface() {', 1)[1].split('\n}', 1)[0]
 assert 'if !startup_messages_pending() && (!LINEN_REMOTE_FETCHED || !LINEN_REMOTE_REAL)' in paint
-assert shell_source.count('linen_fetch_remote_snapshot();') == 1
-assert shell_source.count('pdx_try_listen_raw(0)') == 1
-assert shell_source.count('pdx_listen_raw(0)') == 1
-assert re.search(r'^(?:unsafe )?fn linen_sync_reply\b', shell_source, re.M) is None
+assert shell_text.count('linen_fetch_remote_snapshot();') == 1
+assert shell_text.count('pdx_try_listen_raw(0)') == 1
+assert shell_text.count('pdx_listen_raw(0)') == 1
+assert re.search(r'^(?:unsafe )?fn linen_sync_reply\b', shell_text, re.M) is None
 assert 'pdx_listen' not in Path('servers/silk-shell/src/linen_async.rs').read_text()
 assert 'let startup_inbox =' not in shell
 assert 'startup_inbox.pop().or_else(|| sex_pdx::pdx_try_listen_raw(0))' in bar
@@ -52,8 +55,11 @@ send = bar.split('fn send_update_status', 1)[1].split('fn send_update(', 1)[0]
 assert send.index('pdx_call_checked(') < send.index('result.is_ok()') < send.index('[bootgraph.edge.send')
 assert 'if send_update_status(update) != 0' in bar
 grants = init[init.index('[bootgraph.phase25.begin]'):init.index('[bootgraph.phase25.complete]')]
-assert '(sex_pdx::SLOT_SHELL, silkshell_id,' in grants
-assert '(sex_pdx::SLOT_SILKBAR, silkbar_id,' in grants
+# The return edges are rows of BOOT's route table, which init walks inside phase 25.
+routes = Path('crates/sex-pdx/src/boot_routes.rs').read_text()
+assert 'route(Display, SLOT_SHELL, "SLOT_SHELL", Shell, 0),' in routes
+assert 'route(Display, SLOT_SILKBAR, "SLOT_SILKBAR", Bar, 0),' in routes
+assert 'grant_routes(&sex_pdx::boot_routes::EARLY, &service_ids);' in grants
 assert 'assert_eq!(sexdisp_id, sex_pdx::display_ready::DISPLAY_PD_ID' in grants
 print('[display.ready.startup_wiring] PASS')
 PY

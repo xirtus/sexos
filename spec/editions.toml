@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SexOS editions: what each image holds. One build, one kernel.
+#
+# CI and `make` build SexOS once. scripts/compose_edition.py then cuts each edition's
+# image out of that one build's iso_root: the same sexos-kernel and the same program
+# files, byte for byte, only fewer of them. Nothing here changes how anything is built
+# (sexos_build_spec.toml forbids build profiles and CARGO_FEATURE_* on purpose).
+#
+# Keys are stable ids that never change; `name` is what people see and may change.
+# Lists name files under iso_root: `boot_services` = servers/* and apps/* (Limine
+# modules the kernel starts at boot), `programs` = programs/* (the program store),
+# `firmware` = firmware/*. "*" means every file the build made.
+# Budgets are MiB of the composed iso_root without boot.img (which repeats the boot
+# services); compose fails when an edition outgrows its budget.
+# Plan: docs/EDITIONS.md.
+
+[edition.flagship]
+name = "Deluxe"
+summary = "The full desktop with every app"
+channel = "flagship"
+bootable = true
+boot_services = ["*"]
+programs = ["*"]
+firmware = ["*"]
+menu_drop = []
+budget_mib = 1024
+
+[edition.ultralight]
+name = "Ultralight"
+summary = "The same desktop with a small app set, for old and low-memory machines"
+channel = "ultralight"
+bootable = true
+# The whole desktop starts as on the flagship. The NVIDIA service only starts from the
+# NVIDIA entry, which this edition leaves out together with its firmware. "-name"
+# takes one file back out of "*".
+boot_services = ["*", "-sexgpu-nv"]
+programs = [
+  # Everyday desktop
+  "loom", "jot", "quil", "spindle", "tatami", "sexshop", "kaleidoscope", "qupid",
+  "gaze", "vellum", "abacus", "date", "mesh", "chastity", "aftercare", "tether",
+  # Boot and system helpers the desktop relies on
+  "moanplug",
+]
+firmware = ["*", "-NVGSP.PAK"]
+menu_drop = ["SexOS with NVIDIA GPU"]
+budget_mib = 128
+
+[edition.server]
+name = "Server"
+summary = "Storage, network, remote admin, VMs and model serving; boots to a console"
+channel = "server"
+# Server v1 is a console server: the desktop's boot services with no desktop apps, so
+# the machine comes up in Spindle. Programs are started and tracked through the Shell
+# today; the display, Shell and sound services leave this list once the pod supervisor
+# starts programs instead (docs/EDITIONS.md, Server v2).
+bootable = true
+boot_services = ["*", "-sexgpu-nv"]
+programs = [
+  "ssh", "tether", "zebra", "drag", "rg", "fd", "bat", "python", "lua", "stdnet",
+  "swatch", "moanplug",
+]
+# Wired and virtio networks first: no Wi-Fi, sound DSP or NVIDIA firmware.
+firmware = []
+menu_drop = ["SexOS with NVIDIA GPU"]
+budget_mib = 60

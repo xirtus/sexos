@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! An SSH client (RFC 4253, 4252, 4254) without I/O, for SexOS's `ssh` program.
-//! Key exchange curve25519-sha256 (RFC 8731) with strict KEX, AES-GCM packets
+//! An SSH client (RFC 4253, 4252, 4254) without I/O, for SexOS's `ssh` program, and
+//! (in [`server`]) the server side for sexgate.
+//! Key exchange mlkem768x25519-sha256 (hybrid post-quantum, preferred) or
+//! curve25519-sha256 (RFC 8731) with strict KEX, AES-GCM packets
 //! (RFC 5647, OpenSSH's names), host keys ssh-ed25519, ecdsa-sha2-nistp256 and
 //! rsa-sha2-256/512, user keys ssh-ed25519 (OpenSSH private key files) or a password,
 //! and session channels with exec, a PTY and a shell. The caller moves bytes
@@ -15,6 +17,9 @@ pub mod wire;
 pub mod keys;
 pub mod ssh_agent;
 pub mod control_mux;
+pub mod hybrid;
+pub mod authorized;
+pub mod server;
 
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes128Gcm, Aes256Gcm};
@@ -25,7 +30,7 @@ use sha2::{Digest, Sha256};
 use wire::{Reader, Writer};
 
 pub const VERSION: &[u8] = b"SSH-2.0-SexOS_1.0";
-const KEX: &[&str] = &["curve25519-sha256", "curve25519-sha256@libssh.org"];
+const KEX: &[&str] = &[hybrid::MLKEM, hybrid::CURVE, hybrid::CURVE_LIBSSH];
 const HOST_KEYS: &[&str] = &["ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256"];
 const CIPHERS: &[&str] = &["aes256-gcm@openssh.com", "aes128-gcm@openssh.com"];
 const WINDOW: u32 = 2 << 20;
@@ -95,7 +100,7 @@ impl Keys {
     fn bump(&mut self) { let c = u64::from_be_bytes(self.iv[4..].try_into().unwrap()).wrapping_add(1); self.iv[4..].copy_from_slice(&c.to_be_bytes()); }
 }
 
-struct Kex { ours: Vec<u8>, theirs: Vec<u8>, secret: [u8; 32], cipher: &'static str, strict: bool, host_alg: &'static str }
+struct Kex { ours: Vec<u8>, theirs: Vec<u8>, secret: Option<hybrid::ClientSecret>, q_c: Vec<u8>, cipher: &'static str, strict: bool, host_alg: &'static str }
 
 pub struct Client {
     stage: Stage,
@@ -122,6 +127,8 @@ pub struct Client {
     their_max: u32,
     held: Vec<u8>,
     eof_sent: bool,
+    /// EOF asked for while input was still held for the window: sent after it.
+    eof_wanted: bool,
     host_key_ok: Option<bool>,
 }
 
@@ -135,7 +142,7 @@ impl Client {
         let mut c = Self {
             stage: Stage::Version, out: Vec::new(), input: Vec::new(), events: VecDeque::new(), server_version: Vec::new(),
             send_keys: None, recv_keys: None, pending_send: None, pending_recv: None, session_id: None, kex: None, strict: false, first_kex: true,
-            user: user.into(), auth, run, rng, remote_channel: 0, our_window: WINDOW, their_window: 0, their_max: 0, held: Vec::new(), eof_sent: false, host_key_ok: None,
+            user: user.into(), auth, run, rng, remote_channel: 0, our_window: WINDOW, their_window: 0, their_max: 0, held: Vec::new(), eof_sent: false, eof_wanted: false, host_key_ok: None,
         };
         c.out.extend_from_slice(VERSION);
         c.out.extend_from_slice(b"\r\n");
@@ -156,7 +163,7 @@ impl Client {
         w.string(kex.as_bytes()).string(HOST_KEYS.join(",").as_bytes()).string(CIPHERS.join(",").as_bytes()).string(CIPHERS.join(",").as_bytes())
             .string(b"hmac-sha2-256").string(b"hmac-sha2-256").string(b"none").string(b"none").string(b"").string(b"").byte(0).u32(0);
         let payload = w.finish();
-        self.kex = Some(Kex { ours: payload.clone(), theirs: Vec::new(), secret: [0; 32], cipher: "", strict: false, host_alg: "" });
+        self.kex = Some(Kex { ours: payload.clone(), theirs: Vec::new(), secret: None, q_c: Vec::new(), cipher: "", strict: false, host_alg: "" });
         self.packet(&payload);
     }
 
@@ -313,7 +320,8 @@ impl Client {
     fn server_kexinit(&mut self, p: &[u8]) -> Result<(), Error> {
         // A KEXINIT after login is the server renewing keys: answer with ours.
         if self.kex.is_none() { self.send_kexinit(); }
-        let mut r = Reader::new(&p[17..]);
+        // Message number and 16-byte cookie first; a shorter KEXINIT is malformed.
+        let mut r = Reader::new(p.get(17..).ok_or(Error::Protocol)?);
         let kex = core::str::from_utf8(r.string()?).map_err(|_| Error::Protocol)?;
         let hosts = core::str::from_utf8(r.string()?).map_err(|_| Error::Protocol)?;
         let c2s = core::str::from_utf8(r.string()?).map_err(|_| Error::Protocol)?;
@@ -321,21 +329,20 @@ impl Client {
         let _ = (r.string()?, r.string()?);
         let comp = (r.string()?, r.string()?);
         if !comp.0.split(|b| *b == b',').any(|a| a == b"none") || !comp.1.split(|b| *b == b',').any(|a| a == b"none") { return Err(Error::NoAlgorithm); }
-        pick(KEX, kex).ok_or(Error::NoAlgorithm)?;
+        let method = pick(KEX, kex).and_then(hybrid::Method::from_name).ok_or(Error::NoAlgorithm)?;
         let host_alg = pick(HOST_KEYS, hosts).ok_or(Error::NoAlgorithm)?;
         let cipher = pick(CIPHERS, c2s).filter(|c| s2c.split(',').any(|s| s == *c)).ok_or(Error::NoAlgorithm)?;
         if self.first_kex && kex.split(',').any(|k| k == "kex-strict-s-v00@openssh.com") { self.strict = true; }
-        let mut secret = [0u8; 32];
-        (self.rng)(&mut secret);
+        let (secret, q_c) = hybrid::client_init(method, &mut *self.rng)?;
         let k = self.kex.as_mut().ok_or(Error::Protocol)?;
         k.theirs = p.to_vec();
-        k.secret = secret;
+        k.secret = Some(secret);
+        k.q_c = q_c.clone();
         k.cipher = cipher;
         k.host_alg = host_alg;
         k.strict = self.strict;
-        let public = ed25519_compact::x25519::SecretKey::new(secret).recover_public_key().map_err(|_| Error::Protocol)?;
         let mut w = Writer::new();
-        w.byte(30).string(&public[..]);
+        w.byte(30).string(&q_c);
         let m = w.finish();
         self.packet(&m);
         Ok(())
@@ -346,14 +353,10 @@ impl Client {
         let q_s = r.string()?.to_vec();
         let sig = r.string()?.to_vec();
         let k = self.kex.take().ok_or(Error::Protocol)?;
-        let ours = ed25519_compact::x25519::SecretKey::new(k.secret);
-        let q_c = ours.recover_public_key().map_err(|_| Error::Protocol)?;
-        let shared = ed25519_compact::x25519::PublicKey::from_slice(&q_s).and_then(|p| p.dh(&ours)).map_err(|_| Error::Protocol)?;
-        let mut kw = Writer::new();
-        kw.mpint(&shared[..]);
-        let kbytes = kw.finish();
+        let secret = k.secret.as_ref().ok_or(Error::Protocol)?;
+        let kbytes = hybrid::client_finish(secret, &q_s)?;
         let mut hw = Writer::new();
-        hw.string(VERSION).string(&self.server_version).string(&k.ours).string(&k.theirs).string(&host).string(&q_c[..]).string(&q_s).raw(&kbytes);
+        hw.string(VERSION).string(&self.server_version).string(&k.ours).string(&k.theirs).string(&host).string(&k.q_c).string(&q_s).raw(&kbytes);
         let h = hash(&[&hw.finish()]);
         keys::verify_host(k.host_alg, &host, &sig, &h)?;
         let session_id = *self.session_id.get_or_insert(h);
@@ -457,6 +460,7 @@ impl Client {
             let m = w.finish();
             self.packet(&m);
         }
+        if self.eof_wanted && self.held.is_empty() { self.eof(); }
     }
 
     /// The terminal changed size. Before the session is open there is no channel to tell:
@@ -473,7 +477,9 @@ impl Client {
     }
     /// No more input (like Ctrl-D on a pipe).
     pub fn eof(&mut self) {
-        if !self.eof_sent && self.stage == Stage::Session { self.eof_sent = true; let mut w = Writer::new(); w.byte(96).u32(self.remote_channel); let m = w.finish(); self.packet(&m); }
+        self.eof_wanted = true;
+        // Input still waiting for the server's window goes first, or it would be cut off.
+        if self.held.is_empty() && !self.eof_sent && self.stage == Stage::Session { self.eof_sent = true; let mut w = Writer::new(); w.byte(96).u32(self.remote_channel); let m = w.finish(); self.packet(&m); }
     }
     pub fn closed(&self) -> bool { self.stage == Stage::Done }
 }
