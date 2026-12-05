@@ -98,7 +98,9 @@ fn subtitle(lang: &Language, native: bool, out: &mut [u8; 192]) -> usize {
                 put(lang.english.as_bytes(), &mut n);
                 put(b" \xc2\xb7 ", &mut n);
             }
-            put(b"Typed with an input method, no spelling list needed", &mut n);
+            put(b"Typed with an input method (", &mut n);
+            put(input_method(lang.locale).0.as_bytes(), &mut n);
+            put(b"), no spelling list needed", &mut n);
         }
         Source::Pack(p) => {
             if native && lang.english != lang.name {
@@ -113,6 +115,27 @@ fn subtitle(lang: &Language, native: bool, out: &mut [u8; 192]) -> usize {
         }
     }
     n
+}
+
+/// The input method a language without a spelling list is typed with, and whether SexOS
+/// has it yet (`sex-ime`: Pinyin only, so far).
+pub fn input_method(locale: &str) -> (&'static str, bool) {
+    match locale {
+        "zh-cn" => ("Pinyin", true),
+        "zh-tw" => ("Zhuyin", false),
+        "ja" => ("Kana-Kanji", false),
+        _ => ("input method", false),
+    }
+}
+
+/// What opening a language's input method says on the Keyboard page's status line.
+pub fn input_method_note(lang: &Language) -> alloc::string::String {
+    let (ime, ready) = input_method(lang.locale);
+    if ready {
+        alloc::format!("{}: {ime} is in the layouts Super+Ctrl+Space switches between.", lang.english)
+    } else {
+        alloc::format!("{}: the {ime} input method isn't built yet; until then type it with Pinyin or paste.", lang.english)
+    }
 }
 
 /// A macOS-style checkbox: a rounded square, filled with the accent and ticked when on.
@@ -205,6 +228,16 @@ fn render_row(
     if !label.is_empty() {
         let tw = g.measure(0, 13, label).min(110);
         draw_sans(buf, w, h, g, right - tw, y + (ROW_H - 16) / 2, 110, label, col);
+    } else if matches!(lang.source, Source::NoSpelling) {
+        // Typed with an input method: the row opens that setting, as macOS's Input Sources.
+        let ime = UiAction::OpenInputMethod(n as u8);
+        let (bw, bh) = (128, 26);
+        let (bx, by) = (right - bw, y + (ROW_H - bh) / 2);
+        draw_candy_button(buf, w, h, bx, by, bw, bh, 13, ButtonStyle::Normal, gui.btn_state(ime), pal);
+        let t = b"Input Method\xe2\x80\xa6";
+        let tw = g.measure(0, 12, t);
+        draw_sans_sm(buf, w, h, g, bx + (bw - tw) / 2, by + 6, bw, t, button_text_color(ButtonStyle::Normal, pal));
+        if y >= top && y + ROW_H <= bot { gui.push_hit(x, y, cw, ROW_H, ime); }
     } else if toggles {
         // Not grafted: a Graft button, as macOS shows "Get" beside an item to download.
         let (bw, bh) = (72, 26);
@@ -241,6 +274,9 @@ mod tests {
         assert!(s.checked(0, &en));
         let ja = sex_langpacks::languages().position(|l| l.locale == "ja").unwrap();
         assert!(!s.checked(ja, &sex_langpacks::language(ja).unwrap()));
+        assert!(input_method_note(&sex_langpacks::language(ja).unwrap()).contains("Kana-Kanji"));
+        let zh = sex_langpacks::languages().find(|l| l.locale == "zh-cn").unwrap();
+        assert!(input_method_note(&zh).contains("Super+Ctrl+Space"));
         let mut sub = [0u8; 192];
         let ko = sex_langpacks::languages().find(|l| l.locale == "ko").unwrap();
         let k = subtitle(&ko, true, &mut sub);

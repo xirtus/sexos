@@ -1413,6 +1413,17 @@ pub extern "C" fn _start() -> ! {
                             UiAction::KeychainKind => gui.keychain.kind = (gui.keychain.kind + 1) % candy_gui::KEY_KINDS.len(),
                             UiAction::KeychainAdd => keychain_add(gui),
                             UiAction::KeychainPrune(row) => keychain_prune(gui, row),
+                            UiAction::OpenInputMethod(n) => {
+                                if let Some(lang) = sex_langpacks::language(n as usize) {
+                                    m.clear_search();
+                                    gui.view = SidebarView::Keyboard;
+                                    gui.scroll_y = 0;
+                                    sync_page_for_view(&mut m, SidebarView::Keyboard);
+                                    let note = candy_gui::languages::input_method_note(&lang);
+                                    sex_pdx::serial_record!("[settings.languages.input-method] locale={}", lang.locale);
+                                    m.say(&note);
+                                }
+                            }
                             UiAction::ToggleLanguage(n) => {
                                 if gui.languages.busy.is_none() {
                                     if let Some(lang) = sex_langpacks::language(n as usize) {
