@@ -2382,6 +2382,9 @@ fn render_storage_install(
     }
     y += summary_h + 10;
 
+    // Language, keyboard and zone the new system starts in (carried by the installer).
+    y += panes::render_groups(buf, w, h, g, gui, m, pal, x, y, cw, panes::GRAFT, _top, _bot);
+
     let plan_w = 132;
     let go_w = 132;
     let plan_style = if has_target { ButtonStyle::Normal } else { ButtonStyle::Disabled };
@@ -4196,7 +4199,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let act = UiAction::SetupPick(i);
                 let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
                 fill_rounded_rect(buf, w, h, x, y, col_w, row_h - 4, 7, fill);
-                if ring && i == setup::SUGGESTED_LANGUAGE { draw_noir_well(buf, w, h, x, y, col_w, row_h - 4, 7, pal.danger, &pal); fill_rounded_rect(buf, w, h, x + 1, y + 1, col_w - 2, row_h - 6, 6, fill); }
+                if ring && i == s.suggested { draw_noir_well(buf, w, h, x, y, col_w, row_h - 4, 7, pal.danger, &pal); fill_rounded_rect(buf, w, h, x + 1, y + 1, col_w - 2, row_h - 6, 6, fill); }
                 let ty = y + (row_h - 4 - 16) / 2;
                 let nw = g.measure(0, 13, l.native.as_bytes());
                 draw_sans(buf, w, h, g, x + 12, ty, col_w - 60, l.native.as_bytes(), pal.text);
@@ -4204,7 +4207,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 if l.english != l.native && row_h >= 30 && g.measure(0, 11, l.english.as_bytes()) <= room {
                     draw_sans_sm(buf, w, h, g, x + 20 + nw, ty + 1, room, l.english.as_bytes(), pal.text_dim);
                 }
-                if s.language.is_none() && i == setup::SUGGESTED_LANGUAGE {
+                if s.language.is_none() && i == s.suggested {
                     let chip = tr("language-suggested");
                     let tw = g.measure(0, 11, chip.as_bytes());
                     let chip_x = x + col_w - tw - 24;

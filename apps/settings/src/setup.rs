@@ -65,6 +65,9 @@ pub struct Setup {
     /// The language picked (index into `sex_config::LANGUAGES`), `None` until the
     /// person picks one.
     pub language: Option<usize>,
+    /// The language marked "Suggested" and spoken until one is picked: the one in
+    /// effect (English on a new system, the carried one on a grafted system).
+    pub suggested: usize,
     pub layout: usize,
     pub zone: usize,
     /// The person clicked or typed on the zone list (else the suggestion stands).
@@ -112,14 +115,20 @@ fn wipe(b: &mut [u8; 64], n: &mut usize) {
 impl Setup {
     pub fn new() -> Self {
         Setup {
-            step: Step::Language, language: None, layout: 0, zone: suggested_zone(), zone_touched: false, idle: 0,
+            step: Step::Language, language: None, suggested: SUGGESTED_LANGUAGE, layout: 0, zone: suggested_zone(), zone_touched: false, idle: 0,
             filter: [0; 24], filter_len: 0, field: Field::Name, name: [0; NAME_MAX], name_len: 0,
             password: [0; 64], password_len: 0, confirm: [0; 64], confirm_len: 0,
             sign_in: SignIn::Local, problem: Needs::Nothing, done: [false; 5], has_password: false,
         }
     }
     /// The language the assistant speaks: the one picked, else the suggestion.
-    pub fn speaks(&self) -> usize { self.language.unwrap_or(SUGGESTED_LANGUAGE) }
+    pub fn speaks(&self) -> usize { self.language.unwrap_or(self.suggested) }
+    /// A setup that suggests the language now in effect (`locale.language`).
+    pub fn suggesting(language: i32) -> Self {
+        let mut s = Self::new();
+        if (language as usize) < sex_config::LANGUAGES.len() && language >= 0 { s.suggested = language as usize; }
+        s
+    }
     /// The time zone marked "Suggested": the picked language's usual one.
     pub fn suggested_zone(&self) -> usize {
         self.language.and_then(|i| sex_l10n::LANGUAGES.get(i)).and_then(|l| zone_index(l.zone)).unwrap_or_else(suggested_zone)
@@ -153,7 +162,7 @@ impl Setup {
         match self.step {
             Step::Language => {
                 let n = sex_config::LANGUAGES.len();
-                self.choose_language(match self.language { None => SUGGESTED_LANGUAGE, Some(v) => step(v, n) });
+                self.choose_language(match self.language { None => self.suggested, Some(v) => step(v, n) });
             }
             Step::Layout => self.layout = step(self.layout, LAYOUTS.len()),
             Step::Idle => self.idle = step(self.idle, IDLE.len()),
@@ -288,7 +297,7 @@ impl Setup {
         match self.step {
             Step::Language => {
                 self.step = Step::Layout;
-                let i = self.language.unwrap_or(SUGGESTED_LANGUAGE) as i32;
+                let i = self.language.unwrap_or(self.suggested) as i32;
                 // Formats follow the language until the person picks others in Tatami.
                 Out::Values([(id::LANGUAGE, i), (id::FORMATS, 0), (0, 0), (0, 0)])
             }

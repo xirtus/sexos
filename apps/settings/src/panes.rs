@@ -140,6 +140,16 @@ pub const LANGUAGE: &[Group] = &[
     ] },
 ];
 
+/// What the grafted system starts with (Storage, above Graft Now). The installer
+/// copies these into the new system; its setup assistant asks the rest.
+pub const GRAFT: &[Group] = &[
+    Group { title: "The Grafted System Starts With", note: "", rows: &[
+        row(id::LANGUAGE, "Language", "Menus, messages and apps", Ctl::Menu),
+        row(id::LAYOUT, "Keyboard layout", "", Ctl::Menu),
+        row(id::ZONE, "Time zone", "", Ctl::Menu),
+    ] },
+];
+
 pub const POWER: &[Group] = &[
     Group { title: "Lock Screen", note: "", rows: &[
         row(id::LOCK_ON_IDLE, "Lock when idle", "", Ctl::Toggle),
@@ -209,6 +219,7 @@ pub fn pane_of(key: u16) -> Option<SidebarView> {
             if gs.iter().any(|g| g.rows.iter().any(|r| r.key == key)) { return Some(item.view); }
         }
     }
+    if LANGUAGE.iter().any(|g| g.rows.iter().any(|r| r.key == key)) { return Some(SidebarView::Language); }
     None
 }
 
