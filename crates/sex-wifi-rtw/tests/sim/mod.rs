@@ -60,6 +60,11 @@ pub struct SimChip {
     /// Require HCI_FUNC_EN for DMA (true once a test goes through the full boot).
     pub rom_strict: bool,
     pub efuse: Efuse,
+    /// RF writes taken through SWSI: (path, address, 20-bit value).
+    pub swsi: Vec<(u8, u8, u32)>,
+    /// Status reads that report SWSI busy after each SWSI write.
+    pub swsi_busy_reads: u32,
+    swsi_left: u32,
 }
 
 /// The two efuses. The main one ("DDV", 2048 cells behind EFUSE_CTRL's 11
@@ -125,7 +130,8 @@ impl SimChip {
         Self { regs, xtal: [0; 256], writes: Vec::new(), rail_ok: true, onmac_reads: 2, onmac_left: None,
             xtal_reads: Some(1), xtal_left: 0, mem: None, fwcmds: Vec::new(), dma_stuck: false,
             busy: BTreeMap::new(), ch12_budget: None,
-            cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new() }
+            cpu_mem: BTreeMap::new(), rom: Rom::default(), rom_strict: false, efuse: Efuse::new(),
+            swsi: Vec::new(), swsi_busy_reads: 0, swsi_left: 0 }
     }
 
     pub fn attach(&mut self, mem: Memory) { self.mem = Some(mem); }
@@ -369,6 +375,12 @@ impl SimChip {
                 self.efuse.ddv_pending = Some((addr, left));
                 self.regs.insert(off, value);
             }
+            // SWSI data word (BB window + 0x370): the serial RF write.
+            0x1_0370 => {
+                self.swsi.push((((value >> 28) & 7) as u8, (value >> 20) as u8, value & 0xfffff));
+                self.swsi_left = self.swsi_busy_reads;
+                self.regs.insert(off, value);
+            }
             _ => { self.regs.insert(off, value); }
         }
     }
@@ -402,6 +414,10 @@ impl Mmio for SimChip {
                 v
             }
             pcie::HAXI_DMA_BUSY1 if self.dma_stuck => pcie::STOP_TX_ALL1,
+            0x1_174c if self.swsi_left > 0 && !self.busy.contains_key(&off) => {
+                self.swsi_left -= 1;
+                1 << 24
+            }
             o if self.busy.contains_key(&o) => self.busy[&o],
             r::INDIR_ACCESS => { let a = self.reg(r::FILTER_MODEL_ADDR); self.cpu_mem.get(&a).copied().unwrap_or(0) }
             r::EFUSE_CTRL => {
