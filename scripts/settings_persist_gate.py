@@ -72,11 +72,11 @@ def main():
   g['wait'](r'\[files.config.set\] caller=\d+ key=3 value=1 status=0',s,30)
   # Any key wakes the Shell, which then sees the new generation.
   time.sleep(.6);q.key('down');g['wait'](r'\[shell.look\] wallpaper=1 name=Dusk night=1 ok=1',s,30)
-  # Search finds the time zone; setup confirmed the suggested America/Chicago, one step on is America/Denver, and the bar follows.
+  # Search finds the time zone; setup confirmed English's suggested America/New_York, one step on is America/Chicago, and the bar follows.
   s=len(t())
   for k in 'zone':q.key(k);time.sleep(.1)
-  q.key('right');g['wait'](r'\[settings.set\] key=11 value=23 status=0',s,30)
-  time.sleep(.6);q.key('esc');g['wait'](r'\[display.clock.zone\] zone=23 name=America/Denver',s,30)
+  q.key('right');g['wait'](r'\[settings.set\] key=11 value=22 status=0',s,30)
+  time.sleep(.6);q.key('esc');g['wait'](r'\[display.clock.zone\] zone=22 name=America/Chicago',s,30)
   # Search finds the repeat delay; one step longer, and the Shell's key repeat follows.
   s=len(t())
   for k in 'delay':q.key(k);time.sleep(.1)
@@ -88,7 +88,7 @@ def main():
  g=boot(a.iso,disk,a.out,'settings-3',a.resolution);t=g['text']
  try:
   g['wait'](r'\[shell.look\] wallpaper=1 name=Dusk night=1 ok=1',0,120)
-  g['wait'](r'\[display.clock.zone\] zone=23 name=America/Denver',0,60)
+  g['wait'](r'\[display.clock.zone\] zone=22 name=America/Chicago',0,60)
   # The volume came back from settings: Bell set to 90% with no key pressed.
   g['wait'](rf'\[shell.keyboard.settings\] delay_ms={delay} ',0,60)
   g['wait'](r'\[shell.volume.restore\] volume=90 ok=1',0,60);g['wait'](r'\[bell.mixer\] action=1 master=90 ',0,60)
