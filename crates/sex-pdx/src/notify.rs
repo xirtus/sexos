@@ -97,10 +97,27 @@ impl Assembler {
         raw[..8].copy_from_slice(&a.to_le_bytes());
         raw[8..].copy_from_slice(&b.to_le_bytes());
         let end = (at + CHUNK_BYTES).min(self.text.len as usize);
+        // Printable text in any script: control bytes become '?', UTF-8 stays (checked
+        // once the whole text is in, since a chunk can end inside a character).
         for (dst, src) in self.text.bytes[at..end].iter_mut().zip(raw) {
-            *dst = if src == b'\n' || (32..=126).contains(&src) { src } else { b'?' };
+            *dst = if src == b'\n' || src >= 32 && src != 127 { src } else { b'?' };
         }
-        if c.last { self.next = 0; Some(self.text) } else { self.next += 1; None }
+        if !c.last { self.next += 1; return None; }
+        self.next = 0;
+        let len = self.text.len as usize;
+        let mut at = 0;
+        while at < len {
+            match core::str::from_utf8(&self.text.bytes[at..len]) {
+                Ok(_) => break,
+                Err(e) => {
+                    let bad = at + e.valid_up_to();
+                    let n = e.error_len().unwrap_or(len - bad);
+                    for b in &mut self.text.bytes[bad..bad + n] { *b = b'?'; }
+                    at = bad + n;
+                }
+            }
+        }
+        Some(self.text)
     }
 }
 
@@ -115,4 +132,23 @@ pub fn post(summary: &[u8], body: &[u8], urgency: u8) -> bool {
     if n == 0 { return false; }
     let ok = chunks(&text[..n], urgency, 0, 0).all(|(w, a, b)| crate::pdx_call(crate::SLOT_BELL, OP_BELL_POST, w, a, b).0 == 0);
     ok
+}
+
+#[cfg(test)]
+mod utf8_tests {
+    use super::*;
+    fn send(text: &[u8]) -> Text {
+        let mut a = Assembler::new();
+        let mut out = None;
+        for (w, x, y) in chunks(text, 0, 0, 0) { out = a.push(w, x, y); }
+        out.unwrap()
+    }
+    #[test]
+    fn text_in_any_script_arrives_whole() {
+        let t = send("Keyboard: KO  한국어 가나다".as_bytes());
+        assert_eq!(t.as_bytes(), "Keyboard: KO  한국어 가나다".as_bytes());
+        assert_eq!(send(b"a\x01b\xffc").as_bytes(), b"a?b?c");
+        // A character cut by the length limit becomes '?'.
+        assert_eq!(send(&"가".as_bytes()[..2]).as_bytes(), b"??");
+    }
 }

@@ -126,4 +126,8 @@ fn settings_choices_match_the_language_list() {
     assert_eq!(&sex_config::FORMATS[1..], TAGS);
     let k = sex_config::KEYS.iter().find(|k| k.id == sex_config::id::LANGUAGE).unwrap();
     assert_eq!(k.name, "locale.language");
+    // The Shell's layout cycle: each language's first keyboard SexOS has, else US.
+    let want: Vec<&str> = LANGUAGES.iter()
+        .map(|l| l.keyboards.iter().copied().find(|k| sex_config::LAYOUTS.contains(k)).unwrap_or("us")).collect();
+    assert_eq!(sex_config::LANGUAGE_KEYBOARDS, want.as_slice());
 }

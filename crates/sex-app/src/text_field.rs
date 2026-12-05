@@ -671,12 +671,12 @@ impl RichTextInput {
         for (bi, ch) in disp.char_indices() {
             let cx = pen / FX;
             disp_positions.push((bi, cx));
-            if let Some(id) = font.glyph(ch as u32) {
-                if let Some(p) = prev {
-                    pen += font.kerning(p, id, size);
+            if let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) {
+                if let (Some(p), 0) = (prev, gn) {
+                    pen += gf.kerning(p, id, size);
                 }
-                pen += font.advance(id, size);
-                prev = Some(id);
+                pen += gf.advance(id, size);
+                prev = (gn == 0).then_some(id);
             } else {
                 pen += (self.font_px / 2) * FX;
                 prev = None;
@@ -715,16 +715,16 @@ impl RichTextInput {
         let mut pen = 0i32;
         let mut prev = None;
         for ch in text[..byte_end.min(text.len())].chars() {
-            let Some(id) = font.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (self.font_px / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            pen += font.advance(id, size);
-            prev = Some(id);
+            pen += gf.advance(id, size);
+            prev = (gn == 0).then_some(id);
         }
         pen / FX
     }
@@ -765,15 +765,15 @@ impl RichTextInput {
             if pen / FX >= clip_x1 {
                 break;
             }
-            let Some(id) = font.glyph(ch as u32) else {
+            let Some((gf, id, gn)) = sex_font::stack::pick(&font, ch, false) else {
                 pen += (self.font_px / 2) * FX;
                 prev = None;
                 continue;
             };
             if let Some(p) = prev {
-                pen += font.kerning(p, id, size);
+                pen += (if gn == 0 { gf.kerning(p, id, size) } else { 0 });
             }
-            let adv = font.advance(id, size);
+            let adv = gf.advance(id, size);
             let gx0 = (pen / FX) - pad as i32;
             let gw = ((adv / FX).max(0) as usize + 2 * pad + 2).min(64);
             if gx0 + gw as i32 >= clip_x0 && gw > 0 && line_h > 0 && line_h <= 64 {
@@ -786,7 +786,7 @@ impl RichTextInput {
                 }
                 self.glyph[..gw * line_h].fill(0);
                 let sub = pen - (pen / FX) * FX + pad as i32 * FX;
-                font.draw_rendered(
+                gf.draw_rendered(
                     id,
                     size,
                     sub,
@@ -821,7 +821,7 @@ impl RichTextInput {
                 }
             }
             pen += adv;
-            prev = Some(id);
+            prev = (gn == 0).then_some(id);
         }
     }
 

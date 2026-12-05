@@ -113,6 +113,20 @@ impl Scan {
     }
 }
 
+/// Checks `pages` pages in address order. `page` gives a code page's final bytes, or None
+/// for a page that holds no code, which ends the run of adjacent code. Returns the page
+/// and offset of the first refused instruction.
+pub fn scan_pages<'a>(pages: u64, mut page: impl FnMut(u64) -> Option<&'a [u8]>) -> Option<(u64, i64)> {
+    let mut scan = Scan::new();
+    for index in 0..pages {
+        match page(index) {
+            Some(bytes) => if let Some(at) = scan.feed(bytes, false) { return Some((index, at)) },
+            None => scan = Scan::new(),
+        }
+    }
+    None
+}
+
 /// Whole-slice check, for hosts and tests.
 pub fn check(code: &[u8]) -> Result<(), usize> {
     match Scan::new().feed(code, false) { Some(at) => Err(at as usize), None => Ok(()) }
