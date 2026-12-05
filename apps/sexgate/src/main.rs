@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `sexgate`: remote access to this machine for outside SSH clients.
-//! `run +net sexgate [--port N] [--dir FOLDER] [--classic-kex]`
+//! `run +net sexgate [--port N] [--dir FOLDER] [--share FOLDER] [--classic-kex]`
 //!
 //! Listens on TCP 22 (or `--port`). Its files live in `--dir` (default
 //! `/system/sexgate`): `host_ed25519` (made on first run; the line to add to clients'
@@ -8,10 +8,15 @@
 //! the `caps="cap://sexfiles/<folder>?ops=rwcd"` it lists). Without an
 //! `authorized_keys` nobody can log in.
 //!
+//! Like every program, sexgate sees its own folder as `/`. The folders in caps are
+//! inside `--share` (default `/`, sexgate's own folder). To serve one of the person's
+//! folders, grant it to the run: `run +net sexgate --share @/home/photos`. `--dir`
+//! takes a granted folder the same way.
+//!
 //! Key exchange is post-quantum (mlkem768x25519-sha256, OpenSSH 9.9+); `--classic-kex`
 //! also lets older clients in with curve25519-sha256.
 use sex_ssh::{authorized, keys::Ed25519, server::Config};
-use sexgate_core::{files::StdFiles, Connection};
+use sexgate_core::{files::{Platform, StdFiles}, Connection};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -62,10 +67,27 @@ fn host_key(dir: &Path, rng: &mut dyn FnMut(&mut [u8])) -> Ed25519 {
     k
 }
 
-fn serve(mut sock: TcpStream, config: Config, rng: Box<dyn FnMut(&mut [u8])>) {
+/// SexOS's file calls where `std::fs` on this target lacks them. There are no symlinks.
+fn platform() -> Platform {
+    use sex_std::fs::FileExt;
+    Platform {
+        // The spelling only: whether the path exists is found out by the call that uses it.
+        canonicalize: |p| sex_std::fs::canonical(p.as_os_str().as_encoded_bytes()),
+        rename: |a, b| sex_std::fs::rename(a, b),
+        place_new: |part, target| {
+            if std::fs::metadata(target).is_ok() { return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)); }
+            sex_std::fs::rename(part, target)
+        },
+        read_dir: |p| sex_std::fs::read_dir(p),
+        sync: |f| f.fsync(),
+        symlinks: false,
+    }
+}
+
+fn serve(mut sock: TcpStream, config: Config, share: String, rng: Box<dyn FnMut(&mut [u8])>) {
     let peer = sock.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let _ = sock.set_read_timeout(Some(Duration::from_secs(600)));
-    let files = match StdFiles::new(Path::new("/")) { Ok(f) => f, Err(e) => { log(&format!("files: {e}")); return } };
+    let files = match StdFiles::on(Path::new(&share), platform()) { Ok(f) => f, Err(e) => { log(&format!("files: {e}")); return } };
     let clock = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut c = Connection::new(config, Box::new(files), rng, Box::new(clock));
     let mut buf = vec![0u8; 64 << 10];
@@ -82,14 +104,15 @@ fn serve(mut sock: TcpStream, config: Config, rng: Box<dyn FnMut(&mut [u8])>) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mut port, mut dir, mut classic) = (22u16, "/system/sexgate".to_string(), false);
+    let (mut port, mut dir, mut share, mut classic) = (22u16, "/system/sexgate".to_string(), "/".to_string(), false);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--port" => port = it.next().and_then(|p| p.parse().ok()).unwrap_or(22),
             "--dir" => dir = it.next().unwrap_or(dir),
+            "--share" => share = it.next().unwrap_or(share),
             "--classic-kex" => classic = true,
-            _ => { println!("usage: sexgate [--port N] [--dir FOLDER] [--classic-kex]"); std::process::exit(2) }
+            _ => { println!("usage: sexgate [--port N] [--dir FOLDER] [--share FOLDER] [--classic-kex]"); std::process::exit(2) }
         }
     }
     let dir = Path::new(&dir);
@@ -101,6 +124,7 @@ fn main() {
     for e in errors { log(&format!("authorized_keys line {}: {} (line ignored)", e.line, e.reason)); }
     if keys.is_empty() { log(&format!("no usable keys in {}: nobody can log in", dir.join("authorized_keys").display())); }
     let listener = match TcpListener::bind(("0.0.0.0", port)) { Ok(l) => l, Err(e) => { log(&format!("can't listen on port {port}: {e}")); std::process::exit(1) } };
+    if let Err(e) = StdFiles::on(Path::new(&share), platform()) { log(&format!("can't serve the folder {share}: {e}")); std::process::exit(1); }
     log(&format!("listening on port {port}, {} keys{}", keys.len(), if classic { ", classic key exchange allowed" } else { "" }));
     for sock in listener.incoming() {
         let Ok(sock) = sock else { continue };
@@ -108,11 +132,12 @@ fn main() {
         // Each connection draws from its own generator, seeded fresh.
         let mut seed = [0u8; 32];
         rng(&mut seed);
+        let share = share.clone();
         std::thread::spawn(move || {
             let mut own = random();
             let mut mix: [u8; 32] = Sha256::digest(seed).into();
             let r: Box<dyn FnMut(&mut [u8])> = Box::new(move |out: &mut [u8]| { own(out); for (i, b) in out.iter_mut().enumerate() { *b ^= mix[i % 32]; } mix = Sha256::digest(mix).into(); });
-            serve(sock, config, r)
+            serve(sock, config, share, r)
         });
     }
 }
