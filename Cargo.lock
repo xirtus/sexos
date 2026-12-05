@@ -8818,6 +8818,7 @@ dependencies = [
 name = "silk-shell"
 version = "0.1.0"
 dependencies = [
+ "leeloo-wink",
  "sex-config",
  "sex-graphics",
  "sex-ime",
@@ -11897,6 +11898,15 @@ dependencies = [
  "x11-dl",
  "x11rb",
  "xkbcommon-dl",
+]
+
+[[package]]
+name = "wink"
+version = "0.1.0"
+dependencies = [
+ "leeloo-wink",
+ "sex-fetch",
+ "sex-std",
 ]
 
 [[package]]

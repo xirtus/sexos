@@ -1274,6 +1274,7 @@ pub mod bt_bonds;
 pub mod bt_audio;
 pub mod bt_ui;
 pub mod wink_advert;
+pub mod wink_lock;
 pub mod usb_audio;
 pub mod usb_uvc;
 pub mod network_config;
