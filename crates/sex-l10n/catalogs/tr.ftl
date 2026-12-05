@@ -1,5 +1,7 @@
 # SexOS system catalogue: Turkish.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Dil
@@ -29,7 +31,7 @@ language-input-vietnamese = Vietnamca giriş (Telex)
 language-rtl = Sağdan sola düzen
 language-spelling = Yazım sözlükleri
 
-setup-welcome = { -brand }’a hoş geldiniz
+setup-welcome = { -brand } sistemine hoş geldiniz
 setup-pick-language = Başlamak için dilinizi seçin.
 setup-needs-language = Devam etmek için bir dil seçin.
 setup-step-language = Dil
@@ -40,7 +42,7 @@ setup-step-idle = Ekran ve Kilit
 setup-continue = Devam
 setup-back = Geri
 setup-later = Daha Sonra Ayarla
-setup-finish = { -brand }’u Kullanmaya Başla
+setup-finish = { -brand } Kullanmaya Başla
 setup-needs-zone = Devam etmek için saat diliminizi seçin.
 
 graft-language = Aşılanan sistemin dili
@@ -109,15 +111,15 @@ setup-confirm = Parolayı doğrulayın
 setup-password-mismatch = Parolalar eşleşmiyor. Doğrulama alanına yeniden yazın.
 setup-password-confirm-needed = Aynı parolayı doğrulama alanına yeniden yazın.
 setup-password-confirm-now = Şimdi doğrulama alanına yeniden yazın.
-setup-password-none = { -brand }’u parolasız kullanmak için ikisini de boş bırakın.
+setup-password-none = { -brand } sistemini parolasız kullanmak için ikisini de boş bırakın.
 setup-password-match = Parolalar eşleşiyor.
-setup-phone-title = Telefonunuzla giriş yapın
+setup-phone-title = Telefonla Giriş Yap
 setup-phone-ready = Kodu telefonunuzdaki { -leeloo } ile tarayın.
 setup-phone-soon = { -leeloo } ile giriş yakında geliyor: telefonunuzla bir kod tarayın.
 setup-phone-later = Daha sonra Kullanıcılar ve Hesaplar’dan ekleyin.
 setup-phone-scan = Geçiş anahtarını eklemek için telefonunuzun kamerasıyla bir kod tarayın.
 setup-phone-optional = İsteğe bağlı: Daha sonra Kullanıcılar ve Hesaplar’dan ekleyebilirsiniz.
-setup-phone-added = Telefonunuz eklendi. Kilit ekranında Telefonla Oturum Aç’ı seçin.
+setup-phone-added = Telefonunuz eklendi. Kilit ekranında Telefonla Giriş Yap’ı seçin.
 setup-phone-another = Daha sonra Kullanıcılar ve Hesaplar’dan bir tane daha ekleyin.
 setup-phone-add = Telefon Ekle…
 setup-idle-sub = Bilgisayardan uzaklaştığınızda ne olacağı.

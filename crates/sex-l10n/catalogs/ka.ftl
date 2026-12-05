@@ -1,5 +1,7 @@
 # SexOS system catalogue: Georgian.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = ენა
@@ -117,7 +119,7 @@ setup-phone-soon = { -leeloo }-ით შესვლა მალე დაე�
 setup-phone-later = დაამატეთ მოგვიანებით „მომხმარებლები და ანგარიშები“-ში.
 setup-phone-scan = დაასკანერეთ კოდი ტელეფონის კამერით, რომ დაამატოთ მისი წვდომის გასაღები.
 setup-phone-optional = არასავალდებულოა: შეგიძლიათ მოგვიანებით დაამატოთ „მომხმარებლები და ანგარიშები“-ში.
-setup-phone-added = ტელეფონი დამატებულია. ჩაკეტილ ეკრანზე აირჩიეთ „ტელეფონით შესვლა“.
+setup-phone-added = ტელეფონი დამატებულია. დაბლოკილ ეკრანზე აირჩიეთ „ტელეფონით შესვლა“.
 setup-phone-another = კიდევ ერთი დაამატეთ მოგვიანებით „მომხმარებლები და ანგარიშები“-ში.
 setup-phone-add = ტელეფონის დამატება…
 setup-idle-sub = რას აკეთებს კომპიუტერი, როცა შორდებით.

@@ -2,6 +2,8 @@
 # where the standards differ). The Cyrillic catalogue is this one respelled letter
 # for letter at load time (src/translit.rs); never write a separate sh-Cyrl file.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = Jezik
@@ -65,7 +67,7 @@ app-quil = Uređivač koda
 app-quil-search = uređivač teksta, programiranje
 app-jot = Bilješke
 app-jot-search = beleške, tekst
-app-qupid = Medija plejer
+app-qupid = Medijski plejer
 app-qupid-search = video, muzika, glazba, filmovi
 app-patchwork = Prodavnica aplikacija
 app-patchwork-search = aplikacije, programi, kalemiti

@@ -1,5 +1,7 @@
 # SexOS system catalogue: Korean.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = 언어
@@ -88,7 +90,7 @@ app-mesh-search = 메시, 작업, 프로세스
 app-whorl = 복구 콘솔
 app-whorl-search = 월, 복구
 
-setup-assistant = 설정 지원
+setup-assistant = 설정 도우미
 setup-keyboard-title = 키보드 선택
 setup-keyboard-sub = 키보드 자판에 맞는 배열을 선택하세요.
 setup-layout-us = 영어(미국, QWERTY)

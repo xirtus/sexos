@@ -1,5 +1,7 @@
 # SexOS system catalogue: Japanese.
 # status: machine-draft
+# model-review: 2026-12-05 (terms, plurals, formality and punctuation checked by a model;
+#   notes in docs/l10n/REVIEW_2026_12_05.md). Still a draft until a native speaker signs it off.
 # Drafted by a machine; a native speaker must review it before it is marked reviewed.
 
 language-title = 言語
@@ -48,15 +50,15 @@ common-cancel = キャンセル
 common-reboot = 再起動
 
 app-loom = ファイルマネージャー
-app-loom-search = ルーム, ファイル, フォルダ, ふぁいる
+app-loom-search = ルーム, ファイル, フォルダー, ふぁいる
 app-spindle = ターミナル
 app-spindle-search = スピンドル, コンソール, コマンドライン
 app-tatami = 設定
 app-tatami-search = タタミ, 畳, せってい, 環境設定
-app-kaleidoscope = ウェブブラウザ
-app-kaleidoscope-search = カレイドスコープ, 万華鏡, インターネット, ブラウザ
-app-quil = コードエディタ
-app-quil-search = クイル, テキストエディタ, プログラミング
+app-kaleidoscope = ウェブブラウザー
+app-kaleidoscope-search = カレイドスコープ, 万華鏡, インターネット, ブラウザー
+app-quil = コードエディター
+app-quil-search = クイル, テキストエディター, プログラミング
 app-jot = メモ
 app-jot-search = ジョット, ノート, テキスト
 app-qupid = メディアプレーヤー
@@ -117,7 +119,7 @@ setup-phone-optional = 省略可：あとで「ユーザーとアカウント」
 setup-phone-added = スマートフォンを追加しました。ロック画面で「スマートフォンでサインイン」を選んでください。
 setup-phone-another = あとで「ユーザーとアカウント」から別の端末を追加できます。
 setup-phone-add = スマートフォンを追加…
-setup-idle-sub = 席を離れたときのコンピュータの動作です。
+setup-idle-sub = 席を離れたときのコンピューターの動作です。
 setup-idle-short = 5分で暗く、10分でロック、15分で画面オフ
 setup-idle-long = 10分で暗く、15分でロック、30分で画面オフ
 setup-idle-never = 画面を暗くしない・ロックしない・オフにしない

@@ -1,0 +1,186 @@
+# sex-l10n glossary: one concept per block. The first line names the concept and the
+# messages that must use its word; each following line is a language tag and the word
+# (a lower-case stem, so inflected forms match; `|` separates accepted forms).
+# tests/quality.rs fails when a listed message of a language lacks its word, so one
+# thing keeps one name across the system. A language without a line is not checked.
+# sh-Cyrl follows sh-Latn (it is the same text respelled).
+
+[password] setup-password setup-done-password setup-continue-no-password setup-password-none setup-password-confirm-needed
+de passw
+es contraseña
+pt-BR senha
+fr mot de passe|mots de passe
+it password
+sh-Latn lozink
+ru парол
+ka პაროლ
+el κωδικ
+he סיסמ
+pl hasł
+tr parola
+ja パスワード
+vi mật khẩu
+zh-Hans-CN 密码
+zh-Hant-TW 密碼
+ko 암호
+uk парол
+
+[time-zone] setup-step-zone setup-done-zone setup-needs-zone setup-zone-title setup-banner-sub
+de zeitzone
+es zona horaria
+pt-BR fuso horário
+fr fuseau horaire
+it fuso orario
+sh-Latn vremensk
+ru часов
+ka სასაათო სარტყ
+el ζών
+he אזור זמן|אזור הזמן
+pl stref
+tr saat dilimi
+ja タイムゾーン
+vi múi giờ
+zh-Hans-CN 时区
+zh-Hant-TW 時區
+ko 시간대
+uk часов
+
+[account] setup-step-account setup-account-title setup-banner-sub
+de konto
+es cuenta
+pt-BR conta
+fr compte
+it account
+sh-Latn nalog
+ru учётн
+ka ანგარიშ
+el λογαριασμ
+he חשבון
+pl kont
+tr hesa
+ja アカウント
+vi tài khoản
+zh-Hans-CN 账户
+zh-Hant-TW 帳號
+ko 계정
+uk обліков
+
+[lock-screen] setup-name-placeholder setup-account-sub setup-phone-added
+de sperrbildschirm
+es pantalla de bloqueo
+pt-BR tela de bloqueio
+fr écran de verrouillage
+it schermata di blocco
+sh-Latn zaključanom ekranu
+ru экране блокировки
+ka დაბლოკილ ეკრანზე
+el οθόνη κλειδώματος
+he מסך הנעילה
+pl ekranie blokady
+tr kilit ekranında
+ja ロック画面
+vi màn hình khóa
+zh-Hans-CN 锁屏界面
+zh-Hant-TW 鎖定畫面
+ko 잠금 화면
+uk екрані блокування
+
+[keyboard] setup-step-keyboard setup-keyboard-title setup-keyboard-sub language-keyboard-missing
+de tastatur
+es teclado
+pt-BR teclado
+fr clavier
+it tastier
+sh-Latn tastatur
+ru клавиатур|раскладк
+ka კლავიატურ
+el πληκτρολ
+he מקלד
+pl klawiatur
+tr klavye
+ja キーボード
+vi bàn phím
+zh-Hans-CN 键盘
+zh-Hant-TW 鍵盤
+ko 키보드
+uk клавіатур|розкладк
+
+[language] language-title setup-pick-language setup-needs-language graft-language language-search
+de sprache
+es idioma
+pt-BR idioma
+fr langue
+it lingu
+sh-Latn jezik
+ru язык
+ka ენ
+el γλώσσ|γλωσσ
+he שפ
+pl język
+tr dil
+ja 言語
+vi ngôn ngữ
+zh-Hans-CN 语言
+zh-Hant-TW 語言
+ko 언어
+uk мов
+
+[reboot] common-reboot language-applies-now
+de neu starten|neustart
+es reinici
+pt-BR reinici
+fr redémarr
+it riavvi
+sh-Latn ponovo pokren|ponovnog pokretanja
+ru перезагру
+ka გადატვირთ
+el επανεκκίν
+he הפעלה מחדש
+pl uruchom ponownie|ponownego uruchamiania
+tr yeniden başlat
+ja 再起動
+vi khởi động lại
+zh-Hans-CN 重启
+zh-Hant-TW 重新開機
+ko 다시 시작
+uk перезаванта
+
+[graft] graft-language
+de aufgepfropf
+es injert
+pt-BR enxert
+fr greff
+it innest
+sh-Latn kalem
+ru привит
+ka დამყნილ
+el μπολιασμ
+he מורכבת
+pl szczepion
+tr aşılan
+ja 接ぎ木
+vi ghép
+zh-Hans-CN 嫁接
+zh-Hant-TW 嫁接
+ko 접목
+uk прищеплен
+
+[phone] setup-phone-title setup-phone-add setup-phone-added
+de smartphone
+es teléfono
+pt-BR celular
+fr téléphone
+it telefono
+sh-Latn telefon
+ru телефон
+ka ტელეფონ
+el κινητ
+he טלפון
+pl telefon
+tr telefon
+ja スマートフォン
+vi điện thoại
+zh-Hans-CN 手机
+zh-Hant-TW 手機
+ko 휴대폰
+uk телефон
