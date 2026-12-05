@@ -8,27 +8,32 @@
 #
 #   1. takes the open, non-draft Xaebia PRs that have auto-merge turned on
 #      (or the `fork-gate` label), oldest first;
-#   2. merges the first PR whose EXACT head sha is green, either on the fork
+#   2. merges each PR whose EXACT head sha is green, either on the fork
 #      (Rust CI on fork PR gate/pr-N -> master, i.e. the same pull_request scope
 #      Xaebia runs; not workflow_dispatch, which adds nightly-only jobs) or on
-#      Xaebia's own `build` check, and
-#      whose head already contains current master; then stops (master moved);
+#      Xaebia's own `build` check (same rule as the ruleset: being up to date
+#      with master is not required; the fork PR run tests the head merged into
+#      master as of the run, and the nightly full run catches two green PRs
+#      that break each other);
 #   3. comments once on a PR whose fork run failed (the thread fixes it);
-#   4. starts new fork runs while fewer than FORK_GATE_PARALLEL are active:
-#      a PR behind master is first updated (merge master in, update-branch);
-#      an up-to-date PR has its head pushed to gate/pr-N and a fork PR
+#   4. starts new fork runs while fewer than FORK_GATE_PARALLEL are active,
+#      skipping PRs whose Xaebia `build` is already running (the Xaebia lane
+#      has them): the head is pushed to gate/pr-N and a fork PR
 #      gate/pr-N -> master opened (fork master is kept equal to Xaebia master).
 #
 # Env: XAEBIA_TOKEN (fine-grained PAT, Xaebia/sexos: contents + pull requests
 #      read/write; an admin, so the ruleset's pull-request bypass applies),
 #      FORK_TOKEN (fine-grained PAT, xirtus/sexos-surculus: contents, actions,
-#      workflows read/write), FORK_GATE_PARALLEL (default 1).
+#      workflows read/write), FORK_GATE_PARALLEL (default 2).
 #      DRY_RUN=1 prints what it would do.
 set -euo pipefail
 R=Xaebia/sexos
 F=xirtus/sexos-surculus
-PAR="${FORK_GATE_PARALLEL:-1}"
+PAR="${FORK_GATE_PARALLEL:-2}"
 DRY="${DRY_RUN:-0}"
+if [ "$DRY" != 1 ] && { [ -z "${XAEBIA_TOKEN:-}" ] || [ -z "${FORK_TOKEN:-}" ]; }; then
+  echo "[fork-gate] XAEBIA_TOKEN / FORK_TOKEN secrets not set on the fork: queue idle"; exit 0
+fi
 X() { GH_TOKEN="$XAEBIA_TOKEN" gh api "$@"; }
 FK() { GH_TOKEN="$FORK_TOKEN" gh api "$@"; }
 act() { echo "[fork-gate] $*"; [ "$DRY" = 1 ]; }
@@ -63,14 +68,16 @@ for line in "${prs[@]}"; do
   own=$(X "repos/$R/commits/$sha/check-runs?check_name=build" --jq '[.check_runs[]|select(.app.slug=="github-actions")][0].conclusion // "-"')
   echo "[fork-gate] #$n $sha behind=$behind fork=$st/$concl xaebia-build=$own"
 
-  if [ "$behind" = 0 ] && { [ "$concl" = success ] || [ "$own" = success ]; }; then
+  if [ "$concl" = success ] || [ "$own" = success ]; then
     if [ "$concl" = success ]; then why="full Rust CI passed on the fork: $url"; else why="Xaebia's own \`build\` check passed"; fi
-    act "merge #$n at $sha ($why)" && exit 0
-    X repos/$R/issues/$n/comments -f body="Fork gate: merging \`$sha\` (contains current master); $why.$FOOT" >/dev/null
-    X -X PUT repos/$R/pulls/$n/merge -f merge_method=squash -f sha="$sha" --jq '"merged \(.sha)"'
+    act "merge #$n at $sha ($why)" && continue
+    if ! X -X PUT repos/$R/pulls/$n/merge -f merge_method=squash -f sha="$sha" --jq '"merged \(.sha)"'; then
+      echo "[fork-gate] #$n not mergeable (conflict?), left for its thread"; continue
+    fi
+    X repos/$R/issues/$n/comments -f body="Fork gate: merged \`$sha\`; $why.$FOOT" >/dev/null || true
     fpr=$(FK "repos/$F/pulls?head=xirtus:gate/pr-$n&state=open" --jq '.[0].number // empty')
     [ -z "$fpr" ] || FK -X PATCH repos/$F/pulls/$fpr -f state=closed >/dev/null
-    exit 0   # master moved: the next tick re-evaluates everything
+    continue
   fi
   case "$st" in
     queued|in_progress|waiting|requested|pending) active=$((active+1)); continue ;;
@@ -82,6 +89,8 @@ for line in "${prs[@]}"; do
     fi
     continue
   fi
+  ownst=$(X "repos/$R/commits/$sha/check-runs?check_name=build" --jq '[.check_runs[]|select(.app.slug=="github-actions")][0].status // "-"')
+  [ "$ownst" = in_progress ] && { echo "[fork-gate] #$n: Xaebia build running, left to the Xaebia lane"; continue; }
   starts+=("$n $sha $behind")
 done
 
@@ -90,15 +99,6 @@ mapfile -t starts < <(printf '%s\n' "${starts[@]}" | grep . | sort -k3,3n -k1,1n
 for s in "${starts[@]}"; do
   [ "$active" -lt "$PAR" ] || break
   read -r n sha behind <<<"$s"
-  if [ "$behind" != 0 ]; then
-    act "update #$n with master" && { active=$((active+1)); continue; }
-    if X -X PUT repos/$R/pulls/$n/update-branch -f expected_head_sha="$sha" >/dev/null 2>&1; then
-      echo "[fork-gate] #$n updated with master; gate starts next tick"
-    else
-      echo "[fork-gate] #$n cannot be updated (conflict?), skipped"; continue
-    fi
-    active=$((active+1)); continue
-  fi
   act "start fork CI for #$n at $sha" && { active=$((active+1)); continue; }
   git fetch -q "https://x-access-token:$XAEBIA_TOKEN@github.com/$R" "pull/$n/head"
   [ "$(git rev-parse FETCH_HEAD)" = "$sha" ] || { echo "[fork-gate] #$n head moved, next tick"; continue; }
