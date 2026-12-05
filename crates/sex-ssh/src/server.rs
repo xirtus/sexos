@@ -11,7 +11,7 @@
 //!   clients. Strict KEX (the Terrapin fix) is always on.
 //! - Host key `ssh-ed25519`; user keys `ssh-ed25519` checked against
 //!   [`crate::authorized`] entries. No passwords, no keyboard-interactive.
-//! - Ciphers `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`.
+//! - Cipher `aes256-gcm@openssh.com` only (AES-256, as CNSA 2.0 asks).
 //! - Session channels with PTY, shell, exec, subsystem (`sftp`), window changes and
 //!   signals. Agent forwarding, X11 and TCP/stream forwarding are refused: delegation
 //!   happens with narrowed `cap://` tokens, never by lending a signing socket.
@@ -29,7 +29,8 @@ use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 
 pub const VERSION: &[u8] = b"SSH-2.0-SexOS_sexgate_1.0";
-const CIPHERS: &[&str] = &["aes256-gcm@openssh.com", "aes128-gcm@openssh.com"];
+/// AES-256 only (CNSA 2.0 level); every OpenSSH since 6.2 has it.
+const CIPHERS: &[&str] = &["aes256-gcm@openssh.com"];
 const WINDOW: u32 = 2 << 20;
 const MAX_PACKET: u32 = 32768;
 const MAX_INCOMING: usize = 256 * 1024;

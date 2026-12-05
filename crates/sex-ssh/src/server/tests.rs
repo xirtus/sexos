@@ -95,7 +95,7 @@ fn unknown_keys_are_refused() {
 fn classic_only_clients_need_the_opt_in() {
     let kexinit = |kex: &str| {
         let mut w = Writer::new();
-        w.byte(20).raw(&[0; 16]).string(kex.as_bytes()).string(b"ssh-ed25519").string(b"aes128-gcm@openssh.com").string(b"aes128-gcm@openssh.com")
+        w.byte(20).raw(&[0; 16]).string(kex.as_bytes()).string(b"ssh-ed25519").string(b"aes256-gcm@openssh.com").string(b"aes256-gcm@openssh.com")
             .string(b"hmac-sha2-256").string(b"hmac-sha2-256").string(b"none").string(b"none").string(b"").string(b"").byte(0).u32(0);
         let p = w.finish();
         let mut pad = 8 - (5 + p.len()) % 8;

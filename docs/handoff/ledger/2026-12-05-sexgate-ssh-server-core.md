@@ -9,7 +9,7 @@ protocol core only: no daemon, no sockets, no files.
 - `crates/sex-ssh/src/server.rs`: an SSH server without I/O (`Server::receive`,
   `output`, `event`, `send`, `exit`). Key exchange `mlkem768x25519-sha256` only;
   classic `curve25519-sha256` just when `Config::allow_classic_kex` is set. Strict
-  KEX always on. Host key and user keys `ssh-ed25519`; no passwords. AES-GCM.
+  KEX always on. Host key and user keys `ssh-ed25519`; no passwords. AES-256-GCM only.
   Session channels (PTY, shell, exec, subsystem, window-change, signal), flow
   control both ways, client-started re-keying. Agent forwarding, X11 and every
   forwarding channel are refused.
