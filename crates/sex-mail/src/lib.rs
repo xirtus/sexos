@@ -11,10 +11,16 @@
 extern crate alloc;
 
 pub mod b64;
+pub mod compose;
+pub mod date;
 pub mod fixture;
 pub mod imap;
 pub mod message;
+pub mod outbox;
+pub mod search;
 pub mod smtp;
+pub mod store;
+pub mod sync;
 pub mod thread;
 
 use alloc::string::String;
@@ -37,6 +43,12 @@ pub trait Conn {
     fn write_all(&mut self, data: &[u8]) -> Result<()>;
     /// Read at least one byte, blocking until some arrive. Returns 0 at end of stream.
     fn read(&mut self, buf: &mut [u8]) -> Result<usize>;
+    /// Send `data`, in which `{{secret NAME ...}}` stands for a Leeloo keychain value,
+    /// with the value filled in by whoever holds it (on SexOS the network service, on
+    /// the flow's checked TLS host only). The program never sees the value.
+    fn write_secret(&mut self, _data: &[u8]) -> Result<()> {
+        Err(Error::Refused("this connection can't fill keychain secrets".into()))
+    }
 }
 
 /// Line reader over a [`Conn`], keeping leftovers between calls.
@@ -80,7 +92,14 @@ pub enum Auth<'a> {
     Plain { user: &'a str, password: &'a str },
     /// OAuth 2 bearer (Gmail, Outlook): SASL XOAUTH2.
     XOAuth2 { user: &'a str, token: &'a str },
+    /// The secret is the Leeloo keychain entry `entry`: the sign-in goes as a
+    /// placeholder through [`Conn::write_secret`].
+    Keychain { mech: Mech, user: &'a str, entry: &'a str },
 }
+
+/// The SASL mechanism of a keychain sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mech { Plain, XOAuth2 }
 
 impl Auth<'_> {
     pub(crate) fn sasl(&self) -> (&'static str, String) {
@@ -91,6 +110,9 @@ impl Auth<'_> {
                 ("PLAIN", b64::encode(&raw))
             }
             Auth::XOAuth2 { user, token } => ("XOAUTH2", b64::encode(alloc::format!("user={user}\x01auth=Bearer {token}\x01\x01").as_bytes())),
+            Auth::Keychain { mech: Mech::Plain, user, entry } => ("PLAIN", alloc::format!("{{{{secret {entry} plain {user}}}}}")),
+            Auth::Keychain { mech: Mech::XOAuth2, user, entry } => ("XOAUTH2", alloc::format!("{{{{secret {entry} xoauth2 {user}}}}}")),
         }
     }
+    pub(crate) fn is_secret(&self) -> bool { matches!(self, Auth::Keychain { .. }) }
 }

@@ -38,6 +38,7 @@ pub const APPS: &[App] = &[
     App { brand: "Mirror", id: "mirror" },
     App { brand: "Vegavis", id: "vegavis" },
     App { brand: "Sexport", id: "sexport" },
+    App { brand: "Valentine", id: "valentine" },
     App { brand: "Mesh", id: "mesh" },
     App { brand: "Whorl", id: "whorl" },
 ];

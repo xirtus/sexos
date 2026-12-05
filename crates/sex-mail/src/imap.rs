@@ -119,10 +119,50 @@ impl<C: Conn> Client<C> {
     /// Run by Multipass with the secret from Shibari, before Valentine gets the flow.
     pub fn authenticate(&mut self, auth: &Auth) -> Result<()> {
         let (mech, ir) = auth.sasl();
-        self.command(&format!("AUTHENTICATE {mech} {ir}"))?;
+        let tag = self.next_tag();
+        let line = format!("{tag} AUTHENTICATE {mech} {ir}\r\n");
+        if auth.is_secret() { self.io.conn.write_secret(line.as_bytes())?; } else { self.io.send(line.as_bytes())?; }
+        self.finish(&tag)?;
         self.authenticated = true;
         Ok(())
     }
+
+    pub fn has(&self, capability: &str) -> bool { self.capabilities.iter().any(|c| c.eq_ignore_ascii_case(capability)) }
+
+    /// Flags of the messages in `set`, without their bodies: (uid, flags).
+    pub fn uid_fetch_flags(&mut self, set: &str) -> Result<Vec<(u32, Vec<String>)>> {
+        let rs = self.command(&format!("UID FETCH {set} (UID FLAGS)"))?;
+        Ok(rs.iter().filter(|r| r.word(1).as_deref() == Some("FETCH")).filter_map(|r| {
+            let Token::List(items) = r.tokens.get(2)? else { return None };
+            let (mut uid, mut flags) = (0, Vec::new());
+            for pair in items.chunks(2) {
+                match (pair[0].text().unwrap_or_default().to_ascii_uppercase().as_str(), pair.get(1)) {
+                    ("UID", Some(t)) => uid = t.num().unwrap_or(0),
+                    ("FLAGS", Some(Token::List(l))) => flags = l.iter().filter_map(Token::text).collect(),
+                    _ => {}
+                }
+            }
+            (uid != 0).then_some((uid, flags))
+        }).collect())
+    }
+
+    /// Moves messages to another mailbox: MOVE (RFC 6851) where the server has it,
+    /// else COPY, mark deleted and expunge.
+    pub fn uid_move(&mut self, set: &str, to: &str) -> Result<()> {
+        if self.has("MOVE") { return self.command(&format!("UID MOVE {set} {}", quote(to))).map(|_| ()); }
+        self.command(&format!("UID COPY {set} {}", quote(to)))?;
+        self.uid_store(set, "+FLAGS", &["\\Deleted"])?;
+        self.uid_expunge(set)
+    }
+
+    /// Removes the messages in `set` marked deleted (UIDPLUS), or all marked ones.
+    pub fn uid_expunge(&mut self, set: &str) -> Result<()> {
+        if self.has("UIDPLUS") { self.command(&format!("UID EXPUNGE {set}")).map(|_| ()) } else { self.command("EXPUNGE").map(|_| ()) }
+    }
+
+    pub fn create(&mut self, mailbox: &str) -> Result<()> { self.command(&format!("CREATE {}", quote(mailbox))).map(|_| ()) }
+
+    pub fn noop(&mut self) -> Result<()> { self.command("NOOP").map(|_| ()) }
 
     pub fn list(&mut self) -> Result<Vec<Mailbox>> {
         let rs = self.command("LIST \"\" \"*\"")?;

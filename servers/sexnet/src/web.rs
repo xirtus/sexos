@@ -649,7 +649,7 @@ impl Service {
                 name[..len].copy_from_slice(&region[..len]);
                 let Ok(host) = core::str::from_utf8(&name[..len]) else { return w::reply(seq, w::INVALID, 0) };
                 let Some((mut seed, seconds)) = Self::seed_and_time() else { return w::reply(seq, w::FAILED, 0) };
-                let alpn: &[&[u8]] = if offer_h2 { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
+                let alpn: &[&[u8]] = if (value & w::TLS_ALPN_NONE_FLAG) != 0 { &[] } else if offer_h2 { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
                 let started = {
                     let cache = self.tls_cache();
                     Session::start_with_cache(host, &mut seed, seconds, alpn, cache)

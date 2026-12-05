@@ -116,6 +116,9 @@ pub const SECRET_SEND_MAX: usize = 1024;
 
 /// Flag bit on `TLS_START`'s `value` requesting ALPN `["h2", "http/1.1"]` instead of `["http/1.1"]`.
 pub const TLS_ALPN_H2_FLAG: u64 = 1 << 16;
+/// In `TLS_START`'s value: offer no ALPN protocol at all (mail, chat and other
+/// protocols that are not HTTP; a server may refuse a hello that offers only HTTP).
+pub const TLS_ALPN_NONE_FLAG: u64 = 1 << 17;
 pub const ALPN_NONE: u32 = 0;
 pub const ALPN_HTTP11: u32 = 1;
 pub const ALPN_H2: u32 = 2;

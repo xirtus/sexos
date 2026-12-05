@@ -18,7 +18,11 @@ pub struct Stored { pub uid: u32, pub flags: Vec<String>, pub data: Vec<u8> }
 pub struct Store {
     users: BTreeMap<String, String>,
     boxes: BTreeMap<(String, String), (u32, Vec<Stored>)>,
+    /// UIDVALIDITY per mailbox, when not the default.
+    validity: BTreeMap<(String, String), u32>,
 }
+
+pub const UID_VALIDITY: u32 = 1_700_000_000;
 
 pub type Shared = Rc<RefCell<Store>>;
 
@@ -33,6 +37,23 @@ impl Store {
             Some((next, msgs)) => { msgs.push(Stored { uid: *next, flags, data }); *next += 1; true }
             None => false,
         }
+    }
+    /// Renumbers a mailbox the way a server does after a rebuild: new UIDVALIDITY,
+    /// UIDs from 1.
+    pub fn renumber(&mut self, user: &str, mailbox: &str, validity: u32) {
+        let key = (String::from(user), String::from(mailbox));
+        if let Some((next, msgs)) = self.boxes.get_mut(&key) {
+            for (i, m) in msgs.iter_mut().enumerate() { m.uid = i as u32 + 1; }
+            *next = msgs.len() as u32 + 1;
+        }
+        self.validity.insert(key, validity);
+    }
+    /// Removes a message, as another client deleting it would.
+    pub fn expunge(&mut self, user: &str, mailbox: &str, uid: u32) {
+        if let Some((_, msgs)) = self.boxes.get_mut(&(user.into(), mailbox.into())) { msgs.retain(|m| m.uid != uid); }
+    }
+    pub fn set_flags(&mut self, user: &str, mailbox: &str, uid: u32, flags: Vec<String>) {
+        if let Some((_, msgs)) = self.boxes.get_mut(&(user.into(), mailbox.into())) { if let Some(m) = msgs.iter_mut().find(|m| m.uid == uid) { m.flags = flags; } }
     }
     pub fn messages(&self, user: &str, mailbox: &str) -> Vec<Stored> {
         self.boxes.get(&(user.into(), mailbox.into())).map(|b| b.1.clone()).unwrap_or_default()
@@ -123,7 +144,7 @@ impl FixtureConn {
         let user = st.user.clone();
         let authed = |s: &mut Self| -> Option<String> { if user.is_none() { s.say(&format!("{tag} NO authenticate first")); } user.clone() };
         match cmd.as_str() {
-            "CAPABILITY" => { self.say("* CAPABILITY IMAP4rev1 IDLE SASL-IR AUTH=PLAIN AUTH=XOAUTH2"); self.say(&format!("{tag} OK done")); }
+            "CAPABILITY" => { self.say("* CAPABILITY IMAP4rev1 IDLE SASL-IR UIDPLUS MOVE AUTH=PLAIN AUTH=XOAUTH2"); self.say(&format!("{tag} OK done")); }
             "NOOP" => self.say(&format!("{tag} OK done")),
             "AUTHENTICATE" if words.len() == 2 => {
                 let who = self.store.borrow().sasl(&words[0], &words[1]);
@@ -145,12 +166,13 @@ impl FixtureConn {
                 let Some(u) = authed(self) else { return };
                 let b = unquote(&words[0]);
                 let info = self.store.borrow().boxes.get(&(u.clone(), b.clone())).map(|(next, m)| (*next, m.len()));
+                let validity = self.store.borrow().validity.get(&(u.clone(), b.clone())).copied().unwrap_or(UID_VALIDITY);
                 match info {
                     Some((next, n)) => {
                         if let Proto::Imap(st) = &mut self.proto { st.selected = Some(b); st.seen_count = n; }
                         self.say("* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)");
                         self.say(&format!("* {n} EXISTS"));
-                        self.say("* OK [UIDVALIDITY 1700000000] UIDs valid");
+                        self.say(&format!("* OK [UIDVALIDITY {validity}] UIDs valid"));
                         self.say(&format!("* OK [UIDNEXT {next}] predicted next UID"));
                         self.say(&format!("{tag} OK [READ-WRITE] SELECT completed"));
                     }
@@ -192,6 +214,34 @@ impl FixtureConn {
                     }
                 }
                 self.say(&format!("{tag} OK STORE completed"));
+            }
+            "UID MOVE" | "UID COPY" if words.len() == 2 => {
+                let Some(u) = authed(self) else { return };
+                let Proto::Imap(st) = &self.proto else { return };
+                let Some(b) = st.selected.clone() else { self.say(&format!("{tag} NO select first")); return };
+                let to = unquote(&words[1]);
+                let moving = cmd == "UID MOVE";
+                let mut store = self.store.borrow_mut();
+                if !store.boxes.contains_key(&(u.clone(), to.clone())) { drop(store); self.say(&format!("{tag} NO [TRYCREATE] no such mailbox")); return; }
+                let picked: Vec<Stored> = store.boxes.get(&(u.clone(), b.clone())).map(|(_, m)| m.iter().filter(|m| in_set(&words[0], m.uid)).cloned().collect()).unwrap_or_default();
+                for m in &picked { store.deliver(&u, &to, m.flags.clone(), m.data.clone()); }
+                if moving { if let Some((_, msgs)) = store.boxes.get_mut(&(u, b)) { msgs.retain(|m| !in_set(&words[0], m.uid)); } }
+                drop(store);
+                if moving { if let Proto::Imap(st) = &mut self.proto { st.seen_count = st.seen_count.saturating_sub(picked.len()); } }
+                self.say(&format!("{tag} OK done"));
+            }
+            "UID EXPUNGE" | "EXPUNGE" => {
+                let Some(u) = authed(self) else { return };
+                let Proto::Imap(st) = &self.proto else { return };
+                let Some(b) = st.selected.clone() else { self.say(&format!("{tag} NO select first")); return };
+                let set = if cmd == "EXPUNGE" { String::from("1:*") } else { words.first().cloned().unwrap_or_default() };
+                if let Some((_, msgs)) = self.store.borrow_mut().boxes.get_mut(&(u, b)) { msgs.retain(|m| !(in_set(&set, m.uid) && m.flags.iter().any(|f| f == "\\Deleted"))); }
+                self.say(&format!("{tag} OK EXPUNGE completed"));
+            }
+            "CREATE" if words.len() == 1 => {
+                let Some(u) = authed(self) else { return };
+                self.store.borrow_mut().boxes.entry((u, unquote(&words[0]))).or_insert((1, Vec::new()));
+                self.say(&format!("{tag} OK CREATE completed"));
             }
             "APPEND" if words.len() >= 2 => {
                 let Some(_) = authed(self) else { return };

@@ -371,3 +371,35 @@ fn layout_hides_invisible_widgets_and_scroll_views_scroll() {
     ui.layout();
     assert!(ui.rect(last).bottom() <= ui.rect(sc).bottom() + 5.0, "focused widget scrolled into view");
 }
+
+#[test]
+fn text_area_takes_lines_and_leaves_ctrl_enter_to_commands() {
+    let mut ui = ui();
+    let root = ui.root();
+    ui.commands.add(Command::new("mail.send", "Send").shortcut("Ctrl+Enter"));
+    let area = ui.text_area(root, "", "Write your message");
+    ui.set_layout(area, Layout::default().width(300.0).height(120.0));
+    ui.layout();
+    ui.focus(Some(area));
+    typed(&mut ui, "one");
+    assert!(press(&mut ui, Key::new(code::ENTER)).iter().all(|r| !matches!(r, Response::Submitted(_))));
+    typed(&mut ui, "two");
+    assert_eq!(ui.text_of(area), "one\ntwo");
+    // Up goes to the same place a line higher; typing lands there.
+    press(&mut ui, Key::new(code::UP));
+    typed(&mut ui, "!");
+    assert_eq!(ui.text_of(area), "one!\ntwo");
+    press(&mut ui, Key::new(code::DOWN));
+    press(&mut ui, Key::new(code::HOME));
+    typed(&mut ui, "> ");
+    assert_eq!(ui.text_of(area), "one!\n> two");
+    let mut ctrl_enter = Key::new(code::ENTER);
+    ctrl_enter.control = true;
+    assert_eq!(press(&mut ui, ctrl_enter), vec![Response::Command("mail.send".into())]);
+    // Long text wraps and paints without panicking; the cursor can be put back on top.
+    ui.set_text(area, &"word ".repeat(400));
+    ui.set_field_cursor(area, 0);
+    let mut px = vec![0u32; 800 * 600];
+    ui.paint(&mut px);
+    assert_eq!(ui.field_selection(area), (0, 0));
+}
