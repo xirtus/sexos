@@ -32,6 +32,12 @@ impl MN {
         if self.data_n == 0 { return u32::MAX; }
         (self.data_m as u64 * 10_000 / self.data_n as u64) as u32
     }
+    /// The pixel clock (kHz) this stream runs at on a link of `link_khz`:
+    /// link M/N is the ratio of stream clock to link clock (DP 1.4a 2.2.3).
+    pub fn pixel_khz(&self, link_khz: u32) -> u32 {
+        if self.link_n == 0 { return 0; }
+        (link_khz as u64 * self.link_m as u64 / self.link_n as u64) as u32
+    }
     /// The same link carrying a stream at `to_khz` instead of `from_khz`.
     /// None when the result would not fit the link (with 0.5 % margin for
     /// the main-stream attribute and blanking symbols) or into 24 bits.

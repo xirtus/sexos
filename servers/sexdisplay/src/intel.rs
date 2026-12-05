@@ -42,10 +42,12 @@ fn dtd(d: &[u8]) -> Option<(u32, u32, u32)> {
     Some((w, h, (clock * 1000 / total) as u32))
 }
 
-/// The refresh the pipe really runs at: frames counted over a quarter second
-/// of timer ticks (1 ms), starting on a frame edge. Tells 60 from 165 Hz on
-/// the first x17 boot without trusting firmware's tables.
+/// The refresh the pipe really runs at, millihertz. The engine's own frame
+/// time stamps over 16 frames first: the x17's first receipts printed 0 here
+/// because the timer wait below returns early whenever a message is waiting.
+/// Frames counted over timer ticks (1 ms) stay as the fallback.
 fn measure_refresh(bar: &mut Bar, p: u32) -> u32 {
+    if let Some(mhz) = sex_gpu_intel::plane::measure_refresh_mhz(bar, p, 16, 8_000_000) { return mhz; }
     let frame = |b: &mut Bar| b.read(regs::pipe(p, regs::FRMCOUNT));
     let start = frame(bar);
     let mut spins = 0u32;
@@ -112,10 +114,23 @@ pub fn report() -> bool {
         let mn = refresh::read(&mut bar, p);
         let wm = watermarks::read(&mut bar, p, watermarks::Which::Plane(1));
         let cur = watermarks::read(&mut bar, p, watermarks::Which::Cursor);
-        sex_pdx::serial_record!("[display.intel.link] pipe={} tu={} data_m={:#x} data_n={:#x} link_m={:#x} link_n={:#x} link_use_bp={} cdclk_khz={} ddb_blocks={} wm_levels={} wm0={:#x} wm_trans={:#x} cursor_ddb={} cursor_levels={}",
+        // The link rate from the port's PLL, and the pixel clock and refresh
+        // that rate and link M/N say the stream really has: the timings alone
+        // cannot tell 240 Hz on HBR2 from 360 Hz on HBR3.
+        let link_khz = dpll::port_link_khz(&mut bar, port).unwrap_or(0);
+        let link_khz = dpll::DP_RATES.iter().copied().find(|r| r.abs_diff(link_khz) * 200 < *r).unwrap_or(link_khz);
+        let pixel_khz = mn.pixel_khz(link_khz);
+        let stream = Timing { clock_khz: pixel_khz, h: r.h, v: r.v, flags: r.flags };
+        sex_pdx::serial_record!("[display.intel.link] pipe={} tu={} data_m={:#x} data_n={:#x} link_m={:#x} link_n={:#x} link_use_bp={} cdclk_khz={} ddb_blocks={} wm_levels={} wm0={:#x} wm_trans={:#x} cursor_ddb={} cursor_levels={} link_khz={} pixel_khz={} stream_mhz={} lanes={}",
             (b'A' + p as u8) as char, mn.tu, mn.data_m, mn.data_n, mn.link_m, mn.link_n, mn.link_use_bp(), refresh::cdclk_khz(&mut bar),
-            wm.ddb_blocks(), wm.enabled_levels(), wm.levels[0], wm.trans, cur.ddb_blocks(), cur.enabled_levels());
-        if (p as usize) < 4 { unsafe { (*core::ptr::addr_of_mut!(PANEL)).measured_mhz[p as usize] = refresh_mhz; } }
+            wm.ddb_blocks(), wm.enabled_levels(), wm.levels[0], wm.trans, cur.ddb_blocks(), cur.enabled_levels(),
+            link_khz, pixel_khz, stream.refresh_mhz(),
+            if port == u32::MAX { 0 } else { match (bar.read(regs::ddi_buf_ctl(port)) & modeset::BUF_PORT_WIDTH_MASK) >> 1 { 0 => 1, 1 => 2, _ => 4 } });
+        if (p as usize) < 4 {
+            let panel = unsafe { &mut *core::ptr::addr_of_mut!(PANEL) };
+            panel.measured_mhz[p as usize] = refresh_mhz;
+            panel.stream_khz[p as usize] = pixel_khz;
+        }
     }
     let live = hotplug::scan(&mut bar);
     let mut names = [0u8; 64];
@@ -149,7 +164,12 @@ pub fn report() -> bool {
                             regs::port_name(port), i, w, h, mhz, u16::from_le_bytes([d[0], d[1]]) as u32 * 10);
                     }
                 }
-                // Every timing (base block and CTA extension), kept for refresh changes.
+                // The whole EDID, so a mode this parser does not know yet can
+                // still be read off the receipt.
+                for (i, row) in edid[..len].chunks(32).enumerate() {
+                    sex_pdx::serial_record!("[display.intel.edid.hex] port={} offset={} bytes={:02x?}", regs::port_name(port), i * 32, row);
+                }
+                // Every timing (base block, CTA and DisplayID extensions), kept for refresh changes.
                 let panel = unsafe { &mut *core::ptr::addr_of_mut!(PANEL) };
                 panel.count = timing::edid_timings(&edid[..len], &mut panel.timings);
                 for t in &panel.timings[..panel.count] {
@@ -241,8 +261,8 @@ pub fn take_over(width: u32, height: u32, boot_fb: u64, boot_pitch_px: u32) -> R
 }
 
 /// The eDP panel's EDID timings and the refresh each pipe measured at boot.
-struct Panel { timings: [Timing; 12], count: usize, measured_mhz: [u32; 4] }
-static mut PANEL: Panel = Panel { timings: [Timing { clock_khz: 0, h: [0; 4], v: [0; 4], flags: 0 }; 12], count: 0, measured_mhz: [0; 4] };
+struct Panel { timings: [Timing; 12], count: usize, measured_mhz: [u32; 4], stream_khz: [u32; 4] }
+static mut PANEL: Panel = Panel { timings: [Timing { clock_khz: 0, h: [0; 4], v: [0; 4], flags: 0 }; 12], count: 0, measured_mhz: [0; 4], stream_khz: [0; 4] };
 
 /// Refresh control on the taken-over pipe: firmware's mode and watermarks,
 /// and the mode running now.
@@ -342,7 +362,13 @@ impl Intel {
         let alts = running.map_or(0, |run| panel.timings[..panel.count].iter().filter(|t| t.same_raster(&run)).count());
         sex_pdx::serial_record!("[display.intel.refresh.boot] pipe={} measured_mhz={} edid_match={} same_raster_modes={} psr={}",
             (b'A' + p as u8) as char, measured, running.map_or(0, |t| t.refresh_mhz()), alts, r.psr as u8);
-        let running = running?;
+        // Firmware may run a mode the EDID parser found no entry for: then
+        // the running mode is the transcoder's own counts at the pixel clock
+        // the PLL and link M/N give.
+        let running = running.or_else(|| {
+            let khz = *panel.stream_khz.get(p as usize)?;
+            (khz != 0).then_some(Timing { clock_khz: khz, h: r.h, v: r.v, flags: r.flags })
+        })?;
         // Only trust the match when the measurement agrees within 3 %.
         if running.refresh_mhz().abs_diff(measured) * 100 > running.refresh_mhz() * 3 { return None; }
         let boot = refresh::Boot::read(&mut self.bar, p, running.clock_khz, r.plane.width.max(self.width as u32));
@@ -373,6 +399,9 @@ impl Intel {
         let target = if mhz == 0 { same.max_by_key(|t| t.refresh_mhz()) } else { same.min_by_key(|t| t.refresh_mhz().abs_diff(mhz)) };
         let Some(target) = target.copied() else { return Err("no_mode") };
         if target == rf.running || target.refresh_mhz() == rf.running.refresh_mhz() { return Ok(target.refresh_mhz()); }
+        // "Fastest" never slows the panel: firmware may already run a mode
+        // faster than any the EDID parser listed.
+        if mhz == 0 && target.refresh_mhz() < rf.running.refresh_mhz() { return Ok(rf.running.refresh_mhz()); }
         // PSR1 may have the main link off while the panel self-refreshes; a
         // stream-rate change belongs with PSR's own exit, which stage 3 owns.
         if rf.psr { return self.refuse(&rf.running, &target, "psr_active"); }

@@ -55,6 +55,9 @@ pub const PIPEDSL: u32 = 0x00;
 pub const CONF: u32 = 0x08;
 pub const FRMCOUNT: u32 = 0x40;
 pub const FLIPCOUNT: u32 = 0x44;
+/// PIPE_FRMTMSTMP: the microsecond counter (TIMESTAMP_CTR) sampled at the
+/// start of each vertical blank (Linux i915_reg.h `_PIPE_FRMTMSTMP_A` 0x70048).
+pub const FRMTMSTMP: u32 = 0x48;
 pub const CONF_ENABLE: u32 = 1 << 31;
 pub const CONF_STATE: u32 = 1 << 30;
 pub const DSL_MASK: u32 = 0xf_ffff;

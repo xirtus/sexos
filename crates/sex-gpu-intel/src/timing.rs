@@ -59,7 +59,8 @@ pub fn dtd(d: &[u8]) -> Option<Timing> {
 }
 
 /// Every detailed timing an EDID lists: the four base-block slots, then the
-/// DTDs of each CTA-861 extension block. High-refresh laptop panels list the
+/// DTDs of each CTA-861 extension block and the Type I / VII timings of each
+/// DisplayID extension block. High-refresh laptop panels list the
 /// fast mode and a 60 Hz mode here, usually on the same raster.
 pub fn edid_timings(edid: &[u8], out: &mut [Timing]) -> usize {
     let mut n = 0;
@@ -80,7 +81,59 @@ pub fn edid_timings(edid: &[u8], out: &mut [Timing]) -> usize {
                 at += 18;
             }
         }
+        // DisplayID extension (EDID tag 0x70): section header at byte 1
+        // (revision, payload bytes, product type, extension count), then data
+        // blocks of tag, revision, payload length. 360 Hz laptop panels keep
+        // their fast mode here because a base-block DTD clock stops at 655 MHz.
+        // Layout as Linux drm_displayid.c / drm_edid.c read it.
+        if b[0] == 0x70 {
+            let end = (5 + b[2] as usize).min(127);
+            let mut at = 5;
+            while at + 3 <= end {
+                let (tag, len) = (b[at], b[at + 2] as usize);
+                if len == 0 || at + 3 + len > end { break; }
+                if tag == DISPLAYID_TYPE_1 || tag == DISPLAYID_TYPE_7 {
+                    for d in b[at + 3..at + 3 + len].chunks_exact(20) {
+                        if let Some(t) = displayid_timing(d, tag == DISPLAYID_TYPE_7) { push(t, &mut n); }
+                    }
+                }
+                at += 3 + len;
+            }
+        }
         block += 128;
     }
     n
+}
+
+/// DisplayID data block tags that carry 20-byte detailed timings: Type I
+/// (DisplayID 1.x) and Type VII (DisplayID 2.0).
+pub const DISPLAYID_TYPE_1: u8 = 0x03;
+pub const DISPLAYID_TYPE_7: u8 = 0x22;
+
+/// Decode one 20-byte DisplayID detailed timing (Type I or VII). Every field
+/// is stored minus one; the clock is in 10 kHz units for Type I and kHz for
+/// Type VII; bit 15 of each sync offset is that sync's polarity (1 = positive).
+/// Field layout as Linux `drm_mode_displayid_detailed` (drm_edid.c) reads it.
+/// None for interlaced timings and for counts the transcoder cannot hold.
+pub fn displayid_timing(d: &[u8], type7: bool) -> Option<Timing> {
+    if d.len() < 20 { return None; }
+    let le = |i: usize| (d[i] as u32 | (d[i + 1] as u32) << 8) + 1;
+    let clock = (d[0] as u32 | (d[1] as u32) << 8 | (d[2] as u32) << 16) + 1;
+    let clock_khz = if type7 { clock } else { clock.checked_mul(10)? };
+    // Flags bit 4: interlaced.
+    if d[3] & 0x10 != 0 { return None; }
+    let (ha, hb, hsw) = (le(4), le(6), le(10));
+    let hso = (d[8] as u32 | ((d[9] & 0x7f) as u32) << 8) + 1;
+    let (va, vb, vsw) = (le(12), le(14), le(18));
+    let vso = (d[16] as u32 | ((d[17] & 0x7f) as u32) << 8) + 1;
+    let fit = |v: u32| (v <= 0x2000).then_some(v as u16);
+    let mut flags = 0;
+    if d[9] & 0x80 != 0 { flags |= 1; }
+    if d[17] & 0x80 != 0 { flags |= 2; }
+    Some(Timing {
+        clock_khz,
+        h: [fit(ha)?, fit(ha + hso)?, fit(ha + hso + hsw)?, fit(ha + hb)?],
+        v: [fit(va)?, fit(va + vso)?, fit(va + vso + vsw)?, fit(va + vb)?],
+        flags,
+    })
 }
