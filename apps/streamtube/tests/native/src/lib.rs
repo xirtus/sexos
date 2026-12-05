@@ -111,22 +111,48 @@ fn select_audio_only_and_muxed_fallback() {
 
 #[test]
 fn extract_unique_search_results() {
-    let row = json!({"videoRenderer":{"videoId":ID,"title":{"runs":[{"text":"Zoo"}]},"ownerText":{"runs":[{"text":"jawed"}]}}});
-    let data = json!({"contents":[row,row]});
-    assert_eq!(
-        native::search(&format!("<script>var ytInitialData = {data};</script>")),
-        [(ID.to_owned(), "Zoo".to_owned(), "jawed".to_owned())]
-    );
+    let row = json!({"videoRenderer":{"videoId":ID,"title":{"runs":[{"text":"Zoo"}]},
+        "ownerText":{"runs":[{"text":"jawed","navigationEndpoint":{"browseEndpoint":{"browseId":"UC4QobU6STFB0P71PMvOGN5A"}}}]},
+        "lengthText":{"simpleText":"0:19"}}});
+    let short = json!({"shortsLockupViewModel":{"onTap":{"innertubeCommand":{"reelWatchEndpoint":{"videoId":"H6ML7P19ySw"}}},
+        "overlayMetadata":{"primaryText":{"content":"Tiny"}}}});
+    let more = json!({"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"NEXT"}}}});
+    let data = json!({"contents":[row,row,short,more]});
+    let page = native::search_page(&data.to_string());
+    assert_eq!(page.more.as_deref(), Some("NEXT"));
+    assert_eq!(page.rows.len(), 2);
+    assert_eq!(page.rows[0].id, ID);
+    assert_eq!(page.rows[0].title, "Zoo");
+    assert_eq!(page.rows[0].channel, "jawed");
+    assert_eq!(page.rows[0].channel_id, "UC4QobU6STFB0P71PMvOGN5A");
+    assert_eq!(page.rows[0].seconds, 19);
+    assert!(page.rows[1].short);
+    assert_eq!(page.rows[1].title, "Tiny");
 }
 
 #[test]
-#[ignore = "requires a fresh public YouTube results capture"]
+fn clock_and_suggestions() {
+    assert_eq!(native::clock_seconds("1:02:03"), 3723);
+    assert_eq!(native::clock_seconds("LIVE"), 0);
+    assert_eq!(
+        native::suggestions(r#"window.google.ac.h(["ecco",[["ecco the dolphin",0,[512]],["ecco 2",0]],{"k":1}])"#),
+        ["ecco the dolphin", "ecco 2"]
+    );
+    assert_eq!(native::suggestions(r#"["ecco",["a","b"]]"#), ["a", "b"]);
+    assert!(native::search_body("x", Some("T")).contains("\"continuation\":\"T\""));
+}
+
+#[test]
+#[ignore = "requires a fresh public YouTube youtubei search capture"]
 fn public_search_capture() {
-    let html =
+    let json =
         std::fs::read_to_string(std::env::var("STREAMTUBE_SEARCH_CAPTURE").unwrap()).unwrap();
-    let rows = native::search(&html);
-    assert!(!rows.is_empty());
-    println!("{} results; first video {}", rows.len(), rows[0].0);
+    let page = native::search_page(&json);
+    assert!(!page.rows.is_empty());
+    for row in &page.rows {
+        println!("{} {:>5}s live={} short={} {} | {}", row.id, row.seconds, row.live, row.short, row.title, row.channel);
+    }
+    println!("{} results; more={}", page.rows.len(), page.more.is_some());
 }
 
 #[path = "../../../src/redirect.rs"]
