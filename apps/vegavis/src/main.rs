@@ -17,6 +17,7 @@ mod platform;
 mod qlue;
 pub(crate) mod quant_matmul;
 pub(crate) mod skills;
+mod soma;
 pub(crate) mod store;
 pub(crate) mod tool_planner;
 
@@ -127,6 +128,23 @@ fn main() {
         a.hub.download = Some(hub::Download { repo: a.hub.repo.clone(), path: "Qwen3-8B-Q6_K.gguf".into(), size: a.hub.files[5].size, done: a.hub.files[5].size * 37 / 100, total: Some(a.hub.files[5].size), cancel: Default::default() });
         a.sample_effort("high");
         a.hub.open = std::env::var("VEGAVIS_HUB_CLOSED").is_err();
+    }
+    if which == "soma" {
+        // VEGAVIS_SOMA=FOLDER opens that bundle (soma's packages/soma-contract/examples/demo.soma).
+        sample(&mut a);
+        a.sample_usage(5_210, 640, 9.0);
+        if let Ok(path) = std::env::var("VEGAVIS_SOMA") {
+            a.soma.load_now(&path);
+            // VEGAVIS_SOMA_LIVE=N makes epoch N live first (on a copy!); VEGAVIS_SOMA_PROBE routes a prompt.
+            let live = std::env::var("VEGAVIS_SOMA_LIVE").ok().and_then(|n| n.parse().ok());
+            a.soma.sample(live, &std::env::var("VEGAVIS_SOMA_PROBE").unwrap_or_default());
+            let first = a.soma.state.as_ref().and_then(|s| s.as_ref().ok()).and_then(|v| v.bundle.crafts.first().cloned());
+            if let (Some(c), Some(id)) = (first, a.current) {
+                let e = a.entries.iter_mut().find(|e| e.id == id).unwrap();
+                e.chat.crafts.push(vegavis_core::chat::CraftMount { id: c.hash, scale: 0.8, name: c.name });
+            }
+        }
+        a.soma.open = std::env::var("VEGAVIS_SOMA_CLOSED").is_err();
     }
     let ctx = sex_egui::new_context();
     let mut painter = sex_egui::Painter::new();

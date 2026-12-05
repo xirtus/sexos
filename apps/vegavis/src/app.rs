@@ -13,6 +13,7 @@
 //! | Ctrl+F | search chats |
 //! | Ctrl+, | settings |
 //! | Ctrl+Shift+M | models (download from Hugging Face) |
+//! | Ctrl+Shift+K | Soma: the bundle, its crafts and history |
 //! | Enter / Shift+Enter | send / new line |
 //! | Esc | stop the answer |
 //! | Ctrl+R | regenerate the last answer |
@@ -113,6 +114,8 @@ pub struct App {
     soul_editor: Option<(&'static str, String)>,
     /// The Models window (Hugging Face search and downloads).
     pub hub: crate::hub::Hub,
+    /// The Soma window: a verified bundle and the crafts each chat uses.
+    pub soma: crate::soma::Soma,
     /// Saved starting points for new chats.
     pub personas: Vec<vegavis_core::persona::Persona>,
     draft_personas: Option<Vec<vegavis_core::persona::Persona>>,
@@ -163,7 +166,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), tried: Vec::new(), retry_at: 0.0, server_draft: String::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), warmed: String::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), pairing: String::new(), mic: None, speaker: None, voice_state: String::new(), spoken: None,
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), soma: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), pairing: String::new(), mic: None, speaker: None, voice_state: String::new(), spoken: None,
             skill_registry, collar_grant,
         };
         app.refresh_models();
@@ -1210,6 +1213,7 @@ impl App {
         if k(Modifiers::COMMAND, Key::W) { self.current = None; }
         if k(Modifiers::COMMAND, Key::F) { self.focus_search = true; }
         if k(cs, Key::M) { self.hub.open = true; }
+        if k(cs, Key::K) { self.open_soma(); }
         if k(cs, Key::Space) && (!self.busy() || self.mic.is_some()) { self.talk(); }
         if k(Modifiers::COMMAND, Key::Comma) { self.draft_settings = Some(self.settings.clone()); }
         if k(Modifiers::COMMAND, Key::R) { self.regenerate(); }
@@ -1260,6 +1264,25 @@ impl App {
         self.settings_window(&ctx);
         self.soul_window(&ctx);
         self.hub_window(&ctx);
+        self.soma_window(&ctx, &p);
+    }
+
+    /// Opens the Soma window, reading the last bundle the first time.
+    pub fn open_soma(&mut self) {
+        self.soma.open = true;
+        if self.soma.state.is_none() && !self.soma.busy() && !self.settings.soma.is_empty() { let path = self.settings.soma.clone(); self.soma.load(&path); }
+    }
+
+    fn soma_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let id = self.current;
+        let crafts = match id.and_then(|id| self.entries.iter_mut().find(|e| e.id == id)) { Some(e) => Some(&mut e.chat.crafts), None => None };
+        for a in self.soma.ui(ctx, p, crafts) {
+            match a {
+                crate::soma::Action::CraftsChanged => if let Some(e) = self.current_entry() { e.unsaved = true; e.keep(); },
+                crate::soma::Action::Remember(path) => if self.settings.soma != path { self.settings.soma = path; let _ = self.settings.save(); },
+                crate::soma::Action::Choose => if let Some(f) = platform::pick_folder() { self.soma.load(&f); },
+            }
+        }
     }
 
     fn hub_window(&mut self, ctx: &egui::Context) {
@@ -1286,6 +1309,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Vegavis").size(18.0).strong().color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(2.0);
                 let mut as_persona = None;
                 ui.menu_button(RichText::new("As\u{2026}").size(12.5), |ui| {
                     ui.label(RichText::new("New chat as").size(11.5).weak());
@@ -1368,8 +1392,10 @@ impl App {
         if let Some(id) = delete { if self.live.as_ref().map(|l| l.chat) != Some(id) && self.waiting.as_ref().map(|w| w.chat) != Some(id) { self.delete(id); } }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
-                if ui.button("\u{2699}  Settings").on_hover_text("Settings (Ctrl+,)").clicked() { self.draft_settings = Some(self.settings.clone()); }
-                if ui.button("\u{2B07}  Models").on_hover_text("Find and download models for Zebra (Ctrl+Shift+M)").clicked() { self.hub.open = true; }
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if ui.button("\u{2699} Settings").on_hover_text("Settings (Ctrl+,)").clicked() { self.draft_settings = Some(self.settings.clone()); }
+                if ui.button("\u{2B07} Models").on_hover_text("Find and download models for Zebra (Ctrl+Shift+M)").clicked() { self.hub.open = true; }
+                if ui.button("\u{1F331} Soma").on_hover_text("The Soma bundle: its crafts, receipts and history (Ctrl+Shift+K)").clicked() { self.open_soma(); }
                 let (dot, tip) = if self.models.is_empty() { (Color32::from_rgb(0xE5, 0x6B, 0x6F), if self.models_state.is_empty() { "Not connected".to_string() } else { self.models_state.clone() }) } else { (Color32::from_rgb(0x4A, 0xDE, 0x80), format!("{} ({})", self.server_label(), self.server)) };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new("\u{25CF}").color(dot)).on_hover_text(tip); });
             });
@@ -1386,20 +1412,13 @@ impl App {
         }).collect();
         let mut pick: Option<(String, String)> = None;
         let mut refresh = false;
-        let usage = self.last_usage;
-        let context_window = |chat: &Chat| -> u64 {
-            let list = if chat.provider.is_empty() { Some(&self.models) } else { self.settings.providers.iter().position(|p| p.name == chat.provider).and_then(|i| self.provider_models.get(i)) };
-            let found = list.and_then(|l| l.iter().find(|m| m.id == chat.model || (chat.model.is_empty() && l.len() == 1))).map_or(0, |m| m.context);
-            if found == 0 && chat.provider.is_empty() { u64::from(self.settings.context) } else { found }
-        };
         let Some(id) = self.current else {
             ui.centered_and_justified(|ui| { ui.label(RichText::new("Vegavis").size(15.0).color(p.dim)); });
             return;
         };
         let busy = self.busy();
         let undo_n = self.checkpoints.get(&id).map_or(0, |c| c.pending());
-        let (mut choose, mut undo) = (false, false);
-        let window = self.entries.iter().find(|e| e.id == id).map_or(0, |e| context_window(&e.chat));
+        let (mut choose, mut undo, mut soma) = (false, false, false);
         let Some(e) = self.entry(id) else { return };
         let mut effort = e.chat.sampling.effort.clone();
         ui.horizontal_centered(|ui| {
@@ -1410,6 +1429,12 @@ impl App {
             let folder = if e.chat.project.is_empty() { "Add Folder\u{2026}".to_string() } else { format!("Folder: {}", short_path(&e.chat.project)) };
             if ui.add_enabled(!busy, egui::Button::new(RichText::new(folder).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
             if undo_n > 0 && ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Undo changes ({undo_n})")).size(12.5))).on_hover_text("Put back the files the last answer changed").clicked() { undo = true; }
+            if !e.chat.crafts.is_empty() {
+                let names: Vec<String> = e.chat.crafts.iter().map(|c| if c.name.is_empty() { crate::soma::short_hash(&c.id) } else { c.name.clone() }).collect();
+                let shown = if names.len() > 2 { format!("\u{1F331} {} crafts", names.len()) } else { format!("\u{1F331} {}", names.join(", ")) };
+                let tip = e.chat.crafts.iter().map(|c| format!("{}  \u{00D7}{:.2}  {}", if c.name.is_empty() { "craft" } else { c.name.as_str() }, c.scale, c.id)).collect::<Vec<_>>().join("\n");
+                if ui.add(egui::Button::new(RichText::new(shown).size(12.5).color(Color32::WHITE)).fill(p.accent.gamma_multiply(0.55))).on_hover_text(format!("Crafts this chat uses (Zebra applies them per answer):\n{tip}")).clicked() { soma = true; }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("\u{21BB}").on_hover_text("Reload the models").clicked() { refresh = true; }
                 let model = if e.chat.model.is_empty() { if e.chat.provider.is_empty() { models.first().cloned().unwrap_or_else(|| "Server default".into()) } else { "Default model".into() } } else { e.chat.model.clone() };
@@ -1436,18 +1461,6 @@ impl App {
                         for l in vegavis_core::chat::EFFORTS { ui.selectable_value(&mut effort, l.to_string(), l); }
                     }).response.on_hover_text("How much a thinking model reasons before it answers");
                 });
-                if let Some((u, secs)) = usage {
-                    let used = vegavis_core::openai::context_used(u);
-                    let mut pct = String::new();
-                    if window > 0 {
-                        let f = (used as f32 / window as f32).min(1.0);
-                        pct = format!("  \u{2022}  {:.0}% context", f * 100.0);
-                        let c = if f > 0.9 { Color32::from_rgb(0xE5, 0x6B, 0x6F) } else if f > 0.7 { Color32::from_rgb(0xF5, 0x9E, 0x0B) } else { p.accent };
-                        ui.add(egui::ProgressBar::new(f).desired_width(70.0).desired_height(6.0).fill(c))
-                            .on_hover_text(format!("Context: {} of {} tokens ({:.0}%)", used, window, f * 100.0));
-                    }
-                    ui.label(RichText::new(format!("{:.1} tok/s{pct}", u.completion as f64 / secs)).size(11.5).color(p.dim)).on_hover_text(format!("Last answer: {} tokens in, {} out", u.prompt, u.completion));
-                }
             });
         });
         if let Some(e) = self.entry(id).filter(|e| e.chat.sampling.effort != effort) { e.chat.sampling.effort = effort; e.unsaved = true; }
@@ -1464,6 +1477,21 @@ impl App {
         if refresh { self.refresh_models(); self.refresh_providers(); }
         if choose { self.choose_project(); }
         if undo { self.undo_changes(id); }
+        if soma { self.open_soma(); }
+    }
+
+    /// Speed and context of the last answer, for the line under the composer.
+    fn usage_line(&self) -> Option<(String, String, f32)> {
+        let (u, secs) = self.last_usage?;
+        let chat = &self.entries.iter().find(|e| Some(e.id) == self.current)?.chat;
+        let list = if chat.provider.is_empty() { Some(&self.models) } else { self.settings.providers.iter().position(|p| p.name == chat.provider).and_then(|i| self.provider_models.get(i)) };
+        let found = list.and_then(|l| l.iter().find(|m| m.id == chat.model || (chat.model.is_empty() && l.len() == 1))).map_or(0, |m| m.context);
+        let window = if found == 0 && chat.provider.is_empty() { u64::from(self.settings.context) } else { found };
+        let used = vegavis_core::openai::context_used(u);
+        let f = if window > 0 { (used as f32 / window as f32).min(1.0) } else { -1.0 };
+        let pct = if f >= 0.0 { format!("  \u{2022}  {:.0}% context", f * 100.0) } else { String::new() };
+        let tip = if f >= 0.0 { format!("Last answer: {} tokens in, {} out. Context: {} of {} tokens", u.prompt, u.completion, used, window) } else { format!("Last answer: {} tokens in, {} out", u.prompt, u.completion) };
+        Some((format!("{:.1} tok/s{pct}", u.completion as f64 / secs.max(1e-6)), tip, f))
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -1517,7 +1545,19 @@ impl App {
             });
         });
         ui.add_space(2.0);
-        ui.label(RichText::new("Vegavis can make mistakes. Anything that writes or opens programs asks you first.").size(11.0).color(p.dim));
+        let usage = self.usage_line();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Vegavis can make mistakes. Anything that writes or opens programs asks you first.").size(11.0).color(p.dim));
+            if let Some((text, tip, f)) = usage {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(text).size(11.0).color(p.dim)).on_hover_text(&tip);
+                    if f >= 0.0 {
+                        let c = if f > 0.9 { Color32::from_rgb(0xE5, 0x6B, 0x6F) } else if f > 0.7 { Color32::from_rgb(0xF5, 0x9E, 0x0B) } else { p.accent };
+                        ui.add(egui::ProgressBar::new(f).desired_width(70.0).desired_height(6.0).fill(c)).on_hover_text(tip);
+                    }
+                });
+            }
+        });
     }
 
     fn conversation(&mut self, ui: &mut egui::Ui, p: &Palette) {

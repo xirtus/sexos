@@ -9040,6 +9040,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "soma-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/soma?rev=fde27f713de97e311ab94b9cf8c04e34169660e0#fde27f713de97e311ab94b9cf8c04e34169660e0"
+
+[[package]]
 name = "spellbook"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11023,6 +11028,7 @@ dependencies = [
  "png 0.18.1",
  "sex-egui",
  "sex-std",
+ "soma-core",
  "spindle-shell",
  "vegavis-core",
 ]
@@ -11030,7 +11036,7 @@ dependencies = [
 [[package]]
 name = "vegavis-core"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/Vegavis?rev=de8e9d5969119e44b4fb1bf8e9b982fe7b65e2c8#de8e9d5969119e44b4fb1bf8e9b982fe7b65e2c8"
+source = "git+https://github.com/xirtus/Vegavis?rev=d5c2f6aca095de945f5ef100918b42fe21bbe0ba#d5c2f6aca095de945f5ef100918b42fe21bbe0ba"
 
 [[package]]
 name = "vello_common"
