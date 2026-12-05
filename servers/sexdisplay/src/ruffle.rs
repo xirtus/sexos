@@ -16,13 +16,16 @@ use crate::frost;
 
 const SHELL_PD: u32 = 3;
 
+/// The menu shows from the receiver's own copy (`rx.menu`) once committed: Display's
+/// writable pages sit near the kernel's restart limit (service_restart MAX_PAGES), so
+/// nothing here keeps a second copy, and caches live on the stack.
 struct State {
     rx: Receiver,
-    menu: Option<Menu>,
+    shown: bool,
     view: Option<View>,
 }
 
-static mut STATE: State = State { rx: Receiver::new(), menu: None, view: None };
+static mut STATE: State = State { rx: Receiver::new(), shown: false, view: None };
 /// What the last draw receipt said (depth, lit row, main panel).
 static mut LAST: (u8, u8, rf::Rect) = (0, 0, (0, 0, 0, 0));
 
@@ -33,15 +36,21 @@ pub fn receive(caller: u32, w: [u64; 3]) -> bool {
     if caller != SHELL_PD { return false; }
     let s = st();
     match s.rx.push(w) {
-        Received::Piece => false,
+        Received::Piece => {
+            // A new menu is arriving over the one showing: that one is gone.
+            let was = s.shown && s.view.is_some();
+            s.shown = false;
+            s.view = None;
+            was
+        }
         Received::Menu => {
-            s.menu = Some(s.rx.menu);
+            s.shown = true;
             // A new menu shows once its first state word arrives.
             s.view = None;
             false
         }
         Received::State(v) => {
-            if s.menu.is_none() || s.view == Some(v) { return false; }
+            if !s.shown || s.view == Some(v) { return false; }
             let first = s.view.is_none();
             s.view = Some(v);
             if first { log_shown(); }
@@ -49,7 +58,7 @@ pub fn receive(caller: u32, w: [u64; 3]) -> bool {
         }
         Received::Hide => {
             let was = s.view.is_some();
-            s.menu = None;
+            s.shown = false;
             s.view = None;
             unsafe { LAST = (0, 0, (0, 0, 0, 0)); }
             if was { log_line("[display.ruffle] shown=0"); }
@@ -75,7 +84,8 @@ fn log_line(s: &str) {
 fn log_shown() {
     static mut BUDGET: u32 = 64;
     let s = st();
-    let (Some(m), Some(v)) = (s.menu.as_ref(), s.view) else { return };
+    let (true, Some(v)) = (s.shown, s.view) else { return };
+    let m = &s.rx.menu;
     unsafe {
         if BUDGET == 0 { return; }
         BUDGET -= 1;
@@ -87,7 +97,8 @@ fn log_shown() {
 fn geometry(w: usize, h: usize, scale: u32) -> Option<(&'static Menu, Nav, Geometry)> {
     let s = st();
     let v = s.view?;
-    let m = s.menu.as_ref()?;
+    if !s.shown { return None; }
+    let m = &s.rx.menu;
     let g = Geometry::new(m, &v.nav, Screen { w: w as i32, h: h as i32, top: v.top as i32, scale: scale.clamp(1, 3) as i32 });
     Some((m, v.nav, g))
 }
@@ -159,12 +170,13 @@ fn round_cov(lx: i32, ly: i32, w: i32, h: i32, r: i32) -> u8 {
     (n * 255 / 16) as u8
 }
 
-const MAX_R: usize = 3 * rf::RADIUS as usize;
-static mut CORNERS: [u32; 4 * MAX_R * MAX_R] = [0; 4 * MAX_R * MAX_R];
+// Corners up to scale 2 (larger scales draw a slightly smaller radius); Display's writable
+// pages are near the restart limit (kernel service_restart MAX_PAGES), so caches stay small.
+const MAX_R: usize = 2 * rf::RADIUS as usize;
+type Corners = [u32; 4 * MAX_R * MAX_R];
 
 /// The pixels under a panel's four corners, before its glass covers them.
-fn save_corners(f: &Fb, r: rf::Rect, rad: i32) {
-    let c = unsafe { &mut *core::ptr::addr_of_mut!(CORNERS) };
+fn save_corners(f: &Fb, r: rf::Rect, rad: i32, c: &mut Corners) {
     let rad = rad.min(MAX_R as i32);
     for (k, (ox, oy)) in [(0, 0), (r.2 - rad, 0), (0, r.3 - rad), (r.2 - rad, r.3 - rad)].into_iter().enumerate() {
         for y in 0..rad {
@@ -176,8 +188,7 @@ fn save_corners(f: &Fb, r: rf::Rect, rad: i32) {
 }
 
 /// Puts back what was under the corners outside the rounded edge.
-fn round_corners(f: &Fb, r: rf::Rect, rad: i32) {
-    let c = unsafe { &*core::ptr::addr_of!(CORNERS) };
+fn round_corners(f: &Fb, r: rf::Rect, rad: i32, c: &Corners) {
     let rad = rad.min(MAX_R as i32);
     for (k, (ox, oy)) in [(0, 0), (r.2 - rad, 0), (0, r.3 - rad), (r.2 - rad, r.3 - rad)].into_iter().enumerate() {
         for y in 0..rad {
@@ -258,38 +269,19 @@ fn dot(f: &Fb, x: i32, y: i32, side: i32, d: i32, c: u32, ring: Option<u32>) {
 
 // ── Icons ───────────────────────────────────────────────────────────────────
 
-const ICON_CAP: usize = 48;
-const ICON_SLOTS: usize = 24;
-struct IconCache {
-    keys: [(u8, u8); ICON_SLOTS],
-    masks: [[u8; ICON_CAP * ICON_CAP]; ICON_SLOTS],
-    next: usize,
-    acc: [i32; sex_font::raster::scratch_len(ICON_CAP, ICON_CAP)],
-}
-static mut ICONS: IconCache = IconCache { keys: [(0, 0); ICON_SLOTS], masks: [[0; ICON_CAP * ICON_CAP]; ICON_SLOTS], next: 0, acc: [0; sex_font::raster::scratch_len(ICON_CAP, ICON_CAP)] };
+const ICON_CAP: usize = 32;
 
-/// Draws line icon `n` in `ink` in a `side` square at (x, y).
-#[allow(static_mut_refs)]
+/// Draws line icon `n` in `ink` in a `side` square at (x, y). Rasterised at each draw
+/// into stack buffers (menus redraw rarely; no cache in Display's writable pages).
 fn draw_icon(f: &Fb, n: u8, x: i32, y: i32, side: i32, ink: u32) {
     let side_u = (side.max(1) as usize).min(ICON_CAP);
-    let c = unsafe { &mut ICONS };
-    let key = (n, side_u as u8);
-    let slot = match c.keys.iter().position(|k| *k == key) {
-        Some(i) => i,
-        None => {
-            let Some(data) = sex_icons::find(sex_icons::Kind::Line, rf::icon::name(n)) else { return };
-            let i = c.next;
-            c.next = (c.next + 1) % ICON_SLOTS;
-            let place = sex_icons::Place::square(side_u);
-            let width = (2.0 * place.scale).max(1.3) / place.scale;
-            let mask = &mut c.masks[i][..side_u * side_u];
-            mask.fill(0);
-            if !sex_icons::coverage(data, place, width, side_u, side_u, &mut c.acc, mask) { return; }
-            c.keys[i] = key;
-            i
-        }
-    };
-    let mask = &c.masks[slot];
+    let Some(data) = sex_icons::find(sex_icons::Kind::Line, rf::icon::name(n)) else { return };
+    let place = sex_icons::Place::square(side_u);
+    let width = (2.0 * place.scale).max(1.3) / place.scale;
+    let mut acc = [0i32; sex_font::raster::scratch_len(ICON_CAP, ICON_CAP)];
+    let mut buf = [0u8; ICON_CAP * ICON_CAP];
+    let mask = &mut buf[..side_u * side_u];
+    if !sex_icons::coverage(data, place, width, side_u, side_u, &mut acc, mask) { return; }
     for gy in 0..side_u {
         for gx in 0..side_u {
             let a = mask[gy * side_u + gx];
@@ -372,9 +364,10 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
         let Some(p) = g.panels[level] else { continue };
         let r = p.rect;
         shadow(&f, r, rad, s, c.dark);
-        save_corners(&f, r, rad);
+        let mut corners: Corners = [0; 4 * MAX_R * MAX_R];
+        save_corners(&f, r, rad, &mut corners);
         frost::glass_or(fb, w, h, total, PANEL_KINDS[level], urect(r), sc, bar, c.bg);
-        round_corners(&f, r, rad);
+        round_corners(&f, r, rad, &corners);
         // A light specular sheen at the top and a hairline rim.
         rim(&f, r, rad, s, c.rim, if c.dark { 200 } else { 150 });
         let lit_here = nav.hover[level];
