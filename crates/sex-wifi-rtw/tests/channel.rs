@@ -28,6 +28,7 @@ use sex_wifi_rtw::rf;
 use sex_wifi_rtw::regs as r;
 use sex_wifi_rtw::seq::Progress;
 use sex_wifi_rtw::start::{self, Config, Start};
+use sex_wifi_rtw::txpwr;
 use sex_wifi_rtw::vif::{AddInterface, Vif};
 use sim::{Memory, SimChip, BUS_BASE};
 
@@ -113,7 +114,7 @@ fn blank_efuse() -> efuse::Efuse {
 
 fn inputs(rig: &Rig) -> Inputs {
     let d = &rig.start.dm().state;
-    Inputs::new(&blank_efuse(), d.rpl_offset_base[0], 0, 1, [d.avg_thermal[0].read(), d.avg_thermal[1].read()])
+    Inputs::new(&blank_efuse(), d.rpl_offset_base[0], 0, 1, [d.avg_thermal[0].read(), d.avg_thermal[1].read()], &txpwr::Rfe::builtin())
 }
 
 /// What one switch did: the stages in order with the index into
@@ -148,7 +149,7 @@ fn switch(rig: &mut Rig, s: &mut SetChannel) -> Ran {
 
 fn set(rig: &mut Rig, ch: Chan, calibrate: bool) -> (SetChannel, Ran) {
     let state = ChannelState::new(rig.start.dm().rfk().state);
-    let mut s = SetChannel::new(ch, inputs(rig), &rig.store.gain, state, calibrate);
+    let mut s = SetChannel::new(ch, inputs(rig), &rig.store.gain, state, calibrate, &txpwr::Rfe::builtin());
     let ran = switch(rig, &mut s);
     (s, ran)
 }
@@ -281,7 +282,7 @@ fn channel_1_20mhz_registers_match_linux() {
     assert_eq!(s.report.tx_en, tx_en);
     assert_eq!((s.report.timeouts, s.report.rf_busy_timeouts, s.report.cmac_off), (0, 0, 0));
     assert_eq!(ran.stages.iter().map(|x| x.0).collect::<Vec<_>>(),
-        [Stage::Enter, Stage::Mac, Stage::Bb, Stage::Rf, Stage::Exit, Stage::Done]);
+        [Stage::Enter, Stage::Mac, Stage::Bb, Stage::Rf, Stage::Txpwr, Stage::Exit, Stage::Done]);
     // set_channel_mac: RF mode 20 MHz, no subcarrier, CCK band mode.
     assert_eq!(mac(c, cr::R_AX_WMAC_RFMOD, cr::B_AX_WMAC_RFMOD_MASK), 0);
     assert_eq!(c.reg(cr::R_AX_TX_SUB_CARRIER_VALUE), 0);
@@ -421,7 +422,7 @@ fn help_enter_stops_tx_and_exit_writes_tssi_de() {
     inp.tssi.mcs[1] = [0; efuse::TSSI_MCS_GROUPS];
     inp.tssi.trim[1] = [0; efuse::TSSI_TRIM_GROUPS];
     let state = ChannelState::new(rig.start.dm().rfk().state);
-    let mut s = SetChannel::new(ch, inp, &rig.store.gain, state, false);
+    let mut s = SetChannel::new(ch, inp, &rig.store.gain, state, false, &txpwr::Rfe::builtin());
     let ran = switch(&mut rig, &mut s);
     let c = &rig.chip;
     let enter = &c.writes[ran.stages[0].1..ran.stages[1].1];
@@ -464,7 +465,7 @@ fn calibrations_complete_in_linux_order() {
     let ch = Chan::new(Band::G5, 36, Bw::B80, 42).unwrap();
     let (s, ran) = set(&mut rig, ch, true);
     let stages: Vec<Stage> = ran.stages.iter().map(|x| x.0).collect();
-    assert_eq!(stages, [Stage::Enter, Stage::Mac, Stage::Bb, Stage::Rf, Stage::Exit, Stage::RxDck, Stage::Iqk, Stage::Notify,
+    assert_eq!(stages, [Stage::Enter, Stage::Mac, Stage::Bb, Stage::Rf, Stage::Txpwr, Stage::Exit, Stage::RxDck, Stage::Iqk, Stage::Notify,
         Stage::Done]);
     assert!(s.report.rx_dck_done && s.report.iqk_done);
     assert_eq!((s.report.timeouts, s.report.last_timeout, s.report.rf_busy_timeouts), (0, None, 0));
@@ -527,7 +528,7 @@ fn the_rfk_channel_table_follows_linux_lookup() {
     let (s1, _) = set(&mut rig, Chan::new(Band::G5, 36, Bw::B80, 42).unwrap(), true);
     assert_eq!((s1.state().mcc.ch, s1.state().mcc.band, s1.state().mcc.table_idx), ([42, 0], [1, 0], 0));
     // A new channel replaces the idle entry 0.
-    let mut s2 = SetChannel::new(Chan::new(Band::G2, 6, Bw::B20, 6).unwrap(), inputs(&rig), &rig.store.gain, *s1.state(), true);
+    let mut s2 = SetChannel::new(Chan::new(Band::G2, 6, Bw::B20, 6).unwrap(), inputs(&rig), &rig.store.gain, *s1.state(), true, &txpwr::Rfe::builtin());
     switch(&mut rig, &mut s2);
     assert_eq!((s2.state().mcc.ch, s2.state().mcc.band, s2.state().mcc.table_idx), ([6, 0], [0, 0], 0));
     assert_eq!(s2.state().iqk.times, 4);
@@ -536,7 +537,7 @@ fn the_rfk_channel_table_follows_linux_lookup() {
     st.mcc.ch = [6, 42];
     st.mcc.band = [0, 1];
     let n = rig.chip.fwcmds.len();
-    let mut s3 = SetChannel::new(Chan::new(Band::G5, 36, Bw::B80, 42).unwrap(), inputs(&rig), &rig.store.gain, st, true);
+    let mut s3 = SetChannel::new(Chan::new(Band::G5, 36, Bw::B80, 42).unwrap(), inputs(&rig), &rig.store.gain, st, true, &txpwr::Rfe::builtin());
     switch(&mut rig, &mut s3);
     assert_eq!(s3.state().mcc.table_idx, 1);
     let p = &rig.chip.fwcmds[n].1;

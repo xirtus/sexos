@@ -19,7 +19,9 @@
 # interface above the rings (RX descriptors and packets from their segments,
 # release reports, C2H events and command acks, the firmware capability report
 # over the H2C/C2H registers, the station interface's port registers and host
-# commands byte for byte; tests/hostif.rs), the register
+# commands byte for byte; tests/hostif.rs), channel switching with the TX
+# power setup (by-rate, limits from generated Linux tables per regulation;
+# tests/channel.rs, tests/txpwr.rs), the register
 # names of all of it compared with the pinned Linux headers and the
 # calibration tables with their pinned source when those can be fetched.
 # No radio here: the chip itself is only proven on the ASUS TUF A14.
@@ -44,11 +46,17 @@ case "$rc" in
   3) echo "[gate.wifi.rtw] note: RF calibration table source not fetched; generated-table check skipped" ;;
   *) echo "[gate.wifi.rtw] FAIL generated RF calibration tables are stale" >&2; exit 1 ;;
 esac
+rc=0; python3 -I scripts/gen_rtw8852c_txpwr_tables.py --check || rc=$?
+case "$rc" in
+  0) ;;
+  3) echo "[gate.wifi.rtw] note: TX power table source not fetched; generated-table check skipped" ;;
+  *) echo "[gate.wifi.rtw] FAIL generated TX power tables are stale" >&2; exit 1 ;;
+esac
 rc=0; python3 -I scripts/check_rtw_dm_regs.py || rc=$?
 case "$rc" in
   0) ;;
   3) echo "[gate.wifi.rtw] note: Linux headers not fetched; dm/rfk/hostif register check skipped" ;;
-  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs, rfk_regs.rs, hostif_regs.rs or channel_regs.rs differs from the Linux headers" >&2; exit 1 ;;
+  *) echo "[gate.wifi.rtw] FAIL dm_regs.rs, rfk_regs.rs, hostif_regs.rs, channel_regs.rs or txpwr_regs.rs differs from the Linux headers" >&2; exit 1 ;;
 esac
 cargo test -p sex-wifi-rtw --locked -- --nocapture
 echo "[gate.wifi.rtw.result] PASS scope=driver_core_host_not_radio"

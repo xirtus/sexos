@@ -21,8 +21,11 @@
 //! 4. `Rf`: `rtw8852c_set_channel_rf`: RF channel and band (RR_CFGCH and
 //!    its shadow 0x10018) and bandwidth of both paths, RX baseband and TIA
 //!    bandwidth.
-//! 5. TX power (`rtw8852c_set_txpwr`): **not done in this stage** (see the
-//!    R6b ledger).
+//! 5. `Txpwr`: `rtw8852c_set_txpwr` (`txpwr`): by-rate powers, rate
+//!    offsets, TX shape, the limit and RU-limit pages, the TX power
+//!    reference and the SAR cap, for `Inputs::regulatory` and the TX power
+//!    data (`txpwr::Rfe`: built-in tables or the firmware file's). The
+//!    values are worked out when the `SetChannel` is made.
 //! 6. `Exit`: `rtw8852c_set_channel_help(exit)`: PPDU status on, ADC and
 //!    DFS on, TSSI tracking released with the efuse TSSI offsets for the
 //!    channel (`_tssi_set_efuse_to_de`), BB reset released, TX scheduler
@@ -49,6 +52,7 @@ use crate::pcie::{Dma, TxError};
 use crate::phy::{BbGain, RfPath, LNA_GAIN_NUM, TIA_GAIN_NUM};
 use crate::prog::{Act, Prog, Run};
 use crate::rfk::{self, Rfk, RfkStep};
+use crate::txpwr::{self, Regulatory};
 use crate::Mmio;
 
 // ---- Linux's literals (rtw8852c.c, rtw8852c_rfk.c) ----
@@ -366,12 +370,18 @@ pub struct Inputs {
     /// The thermal averages (`dm::State::avg_thermal`, read) for the
     /// calibrations.
     pub avg_thermal: [u8; 2],
+    /// `rtwdev->regulatory` for the TX power limits (`Inputs::new` starts
+    /// from the efuse country, as `rtw89_regd_init_hint`, looked up in
+    /// `rfe`'s map; the service sets the system's country with
+    /// `Regulatory::set_country`).
+    pub regulatory: Regulatory,
 }
 
 impl Inputs {
-    pub fn new(e: &efuse::Efuse, offset_base: i8, antenna_tx: u8, cut: u8, avg_thermal: [u8; 2]) -> Self {
+    pub fn new(e: &efuse::Efuse, offset_base: i8, antenna_tx: u8, cut: u8, avg_thermal: [u8; 2], rfe: &txpwr::Rfe) -> Self {
         Self { gain_offset: e.info.gain_offset, gain_offset_valid: e.info.gain_offset_valid, offset_base,
-            tssi: Tssi::from_efuse(e), antenna_tx, cut, avg_thermal }
+            tssi: Tssi::from_efuse(e), antenna_tx, cut, avg_thermal,
+            regulatory: Regulatory::new(e.info.country_code, rfe) }
     }
 }
 
@@ -471,6 +481,8 @@ pub enum Stage {
     Mac,
     Bb,
     Rf,
+    /// `rtw8852c_set_txpwr`.
+    Txpwr,
     Exit,
     /// `rtw8852c_rfk_channel`: the RFK record reads and RX DCK.
     RxDck,
@@ -492,6 +504,7 @@ enum Phase {
     BbReset,
     RfCh,
     RfBw,
+    Txpwr,
     Exit,
     Record,
     RxDck,
@@ -537,6 +550,9 @@ pub struct Report {
     pub h2c_sent: u32,
     /// Register operations of the switch itself (MMIO and RF).
     pub ops: u32,
+    /// TX power writes `rtw89_mac_get_txpwr_cr_ax` refused (Linux logs
+    /// and skips them).
+    pub txpwr_refused: u32,
 }
 
 /// Switches to `chan` one bounded step per call (and calibrates it when
@@ -551,6 +567,8 @@ pub struct SetChannel {
     rfk: Option<Rfk>,
     iqk: Option<Iqk>,
     state: ChannelState,
+    plan: txpwr::Plan,
+    txpwr: Option<txpwr::Plan>,
     pub report: Report,
 }
 
@@ -559,15 +577,20 @@ impl SetChannel {
     /// `state`: what the start (`ChannelState::new(dm.rfk().state)`) or the
     /// last switch (`SetChannel::state`) left; `calibrate`: run
     /// `rtw8852c_rfk_channel` after the switch (Linux runs it when the
-    /// station is added, `rtw89_core_sta_link_add`).
-    pub fn new(ch: Chan, inputs: Inputs, gain: &BbGain, state: ChannelState, calibrate: bool) -> Self {
+    /// station is added, `rtw89_core_sta_link_add`); `rfe`: the TX power
+    /// data (`txpwr::Rfe::builtin()` or `Rfe::with_firmware`), read here
+    /// once.
+    pub fn new(ch: Chan, inputs: Inputs, gain: &BbGain, state: ChannelState, calibrate: bool, rfe: &txpwr::Rfe) -> Self {
+        let plan = txpwr::Plan::new(&ch, &inputs.regulatory, rfe);
         Self { ch, inputs, gain: Gain::of(gain, &ch), calibrate, phase: Phase::Start, prog: Prog::new(), rfk: None,
-            iqk: None, state, report: Report::default() }
+            iqk: None, state, plan, txpwr: None, report: Report::default() }
     }
 
     pub fn chan(&self) -> &Chan { &self.ch }
     pub fn state(&self) -> &ChannelState { &self.state }
     pub fn done(&self) -> bool { self.phase == Phase::Done }
+    /// The TX power values the switch writes (once it reached `Txpwr`).
+    pub fn txpwr(&self) -> Option<&txpwr::Plan> { self.txpwr.as_ref() }
 
     pub fn stage(&self) -> Stage {
         match self.phase {
@@ -575,6 +598,7 @@ impl SetChannel {
             Phase::Mac => Stage::Mac,
             Phase::BbCh | Phase::BbBw | Phase::BbSpur | Phase::BbTail | Phase::BbReset => Stage::Bb,
             Phase::RfCh | Phase::RfBw => Stage::Rf,
+            Phase::Txpwr => Stage::Txpwr,
             Phase::Exit => Stage::Exit,
             Phase::Record | Phase::RxDck => Stage::RxDck,
             Phase::Iqk => Stage::Iqk,
@@ -595,6 +619,7 @@ impl SetChannel {
             Phase::BbReset => "set_channel_bb: bb reset",
             Phase::RfCh => "set_channel_rf: channel",
             Phase::RfBw => "set_channel_rf: bandwidth",
+            Phase::Txpwr => "set_txpwr",
             Phase::Exit => "set_channel_help(exit)",
             Phase::Record => "rfk record",
             Phase::RxDck => return self.rfk.as_ref().and_then(|r| r.current()),
@@ -1056,8 +1081,13 @@ impl SetChannel {
             Phase::BbTail => { self.bb_reset_list(); Phase::BbReset }
             Phase::BbReset => { self.rf_ch_list(); Phase::RfCh }
             Phase::RfCh => { self.rf_bw_list(); Phase::RfBw }
-            // rtw89_chip_set_txpwr would run here (not in this stage).
-            Phase::RfBw => { self.exit_list(); Phase::Exit }
+            // __rtw89_set_channel: chip->ops->set_txpwr after set_channel.
+            Phase::RfBw => {
+                self.report.txpwr_refused = txpwr::push_set_txpwr(&mut self.prog, &self.ch, &self.plan);
+                self.txpwr = Some(self.plan);
+                Phase::Txpwr
+            }
+            Phase::Txpwr => { self.exit_list(); Phase::Exit }
             Phase::Exit => {
                 // rtw89_chip_rfk_band_changed -> rtw8852c_tssi_scan: returns
                 // at once while TSSI mode is off on path A or B.

@@ -24,7 +24,9 @@
 //! interface (`vif`), and channel switching (`chan`: the channel as Linux
 //! describes it; `channel`: the MAC/BB/RF channel setup and the channel
 //! calibrations RX DCK and IQK (`iqk`), run on a small register-program
-//! engine, `prog`). It is `no_std`, never
+//! engine, `prog`; `txpwr`: the TX power it sets for the channel and the
+//! regulation, with its tables in `txpwr_tables_8852c` or the firmware
+//! file). It is `no_std`, never
 //! allocates, and every piece is driven one bounded step at a time against a
 //! register trait, so the host tests run it against a simulated chip
 //! (`tests/sim`). The 802.11 frames,
@@ -69,6 +71,9 @@ pub mod seq;
 pub mod start;
 pub mod start_regs;
 pub mod tables_8852c;
+pub mod txpwr;
+pub mod txpwr_regs;
+pub mod txpwr_tables_8852c;
 pub mod vif;
 
 /// Register access to the chip's BAR. The service maps BAR2 (the MMIO BAR of
