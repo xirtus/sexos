@@ -48,7 +48,9 @@ impl<C: Conn> Client<C> {
     /// Run by Multipass with the secret from Shibari.
     pub fn authenticate(&mut self, auth: &Auth) -> Result<()> {
         let (mech, ir) = auth.sasl();
-        self.command(&format!("AUTH {mech} {ir}"), 235).map(|_| ())
+        let line = format!("AUTH {mech} {ir}\r\n");
+        if auth.is_secret() { self.io.conn.write_secret(line.as_bytes())?; } else { self.io.send(line.as_bytes())?; }
+        self.expect(235).map(|_| ())
     }
 
     /// Send one message. Recipients come from the caller (To, Cc and Bcc), not the headers.

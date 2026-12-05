@@ -643,7 +643,7 @@ impl Ui {
     }
 
     pub(crate) fn new_field(text: &str, placeholder: &str) -> Kind {
-        Kind::Field(Box::new(FieldState { edit: LineEdit::new(text), placeholder: placeholder.into(), password: false, scroll: 0.0 }))
+        Kind::Field(Box::new(FieldState { edit: LineEdit::new(text), placeholder: placeholder.into(), password: false, scroll: 0.0, multiline: false, vscroll: 0.0 }))
     }
 
     /// Keeps the tab commands enabled only when a document tab strip exists.
@@ -699,6 +699,7 @@ fn measure(kind: &Kind, fonts: &Fonts, theme: &Theme, known: Size<Option<f32>>, 
             let w = if text.is_empty() { ch } else { (tw + iw + pad * 2.0).max(ch * 2.0) };
             Size { width: libm::ceilf(w), height: ch }
         }
+        Kind::Field(f) if f.multiline => Size { width: 200.0, height: ch * 4.0 },
         Kind::Field(_) => Size { width: 200.0, height: ch },
         Kind::Check { text, switch, .. } => Size { width: if *switch { 36.0 } else { 18.0 } + 8.0 + width_of(Face::Sans, body, text), height: ch },
         Kind::Radio { text, .. } => Size { width: 18.0 + 8.0 + width_of(Face::Sans, body, text), height: ch },

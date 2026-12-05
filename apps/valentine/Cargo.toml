@@ -1,0 +1,20 @@
+[package]
+name = "valentine"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Valentine: the SexOS mail app. IMAP and SMTP accounts kept offline, conversations, search, an outbox, rich-text writing, passwords only in the Leeloo keychain."
+
+[[bin]]
+name = "valentine"
+path = "src/main.rs"
+
+[features]
+default = ["sexos"]
+sexos = ["dep:sex-pdx", "dep:sex-app", "weft/sexos"]
+
+[dependencies]
+weft = { path = "../../crates/weft" }
+sex-mail = { path = "../../crates/sex-mail" }
+sex-pdx = { path = "../../crates/sex-pdx", optional = true }
+sex-app = { path = "../../crates/sex-app", optional = true }

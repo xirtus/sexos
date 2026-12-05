@@ -181,6 +181,7 @@ fn program_needs_network(name: &str) -> bool {
         "kaleidoscope"
             | "vegavis"
             | "sexport"
+            | "valentine"
             | "tailor"
             | "tether"
             | "flirt"
