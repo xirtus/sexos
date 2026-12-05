@@ -131,6 +131,9 @@ fn compose_sequences() {
     // An unknown sequence types nothing and ends Compose.
     assert_eq!(seq(&mut k, &[(0x10, false), (0x10, false)]), [Typed::Pending, Typed::Char('q')]);
     assert_eq!(ch(&mut k, 0x2D), Some('x'));
+    // US has no AltGr levels, so right Alt is Compose there: AltGr ' e -> é. The
+    // Menu key stays a key of its own there (context menus), not Compose.
+    assert!(!kb("us").observe(code::MENU, 1));
     // US has no AltGr levels, so right Alt is Compose there: AltGr ' e -> é.
     let mut us = kb("us");
     us.observe(code::ALT_GR, 1); us.observe(code::ALT_GR, 0);
