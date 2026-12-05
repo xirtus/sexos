@@ -4011,12 +4011,20 @@ fn render_password_modal(
 /// The setup assistant (`setup::Setup`): a side rail of steps (check marks on
 /// answered ones) beside the current step, whose missing input is drawn
 /// highlighted. Buttons: Set Up Later on the left; Back and Continue on the right.
+/// A keyboard layout's name (`sex_keymap`), for lists.
+fn keymap_title(name: &str) -> &'static str {
+    sex_keymap::layouts::by_name(name).map_or("?", |i| sex_keymap::layouts::ALL[i].title)
+}
+
 pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, s: &Setup, status: &[u8]) {
     if w < 200 || h < 200 || buf.len() < w * h {
         return;
     }
     gui.clear_hits();
     let pal = noir_palette(Mode::Dark, 0x00F4_3F5E);
+    // The assistant speaks the language picked on its first step from the next frame.
+    let lang = s.speaks();
+    let tr = |id: &str| crate::l10n::t(lang, id);
     let (wi, hi) = (w as i32, h as i32);
     fill_solid(buf, w, h, 0, 0, wi, hi, pal.bg);
 
@@ -4034,9 +4042,9 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
         fill_solid(buf, w, h, cx + rail_w - 14, cy + 1, 14, ch - 2, pal.panel);
         fill_solid(buf, w, h, cx + rail_w, cy + 1, 1, ch - 2, pal.hairline);
         draw_sexos_lips(buf, w, h, cx + rail_w / 2, cy + 44, 64, false);
-        let t = b"Setup Assistant";
-        let tw = g.measure(1, 14, t);
-        draw_sans_bold(buf, w, h, g, cx + (rail_w - tw) / 2, cy + 74, rail_w - 16, 14, t, pal.text);
+        let t = tr("setup-assistant");
+        let tw = g.measure(1, 14, t.as_bytes()).min(rail_w - 16);
+        draw_sans_bold(buf, w, h, g, cx + (rail_w - tw) / 2, cy + 74, rail_w - 16, 14, t.as_bytes(), pal.text);
         let mut ry = cy + 112;
         let cur = s.index();
         for (i, (_, name)) in setup::STEPS.iter().enumerate() {
@@ -4058,7 +4066,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let n = [b'1' + i as u8];
                 draw_sans_sm(buf, w, h, g, dx + 6, dy + 3, 12, &n, pal.text);
             }
-            draw_sans(buf, w, h, g, cx + 54, ry + 9, rail_w - 66, name.as_bytes(), if here { pal.text } else if reach { pal.text } else { pal.text_dim });
+            draw_sans(buf, w, h, g, cx + 54, ry + 9, rail_w - 66, tr(name).as_bytes(), if here { pal.text } else if reach { pal.text } else { pal.text_dim });
             if reach && !here { gui.push_hit(cx + 12, ry, rail_w - 24, 36, act); }
             ry += 42;
         }
@@ -4067,19 +4075,21 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
     // The step itself.
     let px = cx + rail_w + 32;
     let pw = cw - rail_w - 64;
-    let (title, sub): (&[u8], &[u8]) = match s.step {
-        Step::Layout => (b"Welcome to SexOS", b"A few quick choices and the desktop is yours. First, your keyboard layout."),
-        Step::Zone => (b"Choose Your Time Zone", b"Type a city or region to narrow the list, then pick yours."),
-        Step::Account => (b"Create Your Account", b"Your name greets you on the lock screen; a password locks it and protects your files."),
-        Step::Idle => (b"Screen & Lock", b"What the computer does when you step away."),
-        Step::Done => (b"You're All Set", b"Everything here can be changed later in Tatami."),
+    let (title, sub) = match s.step {
+        Step::Language => ("setup-welcome", if s.problem == setup::Needs::Language { "setup-needs-language" } else { "setup-pick-language" }),
+        Step::Layout => ("setup-keyboard-title", "setup-keyboard-sub"),
+        Step::Zone => ("setup-zone-title", "setup-zone-sub"),
+        Step::Account => ("setup-account-title", "setup-account-sub"),
+        Step::Idle => ("setup-step-idle", "setup-idle-sub"),
+        Step::Done => ("setup-done-title", "setup-done-sub"),
     };
     if !rail {
-        let n = [b'1' + s.index().min(3) as u8];
-        draw_sans_sm(buf, w, h, g, px, cy + 18, 120, if s.step == Step::Done { b"Done" } else { &n }, pal.accent);
+        let n = [b'1' + s.index().min(setup::STEPS.len() - 1) as u8];
+        draw_sans_sm(buf, w, h, g, px, cy + 18, 120, if s.step == Step::Done { b"\xE2\x9C\x93" } else { &n }, pal.accent);
     }
-    draw_sans_bold(buf, w, h, g, px, cy + 36, pw, 20, title, pal.text);
-    draw_sans(buf, w, h, g, px, cy + 68, pw, sub, pal.text_dim);
+    draw_sans_bold(buf, w, h, g, px, cy + 36, pw, 20, tr(title).as_bytes(), pal.text);
+    let sub_ink = if s.problem == setup::Needs::Language { pal.danger } else { pal.text_dim };
+    draw_sans(buf, w, h, g, px, cy + 68, pw, tr(sub).as_bytes(), sub_ink);
     let body_top = cy + 102;
     let by = cy + ch - 52;
     let body_h = by - 44 - body_top;
@@ -4087,15 +4097,76 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
     let bad = pal.danger;
     let mut ry = body_top;
     match s.step {
+        Step::Language => {
+            // Every language by its own name, its English name under it. Nothing is
+            // picked for the person: English carries a "Suggested" chip until then.
+            let n = sex_l10n::LANGUAGES.len();
+            let cols = if pw >= 420 { 2 } else { 1 };
+            let rows = (n + cols - 1) / cols;
+            let row_h = (body_h / rows as i32).clamp(26, 40);
+            let gap = 8;
+            let col_w = (pw - gap * (cols as i32 - 1)) / cols as i32;
+            let ring = s.problem == setup::Needs::Language;
+            for (i, l) in sex_l10n::LANGUAGES.iter().enumerate() {
+                let (c, r) = (i / rows, i % rows);
+                let (x, y) = (px + c as i32 * (col_w + gap), ry + r as i32 * row_h);
+                let sel = s.language == Some(i);
+                let act = UiAction::SetupPick(i);
+                let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
+                fill_rounded_rect(buf, w, h, x, y, col_w, row_h - 4, 7, fill);
+                if ring && i == setup::SUGGESTED_LANGUAGE { draw_noir_well(buf, w, h, x, y, col_w, row_h - 4, 7, pal.danger, &pal); fill_rounded_rect(buf, w, h, x + 1, y + 1, col_w - 2, row_h - 6, 6, fill); }
+                let ty = y + (row_h - 4 - 16) / 2;
+                let nw = g.measure(0, 13, l.native.as_bytes());
+                draw_sans(buf, w, h, g, x + 12, ty, col_w - 60, l.native.as_bytes(), pal.text);
+                let room = col_w - 60 - nw - 8;
+                if l.english != l.native && row_h >= 30 && g.measure(0, 11, l.english.as_bytes()) <= room {
+                    draw_sans_sm(buf, w, h, g, x + 20 + nw, ty + 1, room, l.english.as_bytes(), pal.text_dim);
+                }
+                if s.language.is_none() && i == setup::SUGGESTED_LANGUAGE {
+                    let chip = tr("language-suggested");
+                    let tw = g.measure(0, 11, chip.as_bytes());
+                    let chip_x = x + col_w - tw - 24;
+                    fill_rounded_rect(buf, w, h, chip_x, ty, tw + 14, 16, 8, mix_rgb(pal.accent, pal.well, 90));
+                    draw_sans_sm(buf, w, h, g, chip_x + 7, ty + 1, tw + 4, chip.as_bytes(), pal.text);
+                }
+                if sel { panes::draw_check(buf, w, h, x + col_w - 26, ty, pal.accent); }
+                gui.push_hit(x, y, col_w, row_h - 4, act);
+            }
+        }
         Step::Layout => {
-            for (i, l) in LAYOUTS.iter().enumerate() {
+            // Every layout, the picked language's suggestions first, in two columns.
+            let mut order = [0usize; 32];
+            let mut n = 0;
+            for pass in [true, false] {
+                for i in 0..LAYOUTS.len().min(32) {
+                    if s.suggests_layout(i) == pass && n < order.len() { order[n] = i; n += 1; }
+                }
+            }
+            let cols = if pw >= 420 { 2 } else { 1 };
+            let rows = (n + cols - 1) / cols;
+            let row_h = (body_h / rows.max(1) as i32).clamp(26, 42);
+            let gap = 8;
+            let col_w = (pw - gap * (cols as i32 - 1)) / cols as i32;
+            let us = tr("setup-layout-us");
+            let chip = tr("language-suggested");
+            for (k, &i) in order[..n].iter().enumerate() {
+                let (c, r) = (k / rows, k % rows);
+                let (x, y) = (px + c as i32 * (col_w + gap), ry + r as i32 * row_h);
                 let sel = i == s.layout;
-                fill_rounded_rect(buf, w, h, px, ry, pw, 36, 8, if sel { pal.selection } else { pal.well });
-                let name = if *l == "us" { "U.S. English (QWERTY)" } else { l };
-                draw_sans(buf, w, h, g, px + 14, ry + 10, pw - 48, panes::pretty(name).as_bytes(), pal.text);
-                if sel { panes::draw_check(buf, w, h, px + pw - 28, ry + 11, pal.accent); }
-                gui.push_hit(px, ry, pw, 36, UiAction::SetupPick(i));
-                ry += 42;
+                let act = UiAction::SetupPick(i);
+                let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
+                fill_rounded_rect(buf, w, h, x, y, col_w, row_h - 6, 8, fill);
+                let ty = y + (row_h - 6 - 16) / 2;
+                let name = if LAYOUTS[i] == "us" { us.as_str() } else { keymap_title(LAYOUTS[i]) };
+                draw_sans(buf, w, h, g, x + 14, ty, col_w - 48, name.as_bytes(), pal.text);
+                if s.suggests_layout(i) && !sel {
+                    let tw = g.measure(0, 11, chip.as_bytes());
+                    let chip_x = x + col_w - tw - 24;
+                    fill_rounded_rect(buf, w, h, chip_x, ty, tw + 14, 16, 8, mix_rgb(pal.accent, pal.well, 90));
+                    draw_sans_sm(buf, w, h, g, chip_x + 7, ty + 1, tw + 4, chip.as_bytes(), pal.text);
+                }
+                if sel { panes::draw_check(buf, w, h, x + col_w - 28, ty, pal.accent); }
+                gui.push_hit(x, y, col_w, row_h - 6, act);
             }
         }
         Step::Zone => {
@@ -4107,19 +4178,19 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 fill_solid(buf, w, h, px + 13 + cw2, ry + 8, 2, 16, pal.accent);
             } else {
                 fill_solid(buf, w, h, px + 12, ry + 8, 2, 16, pal.accent);
-                draw_sans(buf, w, h, g, px + 18, ry + 8, pw - 30, b"Search: city or region", pal.text_dim);
+                draw_sans(buf, w, h, g, px + 18, ry + 8, pw - 30, tr("setup-zone-search").as_bytes(), pal.text_dim);
             }
             ry += 42;
             let mut list = [0usize; 64];
             let mut n = 0;
             for z in s.zones().take(64) { list[n] = z; n += 1; }
             if n == 0 {
-                draw_sans(buf, w, h, g, px + 4, ry + 6, pw - 8, b"Nothing matches. Delete some letters to see more zones.", bad);
+                draw_sans(buf, w, h, g, px + 4, ry + 6, pw - 8, tr("setup-zone-none").as_bytes(), bad);
             }
             let rows = ((body_h - 42) / 30).clamp(3, 10) as usize;
             let at_sel = list[..n].iter().position(|z| *z == s.zone).unwrap_or(0);
             let first = at_sel.saturating_sub(rows / 2).min(n.saturating_sub(rows));
-            let suggested = setup::suggested_zone();
+            let suggested = s.suggested_zone();
             for &z in &list[first..(first + rows).min(n)] {
                 let sel = z == s.zone;
                 let act = UiAction::SetupPick(z);
@@ -4127,11 +4198,11 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 fill_rounded_rect(buf, w, h, px, ry, pw, 26, 6, fill);
                 draw_sans_sm(buf, w, h, g, px + 12, ry + 6, pw - 120, ZONES[z].as_bytes(), if sel { pal.text } else { pal.text_dim });
                 if z == suggested {
-                    let chip = b"Suggested";
-                    let tw = g.measure(0, 11, chip);
+                    let chip = tr("language-suggested");
+                    let tw = g.measure(0, 11, chip.as_bytes());
                     let chip_x = px + pw - tw - 50;
                     fill_rounded_rect(buf, w, h, chip_x, ry + 5, tw + 14, 16, 8, mix_rgb(pal.accent, pal.well, 90));
-                    draw_sans_sm(buf, w, h, g, chip_x + 7, ry + 6, tw + 4, chip, pal.text);
+                    draw_sans_sm(buf, w, h, g, chip_x + 7, ry + 6, tw + 4, chip.as_bytes(), pal.text);
                 }
                 if sel { panes::draw_check(buf, w, h, px + pw - 26, ry + 6, pal.accent); }
                 gui.push_hit(px, ry, pw, 26, act);
@@ -4142,10 +4213,10 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
             // Your name, as the lock screen and Users & Accounts show it.
             let name_focus = s.field == setup::Field::Name;
             let empty = s.name_len == 0;
-            draw_sans_sm(buf, w, h, g, px + 2, ry, pw, if empty { b"Your name (still to fill in)" } else { b"Your name" }, if empty { pal.accent } else { pal.text_dim });
+            draw_sans_sm(buf, w, h, g, px + 2, ry, pw, tr(if empty { "setup-name-missing" } else { "setup-name" }).as_bytes(), if empty { pal.accent } else { pal.text_dim });
             draw_noir_well(buf, w, h, px, ry + 20, pw, 34, 9, if name_focus || empty { pal.accent } else { pal.hairline }, &pal);
             if empty && !name_focus {
-                draw_sans(buf, w, h, g, px + 14, ry + 29, pw - 28, b"Shown on the lock screen", pal.text_dim);
+                draw_sans(buf, w, h, g, px + 14, ry + 29, pw - 28, tr("setup-name-placeholder").as_bytes(), pal.text_dim);
             } else {
                 draw_sans(buf, w, h, g, px + 14, ry + 29, pw - 28, s.name(), pal.text);
             }
@@ -4155,9 +4226,9 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
             }
             gui.push_hit(px, ry + 20, pw, 34, UiAction::SetupFocus(0));
             ry += 66;
-            let boxes: [(setup::Field, &[u8], usize); 2] = [
-                (setup::Field::Password, b"Password", s.password_len),
-                (setup::Field::Confirm, b"Confirm password", s.confirm_len),
+            let boxes: [(setup::Field, &str, usize); 2] = [
+                (setup::Field::Password, "setup-password", s.password_len),
+                (setup::Field::Confirm, "setup-confirm", s.confirm_len),
             ];
             let half = (pw - 16) / 2;
             for (k, (f, label, len)) in boxes.iter().enumerate() {
@@ -4165,7 +4236,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let focused = s.field == *f;
                 let wrong = *f == setup::Field::Confirm && matches!(problem, setup::Needs::Confirm | setup::Needs::Mismatch);
                 let wants = *f == setup::Field::Confirm && s.needs() == setup::Needs::Confirm;
-                draw_sans_sm(buf, w, h, g, bx + 2, ry, half, label, if wrong { bad } else { pal.text_dim });
+                draw_sans_sm(buf, w, h, g, bx + 2, ry, half, tr(label).as_bytes(), if wrong { bad } else { pal.text_dim });
                 let ring = if wrong { bad } else if focused || wants { pal.accent } else { pal.hairline };
                 draw_noir_well(buf, w, h, bx, ry + 20, half, 34, 9, ring, &pal);
                 let dots = (*len).min(24) as i32;
@@ -4174,14 +4245,14 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 gui.push_hit(bx, ry + 20, half, 34, UiAction::SetupFocus(k as u8 + 1));
             }
             ry += 66;
-            let (hint, col): (&[u8], u32) = match (problem, s.needs()) {
-                (setup::Needs::Mismatch, _) => (b"The passwords don't match. Type it again in Confirm.", bad),
-                (setup::Needs::Confirm, _) => (b"Type the same password again in Confirm.", bad),
-                (_, setup::Needs::Confirm) => (b"Now type it again in Confirm.", pal.accent),
-                _ if s.password_len == 0 => (b"Leave both empty to use SexOS without a password.", pal.text_dim),
-                _ => (b"Passwords match.", pal.text_dim),
+            let (hint, col) = match (problem, s.needs()) {
+                (setup::Needs::Mismatch, _) => ("setup-password-mismatch", bad),
+                (setup::Needs::Confirm, _) => ("setup-password-confirm-needed", bad),
+                (_, setup::Needs::Confirm) => ("setup-password-confirm-now", pal.accent),
+                _ if s.password_len == 0 => ("setup-password-none", pal.text_dim),
+                _ => ("setup-password-match", pal.text_dim),
             };
-            draw_sans_sm(buf, w, h, g, px + 2, ry, pw, hint, col);
+            draw_sans_sm(buf, w, h, g, px + 2, ry, pw, tr(hint).as_bytes(), col);
             ry += 30;
             // Leeloo Multipass: the phone sign-in slot.
             let card_h = 104.min(by - 52 - ry).max(60);
@@ -4195,14 +4266,10 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 fill_rounded_rect(buf, w, h, fx + 3, fy + 3, f - 6, f - 6, 2, pal.control);
             }
             let tx = qx + q + 16;
-            draw_sans_bold(buf, w, h, g, tx, ry + 14, pw - q - 40, 14, b"Sign in with your phone", pal.text);
-            let line: &[u8] = if setup::multipass_ready() {
-                b"Scan the code with Leeloo Multipass on your phone."
-            } else {
-                b"Leeloo Multipass sign-in is coming soon: scan a code with your phone."
-            };
-            draw_sans_sm(buf, w, h, g, tx, ry + 38, pw - q - 40, line, pal.text_dim);
-            draw_sans_sm(buf, w, h, g, tx, ry + 58, pw - q - 40, b"Add it later in Users & Accounts.", pal.text_dim);
+            draw_sans_bold(buf, w, h, g, tx, ry + 14, pw - q - 40, 14, tr("setup-phone-title").as_bytes(), pal.text);
+            let line = tr(if setup::multipass_ready() { "setup-phone-ready" } else { "setup-phone-soon" });
+            draw_sans_sm(buf, w, h, g, tx, ry + 38, pw - q - 40, line.as_bytes(), pal.text_dim);
+            draw_sans_sm(buf, w, h, g, tx, ry + 58, pw - q - 40, tr("setup-phone-later").as_bytes(), pal.text_dim);
         }
         Step::Idle => {
             for (i, (label, ..)) in setup::IDLE.iter().enumerate() {
@@ -4210,7 +4277,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let act = UiAction::SetupPick(i);
                 let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
                 fill_rounded_rect(buf, w, h, px, ry, pw, 40, 8, fill);
-                draw_sans_sm(buf, w, h, g, px + 14, ry + 13, pw - 48, label.as_bytes(), if sel { pal.text } else { pal.text_dim });
+                draw_sans_sm(buf, w, h, g, px + 14, ry + 13, pw - 48, tr(label).as_bytes(), if sel { pal.text } else { pal.text_dim });
                 if sel { panes::draw_check(buf, w, h, px + pw - 28, ry + 13, pal.accent); }
                 gui.push_hit(px, ry, pw, 40, act);
                 ry += 46;
@@ -4218,18 +4285,22 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
         }
         Step::Done => {
             let zone = ZONES.get(s.zone).copied().unwrap_or("UTC");
-            let rows: [(&[u8], &[u8]); 2] = [
-                (b"Time zone", zone.as_bytes()),
-                (b"Password", if s.has_password { b"Set" } else { b"None" }),
+            let language = sex_l10n::LANGUAGES.get(lang).map_or("English", |l| l.native);
+            let password = tr(if s.has_password { "setup-done-password-set" } else { "setup-done-password-none" });
+            let rows: [(String, &str); 3] = [
+                (tr("setup-done-language"), language),
+                (tr("setup-done-zone"), zone),
+                (tr("setup-done-password"), password.as_str()),
             ];
             for (k, v) in rows {
+                let (k, v) = (k.as_bytes(), v.as_bytes());
                 fill_rounded_rect(buf, w, h, px, ry, pw, 34, 8, pal.well);
                 draw_sans(buf, w, h, g, px + 14, ry + 9, pw / 2, k, pal.text_dim);
                 let vw = g.measure(0, 13, v).min(pw / 2);
                 draw_sans(buf, w, h, g, px + pw - 14 - vw, ry + 9, pw / 2, v, pal.text);
                 ry += 40;
             }
-            draw_sans(buf, w, h, g, px, ry + 10, pw, b"Opening Tatami...", pal.text_dim);
+            draw_sans(buf, w, h, g, px, ry + 10, pw, tr("setup-done-opening").as_bytes(), pal.text_dim);
         }
     }
 
@@ -4243,28 +4314,33 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
         gui.push_hit(x, by, bw, 32, act);
     };
     if s.step != Step::Done {
+        let (finish, without, plain) = (tr("setup-finish-button"), tr("setup-continue-no-password"), tr("setup-continue"));
         let mut next: &[u8] = match s.step {
-            Step::Idle => b"Finish",
-            Step::Account if s.password_len == 0 => b"Continue Without Password",
-            _ => b"Continue",
+            Step::Idle => finish.as_bytes(),
+            Step::Account if s.password_len == 0 => without.as_bytes(),
+            _ => plain.as_bytes(),
         };
-        let back_w = if s.step != Step::Layout { 88 + 8 } else { 0 };
+        let back_label = tr("setup-back");
+        let back_bw = (g.measure(0, 13, back_label.as_bytes()) + 32).max(88);
+        let back_w = if s.step != Step::Language { back_bw + 8 } else { 0 };
+        let later_label = tr("setup-later");
+        let later_w = (g.measure(0, 13, later_label.as_bytes()) + 24).max(120);
         let mut nw = (g.measure(0, 13, next) + 36).max(112);
         // Narrow windows: the short label first, then Set Up Later above the row,
         // so no two buttons ever overlap.
-        if 120 + 8 + back_w + nw > pw && s.step == Step::Account {
-            next = b"Continue";
-            nw = 112;
+        if later_w + 8 + back_w + nw > pw && s.step == Step::Account {
+            next = plain.as_bytes();
+            nw = (g.measure(0, 13, next) + 36).max(112);
         }
-        let later_y = if 120 + 8 + back_w + nw > pw { by - 40 } else { by };
-        draw_candy_button(buf, w, h, px, later_y, 120, 32, 9, ButtonStyle::Normal, gui.btn_state(UiAction::SetupSkip), &pal);
-        let lw = g.measure(0, 13, b"Set Up Later").min(108);
-        draw_sans(buf, w, h, g, px + (120 - lw) / 2, later_y + 8, 108, b"Set Up Later", button_text_color(ButtonStyle::Normal, &pal));
-        gui.push_hit(px, later_y, 120, 32, UiAction::SetupSkip);
-        let blocked = s.needs() == setup::Needs::Zone;
+        let later_y = if later_w + 8 + back_w + nw > pw { by - 40 } else { by };
+        draw_candy_button(buf, w, h, px, later_y, later_w, 32, 9, ButtonStyle::Normal, gui.btn_state(UiAction::SetupSkip), &pal);
+        let lw = g.measure(0, 13, later_label.as_bytes()).min(later_w - 12);
+        draw_sans(buf, w, h, g, px + (later_w - lw) / 2, later_y + 8, later_w - 12, later_label.as_bytes(), button_text_color(ButtonStyle::Normal, &pal));
+        gui.push_hit(px, later_y, later_w, 32, UiAction::SetupSkip);
+        let blocked = matches!(s.needs(), setup::Needs::Zone | setup::Needs::Language);
         button(buf, g, gui, px + pw - nw, nw, next, if blocked { ButtonStyle::Disabled } else { ButtonStyle::Primary }, UiAction::SetupNext);
-        if s.step != Step::Layout {
-            button(buf, g, gui, px + pw - nw - 8 - 88, 88, b"Back", ButtonStyle::Normal, UiAction::SetupBack);
+        if s.step != Step::Language {
+            button(buf, g, gui, px + pw - nw - 8 - back_bw, back_bw, back_label.as_bytes(), ButtonStyle::Normal, UiAction::SetupBack);
         }
     }
 }
@@ -4762,6 +4838,22 @@ mod snapshots {
         dump("menu", &buf, w, h);
         gui.menu = None;
         let mut s = Setup::new();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup0-language", &buf, w, h);
+        s.next();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup0-language-missing", &buf, w, h);
+        for tag in ["ja", "he", "ka", "uk"] {
+            let mut t = Setup::new();
+            t.pick(sex_l10n::LANGUAGES.iter().position(|l| l.tag == tag).unwrap());
+            render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &t, b"");
+            dump(&format!("setup0-language-{tag}"), &buf, w, h);
+            t.next();
+            render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &t, b"");
+            dump(&format!("setup1-keyboard-{tag}"), &buf, w, h);
+        }
+        s.pick(sex_l10n::LANGUAGES.iter().position(|l| l.tag == "de").unwrap());
+        s.next();
         render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
         dump("setup1-welcome", &buf, w, h);
         s.next();

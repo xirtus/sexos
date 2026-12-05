@@ -13,6 +13,7 @@ extern crate alloc;
 mod about;
 mod candy_gui;
 mod facts;
+mod l10n;
 mod grants;
 mod lang_packs;
 mod model;
