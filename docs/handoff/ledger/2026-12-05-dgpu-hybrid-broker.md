@@ -14,3 +14,7 @@ Plan: https://claude.ai/artifact/24vBb3sHXASRYTQouWyEyc (stages 0-5; thread "Swi
   only index 0 was ever sent), new `CTL_DGPU_USE` (9) = use kind | count << 2. Kernel: two match arms widened.
 - Spindle `gpu nvidia auto|on|off|status|aml`. Start/Release/Revoke are logged only until the driver (stage 3)
   and the kernel lease release (stage 1) exist.
+- v327 probe: `PG00._ON` fails (ok=0, `_STA` stays 0), `PEG1._PS0` and `PEGP._PS0` fail too, root port link reads
+  active x8 (lnksta 0x3084) yet the GPU never answers. Every failing `_PS0/_PS3/_ON/_OFF` now logs its AmlError,
+  and `gpu nvidia aml` follows the names each power method uses two levels down (methods, fields with their
+  regions) under `[sexacpi.gpu.aml]`.

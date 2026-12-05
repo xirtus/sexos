@@ -462,7 +462,11 @@ fn resource_on(aml: &Aml, r: &AmlName) -> Option<bool> { eval_int(aml, r, "_STA"
 /// still reads 1 after `_OFF`, and a power-on that trusted it never ran `_ON`.
 fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &mut String, cut: &mut Vec<AmlName>) -> usize {
     use core::fmt::Write;
-    if eval(aml, dev, "_PS3", Vec::new()).is_some() { let _ = write!(log, " {}._PS3", dev); }
+    match eval_result(aml, dev, "_PS3", Vec::new()) {
+        Ok(Some(_)) => { let _ = write!(log, " {}._PS3", dev); }
+        Ok(None) => {}
+        Err(e) => { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " {}._PS3=err \"{}\"", dev, m); }
+    }
     let mut off = 0;
     for r in resources(aml, dev).iter().rev() {
         if needed_elsewhere(aml, all, ours, r) { let _ = write!(log, " {}=shared", r); continue; }
@@ -470,6 +474,7 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
         let res = eval_result(aml, r, "_OFF", Vec::new());
         let sta = resource_on(aml, r);
         let _ = write!(log, " {}._OFF sta={} ok={}", r, match sta { Some(true) => "1", Some(false) => "0", None => "none" }, res.is_ok() as u8);
+        if let Err(e) = &res { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " err=\"{}\"", m); }
         if res.is_ok() { off += 1; cut.push(r.clone()); }
     }
     off
@@ -484,9 +489,12 @@ fn acpi_on(aml: &Aml, dev: &AmlName, cut: &[AmlName], log: &mut String) {
         if !cut.contains(&r) && resource_on(aml, &r) == Some(true) { let _ = write!(log, " {}=on", r); continue; }
         let res = eval_result(aml, &r, "_ON", Vec::new());
         let _ = write!(log, " {}._ON ok={} sta={}>{}", r, res.is_ok() as u8, before, sta(&r));
+        if let Err(e) = &res { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " err=\"{}\"", m); }
     }
-    let res = eval_result(aml, dev, "_PS0", Vec::new());
-    let _ = write!(log, " {}._PS0={}", dev, match res { Ok(Some(_)) | Ok(None) => "ok", Err(_) => "err" });
+    match eval_result(aml, dev, "_PS0", Vec::new()) {
+        Ok(_) => { let _ = write!(log, " {}._PS0=ok", dev); }
+        Err(e) => { let mut m = alloc::format!("{:?}", e); m.truncate(120); let _ = write!(log, " {}._PS0=err \"{}\"", dev, m); }
+    }
 }
 
 struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool }
@@ -673,36 +681,87 @@ pub(crate) fn drive_all(aml: &Aml, parked: &mut [Parked]) {
     for p in parked.iter_mut() { drive(aml, p, now); }
 }
 
-/// `gpu nvidia aml`: the bytecode of the firmware methods the GPU's power uses, for a
-/// power path that does not come back. Lines `[sexacpi.aml] name=... len=... hex=...`.
+/// One namespace object, for the firmware dump: kind and what it reads or writes.
+fn describe(o: &Object) -> String {
+    use acpi::aml::object::FieldUnitKind as K;
+    let mut d = match o {
+        Object::FieldUnit(f) => {
+            let region = match &f.kind { K::Normal { region } | K::Bank { region, .. } => alloc::format!("{}", **region), K::Index { .. } => String::from("index_field") };
+            alloc::format!("FieldUnit bit={} len={} flags={:#x} region={}", f.bit_index, f.bit_length, f.flags.0, region)
+        }
+        other => alloc::format!("{}", other),
+    };
+    d.truncate(240);
+    d
+}
+/// 4-character name segments (and dual names) a method's bytecode mentions.
+fn names_in(code: &[u8]) -> Vec<String> {
+    let seg = |b: &[u8]| b.len() >= 4 && (b[0].is_ascii_uppercase() || b[0] == b'_') && b[1..4].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_');
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i + 4 <= code.len() {
+        if code[i] == 0x2E && i + 9 <= code.len() && seg(&code[i + 1..]) && seg(&code[i + 5..]) {
+            let root = i > 0 && code[i - 1] == b'\\';
+            let n = alloc::format!("{}{}.{}", if root { "\\" } else { "" }, String::from_utf8_lossy(&code[i + 1..i + 5]), String::from_utf8_lossy(&code[i + 5..i + 9]));
+            if !out.contains(&n) { out.push(n); }
+            i += 9;
+            continue;
+        }
+        if seg(&code[i..]) {
+            let root = i > 0 && code[i - 1] == b'\\';
+            let n = alloc::format!("{}{}", if root { "\\" } else { "" }, String::from_utf8_lossy(&code[i..i + 4]));
+            if !out.contains(&n) { out.push(n); }
+            i += 4;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `gpu nvidia aml`: the bytecode of the firmware methods the GPU's power uses, and of
+/// every method, field and region they name (two levels down), for a power path that
+/// does not come back. Lines `[sexacpi.gpu.aml] name= kind=` then `name= at= hex=`.
 fn dump_power_aml(aml: &Aml, p: &Parked) {
     use core::fmt::Write;
-    let mut names: Vec<AmlName> = Vec::new();
-    bounded(|| {
-        for node in [&p.port_node, &p.gpu_node].into_iter().flatten() {
-            for m in ["_PS0", "_PS3", "_PR0", "_PR3", "_STA", "_S0W"] {
-                if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", node.as_string(), m)) { names.push(n); }
-            }
-            for r in resources(aml, node) {
-                for m in ["_ON", "_OFF", "_STA"] {
-                    if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", r.as_string(), m)) { names.push(n); }
-                }
-            }
-        }
-    });
-    for n in names {
-        let found = aml.namespace.lock().get(n.clone()).ok().map(|o| match &*o {
-            Object::Method { code, flags } => (alloc::format!("method args={}", flags.arg_count()), code.clone()),
-            other => (alloc::format!("{}", other), Vec::new()),
-        });
-        let Some((kind, code)) = found else { serial_println!("[sexacpi.aml] name={} absent=1", n); continue };
-        serial_println!("[sexacpi.aml] name={} kind=\"{}\" len={}", n, kind, code.len());
-        for (i, chunk) in code.chunks(64).enumerate().take(64) {
-            let mut hex = String::new();
-            for b in chunk { let _ = write!(hex, "{:02x}", b); }
-            serial_println!("[sexacpi.aml] name={} at={} hex={}", n, i * 64, hex);
+    let mut todo: Vec<(AmlName, u8)> = Vec::new();
+    for node in [&p.port_node, &p.gpu_node].into_iter().flatten() {
+        for m in ["_PS0", "_PS3", "_PR0", "_PR3", "_STA", "_S0W", "_DSM", "_PRW"] {
+            if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", node.as_string(), m)) { todo.push((n, 0)); }
         }
     }
+    let res: Vec<AmlName> = bounded(|| [&p.port_node, &p.gpu_node].into_iter().flatten().flat_map(|n| resources(aml, n)).collect());
+    for r in res { for m in ["_ON", "_OFF", "_STA"] { if let Ok(n) = AmlName::from_str(&alloc::format!("{}.{}", r.as_string(), m)) { todo.push((n, 0)); } } }
+    let mut seen: Vec<AmlName> = Vec::new();
+    let mut lines = 0usize;
+    while let Some((n, depth)) = (!todo.is_empty()).then(|| todo.remove(0)) {
+        if seen.contains(&n) || seen.len() >= 120 || lines >= 1500 { continue; }
+        seen.push(n.clone());
+        let got = aml.namespace.lock().get(n.clone()).ok();
+        let Some(o) = got else { serial_println!("[sexacpi.gpu.aml] name={} absent=1", n); continue };
+        let (kind, code) = match &*o {
+            Object::Method { code, flags } => (alloc::format!("Method args={} serialized={}", flags.arg_count(), (flags.0 >> 3) & 1), Some(code.clone())),
+            other => (describe(other), None),
+        };
+        serial_println!("[sexacpi.gpu.aml] name={} depth={} kind=\"{}\" len={}", n, depth, kind, code.as_ref().map_or(0, |c| c.len()));
+        lines += 1;
+        let Some(code) = code else { continue };
+        for (i, chunk) in code.chunks(64).enumerate().take(48) {
+            let mut hex = String::new();
+            for b in chunk { let _ = write!(hex, "{:02x}", b); }
+            serial_println!("[sexacpi.gpu.aml] name={} at={} hex={}", n, i * 64, hex);
+            lines += 1;
+        }
+        if depth >= 2 { continue; }
+        let scope = n.parent().unwrap_or_else(|_| AmlName::root());
+        for word in names_in(&code) {
+            let Ok(rel) = AmlName::from_str(&word) else { continue };
+            if let Ok((full, _)) = aml.namespace.lock().search(&rel, &scope) {
+                if !seen.contains(&full) { todo.push((full, depth + 1)); }
+            }
+        }
+    }
+    serial_println!("[sexacpi.gpu.aml] done objects={} lines={}", seen.len(), lines);
 }
 
 // ── Bring-up ───────────────────────────────────────────────────────────────
