@@ -21,10 +21,12 @@ pub mod catalogs;
 pub mod fluent;
 pub mod format;
 pub mod languages;
+pub mod more;
 pub mod names;
 pub mod plural;
 pub mod translit;
 
 pub use fluent::{serves, Arg, Catalog, Problem, Strings};
 pub use languages::{language, Conventions, DateOrder, Direction, Input, Language, Review, Script, Weekday, LANGUAGES, TAGS};
+pub use more::{more, MORE};
 pub use plural::plural;

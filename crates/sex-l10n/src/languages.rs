@@ -12,7 +12,12 @@ pub enum Direction { Ltr, Rtl }
 
 /// The writing system, which decides the fonts and the input method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Script { Latin, Cyrillic, Greek, Georgian, Hebrew, Han, HanTraditional, Japanese, Hangul }
+pub enum Script {
+    Latin, Cyrillic, Greek, Georgian, Hebrew, Han, HanTraditional, Japanese, Hangul,
+    // Scripts of the languages in `crate::more` (written, not offered until drawn well).
+    Arabic, Armenian, Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Sinhala,
+    Thai, Lao, Khmer, Myanmar, Ethiopic,
+}
 
 /// How the language is typed beyond a plain keyboard layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +84,14 @@ pub struct Conventions {
     pub quotes: (&'static str, &'static str),
     /// A space before `%` (French, German... written with a no-break space).
     pub percent_space: bool,
+    /// `%` goes before the number (Turkish `%50`, Basque `% 50` with `percent_space`).
+    pub percent_first: bool,
+    /// Text between hours and minutes (`:`; Finnish and Danish write `14.05`).
+    pub time_sep: &'static str,
+    /// South Asian grouping: the last three digits, then twos (`12,34,567`).
+    pub group_lakh: bool,
+    /// The ten digits the culture writes, `0` first (Persian `۰۱۲۳۴۵۶۷۸۹`); empty for 0-9.
+    pub digits: &'static str,
 }
 
 /// One language SexOS speaks.
@@ -102,8 +115,8 @@ pub struct Language {
 }
 
 
-const fn c(decimal: char, group: char, group_min: u8, date_order: DateOrder, date_sep: &'static str, date_end: &'static str, pad: bool, clock24: bool, first_weekday: Weekday, quotes: (&'static str, &'static str), percent_space: bool) -> Conventions {
-    Conventions { decimal, group, group_min, date_order, date_sep, date_end, pad_day_month: pad, clock24, am: "AM", pm: "PM", ampm_first: false, first_weekday, quotes, percent_space }
+pub(crate) const fn c(decimal: char, group: char, group_min: u8, date_order: DateOrder, date_sep: &'static str, date_end: &'static str, pad: bool, clock24: bool, first_weekday: Weekday, quotes: (&'static str, &'static str), percent_space: bool) -> Conventions {
+    Conventions { decimal, group, group_min, date_order, date_sep, date_end, pad_day_month: pad, clock24, am: "AM", pm: "PM", ampm_first: false, first_weekday, quotes, percent_space, percent_first: false, time_sep: ":", group_lakh: false, digits: "" }
 }
 
 use DateOrder::*;
@@ -153,7 +166,7 @@ pub const LANGUAGES: &[Language] = &[
         conventions: c(',', '\u{a0}', 2, Dmy, ".", "", true, true, Monday, ("\u{201e}", "\u{201d}"), false), review: Review::MachineDraft },
     Language { tag: "tr", english: "Turkish", native: "Türkçe", script: Script::Latin, direction: Direction::Ltr, input: Input::Keys,
         keyboards: &["tr", "tr-f"], zone: "Europe/Istanbul",
-        conventions: c(',', '.', 1, Dmy, ".", "", true, true, Monday, ("\u{201c}", "\u{201d}"), false), review: Review::MachineDraft },
+        conventions: Conventions { percent_first: true, ..c(',', '.', 1, Dmy, ".", "", true, true, Monday, ("\u{201c}", "\u{201d}"), false) }, review: Review::MachineDraft },
     Language { tag: "ja", english: "Japanese", native: "日本語", script: Script::Japanese, direction: Direction::Ltr, input: Input::Japanese,
         keyboards: &["jp", "us"], zone: "Asia/Tokyo",
         conventions: c('.', ',', 1, Ymd, "/", "", true, true, Sunday, ("\u{300c}", "\u{300d}"), false), review: Review::MachineDraft },
