@@ -2943,6 +2943,24 @@ fn draw_frame_meter_hud(fb:*mut u32,w:usize,h:usize,total:usize,scene:&scene::Sc
     }
 }
 
+/// Shell's exclusive program surface, when one is presented: draws its pixel page
+/// edge to edge (unless only the cursor moves) and returns true. Desktop body,
+/// chrome and the program tray are then skipped; overlays still draw on top.
+fn paint_fullscreen(fb:*mut u32,w:usize,total:usize,scene:&scene::SceneSnapshot,cursor_only:bool)->bool{
+    let sid = unsafe { FULLSCREEN_SURFACE };
+    if sid == 0 { return false; }
+    let Some((surface, k)) = scene.surfaces.iter().find(|s| s.active && s.surface_id == sid)
+        .and_then(|s| sex_pdx::pixel_region::index_of(s.owner_pd).map(|k| (s, k))) else { return false };
+    if !cursor_only {
+        let (pw, ph) = unsafe { PIXEL_SIZE[k] };
+        let out = unsafe { core::slice::from_raw_parts_mut(fb, total) };
+        unsafe {
+            fullscreen::paint(out, w, pixel_page_base(k) as *const u32, pw, ph);
+            APP_PRESENT_BITS |= surface_lifecycle::native_pixel_bit(surface.owner_pd, surface.surface_id);
+        }
+    }
+    true
+}
 fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,plan:Plan)->bool{
     if !scene.is_valid()||scene.width!=target.width()||scene.height!=target.height()||plan.is_empty(){return false;}
     // Verified no-pixel text work republishes the committed baseline. Do not
@@ -2950,19 +2968,8 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
     if plan.settle_only(){return true;}
     let (fb,w,h,total)=(target.pointer(),target.width(),target.height(),target.len());
     if !plan.is_full(){restore_cursor_under(fb,w,h,total,scene.metrics);}
-    let fullscreen_sid = unsafe { FULLSCREEN_SURFACE };
-    let fullscreen = scene.surfaces.iter().find(|s| fullscreen_sid != 0 && s.active && s.surface_id == fullscreen_sid)
-        .and_then(|s| sex_pdx::pixel_region::index_of(s.owner_pd).map(|k| (s, k)));
-    if let Some((surface, k)) = fullscreen {
-        if !plan.cursor_only() {
-            let (pw, ph) = unsafe { PIXEL_SIZE[k] };
-            let out = unsafe { core::slice::from_raw_parts_mut(fb, total) };
-            unsafe {
-                fullscreen::paint(out, w, pixel_page_base(k) as *const u32, pw, ph);
-                APP_PRESENT_BITS |= surface_lifecycle::native_pixel_bit(surface.owner_pd, surface.surface_id);
-            }
-        }
-    } else {
+    let fullscreen = paint_fullscreen(fb,w,total,scene,plan.cursor_only());
+    if !fullscreen {
         let body=match plan.content{
             Content::Full=>raster_full(target,scene),Content::Area=>raster_area(target,scene),
             Content::Damage(rect)=>raster_damage(target,rect,scene),Content::None|Content::Settle|Content::Cursor=>true};
@@ -2977,7 +2984,7 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
     }
     if !plan.cursor_only(){
         draw_launcher_panel(fb,w,h,total,scene);
-        if fullscreen.is_none() { program_tray::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize); }
+        if !fullscreen { program_tray::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize); }
         draw_tray_menu(fb,w,h,total,scene);
         bt_panel::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         draw_window_switcher(fb,w,h,total,scene);

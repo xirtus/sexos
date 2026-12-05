@@ -416,6 +416,8 @@ fn top_bar_menu_fg_at(_:usize,_:usize,_:&silkbar_model::SilkBar,_:&scene::SceneS
 // Frosted panels (S6b): no popup shows in this fixture, so no body is repainted under one.
 fn glass_body(_:*mut u32,_:usize,_:usize,_:&scene::SceneSnapshot,_:Plan){}
 mod program_tray{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
+/// Host double: no exclusive full-screen program in these cases.
+fn paint_fullscreen(_:*mut u32,_:usize,_:usize,_:&scene::SceneSnapshot,_:bool)->bool{false}
 fn draw_window_switcher(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot){}
 fn draw_screenshot_ui(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot){}
 fn draw_screen_share(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot){}
