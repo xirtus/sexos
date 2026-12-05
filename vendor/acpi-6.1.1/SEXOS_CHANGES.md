@@ -57,3 +57,11 @@
   middle and appended `0x78 0x00` (not an end tag), so a parser stopped after the first
   template: the Alienware x17's touchpad `_CRS` (`SBFB` + `SBFG`) lost its GpioInt and
   the pad had no interrupt line.
+- `aml/mod.rs`: every `evaluate` runs on its own method stack and drops what a failed
+  method left on it, with the namespace levels of the abandoned methods. Upstream shared
+  one stack and never emptied it, so after any nested method failed, the next method to
+  finish resumed a stale caller: on the Alienware x17 R1 the RTX 3070 power-on
+  (`PG00._ON`, then the two-line `PEG1._PS0`) failed with "LogicalOp on Uninitialized".
+  A nested method that `Return`s drops its locals level (upstream only did that when a
+  method ran off its end), and one that ends without `Return` answers its caller with
+  Uninitialized instead of nothing. Test: crates/sex-laptop/tests/dgpu_aml.rs.

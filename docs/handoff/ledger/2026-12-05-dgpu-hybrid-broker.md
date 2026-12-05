@@ -19,3 +19,14 @@ Plan: https://claude.ai/artifact/24vBb3sHXASRYTQouWyEyc (stages 0-5; thread "Swi
   and `gpu nvidia aml` follows the names each power method uses two levels down (methods, fields with their
   regions) under `[sexacpi.gpu.aml]`.
 - `gpu nvidia aml N` writes page N (250 lines, ~50 KiB) of the dump, since the readable log is its first 512 KiB plus newest 64 KiB; the last line gives the page count.
+- `CTL_DGPU_USE` kind is 3 bits (count 0..31): kind 4 = programs launched to run on the GPU (Sexport games, "Use the RTX"), kept across a driver restart. Render offload (RTX renders, Intel scans out the 360 Hz panel) is the default panel path; Dell DDS panel switching later.
+
+## AML method stack (v330 finding)
+
+v330 showed `PG00._ON` and `PEG1._PS0` failing with `InvalidOperationOnObject { op: LogicalOp,
+typ: Uninitialized }`. `_PS0` is two `If (X == One)` lines and cannot fail by itself: the vendored
+interpreter kept one method stack for all evaluations and never emptied it when a nested method
+failed (boot `_OFF` had already failed, resources_off=0), so the next method to finish resumed a
+stale caller. Fixed in vendor/acpi-6.1.1 (SEXOS_CHANGES.md); host test
+crates/sex-laptop/tests/dgpu_aml.rs reproduces it (fails before, passes after). The first-hand
+error in the boot `_OFF` / runtime `_ON` path will show in the next x17 log.
