@@ -4,7 +4,7 @@
 //! `crates/sex-std` and `crates/sex-libc` already provide the C/POSIX guest layer inside
 //! the program's own folder and authority grants. This wrapper crate supplies the small
 //! remaining musl/Unix surface `libLLVMSupport` and `libc++` reference (`sigaction` no-ops,
-//! `getrlimit`/`getrusage`, `uname`, `realpath`, `statvfs`, `strerror_r`, `writev`/`readv`,
+//! `getrlimit`/`getrusage`, `uname`, `statvfs`, `strerror_r`, `writev`/`readv`,
 //! `wait4`, `__cxa_thread_atexit`) without touching `crates/sex-libc` or `crates/sex-std`.
 #![allow(clippy::missing_safety_doc)]
 #![allow(non_camel_case_types)]
@@ -375,57 +375,6 @@ mod unix_shims {
     // ---- Filesystem & path helpers within the program's own folder -----------------------
 
     #[no_mangle]
-    pub unsafe extern "C" fn realpath(
-        path: *const c_char,
-        resolved_path: *mut c_char,
-    ) -> *mut c_char {
-        if path.is_null() {
-            unsafe { set_errno(EINVAL) };
-            return core::ptr::null_mut();
-        }
-        let raw = unsafe { CStr::from_ptr(path) }.to_bytes();
-        if raw.is_empty() {
-            unsafe { set_errno(ENOENT) };
-            return core::ptr::null_mut();
-        }
-        let mut st: sex_libc::posix::stat = unsafe { core::mem::zeroed() };
-        if unsafe { sex_libc::posix::stat(path, &mut st) } != 0 {
-            return core::ptr::null_mut();
-        }
-        let resolved = match sex_std::path::resolve(raw) {
-            Ok(rel) if rel.is_empty() => b"/".to_vec(),
-            Ok(rel) if rel.starts_with(b"@") => rel,
-            Ok(rel) => {
-                let mut v = Vec::with_capacity(rel.len() + 1);
-                v.push(b'/');
-                v.extend_from_slice(&rel);
-                v
-            }
-            Err(_) => {
-                unsafe { set_errno(EINVAL) };
-                return core::ptr::null_mut();
-            }
-        };
-        if resolved.len() + 1 > PATH_MAX {
-            unsafe { set_errno(ERANGE) };
-            return core::ptr::null_mut();
-        }
-        let out = if resolved_path.is_null() {
-            unsafe { sex_libc::mem::malloc(resolved.len() + 1).cast::<c_char>() }
-        } else {
-            resolved_path
-        };
-        if out.is_null() {
-            return core::ptr::null_mut();
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(resolved.as_ptr().cast::<c_char>(), out, resolved.len());
-            *out.add(resolved.len()) = 0;
-        }
-        out
-    }
-
-    #[no_mangle]
     pub unsafe extern "C" fn readlink(
         _path: *const c_char,
         _buf: *mut c_char,
@@ -464,26 +413,6 @@ mod unix_shims {
 
     #[no_mangle]
     pub unsafe extern "C" fn fchown(_fd: c_int, _owner: c_uint, _group: c_uint) -> c_int {
-        0
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn utimes(_filename: *const c_char, _times: *const c_void) -> c_int {
-        0
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn futimens(_fd: c_int, _times: *const c_void) -> c_int {
-        0
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn utimensat(
-        _dirfd: c_int,
-        _pathname: *const c_char,
-        _times: *const c_void,
-        _flags: c_int,
-    ) -> c_int {
         0
     }
 
@@ -556,11 +485,6 @@ mod unix_shims {
     }
 
     #[no_mangle]
-    pub extern "C" fn flock(_fd: c_int, _operation: c_int) -> c_int {
-        0
-    }
-
-    #[no_mangle]
     pub extern "C" fn lockf(_fd: c_int, _cmd: c_int, _len: i64) -> c_int {
         0
     }
@@ -612,26 +536,6 @@ mod unix_shims {
         buflen: usize,
     ) -> c_int {
         unsafe { strerror_r(errnum, buf, buflen) }
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn dlopen(_filename: *const c_char, _flags: c_int) -> *mut c_void {
-        core::ptr::null_mut()
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn dlsym(_handle: *mut c_void, _symbol: *const c_char) -> *mut c_void {
-        core::ptr::null_mut()
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn dlclose(_handle: *mut c_void) -> c_int {
-        0
-    }
-
-    #[no_mangle]
-    pub extern "C" fn dlerror() -> *mut c_char {
-        b"dynamic loading disabled on SexOS\0".as_ptr() as *mut c_char
     }
 
     #[no_mangle]
@@ -689,7 +593,7 @@ mod unix_shims {
             ^ (getpwuid_r as *const () as usize)
             ^ (getpwnam as *const () as usize)
             ^ (getpwnam_r as *const () as usize)
-            ^ (realpath as *const () as usize)
+            ^ (sex_libc::posix::realpath as *const () as usize)
             ^ (readlink as *const () as usize)
             ^ (symlink as *const () as usize)
             ^ (link as *const () as usize)
@@ -697,22 +601,22 @@ mod unix_shims {
             ^ (fchmod as *const () as usize)
             ^ (chown as *const () as usize)
             ^ (fchown as *const () as usize)
-            ^ (utimes as *const () as usize)
-            ^ (futimens as *const () as usize)
-            ^ (utimensat as *const () as usize)
+            ^ (sex_libc::posix::utimes as *const () as usize)
+            ^ (sex_libc::posix::futimens as *const () as usize)
+            ^ (sex_libc::posix::utimensat as *const () as usize)
             ^ (statvfs as *const () as usize)
             ^ (fstatvfs as *const () as usize)
             ^ (posix_fallocate as *const () as usize)
-            ^ (flock as *const () as usize)
+            ^ (sex_libc::posix::flock as *const () as usize)
             ^ (lockf as *const () as usize)
             ^ (pipe as *const () as usize)
             ^ (pipe2 as *const () as usize)
             ^ (strerror_r as *const () as usize)
             ^ (__xpg_strerror_r as *const () as usize)
-            ^ (dlopen as *const () as usize)
-            ^ (dlsym as *const () as usize)
-            ^ (dlclose as *const () as usize)
-            ^ (dlerror as *const () as usize)
+            ^ (sex_libc::posix::dlopen as *const () as usize)
+            ^ (sex_libc::posix::dlsym as *const () as usize)
+            ^ (sex_libc::posix::dlclose as *const () as usize)
+            ^ (sex_libc::posix::dlerror as *const () as usize)
             ^ (dladdr as *const () as usize)
             ^ (__cxa_thread_atexit as *const () as usize)
             ^ (__cxa_thread_atexit_impl as *const () as usize)

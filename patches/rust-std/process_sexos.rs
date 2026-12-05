@@ -20,8 +20,12 @@
 //!   serial record) and `SEXOS_RUN_NETWORK=1` asks for the network, which only a run
 //!   that has it may hand on. `sex_std::process::CommandExt` sets them.
 //! * `Stdio::piped()` gives a `ChildPipe` over the child's relay slot in Files; `output()`
-//!   reads stdout and stderr together. A child's pipe handed to another `Command`
-//!   (`Stdio::from(child.stdout)`) and `Stdio::from(File)` are `Unsupported`.
+//!   reads stdout and stderr together. `Stdio::inherit()`, a `File`, an `std::io::pipe`
+//!   end and another child's `ChildStdout` (`Stdio::from`) are carried by sex-std: it
+//!   copies between Files' rings and this run's descriptors until the child ends.
+//! * `SEXOS_SHARE_FOLDER=1` in the child's environment (so in this run's, unless the
+//!   command changes it) starts the child in this run's own folder
+//!   (`sex_std::process::CommandExt::share_folder`).
 //! * A run that reports no status (it was killed, or it crashed) has no `code()`, as a
 //!   Unix process ended by a signal.
 
@@ -44,13 +48,15 @@ unsafe extern "C" {
     /// The run's record is no longer needed (`Child` dropped).
     fn sys_process_forget(id: i64);
     /// Starts `program` with the NUL-ended words at `args` (`flags`: 1 network, 2 a
-    /// window), handing over the stdio word (2 bits per stream: 0 inherit, 1 piped,
-    /// 2 null), the environment (`KEY=VALUE\0` entries) and the working folder (none when
-    /// `cwd` is null). The run's own id (cookie), or `-errno` if it did not start; its
-    /// task in `*task`, a pipe run's relay slot in `*slot` (else -1).
-    fn sys_process_spawn_with(program: *const u8, program_len: usize, args: *const u8, args_len: usize, flags: u32,
-                              stdio: u32, env: *const u8, env_len: usize, cwd: *const u8, cwd_len: usize,
-                              task: *mut u32, slot: *mut i32) -> i64;
+    /// window, 4 this run's folder shared), each stream wired by a word of `wires[..3]`
+    /// (low byte: 0 inherit, 1 piped, 2 null, 3 the descriptor above it, 4 another
+    /// child's pipe, `slot | stream << 8` above it), with the environment
+    /// (`KEY=VALUE\0` entries) and the working folder (none when `cwd` is null). The run's
+    /// own id (cookie), or `-errno` if it did not start; its task in `*task`, a pipe run's
+    /// relay slot in `*slot` (else -1).
+    fn sys_process_spawn_io(program: *const u8, program_len: usize, args: *const u8, args_len: usize, flags: u32,
+                            wires: *const u64, env: *const u8, env_len: usize, cwd: *const u8, cwd_len: usize,
+                            task: *mut u32, slot: *mut i32) -> i64;
     /// Up to `len` bytes of stream 1 (stdout) or 2 (stderr): the count, 0 at the end,
     /// `-EAGAIN` when nothing waits and `block` is 0, else `-errno`.
     fn sys_process_pipe_read(slot: i32, stream: u32, out: *mut u8, len: usize, block: i32) -> isize;
@@ -66,16 +72,16 @@ unsafe extern "C" {
 
 const FLAG_NETWORK: u32 = 1;
 const FLAG_WINDOWED: u32 = 2;
+const FLAG_SHARE: u32 = 4;
+const SHARE: &str = "SEXOS_SHARE_FOLDER";
 const WINDOWED: &str = "SEXOS_RUN_WINDOWED";
 const NETWORK: &str = "SEXOS_RUN_NETWORK";
 
-fn not_handed() -> io::Error {
-    io::const_error!(io::ErrorKind::Unsupported, "SexOS cannot hand a child a file or another child's pipe as a stream")
-}
-
-const INHERIT: u32 = 0;
-const PIPED: u32 = 1;
-const NULL: u32 = 2;
+const INHERIT: u64 = 0;
+const PIPED: u64 = 1;
+const NULL: u64 = 2;
+const DESCRIPTOR: u64 = 3;
+const CHILD_PIPE: u64 = 4;
 const EAGAIN: i32 = 11;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -100,20 +106,26 @@ pub enum Stdio {
     MakePipe,
     ParentStdout,
     ParentStderr,
-    #[allow(dead_code)] // This variant exists only for the Debug impl
     InheritFile(File),
-    #[allow(dead_code)] // Refused at spawn; kept so its end closes when dropped
+    /// An `std::io::pipe` end.
+    Descriptor(crate::sys::fd::FileDesc),
+    /// Another child's stdout or stderr, to be this child's stdin.
     Pipe(ChildPipe),
 }
 
 impl Stdio {
-    /// How the child gets it: its own (inherit), through Files (piped), or nothing.
-    fn kind(&self) -> io::Result<u32> {
+    /// How the child gets it, as sex-std's word for it.
+    fn wire(&self) -> u64 {
+        use crate::os::fd::AsRawFd;
         match self {
-            Stdio::Inherit | Stdio::ParentStdout | Stdio::ParentStderr => Ok(INHERIT),
-            Stdio::Null => Ok(NULL),
-            Stdio::MakePipe => Ok(PIPED),
-            Stdio::InheritFile(_) | Stdio::Pipe(_) => Err(not_handed()),
+            Stdio::Inherit => INHERIT,
+            Stdio::Null => NULL,
+            Stdio::MakePipe => PIPED,
+            Stdio::ParentStdout => DESCRIPTOR | 1 << 8,
+            Stdio::ParentStderr => DESCRIPTOR | 2 << 8,
+            Stdio::InheritFile(file) => DESCRIPTOR | (file.as_raw_fd() as u64) << 8,
+            Stdio::Descriptor(fd) => DESCRIPTOR | (fd.as_raw_fd() as u64) << 8,
+            Stdio::Pipe(pipe) => CHILD_PIPE | (pipe.slot as u64 | (pipe.stream as u64) << 8) << 8,
         }
     }
 }
@@ -185,7 +197,7 @@ impl Command {
         self.env.iter().any(|(k, v)| k == OsStr::new(name) && v.is_some_and(|v| v == OsStr::new("1")))
     }
 
-    fn start(&self, stdio: [u32; 3]) -> io::Result<(Process, i32)> {
+    fn start(&self, wires: [u64; 3]) -> io::Result<(Process, i32)> {
         let mut words = Vec::new();
         for arg in &self.args[1..] {
             let bytes = arg.as_encoded_bytes();
@@ -196,13 +208,17 @@ impl Command {
             words.push(0);
         }
         let program = self.program.as_encoded_bytes();
-        let flags = if self.flag(NETWORK) { FLAG_NETWORK } else { 0 } | if self.flag(WINDOWED) { FLAG_WINDOWED } else { 0 };
+        let mut flags = if self.flag(NETWORK) { FLAG_NETWORK } else { 0 } | if self.flag(WINDOWED) { FLAG_WINDOWED } else { 0 };
         // The child's environment: this run's, with the command's changes, less the
         // two names that only steer the start.
         let mut env = Vec::new();
         for (key, value) in self.env.capture() {
             if key.as_os_str() == OsStr::new(WINDOWED) || key.as_os_str() == OsStr::new(NETWORK) {
                 continue;
+            }
+            // This run's folder is the child's too, which passes the name on to its own.
+            if key.as_os_str() == OsStr::new(SHARE) && value.as_os_str() == OsStr::new("1") {
+                flags |= FLAG_SHARE;
             }
             let (key, value) = (key.as_encoded_bytes(), value.as_encoded_bytes());
             if key.is_empty() || key.contains(&b'=') || key.contains(&0) || value.contains(&0) {
@@ -217,12 +233,11 @@ impl Command {
         if cwd.is_some_and(|c| c.contains(&0)) {
             return Err(io::const_error!(io::ErrorKind::InvalidInput, "the working folder holds a NUL byte"));
         }
-        let word = stdio[0] | stdio[1] << 2 | stdio[2] << 4;
         let (mut task, mut slot) = (0u32, -1i32);
         let r = unsafe {
-            sys_process_spawn_with(
+            sys_process_spawn_io(
                 program.as_ptr(), program.len(), words.as_ptr(), words.len(), flags,
-                word, env.as_ptr(), env.len(),
+                wires.as_ptr(), env.as_ptr(), env.len(),
                 cwd.map_or(crate::ptr::null(), |c| c.as_ptr()), cwd.map_or(0, |c| c.len()),
                 &mut task, &mut slot,
             )
@@ -239,14 +254,24 @@ impl Command {
         needs_stdin: bool,
     ) -> io::Result<(Process, StdioPipes)> {
         let stdin = match &self.stdin {
-            Some(s) => s.kind()?,
-            None if needs_stdin => default.kind()?,
+            Some(s) => s.wire(),
+            None if needs_stdin => default.wire(),
             None => NULL,
         };
-        let stdout = self.stdout.as_ref().unwrap_or(&default).kind()?;
-        let stderr = self.stderr.as_ref().unwrap_or(&default).kind()?;
+        let stdout = self.stdout.as_ref().unwrap_or(&default).wire();
+        let stderr = self.stderr.as_ref().unwrap_or(&default).wire();
+        // Another child's output can only be read: it is no place to write to.
+        if stdout & 0xFF == CHILD_PIPE || stderr & 0xFF == CHILD_PIPE {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "a child's output pipe can only be another child's stdin"));
+        }
         let (process, slot) = self.start([stdin, stdout, stderr])?;
-        let pipe = |kind: u32, stream: u32| (kind == PIPED && slot >= 0).then(|| ChildPipe { slot, stream });
+        // The other child's pipe is the new child's now: sex-std closes it at its end.
+        if let Some(Stdio::Pipe(_)) = &self.stdin {
+            if let Some(Stdio::Pipe(pipe)) = self.stdin.take() {
+                crate::mem::forget(pipe);
+            }
+        }
+        let pipe = |kind: u64, stream: u32| (kind == PIPED && slot >= 0).then(|| ChildPipe { slot, stream });
         Ok((process, StdioPipes { stdin: pipe(stdin, 0), stdout: pipe(stdout, 1), stderr: pipe(stderr, 2) }))
     }
 }
@@ -278,7 +303,7 @@ impl From<ChildPipe> for Stdio {
 
 impl From<crate::sys::pipe::Pipe> for Stdio {
     fn from(pipe: crate::sys::pipe::Pipe) -> Stdio {
-        pipe.diverge()
+        Stdio::Descriptor(pipe)
     }
 }
 
