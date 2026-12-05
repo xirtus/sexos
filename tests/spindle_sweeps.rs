@@ -83,6 +83,8 @@ fn sweep_arg_parsing() {
         Some(SweepKind::Nvme(Some(b"/media/Ventoy/sexos.iso")))
     );
     assert_eq!(parse_sweep_args(b"all"), Some(SweepKind::All(None)));
+    assert_eq!(parse_sweep_args(b"save"), Some(SweepKind::Save(None)));
+    assert_eq!(parse_sweep_args(b"save /data"), Some(SweepKind::Save(Some(&b"/data"[..]))));
     assert_eq!(
         parse_sweep_args(b"all /media/windows/bootmgr"),
         Some(SweepKind::All(Some(b"/media/windows/bootmgr")))

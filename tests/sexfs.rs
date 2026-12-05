@@ -602,6 +602,28 @@ fn rollback_returns_to_the_last_commit() {
     fs.write(id, 0, b"x", 1).unwrap();
     fs.commit().unwrap();
 }
+// Files asks for a rollback after every refused request. One refused before it changed
+// anything (most are) must cost nothing: the reload walks every record on the disk.
+#[test]
+fn a_refused_request_edits_nothing_and_its_rollback_reads_nothing() {
+    let mut fs = fresh(20000);
+    let id = fs.create(b"kept", 1).unwrap();
+    fs.write(id, 0, b"x", 1).unwrap();
+    fs.commit().unwrap();
+    let before = fs.edits();
+    assert!(matches!(fs.remove_path(b"missing"), Err(Error::NotFound)));
+    assert!(matches!(fs.create(b"kept", 2), Err(Error::Exists)));
+    assert!(matches!(fs.rename(b"missing", b"other"), Err(Error::NotFound)));
+    assert!(fs.edits() == before && !fs.has_changes());
+    fs.device().fail_reads = true;
+    fs.rollback().unwrap();
+    fs.device().fail_reads = false;
+    // A real change still counts and still rolls back.
+    fs.create(b"gone", 3).unwrap();
+    assert!(fs.edits() != before && fs.has_changes());
+    fs.rollback().unwrap();
+    assert!(fs.open(b"gone").is_err() && fs.open(b"kept").is_ok());
+}
 fn quiet() { std::panic::set_hook(Box::new(|i| { if !i.to_string().contains("sexfs.rs:7") { eprintln!("{i}"); } })); }
 #[test]
 fn a_power_cut_at_any_write_leaves_a_whole_commit() {
