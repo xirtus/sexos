@@ -208,6 +208,19 @@ where
         }
     }
 
+    /// SexOS: the value of a data object found from `scope` the way AML finds names: an
+    /// Integer as is, a field read through its region. `None` for anything else or no such
+    /// name. Read only: `sexacpi` logs firmware state with it.
+    pub fn read_value(&self, name: &str, scope: &AmlName) -> Option<u64> {
+        let name = AmlName::from_str(name).ok()?;
+        let (_, object) = self.namespace.lock().search(&name, scope).ok()?;
+        match &*object {
+            Object::Integer(v) => Some(*v),
+            Object::FieldUnit(field) => self.do_field_read(field).ok()?.as_integer().ok(),
+            _ => None,
+        }
+    }
+
     pub fn evaluate_if_present(
         &self,
         path: AmlName,
