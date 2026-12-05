@@ -99,3 +99,21 @@ boot image from 33 to 45 MiB and cost every boot. Now:
   language pack in /Machine/LanguagePacks, loaded the first time a program meets a
   character the cuts lack. Until then such characters draw as '?' on the target
   (Display keeps its own Simplified Chinese cut).
+
+## The pack never reached anyone (x17 v347)
+
+On the x17 only Latin and Cyrillic drew; Georgian, Hebrew, Greek, Chinese, Japanese and
+Korean were "?" or empty boxes. The font pack's capability slot was 1100, but slots
+run 1..=1024 and `grant_capability` silently drops any other number, so no domain held
+the pack. The kernel still printed `domains=28`, and until 0014 every program carried
+its own faces, which hid it.
+
+- `sex_pdx::fonts::SLOT` is 1019 (free on master and the x17 tree), with a compile-time
+  check that it is a real slot.
+- The kernel grants the pack to every app row (Quil and Kaleidoscope were left out),
+  counts only grants that took, and prints `[boot.fonts.ungranted]` /
+  `[boot.fonts.slot_taken]` otherwise.
+- Display prints `[display.fonts] pack=1 faces=15` after parsing the pack; the settings
+  persist gate checks both lines.
+- Super+Ctrl+Space: after the person's layout comes their language's own keyboard
+  (`sex_config::LANGUAGE_KEYBOARDS`, Korean 2-set for Korean), then the defaults.

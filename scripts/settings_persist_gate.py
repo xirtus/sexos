@@ -37,6 +37,9 @@ def main():
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(2)
   g['wait'](r'\[files.config.defaults\]',0,60)
+  # Every script face reaches Display and every app row through the font pack.
+  g['wait'](r'\[boot.fonts\] bytes=\d+ domains=\d+',0,10);g['wait'](r'\[display.fonts\] pack=1 faces=15\n',0,10)
+  assert not re.search(r'\[boot\.fonts\.(ungranted|slot_taken|absent)\]',t()),'font pack not granted everywhere'
   # The Shell's key repeat follows the settings' defaults (400 ms, 25 per second).
   g['wait'](r'\[shell.keyboard.settings\] delay_ms=400 interval_ms=40 caps_as_ctrl=0',0,60)
   s=len(t());press('meta_l','b');g['wait'](r'\[shell.look\] wallpaper=1 name=Dusk night=0 ok=1',s,30)

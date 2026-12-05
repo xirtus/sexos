@@ -68,7 +68,7 @@ fn compose_syllables(name: &str, key: Key, raw: u8, push: &mut impl FnMut(Key)) 
 static mut PREEDIT_CLEARED: bool = false;
 /// True once after [`compose`] committed a pre-edit and passed its key on.
 pub fn preedit_cleared() -> bool { unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(PREEDIT_CLEARED)) } }
-/// The `keyboard.layout` setting last applied (-1: none yet).
+/// The `keyboard.layout` and `locale.language` (<< 16) settings last applied (-1: none yet).
 static mut CHOSEN: i32 = -1;
 
 #[allow(static_mut_refs)]
@@ -76,12 +76,17 @@ fn keyboard() -> &'static mut sex_keymap::Keyboard {
     let k = unsafe { &mut *core::ptr::addr_of_mut!(KEYBOARD) };
     // The person's layout (setup assistant, Tatami) comes first; the defaults follow
     // for Super+Ctrl+Space. Before the settings walk ends, the defaults alone.
-    let want = if crate::config_watch::current() { crate::config_watch::value(sex_config::id::LAYOUT).max(0) } else { 0 };
+    // The language's own keyboard (Korean 2-set for Korean) comes right after it.
+    let (want, language) = if crate::config_watch::current() {
+        (crate::config_watch::value(sex_config::id::LAYOUT).max(0), crate::config_watch::value(sex_config::id::LANGUAGE).max(0))
+    } else { (0, 0) };
+    let key = want | language << 16;
     unsafe {
-        if CHOSEN != want {
-            CHOSEN = want;
+        if CHOSEN != key {
+            CHOSEN = key;
             let first = sex_config::LAYOUTS.get(want as usize).copied().unwrap_or("us");
-            k.choose(core::iter::once(first).chain(DEFAULT_CHOSEN));
+            let spoken = sex_config::LANGUAGE_KEYBOARDS.get(language as usize).copied().unwrap_or("us");
+            k.choose([first, spoken].into_iter().chain(DEFAULT_CHOSEN));
         }
     }
     k

@@ -10,7 +10,9 @@
 /// The boot module's file name (`MODULE_PATH=boot:///fonts.pack` in limine.cfg).
 pub const MODULE: &str = "fonts.pack";
 /// The capability slot that holds the read-only view, in every domain that has one.
-pub const SLOT: u64 = 1100;
+/// Capability slots run 1..=1024 (the kernel drops a grant to any other number).
+pub const SLOT: u64 = 1019;
+const _: () = assert!(SLOT >= 1 && SLOT <= 1024, "capability slots are 1..=1024");
 /// Region id of the view.
 pub const REGION_ID: u32 = 0x6200;
 

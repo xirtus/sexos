@@ -79,6 +79,12 @@ pub const LAYOUTS: &[&str] = &[
 pub const LANGUAGES: &[&str] = &[
     "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
 ];
+/// The keyboard each language types with, in [`LANGUAGES`] order: the first of the
+/// language's keyboards (`sex_l10n::Language::keyboards`) that [`LAYOUTS`] has. The Shell
+/// puts it in the Super+Ctrl+Space cycle right after the person's own layout.
+pub const LANGUAGE_KEYBOARDS: &[&str] = &[
+    "us", "es", "pt", "fr", "de", "it", "us", "us", "ru", "ge", "gr", "il", "pl", "tr", "us", "vi-telex", "zh-pinyin", "us", "ko-2set", "ua",
+];
 /// `locale.formats`: "same" (follow the language) then every language. Append only.
 pub const FORMATS: &[&str] = &[
     "same", "en", "es", "pt-BR", "fr", "de", "it", "sh-Latn", "sh-Cyrl", "ru", "ka", "el", "he", "pl", "tr", "ja", "vi", "zh-Hans-CN", "zh-Hant-TW", "ko", "uk",
