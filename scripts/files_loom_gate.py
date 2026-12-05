@@ -215,7 +215,7 @@ def main():
   # 5b. The same by the system's right-click menu (Ruffle): the Menu key opens the
   # file's menu; R, R light Rename then Rating; Right opens its submenu; Enter takes
   # its first row, 5 Stars. Then Ctrl+3 again, as step 6 expects.
-  m=step(lambda:q.key('menu'),r'\[files.app.menu\] shown=1 kind=item rows=(\d+) keyboard=1')
+  m=step(lambda:q.key('compose'),r'\[files.app.menu\] shown=1 kind=item rows=(\d+) keyboard=1')
   g['wait'](r'\[display.ruffle.draw\] depth=1 lit=-?\d+ ',0,30)
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'menu.ppm')})
   step(lambda:q.key('r'),r'\[display.ruffle.draw\] depth=1 lit=7 ',30)

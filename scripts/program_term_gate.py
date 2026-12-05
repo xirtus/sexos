@@ -88,7 +88,7 @@ def main():
   # Tabs and split panes: two programs side by side, each pane keeps its output.
   # The first split comes from the pane's right-click menu (Ruffle), opened by the
   # Menu key: S, S light "Select by Hints" then "Split Side by Side"; Enter runs it.
-  s=len(t());q.key('menu')
+  s=len(t());q.key('compose')
   g['wait'](r'\[term\.menu\] shown=1 rows=\d+ keyboard=1',s,30);g['wait'](r'\[shell\.ruffle\] open=1 owner=program ',s,30)
   g['wait'](r'\[display\.ruffle\.draw\] depth=1 ',s,30);time.sleep(.5);q.cmd('screendump',{'filename':str(a.out/'term-menu.ppm')})
   q.key('s');g['wait'](r'\[display\.ruffle\.draw\] depth=1 lit=4 ',s,30)

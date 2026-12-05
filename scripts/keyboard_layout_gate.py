@@ -45,7 +45,7 @@ def main():
   q.key('equal');q.key('e')        # dead ´ then e: é
   chord('alt_r','q')               # AltGr+Q: @
   q.key('y')                       # the German z
-  chord('menu');q.key('o');chord('shift','2')   # Compose o " : ö
+  chord('compose');q.key('o');chord('shift','2')   # Compose o " : ö
   time.sleep(1);s=len(t());chord('ctrl','s');want='üé@zö'
   g['wait'](rf'\[jot.saved\] bytes={len(want.encode())}\b',s,60)
   q.cmd('screendump',{'filename':str(a.out/'keyboard-de.ppm')});time.sleep(.5)

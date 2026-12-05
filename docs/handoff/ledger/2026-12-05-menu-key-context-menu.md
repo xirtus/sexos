@@ -11,3 +11,7 @@ opens the focused program's context menu (KDE's default). Layouts that use AltGr
 Proof: crates/sex-keymap/tests/layouts.rs (US Menu is not a modifier, DE compose
 unchanged); program_weft_gate, files_loom_gate and program_term_gate press Menu
 under US; keyboard_layout_gate still composes with Menu under DE.
+
+Gates: QEMU's `menu` qcode is Linux KEY_MENU, not the PC Menu (Application)
+key; that key is qcode `compose` (set-1 E0 5D, USB usage 0x65). The gates now
+press `compose`.

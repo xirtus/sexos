@@ -67,7 +67,7 @@ def main():
   # Ruffle, the system's right-click menu: the expression field's menu from the Menu
   # key (Select All, then typing replaces the text), then from a right click (Esc).
   g['focus'](surface);time.sleep(.3)
-  s=len(t());q.key('menu')
+  s=len(t());q.key('compose')
   m=g['wait'](r'\[weft.menu\] shown=1 rows=(\d+) x=(-?\d+) y=(-?\d+)\n',s,60);fx,fy=int(m[2]),int(m[3])
   g['wait'](r'\[shell.ruffle\] open=1 owner=program rows=\d+ token=\d+ ',s,60)
   g['wait'](r'\[display.ruffle.draw\] depth=1 lit=-?\d+ panel=\d+x\d+',s,60)
