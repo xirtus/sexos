@@ -25,11 +25,14 @@ pub struct LanguagesState {
     status_len: usize,
     /// The status line is an error.
     pub status_bad: bool,
+    /// The pack the time zone's region writes in (`en-gb` in London): marked "Suggested",
+    /// never grafted by itself.
+    pub suggested: Option<&'static str>,
 }
 
 impl LanguagesState {
     pub const fn new() -> Self {
-        Self { loaded: false, grafted: [false; MAX_LANGUAGES], busy: None, status: [0; STATUS_MAX], status_len: 0, status_bad: false }
+        Self { loaded: false, grafted: [false; MAX_LANGUAGES], busy: None, status: [0; STATUS_MAX], status_len: 0, status_bad: false, suggested: None }
     }
 
     pub fn set_status(&mut self, text: &[u8], bad: bool) {
@@ -92,7 +95,7 @@ fn subtitle(lang: &Language, native: bool, out: &mut [u8; 192]) -> usize {
         *n += k;
     };
     match lang.source {
-        Source::BuiltIn => put(b"Built in: American spelling (SCOWL); UK, Canadian and Australian from the core list", &mut n),
+        Source::BuiltIn => put(b"Built in: American spelling (SCOWL)", &mut n),
         Source::NoSpelling => {
             if native {
                 put(lang.english.as_bytes(), &mut n);
@@ -111,7 +114,11 @@ fn subtitle(lang: &Language, native: bool, out: &mut [u8; 192]) -> usize {
             let k = size_text(p.bytes, &mut size);
             put(&size[..k], &mut n);
             put(b" \xc2\xb7 ", &mut n);
-            put(p.licence.as_bytes(), &mut n);
+            // A LicenseRef- name is ours, not SPDX's: say it as a person would.
+            match p.licence.strip_prefix("LicenseRef-") {
+                Some(name) => { put(name.as_bytes(), &mut n); put(b" licence", &mut n); }
+                None => put(p.licence.as_bytes(), &mut n),
+            }
         }
     }
     n
@@ -245,6 +252,14 @@ fn render_row(
         draw_candy_button(buf, w, h, bx, by, bw, bh, 13, ButtonStyle::Normal, gui.btn_state(act), pal);
         let tw = g.measure(0, 12, b"Graft");
         draw_sans_sm(buf, w, h, g, bx + (bw - tw) / 2, by + 6, bw, b"Graft", button_text_color(ButtonStyle::Normal, pal));
+        if gui.languages.suggested == Some(lang.locale) {
+            // The region's own spelling: said beside the button, left for the person to graft.
+            let t = b"Suggested";
+            let sw = g.measure(0, 12, t) + 16;
+            let sx = bx - 10 - sw;
+            fill_rounded_rect(buf, w, h, sx, by + 3, sw, bh - 6, (bh - 6) / 2, pal.selection);
+            draw_sans_sm(buf, w, h, g, sx + 8, by + 6, sw, t, pal.accent);
+        }
     }
     if toggles && y >= top && y + ROW_H <= bot {
         gui.push_hit(x, y, cw, ROW_H, act);

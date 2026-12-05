@@ -30,7 +30,7 @@ pub fn refresh(window: &mut Window, state: &mut LanguagesState) {
             if let Some(slot) = state.grafted.get_mut(n) { *slot = true; }
         }
     }
-    sex_pdx::serial_record!("[settings.languages.refresh] grafted={}", state.grafted_count());
+    sex_pdx::serial_record!("[settings.languages.refresh] grafted={} suggested={}", state.grafted_count(), state.suggested.unwrap_or("-"));
 }
 
 /// Downloads, checks and writes one pack.

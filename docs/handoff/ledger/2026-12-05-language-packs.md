@@ -48,3 +48,12 @@ Next: sex-spell / Jot / Quil read the same packs (spellbook); the Language & Reg
 - No broker: Files has no network client, and a Shell-run fetch helper would duplicate
   what Tatami already does for updates.
 - Settings: the status bar follows the result ("Language pack was not grafted." on failure).
+
+## UK, Canadian and Australian English as packs
+
+- Built-in English is American only (so Assuit fits the program store); the other three
+  Englishes are now SexOS's own packs (scripts/build_scowl_packs.py, assets/language-packs/scowl,
+  sexos-packs.json), listed right after English and downloaded from raw.githubusercontent.com
+  at commit ca6c878a, SHA-256 pinned. `Pack.base` replaces the single release URL.
+- Settings marks the pack for the time zone's region "Suggested" (sex_langpacks::suggested_for_zone);
+  nothing is grafted by itself.

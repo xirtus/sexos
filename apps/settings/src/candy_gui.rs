@@ -4585,6 +4585,7 @@ mod snapshots {
         let ko = sex_langpacks::languages().position(|l| l.locale == "ko").unwrap();
         gui.languages.grafted[ko] = true;
         gui.languages.set_status(b"Korean grafted. Apps check it from the next document you open.", false);
+        gui.languages.suggested = sex_langpacks::suggested_for_zone("Europe/London");
         let (w, h) = (1280, 900);
         let mut buf = vec![0u32; w * h];
         render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
@@ -4611,6 +4612,13 @@ mod snapshots {
         }
         let packs = sex_langpacks::languages().filter(|l| matches!(l.source, sex_langpacks::Source::Pack(_))).count();
         assert_eq!(seen.len(), packs);
+        // Every suggestion names a zone Settings offers.
+        for z in sex_config::ZONES.iter() {
+            if let Some(l) = sex_langpacks::suggested_for_zone(z) { assert!(sex_langpacks::find(l).is_some(), "{z}"); }
+        }
+        // Suggested is a mark, never a graft.
+        let gb = sex_langpacks::languages().position(|l| l.locale == "en-gb").unwrap();
+        assert!(!gui.languages.grafted[gb]);
     }
 
     #[test]

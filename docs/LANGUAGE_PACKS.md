@@ -1,11 +1,10 @@
 # Language packs (spelling dictionaries)
 
-SexOS checks spelling with Hunspell dictionaries. English is built in; every other language is
-a **Language pack** the person grafts or prunes in **Settings › Languages** (tick or untick).
+SexOS checks spelling with Hunspell dictionaries. American English is built in; every other
+language, British, Canadian and Australian English included, is a **Language pack** the person grafts or prunes in **Settings › Languages** (tick or untick).
 
 - **Built-in English**: the SCOWL 2026.02.25 Hunspell dictionary (size 60) for American
-  English (British, Canadian and Australian English use the built-in Moby list with a US/UK
-  spelling policy until they are packs), embedded into Assuit and the other Craft apps by `craft-proof`
+  English, embedded into Assuit and the other Craft apps by `craft-proof`
   from `assets/craft-i18n/` (see its README). Licence: SCOWL's MIT/BSD-style notices; the Moby
   hyphenation list is public domain. GPL-3 compatible.
 - **Packs**: WordCraft's Language packs, storytold/craft-i18n release `language-packs-2`
@@ -14,6 +13,14 @@ a **Language pack** the person grafts or prunes in **Settings › Languages** (t
   turns it into `crates/sex-langpacks/src/catalog.rs`. Each pack is pinned by its own SHA-256:
   Settings refuses a download that differs by one byte, and unpacks only `pack.toml`,
   `spelling.aff`, `spelling.dic`, `hyphenation.pat` and `LICENCES/*`.
+- **SexOS's own packs**: British (`en-gb`), Canadian (`en-ca`) and Australian (`en-au`)
+  English, SCOWL 2026.02.25 from the same craft-i18n commit, built byte for byte reproducibly by
+  `scripts/build_scowl_packs.py` into `assets/language-packs/scowl/` and listed in
+  `assets/language-packs/sexos-packs.json`. They download from the commit that added them
+  (raw.githubusercontent.com/Xaebia/sexos/ca6c878a…), pinned by SHA-256 like the others.
+  They follow English at the top of the list. Settings marks the one the time zone's region
+  writes in as **Suggested** (London, Dublin, Auckland: UK; Toronto, Vancouver: Canada; every
+  Australia zone: Australia; other regions their own language), and never grafts it by itself.
 - **Where they live**: `/Machine/LanguagePacks/<locale>/`. Files lets every program read that
   folder (`@/Machine/LanguagePacks`) and only the system's Settings change it.
 - **Japanese and Chinese** (PRC, Taiwan) have no spelling list: words are not separated by
@@ -29,6 +36,9 @@ MPL-1.1/GPL-2.0-only dictionary. Each pack carries its upstream licence texts in
 
 | Locale | Language | Download | Licence (SPDX) | GPL-3 combinable |
 |---|---|---|---|---|
+| en-gb | English (United Kingdom) | 163 KB | LicenseRef-SCOWL | yes |
+| en-ca | English (Canada) | 163 KB | LicenseRef-SCOWL | yes |
+| en-au | English (Australia) | 164 KB | LicenseRef-SCOWL | yes |
 | es | Español (España) | 224 KB | MPL-2.0 AND MIT | yes |
 | es-mx | Español (México) | 228 KB | MPL-2.0 AND MIT | yes |
 | pt-br | Português (Brasil) | 1183 KB | MPL-2.0 AND BSD-3-Clause | yes |
