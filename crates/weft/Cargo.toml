@@ -25,6 +25,7 @@ libm = "0.2"
 sex-font = { path = "../sex-font" }
 sex-icons = { path = "../sex-icons" }
 sex-theme = { path = "../sex-theme" }
+sex-l10n = { path = "../sex-l10n" }
 sex-app = { path = "../sex-app", optional = true }
 sex-pdx = { path = "../sex-pdx", optional = true }
 

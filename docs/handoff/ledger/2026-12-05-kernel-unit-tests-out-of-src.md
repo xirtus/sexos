@@ -15,7 +15,7 @@ Kernel half-size work. No behaviour change.
   embeds that file as text and rewrites every `#[path]` relative to `tests/`.
 - `scripts/syscall_user_pointer_hardening_gate.sh`: its two rows for the deleted
   functions become one row that the snapshot ring stays deleted.
-- Kernel 32,125 to 31,756 formatted code lines; budget 31,850.
+- Kernel 32,422 to 32,053 formatted code lines; budget 32,150 (after the Vulkan kernel pieces, #1088, merged).
 
 Checked: kernel `cargo check`; `python3 -m unittest discover -s scripts/tests`;
 `fuzz/models`; `scripts/fault_transaction_host_gate.sh`;

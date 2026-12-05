@@ -366,12 +366,22 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
         },
         63 => {
             let pd=crate::core_local::CoreLocal::get().current_pd_ref();
+            if rdi==sex_pdx::app_lifecycle::WATCHER {
+                use sex_pdx::app_lifecycle as l;
+                let reply=match rdx {
+                    l::WATCH => crate::app_resources::watch(pd,rsi),
+                    l::LEND|l::LEND_WRITE => crate::app_resources::lend(pd,rsi,r10,rdx==l::LEND_WRITE),
+                    l::TAKE_BACK => [crate::app_resources::take_back(pd,rsi,r10),0],
+                    _ => [l::INVALID,0],
+                };
+                regs.rdx=reply[1]; return reply[0];
+            }
             let reply=crate::app_resources::status(pd,rdi,rsi);
             regs.rsi=reply[1]; regs.rdx=reply[2]; regs.r10=reply[3]; regs.r8=reply[4]; reply[0]
         },
         64 => {
             let pd=crate::core_local::CoreLocal::get().current_pd_ref();
-            crate::app_resources::ack(pd,rdi,rsi)
+            if rdi==sex_pdx::app_lifecycle::WATCHER { crate::app_resources::unwatch(pd,rsi,rdx) } else { crate::app_resources::ack(pd,rdi,rsi) }
         },
         65 => {
             let pd=crate::core_local::CoreLocal::get().current_pd_ref();

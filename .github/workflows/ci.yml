@@ -121,8 +121,12 @@ jobs:
       run: bash scripts/rtc_host_gate.sh
     - name: Rounded window corners and soft shadows (Display decoration pass) on the host
       run: bash scripts/display_decor_host_gate.sh
+    - name: Display library modules (damage regions, cursor plane, glass, pacing, colour) and SilkBar status pills on the host
+      run: bash scripts/display_modules_host_gate.sh
     - name: Deadline scheduling class (earliest first, share of each window) on the host
       run: bash scripts/scheduler_deadline_host_gate.sh
+    - name: SilkBar idle-wake planner (stretched quiet sleeps, clock cadence credit) on the host
+      run: rustc --edition=2021 --test servers/silkbar/src/idle_wake.rs -o "$RUNNER_TEMP/silkbar_idle_wake" && "$RUNNER_TEMP/silkbar_idle_wake"
     - name: Velvet game rules and Weft input integration
       run: cargo test --locked -p velvet --no-default-features
     - name: Moan Weft app and project editing
@@ -139,6 +143,8 @@ jobs:
       run: bash scripts/moan_host_gate.sh
     - name: Bell sound rate conversion on the host
       run: bash scripts/sound_host_gate.sh
+    - name: Input gesture, keymap-layer and pointer modules on the host
+      run: bash scripts/input_modules_host_gate.sh
     - name: Qupid keep-watching logic (episodes, skip and up-next cards) on the host
       run: bash scripts/qupid_host_gate.sh
     - name: Qupid Kodi repositories (addons.xml, versions, dependencies, checksums, addon zips) on the host
@@ -172,7 +178,7 @@ jobs:
     - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
       run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
-      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features && cargo build --locked -p sexport --no-default-features
+      run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features && cargo test --locked -p sexport --no-default-features
     - name: Signed package format and store catalog
       run: cargo test --locked -p sex-pkg
     - name: Spreadeagle workbook engine and office painting (host)
