@@ -173,6 +173,7 @@ members = [
     "crates/spindle-panes",
     "crates/sex-textedit",
     "crates/sex-spell",
+    "crates/sex-langpacks",
     "crates/serenade-core",
     "apps/spindle",
     "crates/sex-std",

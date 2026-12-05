@@ -11,6 +11,8 @@
 pub mod noir_ui;
 #[path = "panes.rs"]
 pub mod panes;
+#[path = "languages.rs"]
+pub mod languages;
 
 pub use noir_ui::{
     draw_mono, draw_noir_card, draw_noir_slider, draw_noir_toggle, draw_noir_well, draw_sans,
@@ -499,6 +501,8 @@ pub enum SidebarView {
     Trackpad,
     Apps,
     Keyboard,
+    /// Settings › Languages: spelling Language packs to graft and prune.
+    Languages,
     Accessibility,
     Power,
     DateTime,
@@ -879,7 +883,7 @@ pub struct SidebarItem {
     pub gap: bool,
 }
 
-pub const SIDEBAR_ITEMS: [SidebarItem; 17] = [
+pub const SIDEBAR_ITEMS: [SidebarItem; 18] = [
     SidebarItem { label: "Wi-Fi", view: SidebarView::Wifi, icon: Icon::Network, badge_color: 0x003B_82F6, schema_section: "privacy", gap: false },
     SidebarItem { label: "Bluetooth", view: SidebarView::Bluetooth, icon: Icon::Bluetooth, badge_color: 0x0025_63EB, schema_section: "bluetooth", gap: false },
     SidebarItem { label: "Appearance", view: SidebarView::Appearance, icon: Icon::Appearance, badge_color: 0x0033_3A4D, schema_section: "appearance", gap: true },
@@ -888,6 +892,7 @@ pub const SIDEBAR_ITEMS: [SidebarItem; 17] = [
     SidebarItem { label: "Sound", view: SidebarView::Sound, icon: Icon::Sound, badge_color: 0x00EF_4444, schema_section: "sound", gap: false },
     SidebarItem { label: "Trackpad & Mouse", view: SidebarView::Trackpad, icon: Icon::Trackpad, badge_color: 0x0064_748B, schema_section: "pointer", gap: true },
     SidebarItem { label: "Keyboard", view: SidebarView::Keyboard, icon: Icon::Keyboard, badge_color: 0x0063_66F1, schema_section: "keyboard", gap: false },
+    SidebarItem { label: "Languages", view: SidebarView::Languages, icon: Icon::Globe, badge_color: 0x000D_9488, schema_section: "keyboard", gap: false },
     SidebarItem { label: "Accessibility", view: SidebarView::Accessibility, icon: Icon::Accessibility, badge_color: 0x0022_77F6, schema_section: "accessibility", gap: false },
     SidebarItem { label: "Lock Screen & Power", view: SidebarView::Power, icon: Icon::Power, badge_color: 0x0016_A34A, schema_section: "session", gap: true },
     SidebarItem { label: "Users & Accounts", view: SidebarView::Accounts, icon: Icon::Person, badge_color: 0x00DB_2777, schema_section: "privacy", gap: false },
@@ -1260,6 +1265,8 @@ pub enum UiAction {
     /// Wink: open the "Add your phone" sheet, or close it.
     WinkAddPhone,
     WinkClose,
+    /// Settings › Languages: graft or prune the `n`th language (`sex_langpacks::language`).
+    ToggleLanguage(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1511,6 +1518,7 @@ pub struct GuiState {
     pub hit_count: usize,
     pub install: InstallState,
     pub updates: UpdatesState,
+    pub languages: languages::LanguagesState,
     pub wifi: WifiState,
     pub about: AboutState,
     pub grant_rows: [grants::Row; grants::ROWS_MAX],
@@ -1564,6 +1572,7 @@ impl GuiState {
             hit_count: 0,
             install: InstallState::new(),
             updates: UpdatesState::new(),
+            languages: languages::LanguagesState::new(),
             wifi: WifiState::new(),
             about: AboutState::new(),
             grant_rows: [grants::Row::EMPTY; grants::ROWS_MAX],
@@ -1704,7 +1713,7 @@ impl GuiState {
     }
 
     pub fn scroll_by(&mut self, delta: i32) {
-        self.scroll_y = (self.scroll_y + delta).clamp(0, 900);
+        self.scroll_y = (self.scroll_y + delta).clamp(0, 8000);
     }
 }
 
@@ -1850,6 +1859,7 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
             SidebarView::Updates => render_updates(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::Accounts => render_accounts(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::About => render_about(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
+            SidebarView::Languages => languages::render(buf, w, h, g, gui, &pal, cx, content_y, cw, body_top, body_bottom),
             _ => render_system_page(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
         }
     };
@@ -4560,6 +4570,41 @@ mod snapshots {
                 let _ = s.next();
             }
         }
+    }
+
+    #[test]
+    fn languages_page_offers_every_pack_and_ticks_grafted_ones() {
+        let m = Model::new(Config::new());
+        let mut g = Glyphs::new();
+        let mut gui = GuiState::new();
+        gui.view = SidebarView::Languages;
+        gui.languages.loaded = true;
+        let ko = sex_langpacks::languages().position(|l| l.locale == "ko").unwrap();
+        gui.languages.grafted[ko] = true;
+        gui.languages.set_status(b"Korean grafted. Apps check it from the next document you open.", false);
+        let (w, h) = (1280, 900);
+        let mut buf = vec![0u32; w * h];
+        render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+        dump("languages", &buf, w, h);
+        let has = |gui: &GuiState, a: UiAction| gui.hits[..gui.hit_count].iter().flatten().any(|r| r.action == a);
+        // Spanish (a pack) toggles; English (built in) and Japanese (no list) do not.
+        let es = sex_langpacks::languages().position(|l| l.locale == "es").unwrap();
+        let ja = sex_langpacks::languages().position(|l| l.locale == "ja").unwrap();
+        assert!(has(&gui, UiAction::ToggleLanguage(es as u8)));
+        assert!(!has(&gui, UiAction::ToggleLanguage(0)));
+        assert!(!has(&gui, UiAction::ToggleLanguage(ja as u8)));
+        // Every row is reachable by scrolling, and the hit table never overflows.
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..60 {
+            gui.scroll_y = step * 120;
+            render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+            for r in gui.hits[..gui.hit_count].iter().flatten() {
+                if let UiAction::ToggleLanguage(n) = r.action { seen.insert(n); }
+            }
+            if step == 4 { dump("languages-scrolled", &buf, w, h); }
+        }
+        let packs = sex_langpacks::languages().filter(|l| matches!(l.source, sex_langpacks::Source::Pack(_))).count();
+        assert_eq!(seen.len(), packs);
     }
 
     #[test]

@@ -1,0 +1,33 @@
+# 2026-12-05 Language packs: spelling dictionaries to graft per language
+
+Thread "Add downloadable spellcheck dictionaries" (Andreas: free English dictionary built in,
+other languages downloadable one by one with checkmarks; key languages English, Spanish,
+Portuguese, French, German, Italian, Serbo-Croatian, Russian, Georgian, Greek, Hebrew, Polish,
+Turkish, Japanese, Korean, Vietnamese, Chinese PRC/Taiwan).
+
+Before: Assuit (WordCraft's craft-proof) checked English against the built-in Moby list only
+(SCOWL not embedded: no CRAFT_I18N_DIR) and no other language; text fields use sex-spell's
+41k-word list; Jot uses SCOWL en_US through spellbook.
+
+- `crates/sex-langpacks` (new, no_std, GPL-2.0-or-later OR MIT): pinned catalog of WordCraft's
+  75 Language packs (craft-i18n `language-packs-2`), key-language list, pack folder
+  `/Machine/LanguagePacks`, member policy, SPDX GPL-3 check; feature `unpack` (SHA-256 check +
+  .tar.zst unpack through sex-archive) for Settings.
+- Files (`servers/sexfiles/src/fs_service.rs`): every program may STAT/LIST/READ
+  `@/Machine/LanguagePacks/...`; only the system's Settings (`/data/tatami`) may change it
+  (and make `/Machine`). Host test in `tests/recording_files_paths.rs`.
+- Settings: new **Languages** pane (globe icon, after Keyboard): checkbox per language, Graft
+  button, Built in / Grafted / Grafting… states, licence and size per row
+  (`apps/settings/src/languages.rs`, I/O in `lang_packs.rs`).
+- Assuit: craft-proof embeds SCOWL English (US/UK/CA/AU) from `assets/craft-i18n`
+  (`.cargo/config.toml` CRAFT_I18N_DIR, CRAFT_PROOF_EMBED=en); reads grafted packs from
+  `@/Machine/LanguagePacks` at start (`[assuit.language-packs]` record).
+- Licences recorded in `docs/LANGUAGE_PACKS.md`.
+
+No ABI change (no new request kind; a path grant only).
+
+x17 proof owed: open Settings › Languages, graft Korean and Spanish (serial
+`[settings.languages.grafted]`), open Assuit (`[assuit.language-packs] grafted=2`), prune one.
+
+Next: sex-spell / Jot / Quil read the same packs (spellbook); the Language & Region page
+(thread "Let SexOS switch display language") hosts this list as its spelling section.
