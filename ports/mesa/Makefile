@@ -9,4 +9,6 @@ check:
 	$(OUT)/test_ring
 	$(CC) $(CFLAGS) winsys/test_mem.c winsys/sexos_nvk_mem.c -o $(OUT)/test_mem
 	$(OUT)/test_mem
+	$(CC) $(CFLAGS) winsys/test_sync.c winsys/sexos_nvk_sync.c -o $(OUT)/test_sync
+	$(OUT)/test_sync
 .PHONY: check
