@@ -67,3 +67,5 @@
   Uninitialized instead of nothing. Test: crates/sex-laptop/tests/dgpu_aml.rs.
 - `aml/mod.rs`: `Interpreter::read_value(name, scope)` reads a data object (Integer or
   field) found the way AML finds names. `sexacpi` logs firmware state with it.
+- `aml/mod.rs`: `Interpreter::take_last_error_site()` gives the method (and byte offset in its
+  code) where the last failed evaluation stopped.

@@ -41,3 +41,12 @@ because the x17's log viewer cuts long lines. Now: every `_OFF`/`_ON` step gets 
 so a failure can leave the power half cut), and `[sexacpi.gpu.fw] phase=before_off|after_off|before_on|after_on`
 logs what PGON/PGOF branch on (TDGC, OSYS, P1GP, OPCE, DGPS, S1B1, P1VI/IVD1, GPIO pads, PG00._STA)
 and the power/reset GPIO output levels via `\_SB.GGOV`.
+
+## v332: PG00._OFF and _ON fail inside a helper
+
+v332 steps: boot `PG00._OFF sta=1 ok=0` and `PG00._ON ok=0`, both "LogicalOp on Uninitialized". Firmware
+state: P1GP=1, TDGC=0, OSYS=0x7e2, so both take the PGOF/PGON path; S1B1 goes 0->1 and VEID reads 0xffff
+after `_OFF`, so RTDS (L2/L3 entry) ran and the error came later (PGSC->SPCO, GPPR->SGPO, DIWK). The helpers
+live in other tables and the first dump stopped two calls deep. Now the interpreter records where a failed
+evaluation stopped (`take_last_error_site`: method + byte offset) and every failed step logs `at=`;
+`gpu nvidia aml 32..` dumps SGPO/SGPI/SPCO/RTDS/DIWK/SAVR/RTEN three calls deep.
