@@ -19,6 +19,8 @@ env:
   MESA_SHA256: 5ff426ed6ce0588fd96d18975bdff451ae2ab2fe98b5d1528842ee71ec66711b
 jobs:
   source:
+    # Branch pushes build on the overflow fork only, while Xaebia's runner hold lasts.
+    if: github.repository == 'xirtus/sexos-surculus' || github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
