@@ -1912,22 +1912,27 @@ pub mod files {
         let ticket = exchange(Some(&mut *window), w::PICK, b"", 0, n as u64, |r| {
             r[0] = code;
             r[1..1 + n].copy_from_slice(&suggestion[..n]);
-        }, |ticket, _| ticket)?;
+        }, |ticket, _| ticket).inspect_err(|e| sex_pdx::serial_record!("[files.pick.client] stage=refused mode={} status={}", code, e))?;
+        sex_pdx::serial_record!("[files.pick.client] stage=asked mode={} ticket={} target={} task={}", code, ticket, window.target, window.task);
         // Loom is the dialog: Shell brings it up now and hands focus back afterwards.
-        picker_note(window, sex_pdx::file_chooser::OP_PICKER_SHOW, code);
+        let shown = picker_note(window, sex_pdx::file_chooser::OP_PICKER_SHOW, code);
+        sex_pdx::serial_record!("[files.pick.client] stage=shell-told ticket={} result={:x?}", ticket, shown);
         let answer = wait_picked(window, ticket, out);
-        picker_note(window, sex_pdx::file_chooser::OP_PICKER_DONE, code);
+        let _ = picker_note(window, sex_pdx::file_chooser::OP_PICKER_DONE, code);
+        sex_pdx::serial_record!("[files.pick.client] stage=done ticket={} ok={}", ticket, answer.is_ok() as u8);
         let len = answer?;
         Ok(&out[..len])
     }
     /// Tells Shell about this run's file question (`sex_pdx::file_chooser::OP_PICKER_*`).
-    fn picker_note(window: &Window, op: u64, code: u8) {
+    /// The call's result for the record.
+    fn picker_note(window: &Window, op: u64, code: u8) -> Result<u64, u64> {
         for _ in 0..200 {
             match sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, op, window.target as u64, window.task as u64, code as u64) {
                 Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
-                _ => return,
+                r => return r,
             }
         }
+        Err(sex_pdx::ERR_SERVICE_NOT_READY)
     }
     /// Waits for Files' answer to `ticket`: the chosen path's length in `out`.
     fn wait_picked(window: &mut Window, ticket: u32, out: &mut [u8; w::PATH_BYTES]) -> Result<usize, Error> {
@@ -1948,6 +1953,12 @@ pub mod files {
                 while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
                     if let Some(event) = window.event(&m) {
                         let close = matches!(event, super::Event::Close);
+                        // Esc in the asking window gives up the question: the window has
+                        // the keys only when no dialog came up, and it must never lock.
+                        if matches!(event, super::Event::Key(k) if k.code == crate::doc::key::ESC && !k.control && !k.alt) {
+                            sex_pdx::serial_record!("[files.pick.client] stage=esc ticket={}", ticket);
+                            return Err(w::DENIED);
+                        }
                         if let Some(slot) = window.held.iter_mut().find(|e| e.is_none()) { *slot = Some(event); }
                         if close { return Err(w::DENIED); }
                     }
