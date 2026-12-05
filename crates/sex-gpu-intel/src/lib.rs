@@ -18,6 +18,7 @@ extern crate alloc;
 
 pub mod aux;
 pub mod backlight;
+pub mod blit;
 pub mod dpll;
 pub mod gmbus;
 pub mod hotplug;

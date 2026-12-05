@@ -73,6 +73,10 @@ fn delay_us(us: u32) {
 /// this lease, so neither the receipt nor the takeover had ever run on hardware.
 /// `report()` (read-only registers plus AUX/EDID reads) always runs.
 pub const TAKEOVER: bool = false;
+/// Start the copy engine (BCS0) at boot and prove it with a fill and a copy
+/// in the scanout frames (`gpu_selftest`). Off until an x17 receipt shows
+/// `[display.intel.gpu] step=selftest ok=1`.
+pub const GPU_ACCEL: bool = false;
 
 pub fn report() -> bool {
     let id = match sex_pdx::device_identity(df::INTEL_SLOT) {
@@ -275,11 +279,38 @@ impl Intel {
         if end > first {
             let row = self.layout.stride;
             let (from, to) = (self.buffer(1 - back) + first as u64 * row, self.buffer(back) + first as u64 * row);
-            unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, ((end - first) as u64 * row) as usize); }
+            // The copy engine moves the rows (stage G2); the CPU only drops
+            // its stale cached copies of them. CPU copy when there is none.
+            if !self.gpu_rows(back, first, end) {
+                unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, ((end - first) as u64 * row) as usize); }
+            }
             flush(to, (end - first) as u64 * row);
             self.behind = (0, 0);
         }
         Ok(self.buffer(back))
+    }
+
+    /// Copy rows `first..end` of the front buffer into buffer `back` on the
+    /// copy engine and wait for it. False (CPU copies) without a started
+    /// engine; a failed or slow job stops GPU use for good, with a receipt.
+    fn gpu_rows(&mut self, back: usize, first: usize, end: usize) -> bool {
+        let slot = unsafe { &mut *core::ptr::addr_of_mut!(BLITTER) };
+        let Some((b, mem, bar)) = slot.as_mut() else { return false };
+        let surf = |i: usize| Surface { gpu: self.layout.ggtt(i as u64), pitch: self.layout.stride as u32, width: self.width as u32, height: self.height as u32 };
+        let c0 = crate::decor::cycles_now();
+        let job = b.copy(&surf(back), 0, first as u32, &surf(1 - back), 0, first as u32, self.width as u32, (end - first) as u32)
+            .and_then(|_| b.submit(bar, mem));
+        let done = job.ok().and_then(|s| wait_fence(b, mem, s, 50));
+        let Some(cycles) = done else {
+            gpu_failed(b, bar, mem, "frame_rows");
+            *slot = None;
+            return false;
+        };
+        let n = b.submitted;
+        if n <= 4 || n % 1024 == 0 {
+            sex_pdx::serial_record!("[display.intel.gpu.rows] job={} rows={}..{} cycles={}", n, first, end, cycles.max(crate::decor::cycles_now().wrapping_sub(c0)));
+        }
+        true
     }
 
     /// Rows `first..end` of the back buffer are drawn: make them visible to
@@ -600,5 +631,98 @@ pub fn device_sleep(asleep: bool) -> bool {
     };
     sex_pdx::serial_record!("[display.intel.sleep] asleep={} edp={} panel_power={} backlight={}",
         asleep as u8, edp as u8, panel as u8, lit as u8);
+    true
+}
+
+// ---- GPU acceleration: the copy engine (BCS0), stage G1 ----
+
+use sex_gpu_intel::blit::{self, Blitter, Surface};
+
+/// The scanout region as the copy engine's memory: CPU writes are flushed
+/// to RAM before the GPU reads them, and GPU writes are read past the cache.
+struct RegionMem { va: u64, len: u64 }
+impl blit::Memory for RegionMem {
+    fn write(&mut self, off: u64, v: u32) { if off + 4 <= self.len { unsafe { ((self.va + off) as *mut u32).write_volatile(v) } } }
+    fn read(&mut self, off: u64) -> u32 { if off + 4 > self.len { return 0; } unsafe { ((self.va + off) as *const u32).read_volatile() } }
+    fn flush(&mut self, off: u64, bytes: u64) { flush(self.va + off, bytes.min(self.len.saturating_sub(off))) }
+    fn invalidate(&mut self, off: u64, bytes: u64) { flush(self.va + off, bytes.min(self.len.saturating_sub(off))) }
+}
+
+/// The started copy engine, kept for Display's frame work (stage G2).
+static mut BLITTER: Option<(Blitter, RegionMem, Bar)> = None;
+
+/// Wait for fence `seqno`, at most `ticks` ms; TSC cycles spent, or None.
+fn wait_fence(b: &Blitter, mem: &mut RegionMem, seqno: u32, ticks: u64) -> Option<u64> {
+    let (c0, t0) = (crate::decor::cycles_now(), sex_pdx::get_ticks());
+    loop {
+        if b.wait(mem, seqno, 4096).is_ok() { return Some(crate::decor::cycles_now().wrapping_sub(c0)); }
+        if sex_pdx::get_ticks() > t0 + ticks { return None; }
+    }
+}
+
+fn gpu_failed(b: &Blitter, bar: &mut Bar, mem: &mut RegionMem, step: &str) {
+    let s = b.status(bar, mem);
+    sex_pdx::serial_record!("[display.intel.gpu] step={} ok=0 head={:#x} tail={:#x} acthd={:#x} execlist={:#x} eir={:#x} esr={:#x} fault={:#x} csb_write={} seqno={} want={}",
+        step, s.head, s.tail, s.acthd, s.execlist, s.eir, s.esr, s.fault, s.csb_write, s.seqno, b.submitted);
+    for i in 0..12 { let e = b.csb(mem, i); if e != u64::MAX { sex_pdx::serial_record!("[display.intel.gpu.csb] index={} entry={:#018x}", i, e); } }
+}
+
+/// Start the copy engine and prove it before anything is on screen: fill
+/// frame 0, copy it to frame 1, check pixels, and time both against the CPU.
+/// Only the two scanout frames are touched, before the takeover copies the
+/// boot picture into them, so a failure costs nothing visible.
+pub fn gpu_selftest(width: u32, height: u32) -> bool {
+    let Ok(view) = sex_pdx::memory_region_full_view(df::INTEL_SLOT, m::QUERY_VIEW | m::READ | m::WRITE) else { return false };
+    let Ok(info) = sex_pdx::memory_region_info(df::INTEL_SCANOUT_SLOT) else { return false };
+    if info.region_id != df::INTEL_SCANOUT_REGION_ID { return false; }
+    let Ok(so) = sex_pdx::memory_region_full_view(df::INTEL_SCANOUT_SLOT, info.rights) else { return false };
+    let Some(layout) = IntelScanout::new(width as u64, height as u64) else { return false };
+    let Some(dma) = so.dma_address.filter(|_| so.length == layout.total) else {
+        sex_pdx::serial_record!("[display.intel.gpu] step=region ok=0 bytes={} want={}", so.length, layout.total);
+        return false;
+    };
+    let ggtt = df::INTEL_GGTT_WINDOW;
+    let Some(area) = blit::Area::new(ggtt, layout.total, layout.engine, layout.engine_bytes) else {
+        sex_pdx::serial_record!("[display.intel.gpu] step=area ok=0 engine={:#x} bytes={}", layout.engine, layout.engine_bytes);
+        return false;
+    };
+    let mut bar = Bar { va: view.virtual_address, len: view.length };
+    let mut mem = RegionMem { va: so.virtual_address, len: so.length };
+    let c0 = crate::decor::cycles_now();
+    let mut b = match Blitter::start(&mut bar, &mut mem, ggtt, dma, area, 200_000) {
+        Ok(b) => b,
+        Err(e) => {
+            sex_pdx::serial_record!("[display.intel.gpu] step=start ok=0 error={:?} registers={:#x} forcewake_ack={:#x}", e, view.length, bar.read(blit::FORCEWAKE_ACK_GT));
+            return false;
+        }
+    };
+    let start_cycles = crate::decor::cycles_now().wrapping_sub(c0);
+    let surf = |i: u64| Surface { gpu: layout.ggtt(i), pitch: layout.stride as u32, width, height };
+    let (w, h, pitch) = (width as u64, height as u64, layout.stride);
+    let px = |mem: &mut RegionMem, f: u64, x: u64, y: u64| { let o = f * layout.span + y * pitch + x * 4; blit::Memory::invalidate(mem, o, 4); blit::Memory::read(mem, o) };
+    // 1. Fill all of frame 0.
+    let color = 0x00c0_ffee;
+    let fenced = b.fill(&surf(0), 0, 0, width, height, color).and_then(|_| b.submit(&mut bar, &mut mem));
+    let Ok(s1) = fenced else { gpu_failed(&b, &mut bar, &mut mem, "fill_submit"); return false };
+    let Some(fill_cycles) = wait_fence(&b, &mut mem, s1, 500) else { gpu_failed(&b, &mut bar, &mut mem, "fill"); return false };
+    let fill_ok = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w / 2, h / 2)].iter().all(|&(x, y)| px(&mut mem, 0, x, y) == color);
+    // 2. A pattern in frame 0, copied by the GPU to frame 1.
+    for y in 0..h { for x in (0..w).step_by(97) { blit::Memory::write(&mut mem, y * pitch + x * 4, (y << 16 | x) as u32 ^ 0x5a5a_5a5a); } }
+    flush(so.virtual_address, layout.span);
+    let fenced = b.copy(&surf(1), 0, 0, &surf(0), 0, 0, width, height).and_then(|_| b.submit(&mut bar, &mut mem));
+    let Ok(s2) = fenced else { gpu_failed(&b, &mut bar, &mut mem, "copy_submit"); return false };
+    let Some(copy_cycles) = wait_fence(&b, &mut mem, s2, 500) else { gpu_failed(&b, &mut bar, &mut mem, "copy"); return false };
+    let copy_ok = (0..h).step_by(53).all(|y| (0..w).step_by(97).all(|x| px(&mut mem, 1, x, y) == (y << 16 | x) as u32 ^ 0x5a5a_5a5a))
+        && px(&mut mem, 1, 1, 0) == color;
+    // 3. The same frame copy on the CPU, made visible the way present() does.
+    let c1 = crate::decor::cycles_now();
+    unsafe { core::ptr::copy_nonoverlapping((so.virtual_address + layout.span) as *const u8, so.virtual_address as *mut u8, (pitch * h) as usize); }
+    flush(so.virtual_address, pitch * h);
+    let cpu_cycles = crate::decor::cycles_now().wrapping_sub(c1);
+    let st = b.status(&mut bar, &mut mem);
+    sex_pdx::serial_record!("[display.intel.gpu] step=selftest ok={} engine=bcs0 fill_ok={} copy_ok={} bytes={} start_cycles={} fill_cycles={} gpu_copy_cycles={} cpu_copy_cycles={} execlist={:#x} csb_write={} esr={:#x} fault={:#x}",
+        (fill_ok && copy_ok) as u8, fill_ok as u8, copy_ok as u8, pitch * h, start_cycles, fill_cycles, copy_cycles, cpu_cycles, st.execlist, st.csb_write, st.esr, st.fault);
+    if !(fill_ok && copy_ok) { gpu_failed(&b, &mut bar, &mut mem, "verify"); return false; }
+    unsafe { *core::ptr::addr_of_mut!(BLITTER) = Some((b, mem, bar)); }
     true
 }

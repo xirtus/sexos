@@ -17,7 +17,7 @@ mod device_lease{#[derive(PartialEq)]pub struct Kind;#[allow(non_upper_case_glob
 #[path="../crates/sex-pdx/src/virtio.rs"]pub mod virtio;
 #[path="../crates/sex-pdx/src/usb_net.rs"]pub mod usb_net;
 /// The display lease constants pci_command reads; `display_constants_match_sex_pdx` pins them to the real file.
-pub mod display_frames{pub const INTEL_SLOT:u64=27;pub const INTEL_REGISTERS:u64=0xd0000;pub const AMD_SLOT:u64=29;pub const AMD_REGISTERS:u64=0x40000;}
+pub mod display_frames{pub const INTEL_SLOT:u64=27;pub const INTEL_REGISTERS:u64=0x140000;pub const AMD_SLOT:u64=29;pub const AMD_REGISTERS:u64=0x40000;}
 mod virtio_boot{pub fn supported(vendor:u16,device:u16)->bool{vendor==crate::virtio::VENDOR&&device==crate::virtio::SOUND}}
 #[path="../kernel/src/pci_command.rs"]mod mechanism;
 mod ipc{pub const MAX_DOMAINS:usize=1024;}
@@ -193,7 +193,7 @@ fn sound()->ProtectionDomain{
 #[test]
 fn display_constants_match_sex_pdx(){
     let real=include_str!("../crates/sex-pdx/src/display_frames.rs");
-    for line in ["pub const INTEL_SLOT:u64=27;","pub const INTEL_REGISTERS:u64=0xd0000;","pub const AMD_SLOT:u64=29;","pub const AMD_REGISTERS:u64=0x40000;"]{
+    for line in ["pub const INTEL_SLOT:u64=27;","pub const INTEL_REGISTERS:u64=0x140000;","pub const AMD_SLOT:u64=29;","pub const AMD_REGISTERS:u64=0x40000;"]{
         assert!(real.contains(line),"{line} drifted from crates/sex-pdx/src/display_frames.rs");
     }
 }

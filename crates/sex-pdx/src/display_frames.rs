@@ -14,10 +14,12 @@ pub const REGION_ID:u32=11;
 /// one packed frame, DMA-addressable, the host resource's backing.
 pub const SCANOUT_SLOT:u64=26;
 pub const SCANOUT_REGION_ID:u32=0x4210;
-/// Intel display engine lease in Display: BAR0's display registers only
-/// (pipes, transcoders, planes, DDI/AUX, PCH GMBUS/hotplug/backlight).
+/// Intel GPU lease in Display: BAR0's registers below the GGTT half: the
+/// display engine (pipes, transcoders, planes, DDI/AUX, PCH GMBUS/hotplug/
+/// backlight), the copy engine (BCS0), GT forcewake and its acknowledge
+/// (0x130044) and the PCODE mailbox (0x138124).
 pub const INTEL_SLOT:u64=27;
-pub const INTEL_REGISTERS:u64=0xd0000;
+pub const INTEL_REGISTERS:u64=0x140000;
 /// AMD display engine lease in Display: the first 256 KiB of the Radeon's register
 /// BAR (BAR 5), which holds DCN's OTG, HUBP, AUX and VM aperture registers.
 pub const AMD_SLOT:u64=29;
@@ -44,17 +46,24 @@ pub const AMD_SCANOUT_REGION_ID:u32=0x4212;
 pub const AMD_VBIOS_SLOT:u64=30;
 pub const AMD_VBIOS_REGION_ID:u32=0x4213;
 
+/// Fixed pages of the copy engine area (status page, context, ring, scratch).
+pub const INTEL_ENGINE_FIXED_PAGES:u64=16;
 /// Geometry of the Intel scanout region: rows padded to the plane's 64-byte
-/// stride unit, each frame page-aligned, the cursor last.
+/// stride unit, each frame page-aligned, the cursor, then the copy engine
+/// area (`sex_gpu_intel::blit::Area`): fixed pages plus the GPU page table
+/// (PML4, PDP, PD and one table per 2 MiB of the region).
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct IntelScanout{pub stride:u64,pub span:u64,pub cursor:u64,pub total:u64}
+pub struct IntelScanout{pub stride:u64,pub span:u64,pub cursor:u64,pub engine:u64,pub engine_bytes:u64,pub total:u64}
 impl IntelScanout{
     pub fn new(width:u64,height:u64)->Option<Self>{
         if width==0||height==0||width>5120||height>4096{return None;}
         let stride=width.checked_mul(4)?.checked_add(63)?/64*64;
         let span=stride.checked_mul(height)?.checked_add(PAGE-1)?/PAGE*PAGE;
         let cursor=span.checked_mul(2)?;
-        Some(Self{stride,span,cursor,total:cursor.checked_add(INTEL_CURSOR_BYTES)?})
+        let engine=cursor.checked_add(INTEL_CURSOR_BYTES)?;
+        // One spare table covers the engine area itself (well under 2 MiB).
+        let engine_bytes=(INTEL_ENGINE_FIXED_PAGES+3+engine.div_ceil(2<<20)+1)*PAGE;
+        Some(Self{stride,span,cursor,engine,engine_bytes,total:engine.checked_add(engine_bytes)?})
     }
     /// GGTT address of frame `index` (0 or 1) or of the cursor (2).
     pub fn ggtt(&self,index:u64)->u64{INTEL_GGTT_WINDOW+if index>=2{self.cursor}else{index*self.span}}
