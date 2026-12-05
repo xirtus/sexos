@@ -2055,7 +2055,9 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
         w::SAVE_VERSION => {
             let split = path.iter().position(|b| *b == 0).ok_or(Error::Name)?;
             let kind = u8::try_from(r.offset).map_err(|_| Error::Name)?;
-            crate::versions::save(fs, &path[..split], &path[split + 1..], kind, now)
+            let kept = crate::versions::save(fs, &path[..split], &path[split + 1..], kind, now)?;
+            sex_pdx::serial_record!("[files.version.saved] kind={} kept={} path={}", kind as char, kept, core::str::from_utf8(&path[split + 1..]).unwrap_or("?"));
+            Ok(kept)
         }
         w::VERSIONS => crate::versions::list(fs, path, r.offset, data),
         w::VERSION_READ | w::VERSION_SET => {
@@ -2066,7 +2068,9 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
                 let want = data.len().min(w::DATA_MAX);
                 crate::versions::read(fs, path, &name[..len], r.offset, &mut data[..want])
             } else {
-                crate::versions::set(fs, path, &name[..len], r.offset, now)
+                let done = crate::versions::set(fs, path, &name[..len], r.offset, now)?;
+                sex_pdx::serial_record!("[files.version.set] op={} path={} version={}", r.offset, core::str::from_utf8(path).unwrap_or("?"), core::str::from_utf8(&name[..len]).unwrap_or("?"));
+                Ok(done)
             }
         }
         w::MOVE_IF_ID => {
