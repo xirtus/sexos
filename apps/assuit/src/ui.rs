@@ -1065,7 +1065,7 @@ impl Ui {
         self.draw(window);
         let picked = match doc::save_as_target(window, suggestion.as_bytes()) {
             Ok(p) => String::from_utf8_lossy(&p).into_owned(),
-            Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = "Save As cancelled".into(); return false; }
+            Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = format!("Save As cancelled ({})", sex_app::files::last_pick()); return false; }
         };
         sex_std::record(&format!("[assuit.picked] path={picked}"));
         match self.book.save_as(&picked) {
@@ -1086,7 +1086,7 @@ impl Ui {
         self.draw(window);
         let picked = match doc::open_target(window) {
             Ok(p) => String::from_utf8_lossy(&p).into_owned(),
-            Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = "Open cancelled".into(); return; }
+            Err(e) => { sex_std::record(&format!("[assuit.pick.refused] status={e}")); self.message = format!("Open cancelled ({})", sex_app::files::last_pick()); return; }
         };
         match Book::open(&picked) {
             Ok(book) => {
