@@ -15,5 +15,10 @@ Needs two secrets on the fork: `XAEBIA_TOKEN` (fine-grained PAT, Xaebia/sexos,
 contents + pull requests read/write, owned by a repository admin so the
 ruleset's pull-request bypass applies) and `FORK_TOKEN` (fine-grained PAT,
 xirtus/sexos-surculus, contents + actions + workflows read/write).
-Repo variables: `FORK_GATE_PARALLEL` (fork runs at once, default 1),
+Repo variables: `FORK_GATE_PARALLEL` (fork runs at once, default 2),
 `FORK_GATE=off` pauses the queue. Remove when the hold lifts.
+
+2026-12-05: two lanes. Xaebia's cap ramped up (59 jobs running), so PRs with
+auto-merge merge natively on a green Xaebia `build`; the fork is the overflow
+lane, skipping PRs whose Xaebia build is already running. Both lanes use the
+ruleset's rule: green on the exact head, up to date with master not required.

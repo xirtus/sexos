@@ -122,6 +122,6 @@ fn read_props(prop: &Element, r: &mut Response) {
 /// `#RRGGBB` or `#RRGGBBAA` (Apple's calendar-color) as 0xRRGGBB.
 pub fn parse_color(text: &str) -> Option<u32> {
     let hex = text.trim().strip_prefix('#')?;
-    if hex.len() != 6 && hex.len() != 8 { return None; }
+    if (hex.len() != 6 && hex.len() != 8) || !hex.is_ascii() { return None; }
     u32::from_str_radix(&hex[..6], 16).ok()
 }

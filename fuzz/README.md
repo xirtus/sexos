@@ -35,6 +35,17 @@ Uses `libfuzzer-sys` with AddressSanitizer (`-Zsanitizer=address`) and LLVM cove
 | `fuzz_bt_hid_touch` | `crates/sex-hid-touch` | HID report descriptor parser, HID-over-I2C descriptors and framed input/feature reports, multi-touch contact decoding, gesture recognizer, and touchpad session state machine |
 | `fuzz_bt_hid_pointer` | `servers/sexusb/src/hid.rs` | HID boot/report-mode mouse, gaming pointer, and absolute tablet report descriptor parser, arbitrary-width bitfield extraction, and screen scaling |
 | `fuzz_swingers_rpc` | `crates/sex-torrent`<br>`apps/swingers` | Swingers Transmission HTTP/1.1 & chunked framing, Basic Auth, `Host` DNS-rebinding & CSRF checks, JSON/Base64 codecs, legacy RPC & JSON-RPC 2.0 `torrent-add`/`torrent-get`/`torrent-set`/`session-*` handlers |
+| `fuzz_tls` | `crates/sex-tls` | Controlled lab `embedded-tls` TLS 1.3 and public-web `rustls` (`open-web`) TLS 1.2/1.3 record framing, handshake state machines, and certificate verification |
+| `fuzz_dtls` | `crates/sex-dtls` | DTLS 1.2 (RFC 6347) record/handshake/fragment parsing, client & server state machines (with/without HelloVerifyRequest), X.509 P-256 public key & SDP fingerprint parsing |
+| `fuzz_srtp` | `crates/sex-srtp` | SRTP/SRTCP (RFC 3711 / RFC 7714) header parsing, AES-128-CM HMAC-SHA1-80/32 and AEAD-AES-128-GCM unprotect/protect, ROC estimation, and 64-packet replay window |
+| `fuzz_rtp` | `crates/sex-rtp` | RTP packets and 1/2-byte header extensions, compound RTCP (SR/RR/SDES/BYE/NACK/PLI/FIR/REMB/TWCC), Opus/VP8/VP9/H.264 depacketizers, jitter buffer, and BWE |
+| `fuzz_sdp` | `crates/sex-sdp` | WebRTC JSEP SDP session/media parser, typed attributes (BUNDLE, ICE, DTLS fingerprint, rtpmap, fmtp, extmap, simulcast, rid, candidate), and round-trip rendering |
+| `fuzz_ice` | `crates/sex-ice` | STUN message decoder, HMAC integrity & CRC32 fingerprint checks, TURN ChannelData & TCP framer, TURN client, and ICE agent UDP/stream state machines |
+| `fuzz_wg` | `crates/sex-wg` | WireGuard (`Noise_IKpsk2`) handshake initiation/response, cookie reply, and encrypted transport data packet handling |
+| `fuzz_ssh` | `crates/sex-ssh` | SSH wire reader, OpenSSH Ed25519 key & host-key signature verification (Ed25519/ECDSA-P256/RSA), version banner, binary packet framing, and KEX/auth client state machine |
+| `fuzz_dav` | `crates/sex-dav` | WebDAV/CalDAV/CardDAV XML parser, 207 multistatus responses, color/URL/UID/account parsers, and discovery/sync engine |
+| `fuzz_wifi_eapol_sae` | `crates/sex-wifi` | WPA2/WPA3 EAPOL-Key 4-way & group handshake supplicant, WPA3 SAE commit/confirm, RSNA extraction, 802.11 management/RSN/CCMP frame parsers |
+| `fuzz_bt_hci_l2cap` | `crates/sex-bt` | Bluetooth HCI command/event/ACL framing, L2CAP fragmentation/reassembly/signaling/channels, and L2CAP-carried SDP, RFCOMM, AVDTP, AVRCP, HFP, HID/HIDP, and SBC parsers |
 
 ## Usage
 

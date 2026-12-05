@@ -3,6 +3,7 @@
 import ast
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import key_bytes  # noqa: E402
+from selfbuild.link_llvm_tool import link_tool
 
 
 class SelfbuildLlvmTests(unittest.TestCase):
@@ -136,6 +138,79 @@ class SelfbuildLlvmTests(unittest.TestCase):
             "llvm-ar-table",
         ):
             self.assertIn(check_name, src)
+
+    @unittest.skipUnless(
+        all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-nm", "llvm-strip", "llvm-readelf")),
+        "cross-link regression needs the LLVM host tools",
+    )
+    def test_relink_preserves_call_target_and_rejects_immovable_hit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, obj = root / "fixture.s", root / "fixture.o"
+            raw, output = root / "raw", root / "stripped"
+            order_file = root / "order"
+            # Default order places a refused triple in the call displacement.
+            # Moving the caller past the spacer lets lld resolve the same target.
+            # A short alias at the caller's address ends before the displacement.
+            source.write_text(
+                r""".macro function name
+.section .text.\name,"ax",@progbits
+.globl \name
+.type \name,@function
+\name:
+.endm
+function entry
+.globl a_short_alias
+.type a_short_alias,@function
+a_short_alias:
+.size a_short_alias, 1
+call target
+ret
+.size entry, .-entry
+function folded_entry
+call target
+ret
+.size folded_entry, .-folded_entry
+function spacer
+.fill 0x28ae0e,1,0xcc
+.size spacer, .-spacer
+function target
+ret
+.size target, .-target
+"""
+            )
+            subprocess.run(["clang", "-target", "x86_64-linux-gnu", "-c", source, "-o", obj],
+                           check=True)
+
+            def build(order):
+                args = ["ld.lld", "-pie", "--icf=all", "-e", "entry", obj, "-o", raw]
+                if order is not None:
+                    args.append(f"--symbol-ordering-file={order}")
+                subprocess.run(args, check=True)
+
+            build(None)
+            self.assertEqual(len(key_bytes.scan(raw)), 1)
+            link_tool(raw, output, "llvm-nm", "llvm-strip", build, order_file)
+            self.assertEqual(key_bytes.scan(output), [])
+            symbols = subprocess.check_output(["llvm-nm", raw], text=True)
+            addresses = {name: int(at, 16) for at, kind, name in
+                         (line.split() for line in symbols.splitlines()) if kind == "T"}
+            self.assertEqual(addresses["entry"], addresses["folded_entry"])
+            self.assertEqual(addresses["entry"], addresses["a_short_alias"])
+            [(_, offset, _, start)] = list(key_bytes.ranges(output))
+            call = offset + addresses["entry"] - start
+            data = output.read_bytes()
+            self.assertEqual(data[call], 0xe8)
+            displacement = int.from_bytes(data[call + 1:call + 5], "little", signed=True)
+            self.assertEqual(addresses["entry"] + 5 + displacement, addresses["target"])
+
+            source.write_text(".text\n.globl entry\n.type entry,@function\n"
+                              "entry: .byte 0x0f,0x01,0xef\n.size entry,.-entry\n")
+            subprocess.run(["clang", "-target", "x86_64-linux-gnu", "-c", source, "-o", obj],
+                           check=True)
+            with self.assertRaisesRegex(SystemExit, "unable to find a clean function layout"):
+                link_tool(raw, output, "llvm-nm", "llvm-strip", build, order_file)
+            self.assertEqual(len(key_bytes.scan(output)), 1)
 
     def test_built_binaries_if_present_fit_store_and_key_bytes(self):
         llvm_out = Path(os.environ.get("SEXOS_LLVM_OUT_DIR", "/tmp/sexos-llvm-out"))
