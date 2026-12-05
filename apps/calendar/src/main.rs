@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Date, the calendar: month, week and day views, several calendars with their own
+//! Dreamroot (program `date`), the calendar: Maya-first. Month, week and day views
+//! wear each day's Dreamspell kin (tone and day sign, a ribbon per 13-day wave spell,
+//! gates and portals; Y turns that layer off), beside first-class Maya views: the wave
+//! spell (V), the 260 kin of the Tzolk'in as the Harmonic Module (K) and the Long Count
+//! (O) with its winal of 20 days; the side panel shows the chosen day's kin, Long Count,
+//! oracle cross and wave spell. Also: several calendars with their own
 //! colours (each can be hidden), repeating events (RRULE with BYDAY, BYMONTHDAY,
 //! EXDATE...), reminders, alarms and timers that ring through Bell, a world clock,
 //! invitations to accept or decline, and two-way CalDAV sync. Events live in the
@@ -33,6 +38,7 @@ mod chrome;
 mod dav;
 mod dialogs;
 mod draw;
+mod maya;
 mod views;
 
 use alloc::format;
@@ -64,7 +70,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum View { Month, Week, Day, Clock, Calendars }
+pub enum View { Month, Week, Day, Wave, Round, Count, Clock, Calendars }
 
 
 pub struct App {
@@ -73,6 +79,8 @@ pub struct App {
     pub today: Date,
     pub selected: Date,
     pub view: View,
+    /// The Maya count drawn on the month and week days (Y turns it off).
+    pub maya: bool,
     /// The chosen day's events listed with details (Enter in the month).
     pub agenda: bool,
     /// The menu bar and toolbar.
@@ -465,6 +473,9 @@ impl App {
         let step = |app: &App, forward: bool| match app.view {
             View::Month => app.selected.add_months(if forward { 1 } else { -1 }),
             View::Week => app.selected.add_days(if forward { 7 } else { -7 }),
+            View::Wave => app.selected.add_days(if forward { 13 } else { -13 }),
+            View::Round => app.selected.add_days(if forward { 260 } else { -260 }),
+            View::Count => app.selected.add_days(if forward { 20 } else { -20 }),
             _ => app.selected.add_days(if forward { 1 } else { -1 }),
         };
         match n {
@@ -493,6 +504,14 @@ impl App {
             DAY => self.set_view(View::Day),
             CLOCK => self.set_view(View::Clock),
             CALENDARS => self.set_view(View::Calendars),
+            WAVE => self.set_view(View::Wave),
+            ROUND => self.set_view(View::Round),
+            COUNT => self.set_view(View::Count),
+            MAYA_LAYER => {
+                self.maya = !self.maya;
+                sex_pdx::serial_record!("[date.maya.layer] on={}", self.maya as u8);
+                self.status = String::from(if self.maya { "The Maya count shows on every day." } else { "Gregorian days only; Y brings the Maya count back." });
+            }
             OPEN_DAY => self.open_day(),
             ACCEPT => self.answer(window, PartStat::Accepted),
             DECLINE => self.answer(window, PartStat::Declined),
@@ -680,6 +699,11 @@ impl App {
             Some(b'd') => return self.set_view(View::Day),
             Some(b'c') => return self.set_view(View::Clock),
             Some(b'l') => return self.set_view(View::Calendars),
+            Some(b'v') => return self.set_view(View::Wave),
+            Some(b'k') => return self.set_view(View::Round),
+            Some(b'o') => return self.set_view(View::Count),
+            Some(b'y') => return self.run(window, chrome::MAYA_LAYER),
+            Some(d @ b'1'..=b'8') => return self.set_view(views::TAB_VIEWS[(d - b'1') as usize]),
             Some(b's') => return self.sync(window),
             Some(b'e') => return self.export(window),
             _ => {}
@@ -709,6 +733,23 @@ impl App {
                 (_, _, Some(b'n')) => self.run(window, chrome::NEW_EVENT),
                 _ => {}
             },
+            // The Maya views: Left/Right a day (a column of 20 in the 260), Up/Down a day
+            // (a row of ten in the winal), Page Up/Down a wave, a round or a winal.
+            View::Wave | View::Round | View::Count => {
+                let (across, down, page) = match self.view { View::Wave => (1, 1, 13), View::Round => (20, 1, 260), _ => (1, 10, 20) };
+                match (key.code, sex_app::nav(key), typed) {
+                    (0x1C, _, _) => self.open_day(),
+                    (0x49 | 0x68, _, _) => self.select(self.selected.add_days(-page)),
+                    (0x51 | 0x6D, _, _) => self.select(self.selected.add_days(page)),
+                    (_, Some(Nav::Left), _) => self.select(self.selected.add_days(-across)),
+                    (_, Some(Nav::Right), _) => self.select(self.selected.add_days(across)),
+                    (_, Some(Nav::Up), _) => self.select(self.selected.add_days(-down)),
+                    (_, Some(Nav::Down), _) => self.select(self.selected.add_days(down)),
+                    (_, Some(Nav::Home), _) | (_, _, Some(b't')) => self.select(self.today),
+                    (_, _, Some(b'n')) => self.run(window, chrome::NEW_EVENT),
+                    _ => {}
+                }
+            }
             View::Clock => {
                 let (na, nt) = (self.clock.alarms.len(), self.clock.timers.len());
                 match (sex_app::nav(key), typed) {
@@ -763,7 +804,7 @@ impl App {
     fn click(&mut self, window: &mut Window, x: i32, y: i32) {
         let l = views::Layout::new(views::body_size(window.size()));
         if let Some(tab) = l.tab_at(x, y) {
-            match tab { 0 => self.set_view(View::Month), 1 => self.set_view(View::Week), 2 => self.set_view(View::Day), 3 => self.set_view(View::Clock), 4 => self.set_view(View::Calendars), _ => self.sync(window) }
+            self.set_view(views::TAB_VIEWS[tab]);
             return;
         }
         match self.view {
@@ -776,6 +817,24 @@ impl App {
                 let Some((col, hour)) = l.hour_at(x, y, if self.view == View::Week { 7 } else { 1 }, self.first_hour) else { return };
                 let day = if self.view == View::Week { views::week_start(self.selected).add_days(col as i64) } else { self.selected };
                 if day == self.selected && hour.is_none() { self.open_day(); } else { self.agenda = false; self.select(day); }
+            }
+            View::Wave => {
+                let Some(t) = l.wave_at(x, y) else { return };
+                let k = maya::kin(self.selected);
+                let Some(kin) = maya::Kin::new(k.wave_spell().number() + t as u16 - 1) else { return };
+                let day = maya::date_of(kin, maya::date_of(k.wave_spell(), self.selected));
+                if day == self.selected { self.open_day(); } else { self.agenda = false; self.select(day); }
+            }
+            View::Round => {
+                let Some(n) = l.module_at(x, y) else { return };
+                let day = maya::round(self.selected)[n as usize - 1];
+                if day == self.selected { self.open_day(); } else { self.agenda = false; self.select(day); }
+            }
+            View::Count => {
+                let Some(i) = l.winal_at(x, y) else { return };
+                let Some(m) = maya::maya(self.selected) else { return };
+                let day = self.selected.add_days(i - m.long_count.kin as i64);
+                if day == self.selected { self.open_day(); } else { self.agenda = false; self.select(day); }
             }
             View::Calendars => {
                 let Some(row) = l.row_at(y) else { return };
@@ -796,7 +855,7 @@ pub extern "C" fn _start() -> ! {
     window.title(b"Dreamroot");
     // F1, F2 and F10 (the menus) come here rather than to the desktop.
     let _ = window.want_keys(sex_pdx::app_key::DESKTOP_KEYS);
-    let mut faces = views::Faces { small: Face::new(10, 20), tiny: Face::new(8, 16), big: Face::new(16, 30), pen: sex_office::Pen::sans(13), bold: sex_office::Pen::new(sex_font::GEIST_SANS_SEMIBOLD, 15) };
+    let mut faces = views::Faces { small: Face::new(10, 20), tiny: Face::new(8, 16), big: Face::new(16, 30), pen: sex_office::Pen::sans(13), bold: sex_office::Pen::new(sex_font::GEIST_SANS_SEMIBOLD, 15), glyphs: maya::Glyphs::new() };
     let now = now_ms();
     let store = unsafe { &mut *core::ptr::addr_of_mut!(STORE) };
     let cal = match files::read(&mut window, FILE, store) {
@@ -812,7 +871,7 @@ pub extern "C" fn _start() -> ! {
     // one starts where the program was written.
     let minute = (now / 60_000) as i64;
     let today = if now == 0 { Date { year: 2026, month: 1, day: 1 } } else { clock.home_zone().local(minute).0 };
-    let mut app = App { cal, clock, today, selected: today, view: View::Month, agenda: false, chrome: Chrome::new(chrome::MENUS, chrome::BUTTONS, None), injected: None, form: None, help: false, rung: None,
+    let mut app = App { cal, clock, today, selected: today, view: View::Month, maya: true, agenda: false, chrome: Chrome::new(chrome::MENUS, chrome::BUTTONS, None), injected: None, form: None, help: false, rung: None,
         history: EventHistory::default(), clock_history: ClockHistory::default(), undo_order: Vec::new(), redo_order: Vec::new(), status: String::new(), banner: None,
         picked: 0, first_hour: 7, target: 0, now_ms: now, last_minute: minute, uid_counter: 0 };
     let mut args = [0u8; sex_pdx::fs::ARGS_MAX];
