@@ -19,6 +19,7 @@ localization layer.
 | G3 | `sexgate-core` SFTP | Low (DoS) | Out-of-order write chunks were capped at 16 MiB per upload, and a channel may hold 64 uploads: 1 GiB of server memory per channel. | Fixed here: 16 MiB per channel. |
 | G4 | `sexgate-core` X9 staging | Low (DoS) | A stream could start any number of staged uploads, each an open upload. | Fixed here: 64 per stream. |
 | L1 | `sex-l10n` Fluent formatting | Medium (DoS) | Message references multiplied text without bound: `x = {x}{x}{x}{x}{x}{x}{x}{x}abcdefgh` (37 bytes) formatted to 287 MB in one second; ten references, or a chain of tenfold references, run out of memory. A bad language pack could freeze every app that shows a string. | Fixed here (with the languages thread's OK): a formatted message stops at 64 KiB. |
+| W1 | `sex-wifi-rtw` firmware parser (`fw.rs`) | Low | `sec.mssc * SECURITY_SIGLEN` takes the whole 32-bit section word from the firmware file and overflows (`sig * idx` has the same shape): a bad firmware file gives a wrong section trailer in release builds. Reads stay bounds-checked. | Sent to the A14 drivers thread (owner) with the repro. |
 | Q1 | `spindle-shell` parser | Low | A list or record that failed part way inside `( ... )` left the paren depth at 0, so the closing `-= 1` underflowed (panic in debug builds, wrong newline handling in release). | Fixed here: depth saved and restored. |
 
 Fuzz repros for G1, L1 and Q1 are in `fuzz/repros/security-round2/` (replay with
@@ -39,7 +40,7 @@ Fuzz repros for G1, L1 and Q1 are in `fuzz/repros/security-round2/` (replay with
   passes, no page handed off twice, grants exact); 8M executions, nothing found.
 - Realtek RTL8852CE (`sex-wifi-rtw`): firmware container and image parsing, efuse maps,
   C2H events, RX/release rings with a hostile chip, efuse reader against hostile
-  registers; 1.5M built-in-mutator inputs and a libFuzzer run, nothing found.
+  registers; 1.5M built-in-mutator inputs clean, libFuzzer found W1 only.
 - sexgate SFTP/X9 after the fixes: every request type against caps; nothing further.
 
 ## Notes for later (not fixed here)

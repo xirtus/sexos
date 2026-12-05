@@ -3,12 +3,12 @@
 //! language pack hands them over: any text as the person's language and as
 //! English, then every message and attribute formatted with string and number
 //! arguments. Formatting must neither panic nor blow up: the text a message
-//! formats to is bounded by the catalogue's size times a small factor, so a pack
+//! formats to stays near `MAX_FORMATTED` whatever the catalogue says, so a pack
 //! cannot freeze an app with references that multiply (`a = {b}{b}`, `b = {c}{c}` ...).
 #![no_main]
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use sex_l10n::{fluent::Catalog, format, language, plural, serves, translit, Arg, Strings};
+use sex_l10n::{fluent::{Catalog, MAX_FORMATTED}, format, language, plural, serves, translit, Arg, Strings};
 
 #[derive(Arbitrary, Debug)]
 struct Input { tag: u8, local: String, english: String, s: String, n: f64, conventions: u8, y: i32, m: u8, d: u8, h: u8, min: u8 }
@@ -24,7 +24,9 @@ fuzz_target!(|inp: Input| {
     let _ = s.add("en", &inp.english);
     let _ = s.add(local_tag, &inp.local);
     let _ = s.direction();
-    let budget = (inp.local.len() + inp.english.len() + inp.s.len() + 64) * FACTOR;
+    // One message stops at MAX_FORMATTED; the last piece written may run past it by
+    // at most one text part or argument.
+    let budget = MAX_FORMATTED + (inp.local.len() + inp.english.len() + inp.s.len() + 64) * FACTOR;
     let mut cat = Catalog::default();
     let _ = cat.add_ftl(&inp.local);
     let _ = cat.add_ftl(&inp.english);
@@ -36,7 +38,7 @@ fuzz_target!(|inp: Input| {
         for name in names.iter().take(8) {
             for args in [vec![], vec![("count", Arg::Num(inp.n)), ("name", Arg::Str(&inp.s))], vec![("count", Arg::Str(&inp.s))]] {
                 let out = s.format(name, &args);
-                assert!(out.len() <= budget, "{name} formatted to {} bytes from {} bytes of catalogue", out.len(), budget / FACTOR);
+                assert!(out.len() <= budget, "{name} formatted to {} bytes", out.len());
             }
         }
     }
