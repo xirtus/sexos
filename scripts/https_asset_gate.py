@@ -9,6 +9,7 @@ from native_text_metrics import source_metrics, font_sources, cell_rgb
 from clock_source_evidence import browser_clock_sources
 import argparse,ast,hashlib,json,os,re,shutil,socket,subprocess,time
 from pathlib import Path
+import shell_source
 import https_document_gate as https
 import tls_responsiveness_gate as desktop
 from desktop_close_gate import QMP
@@ -39,7 +40,7 @@ SOURCE_FILES=(
  'kernel/src/app_resources.rs','kernel/src/init.rs','servers/silk-shell/src/main.rs','servers/sexinput/src/main.rs',
  'servers/sexdisplay/src/main.rs','servers/sexdisplay/src/bitmap_transaction.rs',
  'servers/sexdisplay/src/surface_lifecycle.rs','servers/sexdisplay/src/surface_groups.rs')
-SOURCE_FILES=tuple(dict.fromkeys((*SOURCE_FILES,*font_sources(Path(__file__).resolve().parents[1]))))
+SOURCE_FILES=tuple(dict.fromkeys((*SOURCE_FILES,*shell_source.files(Path(__file__).resolve().parents[1]),*font_sources(Path(__file__).resolve().parents[1]))))
 RUNNER_FILES=('scripts/https_asset_gate.py','scripts/check_https_asset.py','scripts/https_document_gate.py',
  'scripts/tls_exchange_gate.py','scripts/tls_responsiveness_gate.py','scripts/network_contention_gate.py',
  'scripts/check_disk_persistence.py','scripts/check_dns_capture.py','scripts/check_tcp_capture.py',
@@ -197,7 +198,7 @@ def source_contract(root):
   if literal not in codec:raise ValueError('source-bound fixed binary HTTP contract changed')
  for literal in ('Mode { Fit, Actual }','columns(w)>=30','{4} else {5}','(chrome_rows(w)as u32)*LINE*scale(w)','Mode::Actual=>1','(available_w-image_w)/2','(available_h-image_h)/2','min(24)','512/(cols+1)', 'F Fit  A 1:1  G fetch  Q clear','QOI / controlled HTTPS lab root'):
   if literal not in view:raise ValueError('source-bound retained image/chrome contract changed: '+literal)
- shell=sources['servers/silk-shell/src/main.rs'].decode()
+ shell=shell_source.flat(root)
  if 'req.type_id==0x202&&req.caller_pd==3&&req.caller_task==3'not in sources['apps/kaleidoscope/src/main.rs'].decode():raise ValueError('Browser actual exact Shell task guard changed')
  if shell_input_contract(shell):
   sources.update({name:(root/name).read_bytes()for name in HELD_INPUT_DEPENDENCIES})

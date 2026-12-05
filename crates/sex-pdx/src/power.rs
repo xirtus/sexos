@@ -282,14 +282,26 @@ pub const THERMAL_PERFORMANCE: u8 = 4;
 pub const THERMAL_COOL: u8 = 5;
 pub const THERMAL_LOW_POWER: u8 = 6;
 pub const THERMAL_GMODE: u8 = 7;
-/// A discrete GPU parked in D3cold at boot, back on or off at run time, queued for the ACPI
-/// service: value = `DGPU_ON` or `DGPU_OFF` | index << 1 (the kernel's `FW_DGPU` list; the
-/// x17's RTX 3070 is index 0). On: firmware `_ON` for the port and the GPU, then the kernel
-/// restores the saved headers (`DGPU_RESTORE`). Off: the boot path again (`DGPU_PREPARE`,
-/// `_PS3`, `_OFF`). Logs `[sexacpi.gpu]`. `PROFILE` right is enough (Spindle's `gpu`).
+/// The hybrid graphics mode of a discrete GPU parked in D3cold at boot, queued for the
+/// ACPI service, which runs the power broker (`sex_laptop::dgpu_policy`): value = mode |
+/// index << 2 (the kernel's `FW_DGPU` list; the x17's RTX 3070 is index 0). `DGPU_AUTO`
+/// (the default): powered while something uses it (`CTL_DGPU_USE`), parked 10 s after the
+/// last use. `DGPU_ON`: kept powered. `DGPU_OFF`: integrated graphics only. `DGPU_AML`:
+/// log the firmware methods its power uses (`[sexacpi.aml]`). Power on is firmware `_ON`
+/// for the port and the GPU, then the kernel restores the saved headers (`DGPU_RESTORE`);
+/// off is the boot path again (`DGPU_PREPARE`, `_PS3`, `_OFF`). Logs `[sexacpi.gpu]` and
+/// `[sexacpi.gpu.policy]`. `PROFILE` right is enough (Spindle's `gpu`).
+/// ABI 2026-12-05: the index moved from bit 1 to bit 2 (only index 0 was ever sent).
 pub const CTL_DGPU: u64 = 8;
 pub const DGPU_OFF: u8 = 0;
 pub const DGPU_ON: u8 = 1;
+pub const DGPU_AUTO: u8 = 2;
+pub const DGPU_AML: u8 = 3;
+/// How much of the discrete GPU a reporter uses, as an absolute count, for the broker:
+/// value = kind (0 clients, 1 lit displays, 2 HDMI audio streams, 3 VM, 4 programs launched
+/// to run on the GPU, such as Sexport games) | count << 3
+/// (`sex_laptop::dgpu_policy::use_value`). `PROFILE` right is enough.
+pub const CTL_DGPU_USE: u64 = 9;
 pub const BUTTON_FALLBACK_TICKS: u64 = 10_000;
 pub const fn control_word(command: u64, value: u8) -> u64 { command | (value as u64) << 8 }
 

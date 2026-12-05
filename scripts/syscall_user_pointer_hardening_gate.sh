@@ -2,7 +2,7 @@
 # SYSCALL_USER_POINTER_HARDENING_V1 — static + optional-runtime gate
 #
 # Verifies that the four direct user-pointer dereference paths in the kernel
-# (snapshot_ingest, snapshot_resolve, PDX_GET_DISPLAY_INFO, raw_print) now
+# (PDX_GET_DISPLAY_INFO, raw_print; the unused snapshot ring is deleted) now
 # validate every touched page via read_pte_flags before copying/writing.
 #
 # Usage:
@@ -61,13 +61,11 @@ row validator_pkru_ad "$([ $? -eq 0 ] && echo 1 || echo 0)"
 grep -q 'pkru >> (shift + 1)) & 1' "$SRC"
 row validator_pkru_wd "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
-# 8. snapshot_ingest validates read access to the full struct.
-grep -q 'snapshot_ingest' "$SRC" && grep -A8 'unsafe fn snapshot_ingest' "$SRC" | grep -q 'validate_user_bytes(src as u64, size, false)'
-row ingest_validates "$([ $? -eq 0 ] && echo 1 || echo 0)"
-
-# 9. snapshot_resolve validates write access to the full struct.
-grep -A10 'fn snapshot_resolve' "$SRC" | grep -q 'validate_user_bytes(out_ptr as u64, size, true)'
-row resolve_validates "$([ $? -eq 0 ] && echo 1 || echo 0)"
+# 8, 9. The scene snapshot ring (snapshot_ingest, snapshot_resolve) had no caller and
+# is deleted: no path may copy a snapshot struct to or from a user pointer again
+# without going through validate_user_bytes.
+! grep -q 'snapshot_ingest\|snapshot_resolve\|SNAP_RING' "$SRC"
+row snapshot_ring_retired "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
 # 10. The ambient PDX_GET_DISPLAY_INFO bridge (0xE3) is retired: slot 0 is
 # selected only through the decoded caller-scoped bridge operations.
