@@ -10,3 +10,4 @@ publish = false
 sex-fetch = { path = "../../../../crates/sex-fetch" }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10", default-features = false }
+sex-youtube = { path = "../../../../crates/sex-youtube" }

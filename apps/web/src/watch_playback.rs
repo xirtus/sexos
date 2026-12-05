@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! SexOS watch documents use the paired Stream Tube companion only when a direct
-//! playable public source is unavailable. The browser owns playback and its sound ring.
+//! SexOS watch documents play YouTube on the device itself: YouTube's public player
+//! answer names signed H.264 and AAC sources (or, live, an HLS playlist of MPEG-TS
+//! segments) and the browser reads them directly. No helper machine is involved. A
+//! bridge named explicitly (`--watch-bridge=` or `watch-bridge.txt`) may still supply
+//! the watch page's data. The browser owns playback and its sound ring.
 use alloc::{
     boxed::Box,
     collections::VecDeque,
@@ -27,7 +30,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-fn bridge(window: &mut Window, allow_tether: bool) -> Option<String> {
+fn bridge(window: &mut Window) -> Option<String> {
     let mut args = [0; sex_pdx::fs::ARGS_MAX];
     if let Some(address) = core::str::from_utf8(files::args(window, &mut args))
         .ok()
@@ -43,29 +46,12 @@ fn bridge(window: &mut Window, allow_tether: bool) -> Option<String> {
         &b"watch-bridge.txt"[..],
         b"Kaleidoscope/watch-bridge.txt",
         b"@/bin/kaleidoscope-watch-bridge.txt",
-        b"@/system/tether.host",
     ] {
-        if !allow_tether && path == b"@/system/tether.host" {
-            continue;
-        }
         let Ok(n) = files::read(window, path, &mut data) else {
             continue;
         };
         let text = core::str::from_utf8(&data[..n]).ok()?.trim();
-        let address = if path == b"@/system/tether.host" {
-            let host = text.split(':').next()?;
-            if host.is_empty()
-                || !host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
-            {
-                return None;
-            }
-            format!("http://{host}:8797")
-        } else {
-            text.trim_end_matches('/').into()
-        };
-        return origin(&address);
+        return origin(text.trim_end_matches('/'));
     }
     None
 }
@@ -83,14 +69,13 @@ pub fn watch_document(window: &mut Window, id: &str) -> Option<String> {
     if !valid_id(id) {
         return None;
     }
-    Some(format!("{}/watch/{id}.html", bridge(window, false)?))
+    Some(format!("{}/watch/{id}.html", bridge(window)?))
 }
 
-pub fn source(window: &mut Window, id: &str, live: bool) -> Option<String> {
+pub fn source(_window: &mut Window, id: &str, live: bool) -> Option<String> {
     if !valid_id(id) {
         return None;
     }
-    bridge(window, !live)?;
     Some(format!(
         "kaleidoscope-watch:{}/{}",
         if live { "live" } else { "video" },
@@ -247,15 +232,8 @@ struct Remote {
 }
 
 impl Remote {
-    fn start(&self, window: &mut Window, at: u64, live: bool) -> Result<Request, net::Error> {
-        // The companion waits for the requested end. Ask only for its startup buffer first.
-        let length = if !live {
-            PIECE
-        } else if at == 0 {
-            LIVE_AHEAD
-        } else {
-            128 * 1024
-        };
+    fn start(&self, window: &mut Window, at: u64, _live: bool) -> Result<Request, net::Error> {
+        let length = PIECE;
         let range = format!("bytes={at}-{}", at + length - 1);
         let headers = [("Range", range.as_str())];
         let request = sex_fetch::Request {
@@ -345,16 +323,28 @@ impl Remote {
                 return Ok(());
             }
         }
+        if matches!(response.head.status, 301 | 302 | 303 | 307 | 308) {
+            // Googlevideo moves a range to another server now and then.
+            let moved = response
+                .head
+                .get("location")
+                .filter(|l| sex_fetch::Url::parse(l).is_ok_and(|u| u.secure))
+                .map(String::from);
+            if let Some(location) = moved {
+                self.url = location;
+                return self.retry(&mut cache, request.at, "The media server moved.");
+            }
+        }
         if response.head.status == 503 || response.head.status == 408 {
             return self.retry(
                 &mut cache,
                 request.at,
-                "The media bridge stopped sending bytes.",
+                "The media server stopped sending bytes.",
             );
         }
         if response.head.status != 206 {
             return Err(format!(
-                "Media bridge returned HTTP {}.",
+                "Media server returned HTTP {}.",
                 response.head.status
             ));
         }
@@ -362,12 +352,12 @@ impl Remote {
             .head
             .get("content-range")
             .and_then(sex_fetch::pieces::content_range)
-            .ok_or_else(|| "The media bridge returned an invalid range.".to_string())?;
+            .ok_or_else(|| "The media server returned an invalid range.".to_string())?;
         if start != request.at
             || end.checked_sub(start).and_then(|n| n.checked_add(1))
                 != Some(response.body.len() as u64)
         {
-            return Err("The media bridge returned the wrong bytes.".into());
+            return Err("The media server returned the wrong bytes.".into());
         }
         if let Some(total) = total {
             if cache.total.is_some_and(|old| old != total) {
@@ -390,21 +380,231 @@ impl Remote {
     }
 }
 
-pub struct Relay {
-    prepare: String,
-    preparing: Option<net::Exchange>,
-    started: u64,
-    retry_at: u64,
-    ready: bool,
+/// A live stream: the HLS playlist's MPEG-TS segments joined into one growing byte
+/// stream for the decoder.
+struct Hls {
+    playlist: String,
+    next_seq: Option<u64>,
+    queue: VecDeque<(u64, String)>,
+    ended: bool,
+    offset: u64,
+    refresh_at: u64,
+    request: Option<(Option<u64>, net::Exchange)>,
+    failures: u8,
+}
+
+const HLS_AHEAD: u64 = 2 * 1024 * 1024;
+
+impl Hls {
+    fn pump(&mut self, window: &mut Window, cache: &Rc<RefCell<Cache>>) -> Result<(), String> {
+        let now = sex_pdx::get_ticks();
+        if self.request.is_none() {
+            let hint = cache.borrow().hint;
+            let (segment, url) = match self.queue.front() {
+                Some((seq, url)) if self.offset < hint + HLS_AHEAD => (Some(*seq), url.clone()),
+                _ if !self.ended && now >= self.refresh_at => (None, self.playlist.clone()),
+                _ => {
+                    if self.ended && self.queue.is_empty() {
+                        cache.borrow_mut().total.get_or_insert(self.offset);
+                    }
+                    return Ok(());
+                }
+            };
+            let max = if segment.is_some() { 3 * 1024 * 1024 } else { 512 * 1024 };
+            match net::Exchange::start(window, &sex_fetch::Request::get(&url), None, max) {
+                Ok(exchange) => self.request = Some((segment, exchange)),
+                Err(net::Error::Busy) => return Ok(()),
+                Err(_) => return self.fail("The live stream could not be reached."),
+            }
+        }
+        let (_, exchange) = self.request.as_mut().unwrap();
+        match exchange.poll(window) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(_) => {
+                self.request = None;
+                return self.fail("The live stream stopped.");
+            }
+        }
+        let (segment, exchange) = self.request.take().unwrap();
+        let reply = match exchange.finish() {
+            Ok(reply) if reply.head.status == 200 => reply,
+            _ => return self.fail("The live stream stopped."),
+        };
+        self.failures = 0;
+        match segment {
+            None => {
+                let text = String::from_utf8_lossy(&reply.body);
+                let list = sex_youtube::hls_media(&text, &self.playlist);
+                self.refresh_at = now + list.target_ms / 2;
+                self.ended = list.ended;
+                let count = list.segments.len() as u64;
+                let first = self.next_seq.unwrap_or(if list.ended {
+                    list.sequence
+                } else {
+                    list.sequence + count.saturating_sub(3)
+                });
+                for (i, url) in list.segments.into_iter().enumerate() {
+                    let seq = list.sequence + i as u64;
+                    let queued = self
+                        .queue
+                        .back()
+                        .map_or(self.next_seq.unwrap_or(first), |(last, _)| last + 1);
+                    if seq >= queued {
+                        self.queue.push_back((seq, url));
+                    }
+                }
+                self.next_seq.get_or_insert(first);
+            }
+            Some(seq) => {
+                self.queue.pop_front();
+                self.next_seq = Some(seq + 1);
+                let len = reply.body.len() as u64;
+                cache.borrow_mut().insert(self.offset, reply.body);
+                self.offset += len;
+            }
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, message: &str) -> Result<(), String> {
+        self.failures += 1;
+        if self.failures > RETRY_LIMIT {
+            return Err(message.into());
+        }
+        self.refresh_at = sex_pdx::get_ticks() + 500;
+        Ok(())
+    }
+
+    fn cancel(&mut self, window: &mut Window) {
+        if let Some((_, mut exchange)) = self.request.take() {
+            exchange.cancel(window);
+        }
+    }
+}
+
+enum Input {
+    Remote(Remote),
+    Hls(Hls),
+}
+
+/// One media stream on its way to a decoder.
+struct Track {
     cache: Rc<RefCell<Cache>>,
-    remote: Remote,
-    opened: bool,
+    input: Input,
+    decoder: Option<Decoder>,
     open_at: u64,
     open_wait: Option<u64>,
 }
 
+impl Track {
+    fn remote(url: String) -> Self {
+        Self {
+            cache: Rc::new(RefCell::new(Cache::new(false, None))),
+            input: Input::Remote(Remote {
+                url,
+                request: None,
+                retry_at: 0,
+                retries: 0,
+            }),
+            decoder: None,
+            open_at: 2 * PIECE,
+            open_wait: None,
+        }
+    }
+
+    fn hls(playlist: String) -> Self {
+        let cache = Rc::new(RefCell::new(Cache::new(true, None)));
+        cache.borrow_mut().wanted = None;
+        Self {
+            cache,
+            input: Input::Hls(Hls {
+                playlist,
+                next_seq: None,
+                queue: VecDeque::new(),
+                ended: false,
+                offset: 0,
+                refresh_at: 0,
+                request: None,
+                failures: 0,
+            }),
+            decoder: None,
+            open_at: LIVE_AHEAD,
+            open_wait: None,
+        }
+    }
+
+    fn cancel(&mut self, window: &mut Window) {
+        match &mut self.input {
+            Input::Remote(remote) => remote.cancel(window),
+            Input::Hls(hls) => hls.cancel(window),
+        }
+    }
+
+    /// Fetch more, and open the decoder once enough of the container is here.
+    fn pump(&mut self, window: &mut Window) -> Result<(), String> {
+        match &mut self.input {
+            Input::Remote(remote) => remote.pump(window, &self.cache)?,
+            Input::Hls(hls) => hls.pump(window, &self.cache)?,
+        }
+        if self.decoder.is_some() {
+            return Ok(());
+        }
+        let cache = self.cache.borrow();
+        let header = cache.reach(0);
+        let waiting = self.open_wait.is_some_and(|at| cache.find(at).is_none());
+        let ready =
+            !waiting && (header >= self.open_at || cache.total.is_some_and(|n| header >= n));
+        drop(cache);
+        if !ready {
+            return Ok(());
+        }
+        match Decoder::open(Box::new(BufferedSource(self.cache.clone()))) {
+            Ok(dec) => self.decoder = Some(dec),
+            Err(_) => {
+                let mut cache = self.cache.borrow_mut();
+                if let Some(at) = cache.wanted.filter(|_| header < CACHE as u64) {
+                    self.open_at = header;
+                    self.open_wait = Some(at);
+                } else if header < PREFETCH && cache.total.is_none_or(|n| header < n) {
+                    cache.hint = header;
+                    cache.want(header);
+                    self.open_at = header + PIECE;
+                    self.open_wait = Some(header);
+                } else if cache.live && header < CACHE as u64 / 2 {
+                    self.open_at = header + PIECE;
+                } else {
+                    return Err("SexOS could not decode this video.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+enum Stage {
+    /// YouTube's player answer for the video.
+    Player(Option<net::Exchange>),
+    /// A live video's master playlist, to pick a variant from.
+    Master(String, Option<net::Exchange>),
+    Playing,
+}
+
+pub struct Relay {
+    id: String,
+    live: bool,
+    stage: Stage,
+    started: u64,
+    retry_at: u64,
+    tracks: Vec<Track>,
+    opened: bool,
+}
+
+/// The tallest picture Kaleidoscope asks for in a watch page.
+const QUALITY: u16 = 720;
+
 impl Relay {
-    pub fn new(window: &mut Window, page: &str, source: &str) -> Option<Self> {
+    pub fn new(_window: &mut Window, page: &str, source: &str) -> Option<Self> {
         let (kind, id) = source
             .strip_prefix("kaleidoscope-watch:")?
             .split_once('/')?;
@@ -429,138 +629,125 @@ impl Relay {
         {
             return None;
         }
-        let live = kind == "live";
-        let origin = bridge(window, !live)?;
-        let now = sex_pdx::get_ticks();
-        let mut opts = format!("quality=360&skip=0&audio=0&live={}", u8::from(live));
-        if live {
-            use core::sync::atomic::{AtomicU32, Ordering};
-            static NEXT_PLAY: AtomicU32 = AtomicU32::new(0);
-            let sequence = NEXT_PLAY.fetch_add(1, Ordering::Relaxed);
-            opts.push_str(&format!("&sid={:08x}{:016x}{:08x}", window.task, now, sequence));
-        }
-        let prepare = format!("{origin}/prepare/{id}?{opts}");
-        let url = if live {
-            format!("{origin}/live/{id}.webm?{opts}")
-        } else {
-            format!("{origin}/video/{id}.mp4?{opts}")
-        };
         Some(Self {
-            prepare,
-            preparing: None,
-            started: now,
+            id: id.into(),
+            live: kind == "live",
+            stage: Stage::Player(None),
+            started: sex_pdx::get_ticks(),
             retry_at: 0,
-            ready: false,
-            cache: Rc::new(RefCell::new(Cache::new(live, None))),
-            remote: Remote {
-                url,
-                request: None,
-                retry_at: 0,
-                retries: 0,
-            },
+            tracks: Vec::new(),
             opened: false,
-            open_at: if live { LIVE_AHEAD } else { 2 * PIECE },
-            open_wait: None,
         })
     }
 
     pub fn cancel(&mut self, window: &mut Window) {
-        if let Some(mut ex) = self.preparing.take() {
-            ex.cancel(window);
+        match &mut self.stage {
+            Stage::Player(Some(ex)) | Stage::Master(_, Some(ex)) => ex.cancel(window),
+            _ => {}
         }
-        self.remote.cancel(window);
+        self.stage = Stage::Playing;
+        for track in &mut self.tracks {
+            track.cancel(window);
+        }
     }
 
-    pub fn poll(&mut self, window: &mut Window) -> Result<Option<Decoder>, String> {
-        if !self.ready {
-            let now = sex_pdx::get_ticks();
-            if now.saturating_sub(self.started) > 120_000 {
-                return Err("The companion did not prepare this video in time.".into());
+    /// Ask, then read, one answer of the start-up exchange.
+    fn exchange(
+        window: &mut Window,
+        slot: &mut Option<net::Exchange>,
+        request: &sex_fetch::Request,
+        max: usize,
+    ) -> Result<Option<String>, String> {
+        if slot.is_none() {
+            match net::Exchange::start(window, request, None, max) {
+                Ok(ex) => *slot = Some(ex),
+                Err(net::Error::Busy) => return Ok(None),
+                Err(_) => return Err("YouTube could not be reached.".into()),
             }
-            if now < self.retry_at {
-                return Ok(None);
-            }
-            if self.preparing.is_none() {
+        }
+        if !slot
+            .as_mut()
+            .unwrap()
+            .poll(window)
+            .map_err(|_| "YouTube could not be reached.")?
+        {
+            return Ok(None);
+        }
+        let reply = slot
+            .take()
+            .unwrap()
+            .finish()
+            .map_err(|_| "YouTube returned an invalid reply.")?;
+        if reply.head.status != 200 {
+            return Err(format!("YouTube returned HTTP {}.", reply.head.status));
+        }
+        Ok(Some(String::from_utf8_lossy(&reply.body).into_owned()))
+    }
+
+    pub fn poll(&mut self, window: &mut Window) -> Result<Option<(Decoder, Option<Decoder>)>, String> {
+        let now = sex_pdx::get_ticks();
+        if !matches!(self.stage, Stage::Playing) && now.saturating_sub(self.started) > 60_000 {
+            return Err("YouTube did not answer in time.".into());
+        }
+        if now < self.retry_at {
+            return Ok(None);
+        }
+        match &mut self.stage {
+            Stage::Player(slot) => {
+                let body = sex_youtube::player_body(&self.id);
                 let request = sex_fetch::Request {
-                    method: "GET",
-                    url: &self.prepare,
-                    headers: &[],
-                    body: &[],
+                    method: "POST",
+                    url: sex_youtube::PLAYER_URL,
+                    headers: &sex_youtube::PLAYER_HEADERS,
+                    body: body.as_bytes(),
                     trusted_origin: false,
                     referrer: None,
                 };
-                match net::Exchange::start(window, &request, None, 4096) {
-                    Ok(ex) => self.preparing = Some(ex),
-                    Err(net::Error::Busy) => return Ok(None),
-                    Err(_) => return Err("The paired media companion could not be reached.".into()),
+                let Some(answer) = Self::exchange(window, slot, &request, sex_youtube::MAX_WATCH_DATA)? else {
+                    return Ok(None);
+                };
+                if self.live {
+                    let (master, _) = sex_youtube::hls_url(&answer, &self.id).map_err(String::from)?;
+                    self.stage = Stage::Master(master, None);
+                } else {
+                    let media = sex_youtube::source(&answer, &self.id, QUALITY, false).map_err(String::from)?;
+                    sex_pdx::serial_record!(
+                        "[web.watch.source] id={} tracks={}",
+                        self.id,
+                        1 + usize::from(media.audio.is_some())
+                    );
+                    self.tracks.push(Track::remote(media.video));
+                    if let Some(audio) = media.audio {
+                        self.tracks.push(Track::remote(audio));
+                    }
+                    self.stage = Stage::Playing;
                 }
-            }
-            let ex = self.preparing.as_mut().unwrap();
-            if !ex
-                .poll(window)
-                .map_err(|_| "The paired media companion could not be reached.")?
-            {
                 return Ok(None);
             }
-            match self
-                .preparing
-                .take()
-                .unwrap()
-                .finish()
-                .map_err(|_| "The companion returned an invalid reply.")?
-                .head
-                .status
-            {
-                200 => self.ready = true,
-                202 => {
-                    self.retry_at = now + 550;
+            Stage::Master(master, slot) => {
+                let url = master.clone();
+                let request = sex_fetch::Request::get(&url);
+                let Some(answer) = Self::exchange(window, slot, &request, 512 * 1024)? else {
                     return Ok(None);
-                }
-                503 if self.cache.borrow().live => {
-                    self.retry_at = now + 2_000;
-                    return Ok(None);
-                }
-                503 => return Err("The paired media companion is busy.".into()),
-                _ => return Err("The companion could not prepare this public video.".into()),
+                };
+                let playlist = sex_youtube::hls_variant(&answer, &url, QUALITY)
+                    .ok_or("The live stream has no H.264 picture.")?;
+                sex_pdx::serial_record!("[web.watch.live] id={}", self.id);
+                self.tracks.push(Track::hls(playlist));
+                self.stage = Stage::Playing;
+                return Ok(None);
             }
-            sex_pdx::serial_record!(
-                "[web.watch.prepared] live={}",
-                self.cache.borrow().live as u8
-            );
+            Stage::Playing => {}
         }
-        self.remote.pump(window, &self.cache)?;
-        if self.opened {
+        for track in &mut self.tracks {
+            track.pump(window)?;
+        }
+        if self.opened || self.tracks.is_empty() || self.tracks.iter().any(|t| t.decoder.is_none()) {
             return Ok(None);
         }
-        let cache = self.cache.borrow();
-        let header = cache.reach(0);
-        let waiting = self.open_wait.is_some_and(|at| cache.find(at).is_none());
-        let ready =
-            !waiting && (header >= self.open_at || cache.total.is_some_and(|n| header >= n));
-        drop(cache);
-        if !ready {
-            return Ok(None);
-        }
-        match Decoder::open(Box::new(BufferedSource(self.cache.clone()))) {
-            Ok(dec) => {
-                self.opened = true;
-                Ok(Some(dec))
-            }
-            Err(_) => {
-                let mut cache = self.cache.borrow_mut();
-                if let Some(at) = cache.wanted.filter(|_| header < CACHE as u64) {
-                    self.open_at = header;
-                    self.open_wait = Some(at);
-                } else if header < PREFETCH && cache.total.is_none_or(|n| header < n) {
-                    cache.hint = header;
-                    cache.want(header);
-                    self.open_at = header + PIECE;
-                    self.open_wait = Some(header);
-                } else {
-                    return Err("SexOS could not decode this video.".into());
-                }
-                Ok(None)
-            }
-        }
+        self.opened = true;
+        let mut decoders = self.tracks.iter_mut().filter_map(|t| t.decoder.take());
+        let video = decoders.next().unwrap();
+        Ok(Some((video, decoders.next())))
     }
 }

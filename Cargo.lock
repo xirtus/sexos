@@ -8316,6 +8316,13 @@ name = "sex-xml"
 version = "0.1.0"
 
 [[package]]
+name = "sex-youtube"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "sex-zebra"
 version = "0.1.0"
 dependencies = [
@@ -11242,6 +11249,7 @@ dependencies = [
  "sex-uvc",
  "sex-web",
  "sex-webaudio",
+ "sex-youtube",
 ]
 
 [[package]]

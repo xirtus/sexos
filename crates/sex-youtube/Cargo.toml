@@ -1,0 +1,9 @@
+[package]
+name = "sex-youtube"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "YouTube's public player and HLS answers read on SexOS, shared by Stream Tube and Kaleidoscope"
+
+[dependencies]
+serde_json = { version = "1", default-features = false, features = ["alloc"] }

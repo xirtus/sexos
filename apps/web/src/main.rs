@@ -2798,9 +2798,9 @@ impl Browser {
         for i in 0..self.media.len() {
             let Some(relay) = self.media[i].relay.as_mut() else { continue };
             match relay.poll(&mut self.window) {
-                Ok(Some(decoder)) => {
+                Ok(Some((decoder, sound))) => {
                     if self.media[i].want_play { self.hush_media(i); }
-                    relayout |= self.media[i].start(decoder,None);
+                    relayout |= self.media[i].start(decoder, sound);
                 }
                 Ok(None) => {}
                 Err(message) => {
@@ -2810,7 +2810,7 @@ impl Browser {
                     m.state = media::State::Failed;
                     m.events.push("error");
                     sex_pdx::serial_record!("[web.watch.error] {}",message);
-                    self.loading_status("Video unavailable from the paired media companion.");
+                    self.loading_status("This video could not be played.");
                 }
             }
             if self.media[i].relay.is_some() { next = Some(10); }

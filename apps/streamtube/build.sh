@@ -23,7 +23,7 @@ dependencies = [
     f'{name} = {{ path = {json.dumps(str(sdk / "crates" / name))}{features} }}'
     for name, features in [
         ("sex-app", ""), ("sex-pdx", ""), ("sex-image", ""),
-        ("sex-media", ""), ("sex-fetch", ""),
+        ("sex-media", ""), ("sex-fetch", ""), ("sex-youtube", ""),
         ("sex-theme", ', features = ["chrome"]'),
     ]
 ]
