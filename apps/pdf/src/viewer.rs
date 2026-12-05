@@ -2519,7 +2519,7 @@ pub fn main() {
                     if viewer.quit { break 'doc; }
                     changed || picked
                 }
-                Some(Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_)) | None => false,
+                Some(Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_)) | None => false,
             };
             if let Some(next_pdf) = viewer.pending_pdf.take() {
                 drop(cache);

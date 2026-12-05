@@ -149,6 +149,7 @@ mod shell {
     mod notify_center_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn is_open()->bool{false} pub unsafe fn close(_:&str){}}
     unsafe fn overview_leave(){}
     mod silkbar_menus_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
+    mod ruffle_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn menu_key(_:u8)->bool{false}}
     mod bg_apps_glue{pub unsafe fn close_window(_:u64)->bool{false}}
     unsafe fn is_closeable_surface(_:u64)->bool{false}
     unsafe fn close_surface_from_frame_light(_:u64)->bool{false}

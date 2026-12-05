@@ -3470,7 +3470,7 @@ pub extern "C" fn _start() -> ! {
                 b.pointer(p);
             }
             Event::KeyUp(key) if key.code == 0x21 => b.fullscreen_f_down = false,
-            Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => {}
+            Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) | Event::Menu(_) => {}
         }
     }
 }
