@@ -1435,8 +1435,11 @@ pub extern "C" fn _start() -> ! {
                                         let what = if grafting { "Grafting" } else { "Pruning" };
                                         gui.languages.set_status(format!("{what} {}\u{2026}", lang.english).as_bytes(), false);
                                         show(&mut window, &m, gui);
-                                        lang_packs::toggle(&mut window, &mut gui.languages, n as usize);
-                                        m.say(if grafting { "Language pack grafted." } else { "Language pack pruned." });
+                                        if let Some(said) = lang_packs::toggle(&mut window, &mut gui.languages, n as usize) {
+                                            m.say(said);
+                                        } else {
+                                            gui.languages.busy = None;
+                                        }
                                     }
                                 }
                             }

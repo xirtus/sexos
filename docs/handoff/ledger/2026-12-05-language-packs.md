@@ -34,3 +34,17 @@ x17 proof owed: open Settings › Languages, graft Korean and Spanish (serial
 
 Next: sex-spell / Jot / Quil read the same packs (spellbook); the Language & Region page
 (thread "Let SexOS switch display language") hosts this list as its spelling section.
+
+## x17 v332 follow-up
+
+- v332 on the x17: ticking Español said "network permission denied (+net)" while the
+  status bar said "Language pack grafted.". The Settings window had been started from
+  Spindle, whose `tatami`/`settings` word started it without the network; every Shell
+  path (menu bar, Super panel, Spotlight, Voyeur) already starts Tatami with it, because
+  Tatami also checks for updates and syncs dotfiles.
+- Spindle: `tatami` and `settings` now start Tatami with the network, like `kaleidoscope`.
+  `run tatami` without `+net` still has none; the pane then says to reopen Settings from
+  the menu bar.
+- No broker: Files has no network client, and a Shell-run fetch helper would duplicate
+  what Tatami already does for updates.
+- Settings: the status bar follows the result ("Language pack was not grafted." on failure).
