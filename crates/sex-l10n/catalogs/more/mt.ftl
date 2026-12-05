@@ -9,6 +9,7 @@ language-subtitle = Agħżel il-lingwa li { -brand } juża għall-menus, il-mess
 language-search = Fittex lingwi
 language-count = { $count ->
     [one] Lingwa waħda
+    [two] Żewġ lingwi
     [few] { $count } lingwi
     [many] { $count }-il lingwa
    *[other] { $count } lingwa
