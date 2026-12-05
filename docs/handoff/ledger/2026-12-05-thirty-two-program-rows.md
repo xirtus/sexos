@@ -13,9 +13,9 @@ with the kernel's program manager work).
   rows on top, so 61 is the ceiling while those masks are one `u64`.
 - `launch::MAX_RUNS` 16 -> 33, one per program row; Shell asserts the two agree.
   Shell `ATTACHED_RUNS` follows `MAX_RUNS` instead of a literal 16.
-- Display `MAX_SURFACES` 48 -> 64 (the scene's `filled` mask limit). Shell
-  `MAX_FRAMES` 40 -> 56. Windowed programs past these get no frame; hidden runs
-  need none.
+- Display `MAX_SURFACES` (48) and Shell `MAX_FRAMES` (40) stay: at 64 surfaces Display's
+  per-row run table (`RowWinners`) passes its reviewed 8 KiB stack bound. So about 40
+  windows show at once; the other rows serve hidden runs. Stage 2 resizes these tables.
 - Kernel code is unchanged: program tenancy rows, views (now 31 of 64), pixel,
   text and sound regions all follow the catalog.
 - Goldens updated: catalog rows 61, desktop surfaces 99, app surfaces 98,
