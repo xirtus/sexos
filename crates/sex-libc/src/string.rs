@@ -125,18 +125,6 @@ pub unsafe extern "C" fn strcat(d: *mut c_char, s: *const c_char) -> *mut c_char
     d
 }
 
-/// Appends at most `n` characters of `s` to `d`, then a terminator.
-#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
-pub unsafe extern "C" fn strncat(d: *mut c_char, s: *const c_char, n: usize) -> *mut c_char {
-    unsafe {
-        let k = strnlen(s, n);
-        let end = d.add(len(d));
-        core::ptr::copy_nonoverlapping(s, end, k);
-        *end.add(k) = 0;
-    }
-    d
-}
-
 fn in_set(set: *const c_char, c: u8) -> bool {
     let mut p = set;
     loop {
