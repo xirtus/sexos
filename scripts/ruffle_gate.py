@@ -9,7 +9,7 @@ on "Open Loom" chooses that row (Loom starts). Every step waits for the Shell's
 `[shell.ruffle]` receipts and Display's `[display.ruffle]` ones; row places come
 from Display's own panel receipt and the shared row heights in sex_pdx::ruffle.
 Screenshots of the open menu are kept next to result.json."""
-import argparse, json, shutil, time
+import argparse, json, re, shutil, time
 from pathlib import Path
 from quil_autosave_gate import boot
 
@@ -54,9 +54,19 @@ def main():
         wait(r'\[app.private.retired\] target=41 ', 0, 120); time.sleep(2)
         # An empty workspace: nothing under the pointer but the desktop.
         keys(('meta_l', True), ('2', True), ('2', False), ('meta_l', False)); time.sleep(2)
-        # Clear of the boot windows (Spindle on the left, the welcome window in the
-        # middle stay on every workspace): right of them, near the top.
-        cx, cy = rw * 2 // 3 + 8, rh // 6
+        # Clear of every window the Shell has framed (the boot windows stay on every
+        # workspace, and where they sit varies): a spot with room for the menu
+        # right of and below it.
+        frames = {}
+        for sid, x, y, w, h in re.findall(r'\[shell.frame.chrome.bounds\] sid=(\d+) x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)', t()):
+            frames[sid] = (int(x), int(y), int(w), int(h))
+        def clear(px, py):
+            box = (px, py, px + 240, py + 12 * ROW + 2 * PAD)
+            return box[2] < rw and box[3] < rh and not any(box[0] < x + w and x < box[2] and box[1] < y + h and y < box[3] for x, y, w, h in frames.values())
+        spots = [(px, py) for py in range(40, rh, 20) for px in range(16, rw, 20) if clear(px, py)]
+        if not spots:
+            raise RuntimeError(f'no free desktop spot: {frames}')
+        cx, cy = spots[0]
 
         # Right click: the desktop's menu, drawn by Display.
         s = len(t()); click(cx, cy, 'right')
