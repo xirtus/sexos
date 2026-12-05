@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! The PHY "dm init": what Linux rtw89 `rtw89_phy_dm_init` (phy.c) does for
 //! the RTL8852C once the BB and RF tables are in, in its order. `Part` is
-//! that order. The parts that exist here are the plain ones: register
-//! writes, a few reads, the crystal capacitance through XTAL SI, the
-//! thermal meter and the factory trims through the RF registers (`rf`).
+//! that order: register writes, a few reads, the crystal capacitance
+//! through XTAL SI, the thermal meter and the factory trims through the RF
+//! registers (`rf`), the RF calibrations (`rfk`) and the TX/RX path setup.
 //!
-//! Three parts are not this module's and stop `Dm::advance` with
-//! `DmStep::Gate`: the NCTL table (`phy::Nctl`, run by the caller), the RF
-//! calibrations (`rtw89_chip_rfk_init`, not implemented) and the TX/RX path
-//! setup (`rtw89_chip_cfg_txrx_path`, not implemented; it needs the channel).
-//! The caller passes a gate with `Dm::pass`.
+//! One part is not this module's and stops `Dm::advance` with
+//! `DmStep::Gate`: the NCTL table (`phy::Nctl`, run by the caller, which
+//! owns the table scratch). The caller passes the gate with `Dm::pass`.
+//!
+//! Where a part depends on the channel (the DIG reset, the BT-shared RX
+//! setting of the TX/RX path setup) it takes what Linux has on a first
+//! start: the default channel, 2.4 GHz channel 1, 20 MHz.
 //!
 //! Linux calls that do nothing on this chip are not parts:
 //! `rtw89_phy_diag_init` (software state), `rtw89_phy_nhm_setting_init`
@@ -27,6 +29,8 @@ use crate::efuse;
 use crate::phy::{RfPath, CR_BASE};
 use crate::regs as r;
 use crate::rf::{RfIo, RfOp, RfPoll};
+use crate::rfk::{Rfk, RfkStep};
+use crate::rfk_regs as k;
 use crate::seq::{self, s, xtal_read, xtal_write, Op, Progress, Sequence, Step};
 use crate::Mmio;
 
@@ -50,20 +54,21 @@ pub enum Part {
     EdccaInit,
     /// `rtw89_phy_init_rf_nctl` (`phy::Nctl`). A gate: the caller runs it.
     Nctl,
-    /// `rtw89_chip_rfk_init` = `rtw8852c_rfk_init`. A gate: NOT IMPLEMENTED.
+    /// `rtw89_chip_rfk_init` = `rtw8852c_rfk_init` (`rfk::Rfk`): RCK, DACK,
+    /// RX DCK.
     RfkInit,
     /// `rtw89_chip_set_txpwr_ctrl` = `rtw8852c_set_txpwr_ref`.
     TxpwrCtrl,
     /// `rtw89_chip_power_trim`: thermal and PA bias trims from the efuse.
     PowerTrim,
-    /// `rtw89_chip_cfg_txrx_path`. A gate: NOT IMPLEMENTED.
+    /// `rtw89_chip_cfg_txrx_path` = `rtw8852c_bb_cfg_txrx_path`.
     CfgTxrxPath,
     Done,
 }
 
 impl Part {
-    /// The caller's parts: `Dm::advance` stops at them.
-    pub const fn is_gate(self) -> bool { matches!(self, Part::Nctl | Part::RfkInit | Part::CfgTxrxPath) }
+    /// The caller's part: `Dm::advance` stops at it.
+    pub const fn is_gate(self) -> bool { matches!(self, Part::Nctl) }
 
     const fn next(self) -> Part {
         match self {
@@ -544,6 +549,105 @@ pub static TXPWR_REF: [Step; 5] = Tab::new()
     .push("path b cck reference", bb_field(PATH_CR[1] + TXPWR_REF_CCK, TXPWR_REF_MASK, txpwr_ref_word(0, 0)))
     .done();
 
+// ---- rtw8852c_bb_cfg_txrx_path ----
+
+/// `hal->antenna_rx`: the RX antenna the firmware's capability report
+/// leaves (0 = no limit, RF_A, RF_B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RxAntenna {
+    Both,
+    A,
+    B,
+}
+
+/// What rtw8852c_bb_cfg_txrx_path reads from `rtwdev->hal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RxConfig {
+    pub antenna: RxAntenna,
+    /// `hal->rx_nss`: receive spatial streams (1 or 2).
+    pub nss: u8,
+}
+
+impl RxConfig {
+    /// A 2x2 card whose firmware does not limit it: both antennas, the
+    /// chip's two streams (`rtw8852c_chip_info.rx_nss`).
+    pub const CHIP_DEFAULT: Self = Self { antenna: RxAntenna::Both, nss: 2 };
+}
+
+/// rtw8852c_ctrl_btg_bt_rx(en = true): the RX settings of a band shared
+/// with Bluetooth (2.4 GHz). 11 writes.
+const fn ctrl_btg_bt_rx_on<const N: usize>(t: Tab<N>) -> Tab<N> {
+    t.push("btg: path0 bt share", bb_field(k::R_PATH0_BT_SHARE_V1, k::B_PATH0_BT_SHARE_V1, 0x1))
+        .push("btg: path0 btg path", bb_field(k::R_PATH0_BTG_PATH_V1, k::B_PATH0_BTG_PATH_V1, 0x0))
+        .push("btg: path1 lna6 op1db", bb_field(k::R_PATH1_G_LNA6_OP1DB_V1, k::B_PATH1_G_LNA6_OP1DB_V1, 0x20))
+        .push("btg: path1 tia0 lna6 op1db", bb_field(k::R_PATH1_G_TIA0_LNA6_OP1DB_V1, k::B_PATH1_G_TIA0_LNA6_OP1DB_V1, 0x30))
+        .push("btg: path1 bt share", bb_field(k::R_PATH1_BT_SHARE_V1, k::B_PATH1_BT_SHARE_V1, 0x1))
+        .push("btg: path1 btg path", bb_field(k::R_PATH1_BTG_PATH_V1, k::B_PATH1_BTG_PATH_V1, 0x1))
+        .push("btg: pmac gnt", bb_field(k::R_PMAC_GNT, k::B_PMAC_GNT_P1, 0x0))
+        .push("btg: bt share", bb_field(k::R_CHBW_MOD, k::B_BT_SHARE, 0x1))
+        .push("btg: rx ant bt seg0", bb_field(k::R_FC0_BW, k::B_ANT_RX_BT_SEG0, 0x2))
+        .push("btg: bt dynamic dc estimate", bb_field(k::R_BT_DYN_DC_EST_EN, k::B_BT_DYN_DC_EST_EN_MSK, 0x1))
+        .push("btg: gnt bt weight", bb_field(k::R_GNT_BT_WGT_EN, k::B_GNT_BT_WGT_EN, 0x1))
+}
+
+/// rtw8852c_bb_cfg_txrx_path without DBCC, on Linux's default channel
+/// (2.4 GHz, so the BT-shared RX setting is on when both paths receive):
+/// rtw8852c_bb_cfg_rx_path for the antenna setting (RX antenna maps,
+/// stream limits, the TX power reset pulse of each path used, 8 HE users),
+/// then the stream limits again for `hal->rx_nss`. 14 steps on one path,
+/// 27 on both.
+const fn cfg_txrx_path<const N: usize>(rx: RxConfig) -> [Step; N] {
+    // (antenna map, "more than one stream")
+    let (ant, mimo) = match rx.antenna {
+        RxAntenna::A => (1, 0),
+        RxAntenna::B => (2, 0),
+        RxAntenna::Both => (3, 1),
+    };
+    let rst0 = k::B_P0_TXPW_RSTB_MANON | k::B_P0_TXPW_RSTB_TSSI;
+    let rst1 = k::B_P1_TXPW_RSTB_MANON | k::B_P1_TXPW_RSTB_TSSI;
+    let mut t = Tab::new()
+        .push("rx antenna seg0", bb_field(k::R_CHBW_MOD, k::B_ANT_RX_SEG0, ant))
+        .push("rx 1r cca seg0", bb_field(k::R_FC0_BW, k::B_ANT_RX_1RCCA_SEG0, ant))
+        .push("rx 1r cca seg1", bb_field(k::R_FC0_BW, k::B_ANT_RX_1RCCA_SEG1, ant))
+        .push("rx ht mcs limit", bb_field(k::R_RXHT_MCS_LIMIT, k::B_RXHT_MCS_LIMIT, mimo))
+        .push("rx vht mcs limit", bb_field(k::R_RXVHT_MCS_LIMIT, k::B_RXVHT_MCS_LIMIT, mimo))
+        .push("rx he max nss", bb_field(k::R_RXHE, k::B_RXHE_MAX_NSS, mimo))
+        .push("rx he tb max nss", bb_field(k::R_RXHE, k::B_RXHETB_MAX_NSS, mimo));
+    if matches!(rx.antenna, RxAntenna::Both) { t = ctrl_btg_bt_rx_on(t); }
+    if !matches!(rx.antenna, RxAntenna::B) {
+        t = t.push("path0 tx power reset", bb_field(k::R_P0_TXPW_RSTB, rst0, 1))
+            .push("path0 tx power run", bb_field(k::R_P0_TXPW_RSTB, rst0, 3));
+    }
+    if !matches!(rx.antenna, RxAntenna::A) {
+        t = t.push("path1 tx power reset", bb_field(k::R_P1_TXPW_RSTB, rst1, 1))
+            .push("path1 tx power run", bb_field(k::R_P1_TXPW_RSTB, rst1, 3));
+    }
+    t = t.push("rx he user max", bb_field(k::R_RXHE, k::B_RXHE_USER_MAX, 8));
+    // rtw8852c_bb_cfg_txrx_path's own tail: one stream when a single path
+    // receives or the firmware allows only one.
+    let nss = if matches!(rx.antenna, RxAntenna::Both) && rx.nss != 1 { 1 } else { 0 };
+    t.push("rx ht mcs limit (nss)", bb_field(k::R_RXHT_MCS_LIMIT, k::B_RXHT_MCS_LIMIT, nss))
+        .push("rx vht mcs limit (nss)", bb_field(k::R_RXVHT_MCS_LIMIT, k::B_RXVHT_MCS_LIMIT, nss))
+        .push("rx he max nss (nss)", bb_field(k::R_RXHE, k::B_RXHE_MAX_NSS, nss))
+        .push("rx he tb max nss (nss)", bb_field(k::R_RXHE, k::B_RXHETB_MAX_NSS, nss))
+        .done()
+}
+
+static CFG_TXRX_A: [Step; 14] = cfg_txrx_path(RxConfig { antenna: RxAntenna::A, nss: 1 });
+static CFG_TXRX_B: [Step; 14] = cfg_txrx_path(RxConfig { antenna: RxAntenna::B, nss: 1 });
+static CFG_TXRX_AB_1SS: [Step; 27] = cfg_txrx_path(RxConfig { antenna: RxAntenna::Both, nss: 1 });
+static CFG_TXRX_AB_2SS: [Step; 27] = cfg_txrx_path(RxConfig { antenna: RxAntenna::Both, nss: 2 });
+
+/// The steps of rtw8852c_bb_cfg_txrx_path for a `hal` setting.
+pub fn cfg_txrx_path_steps(rx: RxConfig) -> &'static [Step] {
+    match (rx.antenna, rx.nss) {
+        (RxAntenna::A, _) => &CFG_TXRX_A,
+        (RxAntenna::B, _) => &CFG_TXRX_B,
+        (RxAntenna::Both, 1) => &CFG_TXRX_AB_1SS,
+        (RxAntenna::Both, _) => &CFG_TXRX_AB_2SS,
+    }
+}
+
 // ---- thermal meter and trims ----
 
 /// Bits of a thermal trim byte from the efuse: sign, a 3-bit value, and
@@ -611,14 +715,26 @@ pub struct Inputs {
     pub thermal_trim: Option<[u8; 2]>,
     /// PA bias trim bytes when the efuse has them.
     pub pa_bias_trim: Option<[u8; 2]>,
+    /// The RX antenna setting (`hal->antenna_rx`, `hal->rx_nss`). Not from
+    /// the efuse: Linux takes it from the firmware's capability report at
+    /// probe (`phycap::Phycap`, then `with_rx(hal.rx_config())`).
+    /// `from_efuse` alone puts the chip's default, which is only right for
+    /// a card whose firmware reports two antennas: a fallback for a caller
+    /// that has no report.
+    pub rx: RxConfig,
 }
 
 impl Inputs {
+    /// The same inputs with the RX setting of the firmware's capability
+    /// report (`phycap::Hal::rx_config`).
+    pub fn with_rx(mut self, rx: RxConfig) -> Self { self.rx = rx; self }
+
     pub fn from_efuse(e: &efuse::Efuse) -> Self {
         Self {
             xtal_cap: e.info.xtal_cap,
             thermal_trim: e.phycap.thermal_trim_programmed.then_some(e.phycap.thermal_trim),
             pa_bias_trim: e.phycap.pa_bias_trim_programmed.then_some(e.phycap.pa_bias_trim),
+            rx: RxConfig::CHIP_DEFAULT,
         }
     }
 }
@@ -642,7 +758,8 @@ pub struct State {
 /// Counters for the boot log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// RF operations dropped because SWSI stayed busy (Linux logs and goes on).
+    /// RF operations dropped because SWSI stayed busy (Linux logs and goes
+    /// on), the calibrations' included once they are through.
     pub rf_busy_timeouts: u32,
     /// XTAL SI requests the analog block did not answer (Linux warns and goes on).
     pub xtal_timeouts: u32,
@@ -659,7 +776,7 @@ pub enum DmStep {
     /// Call again (after `wait_us` microseconds, or now when 0).
     More { wait_us: u32 },
     /// The sequence stands at a part that is the caller's (`Part::is_gate`).
-    /// Run it (or record that it is missing), then call `pass`.
+    /// Run it, then call `pass`.
     Gate(Part),
     Done,
 }
@@ -672,6 +789,7 @@ pub struct Dm {
     sub: u8,
     path: u8,
     rf: RfIo,
+    rfk: Rfk,
     sleep_until: Option<u64>,
     xtal_deadline: Option<u64>,
     inputs: Inputs,
@@ -685,9 +803,13 @@ enum Sub {
 }
 
 impl Dm {
+    /// What the dm init was given (efuse values, the RX setting).
+    pub fn inputs(&self) -> &Inputs { &self.inputs }
+
     pub fn new(inputs: Inputs) -> Self {
         Self {
-            part: Part::StatInit, seq: Sequence::new(&BB_SETHW), sub: 0, path: 0, rf: RfIo::new(), sleep_until: None,
+            part: Part::StatInit, seq: Sequence::new(&BB_SETHW), sub: 0, path: 0, rf: RfIo::new(), rfk: Rfk::new([0; 2]),
+            sleep_until: None,
             xtal_deadline: None, inputs,
             state: State {
                 thermal: [0; 2], avg_thermal: [ThermalAvg::default(); 2], last_thermal_max: 0, rpl_offset_base: [0; 2],
@@ -699,18 +821,21 @@ impl Dm {
 
     pub fn part(&self) -> Part { self.part }
 
+    /// The RF calibrations: where they stand (`Rfk::cal`) and what they
+    /// left (`Rfk::state`; complete once `part()` is past `Part::RfkInit`).
+    pub fn rfk(&self) -> &Rfk { &self.rfk }
+
     /// The part being run, for a log line.
     pub fn current(&self) -> Option<&'static str> {
         Some(match self.part {
             Part::StatInit => "thermal meter",
-            Part::BbSethw | Part::EnvMonitor | Part::PhystsParsing | Part::DigInit | Part::EdccaInit | Part::TxpwrCtrl =>
-                return self.seq.current(),
+            Part::BbSethw | Part::EnvMonitor | Part::PhystsParsing | Part::DigInit | Part::EdccaInit | Part::TxpwrCtrl
+            | Part::CfgTxrxPath => return self.seq.current(),
             Part::CfoInit if self.sub < 4 => "crystal capacitance",
             Part::CfoInit => return self.seq.current(),
             Part::Nctl => "nctl table",
-            Part::RfkInit => "rf calibration init (missing)",
+            Part::RfkInit => return self.rfk.current(),
             Part::PowerTrim => "power trim",
-            Part::CfgTxrxPath => "tx/rx path setup (missing)",
             Part::Done => return None,
         })
     }
@@ -735,8 +860,13 @@ impl Dm {
             Part::CfoInit => &DCFO_COMP_INIT,
             Part::EdccaInit => &EDCCA_INIT,
             Part::TxpwrCtrl => &TXPWR_REF,
+            Part::CfgTxrxPath => cfg_txrx_path_steps(self.inputs.rx),
             _ => &[],
         });
+        if part == Part::RfkInit {
+            // rtw8852c_rfk_init starts from the thermal averages stat_init left.
+            self.rfk = Rfk::new([self.state.avg_thermal[0].read(), self.state.avg_thermal[1].read()]);
+        }
     }
 
     fn rf_step(&mut self, m: &mut impl Mmio, now_us: u64, path: RfPath, step: RfStep) -> Sub {
@@ -839,8 +969,13 @@ impl Dm {
                     }
                     self.sub += 1;
                 }
+                Part::RfkInit => {
+                    if let RfkStep::More { wait_us } = self.rfk.advance(m, now_us) { return Ok(DmStep::More { wait_us }); }
+                    self.report.rf_busy_timeouts += self.rfk.state.rf_busy_timeouts;
+                    self.enter(Part::TxpwrCtrl);
+                }
                 Part::BbSethw | Part::EnvMonitor | Part::PhystsParsing | Part::DigInit | Part::CfoInit | Part::EdccaInit
-                | Part::TxpwrCtrl => {
+                | Part::TxpwrCtrl | Part::CfgTxrxPath => {
                     if let Progress::More { wait_us } = self.seq.advance(m, now_us)? { return Ok(DmStep::More { wait_us }); }
                     match self.part {
                         Part::BbSethw => {
@@ -863,7 +998,7 @@ impl Dm {
                     }
                     self.sub += 1;
                 }
-                Part::Nctl | Part::RfkInit | Part::CfgTxrxPath => return Ok(DmStep::Gate(self.part)),
+                Part::Nctl => return Ok(DmStep::Gate(self.part)),
                 Part::Done => return Ok(DmStep::Done),
             }
         }

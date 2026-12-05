@@ -14,16 +14,11 @@
 //! 5. `BbTables`, `RfTables`: the BB table, the TX power unit setup, BB gain
 //!    table and BB reset, then each RF path's table followed by its pages
 //!    to the firmware (`phy`).
-//! 6. `DmInit`: **PARTLY.** Linux runs `rtw89_phy_dm_init` here. Its plain
-//!    parts run in Linux's order (`dm`: thermal meter, bb_sethw, CCX and
-//!    IFS-CLM, PHY status bitmaps, DIG and CFO init, EDCCA, then the NCTL
-//!    table, then the TX power reference and the efuse trims). Two calls
-//!    are missing: `rtw89_chip_rfk_init` (the RF calibrations, between NCTL
-//!    and the TX power reference; stepped over and recorded in
-//!    `Report::rfk_init_missing`) and `rtw89_chip_cfg_txrx_path` (the last
-//!    call). At that last call the sequence stops and reports
-//!    `Step::DmInitPending`; the caller has to acknowledge the gap
-//!    (`skip_dm_init`) before anything after it runs.
+//! 6. `DmInit`: `rtw89_phy_dm_init` in Linux's order (`dm`: thermal meter,
+//!    bb_sethw, CCX and IFS-CLM, PHY status bitmaps, DIG and CFO init,
+//!    EDCCA, then the NCTL table, the RF calibrations at init (`rfk`: RCK,
+//!    DACK, RX DCK), the TX power reference, the efuse trims and the TX/RX
+//!    path setup).
 //! 7. `MacBands`: PPDU status reports to the host and the RTS threshold
 //!    (the EDCCA mode and PHY report setup do nothing on an 802.11ax chip).
 //! 8. `HciStart`: the PCIe interrupt masks.
@@ -31,16 +26,23 @@
 //!    dynamic BA CAM entries).
 //!
 //! Host commands go out on CH12 with one running sequence number, which
-//! Linux restarts at 0 after the firmware download. Nothing waits for their
-//! acks (Linux does not either).
+//! Linux restarts at 0 after the firmware download (`link::Link`). Nothing
+//! waits for their acks (Linux does not either, and it ignores every C2H
+//! until the start is through). `Start::poll_rx` reads what the firmware
+//! sends back on RXQ at any point: acks are matched against the commands
+//! (`Start::acks`), so a command the firmware rejected shows up as a count
+//! and the last rejected command; none is fatal.
 
 use crate::boot::{Boot, FwChannel};
+use crate::c2h::Acks;
 use crate::dm::{self, Dm, DmStep, Part};
 use crate::efuse;
 use crate::h2c;
 use crate::init::{self, Init};
 use crate::init_regs as i;
-use crate::pcie::{self, Dma, FwCmdRing, Layout, TxError};
+use crate::link::{Link, LinkError, Rx, RING_POLL_US};
+use crate::pcie::{self, Dma, FwCmdRing, TxError};
+use crate::phycap;
 use crate::phy::{self, Nctl, PhyInit, PhyStep, Store, Tables};
 use crate::regs as r;
 use crate::seq::{self, s, Op, Progress, Sequence};
@@ -61,9 +63,7 @@ pub enum Stage {
     BbRfReset,
     BbTables,
     RfTables,
-    /// PARTLY: `rtw89_phy_dm_init` without its RF calibrations
-    /// (`rtw89_chip_rfk_init`) and its TX/RX path setup
-    /// (`rtw89_chip_cfg_txrx_path`).
+    /// `rtw89_phy_dm_init` (`dm`, with `phy::Nctl` and `rfk`).
     DmInit,
     MacBands,
     HciStart,
@@ -72,9 +72,7 @@ pub enum Stage {
     Running,
 }
 
-/// How long a full firmware-command ring is given to drain before the start
-/// fails. Our own bound: Linux fails a command at once when CH12 is full.
-pub const H2C_RING_WAIT_US: u32 = 100_000;
+pub use crate::link::H2C_RING_WAIT_US;
 
 /// rtw8852c_mac_disable_bb_rf, the first half of `rtw89_chip_reset_bb_rf`
 /// (the second half is `init::ENABLE_BB_RF`).
@@ -194,13 +192,7 @@ pub enum Error {
 pub enum Step {
     /// Call again (after `wait_us` microseconds, or now when 0).
     More { wait_us: u32 },
-    /// The PHY "dm init" has run as far as it exists: everything but the RF
-    /// calibrations (`rtw89_chip_rfk_init`, stepped over) and the TX/RX path
-    /// setup (`rtw89_chip_cfg_txrx_path`, where it stands now). Call
-    /// `skip_dm_init` to go on without them (good enough to bring registers,
-    /// interrupts and host commands up, not to use the radio).
-    DmInitPending,
-    /// Everything that exists has run; the stage is `Running`.
+    /// Everything has run; the stage is `Running`.
     Done,
 }
 
@@ -214,10 +206,9 @@ pub struct Report {
     pub ltr_set: bool,
     /// The NCTL readiness poll timed out (Linux only logs it).
     pub nctl_poll_timeout: bool,
-    /// The dm init stepped over `rtw89_chip_rfk_init` (not implemented).
-    pub rfk_init_missing: bool,
-    /// The dm init gap was acknowledged with `skip_dm_init`.
-    pub dm_init_skipped: bool,
+    /// The RX path setup used the firmware's capability report (false: the
+    /// chip default, see `Start::new`).
+    pub rx_from_phycap: bool,
 }
 
 /// Runs the start sequence from "firmware ready, efuse parsed".
@@ -232,25 +223,32 @@ pub struct Start<'a> {
     phy: PhyInit<'a>,
     nctl: Nctl<'a>,
     dm: Dm,
-    ring: FwCmdRing,
-    layout: Layout,
-    base: u64,
-    /// The next host command's sequence number (`rtwdev->fw.h2c_seq`).
-    h2c_seq: u8,
+    /// The firmware-command ring, the sequence number, RXQ and the acks.
+    link: Link,
     /// RF pages of the current path already sent; BA CAM entries sent.
     sent_in_stage: u8,
-    deadline: Option<u64>,
     pub report: Report,
 }
 
 impl<'a> Start<'a> {
     /// `boot` must have finished (its firmware-command channel is taken
-    /// over) and the efuse must be read (`efuse::Reader::efuse`); `cut`
-    /// from `devices::chip_cut`.
-    pub fn new(boot: &Boot<'_>, efuse: Option<&efuse::Efuse>, tables: Tables<'a>, cut: u8, cfg: Config) -> Result<Self, Error> {
+    /// over) and the efuse must be read (`efuse::Reader::efuse`); `hal` is
+    /// what the firmware's capability report gave (`phycap::Phycap::hal`);
+    /// `cut` from `devices::chip_cut`.
+    ///
+    /// Without `hal` the RX path setup falls back to the chip's default
+    /// (both antennas, two streams), which is wrong for a card the firmware
+    /// reports as single-antenna; `Report::rx_from_phycap` says which it was.
+    pub fn new(boot: &Boot<'_>, efuse: Option<&efuse::Efuse>, hal: Option<&phycap::Hal>, tables: Tables<'a>, cut: u8,
+        cfg: Config) -> Result<Self, Error>
+    {
         let ch = boot.channel().ok_or(Error::NotReady(Stage::Boot))?;
         let e = efuse.ok_or(Error::NotReady(Stage::Efuse))?;
-        Ok(Self::with_channel(ch, e.info.rfe_type, dm::Inputs::from_efuse(e), tables, cut, cfg))
+        let mut inputs = dm::Inputs::from_efuse(e);
+        if let Some(hal) = hal { inputs = inputs.with_rx(hal.rx_config()); }
+        let mut start = Self::with_channel(ch, e.info.rfe_type, inputs, tables, cut, cfg);
+        start.report.rx_from_phycap = hal.is_some();
+        Ok(start)
     }
 
     /// The same from the pieces: the firmware-command channel of a booted
@@ -259,7 +257,7 @@ impl<'a> Start<'a> {
         Self {
             stage: Stage::MacInit, cfg, init: Init::new(), seq: Sequence::new(POST_INIT_DMA), second: false,
             phy: PhyInit::new(tables, rfe, cut), nctl: Nctl::new(tables.nctl, rfe, cut), dm: Dm::new(dm_inputs),
-            ring: ch.ring, layout: ch.layout, base: ch.base, h2c_seq: 0, sent_in_stage: 0, deadline: None,
+            link: Link::new(ch), sent_in_stage: 0,
             report: Report::default(),
         }
     }
@@ -282,56 +280,48 @@ impl<'a> Start<'a> {
     /// The table outcomes.
     pub fn phy_report(&self) -> &phy::Report { &self.phy.report }
     /// The dm init: where it stands (`Dm::part`), what it left for later
-    /// stages (`Dm::state`) and its counters (`Dm::report`).
+    /// stages (`Dm::state`, and the calibration results in `Dm::rfk`) and
+    /// its counters (`Dm::report`).
     pub fn dm(&self) -> &Dm { &self.dm }
     /// The firmware-command ring, for the commands that follow the start.
-    pub fn ring(&mut self) -> &mut FwCmdRing { &mut self.ring }
+    pub fn ring(&mut self) -> &mut FwCmdRing { &mut self.link.ring }
     /// The sequence number the next host command must carry.
-    pub fn h2c_seq(&self) -> u8 { self.h2c_seq }
+    pub fn h2c_seq(&self) -> u8 { self.link.seq }
+    /// The channel with the firmware, for what follows the start
+    /// (`vif::AddInterface`).
+    pub fn link(&mut self) -> &mut Link { &mut self.link }
+    /// The acks seen for the host commands sent so far: counts, what is
+    /// still outstanding, and the last command the firmware rejected.
+    pub fn acks(&self) -> &Acks { &self.link.acks }
+
+    /// Reads up to `budget` RX buffers from RXQ (`Link::poll_rx`): the
+    /// acks of host commands are matched, and `on` gets everything
+    /// received. Can be called at any stage, and after the start. `buf`
+    /// (`pcie::RX_BUF_BYTES`) must be the same buffer on every call.
+    pub fn poll_rx(&mut self, m: &mut impl Mmio, dma: &mut impl Dma, buf: &mut [u8], budget: u16, on: impl FnMut(Rx<'_>)) -> u16 {
+        self.link.poll_rx(m, dma, buf, budget, on)
+    }
 
     fn enter(&mut self, stage: Stage, steps: &'static [seq::Step]) {
         self.stage = stage;
         self.seq = Sequence::new(steps);
         self.second = false;
         self.sent_in_stage = 0;
-        self.deadline = None;
     }
 
     /// Queues one host command. `Ok(false)`: the ring is full, come back.
     fn send(&mut self, m: &mut impl Mmio, dma: &mut impl Dma, now_us: u64, packet: &[u8]) -> Result<bool, Error> {
-        match self.ring.send(m, dma, &self.layout, self.base, packet, false) {
-            Ok(()) => {
-                self.h2c_seq = self.h2c_seq.wrapping_add(1);
-                self.report.h2c_sent += 1;
-                self.deadline = None;
-                Ok(true)
-            }
-            Err(TxError::Full) => match self.deadline {
-                None => { self.deadline = Some(now_us + H2C_RING_WAIT_US as u64); Ok(false) }
-                Some(t) if now_us < t => Ok(false),
-                Some(_) => Err(Error::RingStalled(self.stage)),
-            },
-            Err(e) => Err(Error::Ring(self.stage, e)),
+        match self.link.send(m, dma, now_us, packet) {
+            Ok(true) => { self.report.h2c_sent += 1; Ok(true) }
+            Ok(false) => Ok(false),
+            Err(LinkError::Stalled) => Err(Error::RingStalled(self.stage)),
+            Err(LinkError::Ring(e)) => Err(Error::Ring(self.stage, e)),
         }
-    }
-
-    /// Acknowledges that the rest of the PHY dm init is missing
-    /// (`rtw89_chip_cfg_txrx_path`, and the RF calibrations stepped over
-    /// before it) and lets the sequence go on. Only valid once `advance`
-    /// has returned `DmInitPending`.
-    pub fn skip_dm_init(&mut self) -> Result<(), Error> {
-        if self.stage != Stage::DmInit || self.dm.part() != Part::CfgTxrxPath {
-            return Err(Error::OutOfOrder { at: self.stage, wanted: Stage::DmInit });
-        }
-        self.report.dm_init_skipped = true;
-        self.enter(Stage::MacBands, MAC_BANDS);
-        Ok(())
     }
 
     /// Runs until the next wait or the end of the current stage. `store` is the caller's table scratch
     /// (`phy::Store`, about 7 KiB); the BB gain tables stay in it afterwards.
     pub fn advance(&mut self, m: &mut impl Mmio, dma: &mut impl Dma, store: &mut Store, now_us: u64) -> Result<Step, Error> {
-        const RING_POLL_US: u32 = 100;
         let entered = self.stage;
         loop {
             // One stage per call: the caller sees (and can log) every stage.
@@ -372,7 +362,7 @@ impl<'a> Start<'a> {
                     }
                 }
                 Stage::OfldCfg => {
-                    if !self.send(m, dma, now_us, &h2c::ofld_cfg_packet(self.h2c_seq))? {
+                    if !self.send(m, dma, now_us, &h2c::ofld_cfg_packet(self.link.seq))? {
                         return Ok(Step::More { wait_us: RING_POLL_US });
                     }
                     self.enter(Stage::BbRfReset, DISABLE_BB_RF);
@@ -389,7 +379,7 @@ impl<'a> Start<'a> {
                             let mut full = false;
                             for (page, words) in store.rf_pages() {
                                 if page < self.sent_in_stage { continue; }
-                                let n = phy::rf_reg_h2c_packet(path, page, words, self.h2c_seq, &mut buf);
+                                let n = phy::rf_reg_h2c_packet(path, page, words, self.link.seq, &mut buf);
                                 if !self.send(m, dma, now_us, &buf[..n])? { full = true; break; }
                                 self.sent_in_stage = page + 1;
                                 self.report.rf_pages_sent += 1;
@@ -405,8 +395,9 @@ impl<'a> Start<'a> {
                 Stage::DmInit => {
                     match self.dm.advance(m, now_us).map_err(|e| Error::Step(Stage::DmInit, e))? {
                         DmStep::More { wait_us } => return Ok(Step::More { wait_us }),
-                        // rtw89_phy_init_rf_nctl, in its Linux place.
-                        DmStep::Gate(Part::Nctl) => {
+                        // rtw89_phy_init_rf_nctl, in its Linux place (the
+                        // only gate: it needs the table scratch).
+                        DmStep::Gate(_) => {
                             match self.nctl.advance(m, store, now_us).map_err(|e| Error::Step(Stage::DmInit, e))? {
                                 Progress::More { wait_us } => return Ok(Step::More { wait_us }),
                                 Progress::Done => {}
@@ -414,25 +405,18 @@ impl<'a> Start<'a> {
                             self.report.nctl_poll_timeout = self.nctl.poll_timeout;
                             self.dm.pass(Part::Nctl);
                         }
-                        // rtw89_chip_rfk_init: NOT IMPLEMENTED (R5c). The
-                        // calls after it do not read what it leaves.
-                        DmStep::Gate(Part::RfkInit) => {
-                            self.report.rfk_init_missing = true;
-                            self.dm.pass(Part::RfkInit);
-                        }
-                        // rtw89_chip_cfg_txrx_path: NOT IMPLEMENTED (R5d).
-                        DmStep::Gate(_) | DmStep::Done => return Ok(Step::DmInitPending),
+                        DmStep::Done => self.enter(Stage::MacBands, MAC_BANDS),
                     }
                 }
                 Stage::FwLog => {
-                    if !self.send(m, dma, now_us, &h2c::fw_log_packet(self.cfg.fw_log, self.h2c_seq))? {
+                    if !self.send(m, dma, now_us, &h2c::fw_log_packet(self.cfg.fw_log, self.link.seq))? {
                         return Ok(Step::More { wait_us: RING_POLL_US });
                     }
                     self.enter(Stage::BaCam, &[]);
                 }
                 Stage::BaCam => {
                     while self.sent_in_stage < h2c::BACAM_DYNAMIC_NUM {
-                        let p = h2c::ba_cam_dynamic_packet(self.sent_in_stage, self.h2c_seq);
+                        let p = h2c::ba_cam_dynamic_packet(self.sent_in_stage, self.link.seq);
                         if !self.send(m, dma, now_us, &p)? { return Ok(Step::More { wait_us: RING_POLL_US }); }
                         self.sent_in_stage += 1;
                     }

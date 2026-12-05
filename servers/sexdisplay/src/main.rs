@@ -5055,7 +5055,8 @@ pub extern "C" fn _start() -> ! {
             Err(reason)=>sex_pdx::serial_record!("[display.amd.takeover] takeover=0 reason={}",reason),
         }
     }
-    glyphs::warm();
+    let (pack, faces) = glyphs::warm();
+    sex_pdx::serial_record!("[display.fonts] pack={} faces={}", pack as u8, faces);
     // Private frames are packed; publication steps rows at the scanout pitch.
     let frame_layout=sex_pdx::display_frames::Layout::new(geometry.width as u64,geometry.height as u64,geometry.width as u64*4)
         .expect("DISPLAY_FRAME_LAYOUT");
@@ -5642,6 +5643,15 @@ pub extern "C" fn _start() -> ! {
                                 if changed { sex_pdx::serial_record!("[display.lock.name] len={} picture={}", (msg.arg0 >> 8) & 0xFF, (msg.arg0 >> 16) & 0xFFFF); }
                             }
                             None => sex_pdx::serial_record!("[display.lock.name.refused] word={:#x}", msg.arg0),
+                        }
+                    }
+                }
+                sex_pdx::wink_lock::OP_LOCK_WINK => {
+                    // Only the Shell drives the lock card's phone sheet.
+                    if msg.caller_pd == 3 {
+                        match lock_screen::wink(msg.arg0, msg.arg1, msg.arg2) {
+                            Some(changed) => { if changed && sex_pdx::screen_state::lock().locked { needs_full_redraw = true; } }
+                            None => sex_pdx::serial_record!("[display.lock.wink.refused] word={:#x}", msg.arg0),
                         }
                     }
                 }

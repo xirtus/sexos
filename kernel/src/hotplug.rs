@@ -50,15 +50,21 @@ pub fn port(index: u64) -> Option<u32> {
     (v != 0).then_some(v & 0x7fff_ffff)
 }
 
-/// Whether `bus` is below a recorded port right now. Firmware gave the port a bus
-/// range of its own; one without (secondary not above its own bus) covers nothing.
+/// A recorded port's own bus and the bus range firmware gave it, if it has one
+/// (secondary above its own bus).
+fn range(v: u32) -> Option<(u8, u8, u8)> {
+    if v == 0 { return None; }
+    let port = PciDevice { bus: (v >> 8) as u8, dev: (v >> 3) as u8 & 31, func: v as u8 & 7, vendor_id: 0, device_id: 0, class_id: 0, subclass_id: 0, prog_if: 0, ecam: 0 };
+    let buses = port.read_u32(0x18);
+    let (first, last) = ((buses >> 8) as u8, (buses >> 16) as u8);
+    (first > port.bus).then_some((port.bus, first, last))
+}
+
+/// Whether `bus` is below a recorded port right now. Only top-level ports count: a
+/// port that sits below another (a dock's downstream port) has bus registers the ACPI
+/// service may rewrite through this very gate, so its range could otherwise be
+/// stretched over buses that are not below any port.
 pub fn below(bus: u8) -> bool {
-    PORTS.iter().any(|p| {
-        let v = p.load(Ordering::Acquire);
-        if v == 0 { return false; }
-        let port = PciDevice { bus: (v >> 8) as u8, dev: (v >> 3) as u8 & 31, func: v as u8 & 7, vendor_id: 0, device_id: 0, class_id: 0, subclass_id: 0, prog_if: 0, ecam: 0 };
-        let buses = port.read_u32(0x18);
-        let (first, last) = ((buses >> 8) as u8, (buses >> 16) as u8);
-        first > port.bus && (first..=last).contains(&bus)
-    })
+    let ranges: [Option<(u8, u8, u8)>; MAX_PORTS] = core::array::from_fn(|i| range(PORTS[i].load(Ordering::Acquire)));
+    sex_pdx::power::below_top_port(&ranges, bus)
 }

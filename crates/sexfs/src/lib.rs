@@ -357,6 +357,9 @@ pub struct Fs<'a, D: Device> {
     meta_cursor: u64,
     clock: u64,
     changed: bool,
+    /// Counts tree edits, so a caller can tell an operation that failed before it
+    /// changed anything from one that needs a rollback.
+    edits: u64,
     poisoned: bool,
     value: [u8; VALUE_MAX],
     value_len: usize,
@@ -419,7 +422,7 @@ impl<'a, D: Device> Fs<'a, D> {
 
     fn empty(dev: D, mem: Memory<'a>, total: u64) -> Self {
         Fs { dev, mem, total, root: 0, next_id: 0, generation: 0, tx: 0, free: 0, pending_count: 0, pending_span: (usize::MAX, 0), cursor: SB_SLOTS, meta_cursor: total.saturating_sub(1), clock: 0,
-            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None,
+            changed: false, edits: 0, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None,
             memo: [const { core::cell::Cell::new(u32::MAX) }; MEMO], fresh_tail: None, fresh_block: u64::MAX, no_stretch: u64::MAX }
     }
 
@@ -700,6 +703,7 @@ impl<'a, D: Device> Fs<'a, D> {
     // ---- tree ----
     fn insert(&mut self, k: Key, val: &[u8]) -> Result<()> {
         self.changed = true;
+        self.edits += 1;
         let root = self.root;
         let result = self.insert_in(root, k, val, 0);
         self.unpin_all();
@@ -771,6 +775,7 @@ impl<'a, D: Device> Fs<'a, D> {
     }
     fn remove(&mut self, k: Key) -> Result<()> {
         self.changed = true;
+        self.edits += 1;
         let root = self.root;
         let result = self.remove_in(root, k, 0);
         self.unpin_all();
@@ -1399,7 +1404,15 @@ impl<'a, D: Device> Fs<'a, D> {
         Ok(())
     }
     /// Forget everything since the last commit, including after an error.
-    pub fn rollback(&mut self) -> Result<()> { self.load() }
+    /// Nothing to forget costs nothing: the reload walks every record on the disk
+    /// (seconds on a full one), and a request refused before it changed anything
+    /// (a name not found, a name taken) is the common case.
+    pub fn rollback(&mut self) -> Result<()> {
+        if !self.changed && !self.poisoned { return Ok(()); }
+        self.load()
+    }
+    /// Tree edits so far. Unchanged across a failed call: that call changed nothing.
+    pub fn edits(&self) -> u64 { self.edits }
     pub fn device(&mut self) -> &mut D { &mut self.dev }
     pub fn into_parts(self) -> (D, Memory<'a>) { (self.dev, self.mem) }
 

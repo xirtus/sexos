@@ -13,6 +13,7 @@ pub mod sound;
 pub mod mailbox;
 pub mod autofill;
 pub mod settings;
+pub mod fonts;
 pub mod keychain;
 pub mod text_field;
 pub mod doc;
@@ -206,6 +207,7 @@ mod pages {
 impl Window {
     /// The row's own window, framed by Shell and on screen.
     pub fn open() -> Self {
+        fonts::install();
         let identity = lifecycle::catalog(lifecycle::SELF_CATALOG_SLOT).unwrap_or_else(|_| sex_pdx::task_finish(3));
         let region = sex_pdx::text_region_client().unwrap_or_else(|_| sex_pdx::task_finish(3));
         let surface = identity.surface_id;

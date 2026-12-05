@@ -14,6 +14,7 @@ mod a11y_settings;
 mod about;
 mod candy_gui;
 mod facts;
+mod l10n;
 mod grants;
 mod model;
 mod os_migrator;
@@ -975,6 +976,22 @@ fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     }
 }
 
+/// "Add Phone..." on the setup's account step: the typed name becomes the account (a
+/// phone's passkey is made for it), then the Wink sheet opens. The status line says what
+/// is missing instead.
+fn setup_add_phone(gui: &mut GuiState, s: &mut setup::Setup) -> &'static [u8] {
+    if s.name_len == 0 { s.focus(setup::Field::Name); return b"Type your name first, then add your phone."; }
+    let r = settings::set_account_name(s.name());
+    sex_pdx::serial_record!("[settings.setup] add_phone name_len={} status={}", s.name_len, match r { Ok(()) => 0, Err(e) => e });
+    if r.is_err() { return b"Your name could not be saved, so no phone can be added yet."; }
+    load_account(gui);
+    let name = core::str::from_utf8(&gui.account.name[..gui.account.name_len]).unwrap_or("Me");
+    let Some(session) = wink::Session::add_phone(wink::random::<16>(), name) else { return b"The code could not be made." };
+    gui.wink = Some(candy_gui::WinkSheet { code: session.code().clone(), shown: session.shown(), left: session.seconds_left() });
+    unsafe { *core::ptr::addr_of_mut!(WINK) = Some(session); }
+    b""
+}
+
 /// Saves what a setup step answered; false if Files did not take it.
 fn setup_out(out: setup::Out) -> bool {
     match out {
@@ -998,7 +1015,8 @@ fn setup_out(out: setup::Out) -> bool {
 /// window closes. Every choice is a click (or the keys: Up/Down, Tab, Enter, Esc).
 fn first_start(window: &mut Window) {
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
-    let mut s = setup::Setup::new();
+    // A grafted system carries the language picked before the graft: setup speaks it.
+    let mut s = setup::Setup::suggesting(sex_app::settings::get(sex_config::id::LANGUAGE).unwrap_or(0));
     load_account(gui);
     if gui.account.exists { s.set_name(gui.account.name()); }
     let mut status: &[u8] = b"";
@@ -1019,6 +1037,10 @@ fn first_start(window: &mut Window) {
                     continue;
                 }
             }
+        } else if gui.wink.is_some() {
+            // The phone sheet: one Wink step per turn, and the sheet redrawn as it moves.
+            if wink_poll(window, gui) { dirty = true; }
+            match window.next_within(wink::POLL_MS) { Some(e) => e, None => continue }
         } else if let Some(due) = hover_due {
             let now = sex_pdx::get_ticks();
             if now >= due { dirty = true; continue; }
@@ -1047,12 +1069,16 @@ fn first_start(window: &mut Window) {
                             Some(UiAction::SetupSkip) => s.later(),
                             Some(UiAction::SetupFocus(f)) => { s.focus(match f { 0 => setup::Field::Name, 1 => setup::Field::Password, _ => setup::Field::Confirm }); continue; }
                             Some(UiAction::SetupGoto(i)) => { s.goto(i); continue; }
+                            Some(UiAction::WinkAddPhone) => { status = setup_add_phone(gui, &mut s); continue; }
+                            Some(UiAction::WinkClose) => { wink_close(window, gui); continue; }
                             _ => continue,
                         }
                     }
                     _ => continue,
                 }
             }
+            // The Wink sheet is open: Esc closes it, other keys wait.
+            Event::Key(key) if gui.wink.is_some() => { if key.code == ESC { wink_close(window, gui); } continue; }
             Event::Key(key) => {
                 status = b"";
                 match (sex_app::nav(key), key.code) {

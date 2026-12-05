@@ -1,0 +1,17 @@
+[package]
+name = "wink"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[[bin]]
+name = "wink"
+path = "src/main.rs"
+
+[dependencies]
+sex-std = { path = "../../crates/sex-std" }
+sex-fetch = { path = "../../crates/sex-fetch" }
+leeloo-wink = { path = "../../crates/leeloo-wink" }
+
+[dev-dependencies]
+leeloo-wink = { path = "../../crates/leeloo-wink", features = ["software-phone"] }

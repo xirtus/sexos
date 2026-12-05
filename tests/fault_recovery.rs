@@ -217,6 +217,7 @@ mod boot_memory {
     pub fn copy_frame(_: u64, _: u64) {}
     pub fn write_frames(_: u64, _: &[u8]) {}
 }
+mod app_resources { pub fn end_loans_of(_: u32) -> Option<()> { Some(()) } }
 mod program_frames { pub fn take() -> Option<u64> { None } pub fn give(_: u64) {} }
 #[path = "../crates/sex-pdx/src/program_image.rs"]
 mod program_image;

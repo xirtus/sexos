@@ -53,9 +53,9 @@ pub mod paging;
 #[cfg(target_arch = "x86_64")]
 pub mod paging_state;
 #[cfg(target_arch = "x86_64")]
-pub mod app_resource_state;
+pub use sex_program_rules::app_resource_state;
 #[cfg(target_arch = "x86_64")]
-pub mod app_catalog_state;
+pub use sex_program_rules::app_catalog_state;
 #[cfg(target_arch = "x86_64")]
 pub mod app_resources;
 pub use sex_pdx::program_image;

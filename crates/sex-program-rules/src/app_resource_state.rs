@@ -86,7 +86,7 @@ impl Incarnation {
 pub struct ImageSource {address:usize,length:usize}
 impl ImageSource {
     /// Caller owns these private, immutable bytes for the entire boot lifetime.
-    pub(crate) unsafe fn boot_private(address:usize,length:usize)->Self{Self{address,length}}
+    pub unsafe fn boot_private(address:usize,length:usize)->Self{Self{address,length}}
     pub fn matches(self,image:&[u8])->bool{
         if self.address==0 || self.length==0 || image.len()!=self.length{return false}
         // Only BOOT constructs this descriptor, from retained kernel-private backing.

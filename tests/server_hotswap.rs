@@ -118,6 +118,7 @@ mod ipc {
 // Host-backed 4 KiB frame & page-table leaf simulator so replace_image + apply_swap execute for real.
 static LEAVES: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+mod app_resources { pub fn end_loans_of(_: u32) -> Option<()> { Some(()) } }
 mod program_frames {
     pub fn take() -> Option<u64> {
         let layout = std::alloc::Layout::from_size_align(4096, 4096).unwrap();

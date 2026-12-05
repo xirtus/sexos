@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! The start sequence (`start`) on the simulated chip, from a finished
 //! firmware boot: it runs every stage in Linux `rtw89_core_start`'s order,
-//! runs the PHY dm init as far as it exists (in Linux's order) and stops at
-//! its missing end until told to go on, leaves the
-//! registers at Linux's values, sends the host commands byte for byte as
+//! runs the whole PHY dm init in Linux's order (with the RF calibrations
+//! and the TX/RX path setup) and reaches `Running` without any skip, leaves
+//! the registers at Linux's values, sends the host commands byte for byte as
 //! the Linux structs lay them out, refuses out-of-order use, and names the
-//! step a stuck chip stopped at.
+//! step a stuck chip stopped at. With a firmware that answers, the acks of
+//! its host commands are consumed on the way (a rejected command is counted,
+//! not fatal), the firmware's capability report sets the RX path, and the
+//! station interface is added on the started chip.
 mod sim;
+use sex_wifi_rtw::c2h::{self, Acked, Event};
+use sex_wifi_rtw::link::Rx;
+use sex_wifi_rtw::phycap::{self, Hal, Phycap};
+use sex_wifi_rtw::vif::{self, AddInterface, Vif};
 use sex_wifi_rtw::boot::Boot;
 use sex_wifi_rtw::dm::{self, Part};
 use sex_wifi_rtw::dm_regs as d;
@@ -18,6 +25,8 @@ use sex_wifi_rtw::init_regs as i;
 use sex_wifi_rtw::pcie::{self, Layout};
 use sex_wifi_rtw::phy::{Outcome, Store, Tables};
 use sex_wifi_rtw::regs as r;
+use sex_wifi_rtw::rfk::Cal;
+use sex_wifi_rtw::rfk_regs as k;
 use sex_wifi_rtw::seq::{self, Failure, Progress};
 use sex_wifi_rtw::start::{self, Config, Error, Stage, Start, Step};
 use sex_wifi_rtw::start_regs as sr;
@@ -27,7 +36,8 @@ const REGION: u64 = 8 << 20;
 const CFG: Config = Config { ltr_enabled: true, fw_log: false };
 /// What the dm init takes from the efuse: crystal capacitance 0x3a, thermal
 /// trims (path A "8 off, negative", path B plain), PA bias trims.
-const DM_INPUTS: dm::Inputs = dm::Inputs { xtal_cap: 0x3a, thermal_trim: Some([0x1b, 0x06]), pa_bias_trim: Some([0xa5, 0x3c]) };
+const DM_INPUTS: dm::Inputs = dm::Inputs { xtal_cap: 0x3a, thermal_trim: Some([0x1b, 0x06]), pa_bias_trim: Some([0xa5, 0x3c]),
+    rx: dm::RxConfig::CHIP_DEFAULT };
 
 fn image_bytes() -> Vec<u8> {
     let mut v = vec![0u8; 32];
@@ -59,6 +69,7 @@ fn booted_with(layout: Layout, cfg: Config) -> Rig {
     let mut chip = SimChip::new();
     chip.rom_strict = true;
     chip.regs.insert(r::SYS_CFG1, 1 << 12);
+    chip.rfk_ready();
     let mut mem = Memory::new(REGION as usize);
     chip.attach(mem.clone());
     pcie::post_rx_buffers(&mut mem, &layout, BUS_BASE);
@@ -84,8 +95,7 @@ fn is_bb(w: &(u32, u32, u8)) -> bool { (0x1_0000..0x2_0000).contains(&w.0) }
 fn booted() -> Rig { booted_with(Layout::standard(REGION).unwrap(), CFG) }
 
 impl Rig {
-    /// Advances until `stop` says so, the sequence asks for the dm init
-    /// decision, finishes, or fails.
+    /// Advances until `stop` says so, the sequence finishes, or fails.
     fn run_until(&mut self, stop: impl Fn(&Start<'_>) -> bool) -> Result<Step, Error> {
         let mut calls = 0u32;
         loop {
@@ -110,10 +120,8 @@ impl Rig {
 
     fn run(&mut self) -> Result<Step, Error> { self.run_until(|_| false) }
 
-    /// To the end, acknowledging the dm init gap on the way.
+    /// To the end. Nothing has to be acknowledged on the way.
     fn run_all(&mut self) {
-        assert_eq!(self.run().unwrap(), Step::DmInitPending);
-        self.start.skip_dm_init().unwrap();
         assert_eq!(self.run().unwrap(), Step::Done);
     }
 
@@ -146,16 +154,13 @@ fn start_runs_every_stage_in_linux_order() {
     rig.chip.regs.insert(sr::AGG_LEN_HT_0, 0xabcd_1234);
     rig.chip.regs.insert(sr::PPDU_STAT, 0xffff_ffff);
 
-    assert_eq!(rig.run().unwrap(), Step::DmInitPending);
-    assert_eq!(rig.start.stage(), Stage::DmInit);
+    // The dm init runs to its end by itself (no gate, no skip).
+    rig.run_until(|s| s.stage() == Stage::MacBands).unwrap();
+    assert_eq!(rig.start.dm().part(), Part::Done);
+    assert_eq!(rig.start.dm().rfk().cal(), Cal::Done);
     // Nothing after the dm init has run yet: no interrupt is enabled.
     for reg in [sr::PCIE_HIMR00_V1, sr::HIMR0, sr::HAXI_HIMR00, sr::HIMR1] { assert_eq!(rig.chip.reg(reg), 0); }
     assert_eq!(rig.chip.reg(sr::PPDU_STAT), 0xffff_ffff);
-    // Asking again changes nothing.
-    let writes = rig.chip.writes.len();
-    assert_eq!(rig.run().unwrap(), Step::DmInitPending);
-    assert_eq!(rig.chip.writes.len(), writes);
-    rig.start.skip_dm_init().unwrap();
     assert_eq!(rig.run().unwrap(), Step::Done);
     assert!(rig.start.running());
     assert_eq!(rig.run().unwrap(), Step::Done);
@@ -186,7 +191,6 @@ fn start_runs_every_stage_in_linux_order() {
     let rep = rig.start.phy_report();
     assert_eq!((rep.bb, rep.bb_gain, rep.radio), (Outcome::Complete, Outcome::Complete, [Outcome::Complete; 2]));
     assert!(!rig.start.report.nctl_poll_timeout);
-    assert!(rig.start.report.dm_init_skipped);
     // rtw89_mac_cfg_ppdu_status_ax(MAC_0, true).
     assert_eq!(c.reg(sr::PPDU_STAT), 0x2b, "RPT_EN | APP_MAC_INFO | APP_PLCP_HDR | RPT_CRC32, whole word written");
     assert_eq!(c.reg(sr::HW_RPT_FWD), 0xffff_fff1, "PPDU status forwarded to the host (1)");
@@ -226,8 +230,9 @@ fn start_runs_every_stage_in_linux_order() {
     assert_eq!(bb[unit + dm::INIT_TXPWR_UNIT.len()].0, 0x1_1200, "the BB reset follows (the gain table writes nothing)");
     assert!(!c.writes[..stage_at(Stage::BbTables)].iter().any(is_bb), "no BB write before the BB/RF reset is done");
     // The dm init, in rtw89_phy_dm_init's order: the plain parts up to
-    // EDCCA, then NCTL (pre-init, readiness poll, table), then the TX power
-    // reference and the trims. (rtw89_chip_rfk_init would sit after NCTL.)
+    // EDCCA, then NCTL (pre-init, readiness poll, table), the RF
+    // calibrations (RCK, DACK, RX DCK), the TX power reference, the trims,
+    // and the TX/RX path setup last.
     let (dm0, dm1) = (stage_at(Stage::DmInit), stage_at(Stage::MacBands));
     let in_dm = |f: &dyn Fn(&(u32, u32, u8)) -> bool| dm0 + c.writes[dm0..dm1].iter().position(f).expect("in the dm init");
     let last_in_dm = |f: &dyn Fn(&(u32, u32, u8)) -> bool| dm0 + c.writes[dm0..dm1].iter().rposition(f).expect("in the dm init");
@@ -242,16 +247,35 @@ fn start_runs_every_stage_in_linux_order() {
     let nctl_pre = in_dm(&|w| w.0 == 0x1_0c60);
     let nctl = in_dm(&|w| w.0 == 0x1_8080);
     let nctl_end = last_in_dm(&|w| (0x1_8000..0x1_c000).contains(&w.0));
+    let rck = in_dm(&rf_write(k::RR_RCKC));
+    let dack = in_dm(&|w| w.0 == 0x1_0000 + k::R_DRCK);
+    let dack_end = last_in_dm(&|w| w.0 == 0x1_0000 + k::R_P1_DBGMOD);
+    let rx_dck = in_dm(&rf_write(k::RR_DCK));
+    let rx_dck_end = last_in_dm(&rf_write(k::RR_RSV1));
     let txpwr_ref = in_dm(&|w| w.0 == d::R_AX_PWR_RATE_CTRL);
     let trim = in_dm(&rf_write(d::RR_TM2));
     let bias = last_in_dm(&rf_write(d::RR_BIASA));
-    let order = [dm0, thermal, sethw, env, physts, dig, xtal, edcca, nctl_pre, nctl, nctl_end, txpwr_ref, trim, bias];
-    assert!(order.windows(2).all(|p| p[0] <= p[1]) && thermal < sethw, "dm init order {order:?}");
-    assert_eq!(bias, dm1 - 1, "the PA bias trim is the last write of the dm init");
+    let txrx = in_dm(&|w| w.0 == 0x1_0000 + k::R_CHBW_MOD);
+    let order = [dm0, thermal, sethw, env, physts, dig, xtal, edcca, nctl_pre, nctl, nctl_end, rck, dack, dack_end, rx_dck,
+        rx_dck_end, txpwr_ref, trim, bias, txrx];
+    assert!(order.windows(2).all(|p| p[0] < p[1] || p[0] == dm0), "dm init order {order:?}");
+    assert_eq!(c.writes[dm1 - 1].0, 0x1_0000 + k::R_RXHE, "the TX/RX path setup is the last write of the dm init");
+    assert_eq!(dm1 - txrx, 27, "its 27 writes are the dm init's last");
     assert!(!c.writes[..dm0].iter().any(|w| w.0 == r::WLAN_XTAL_SI_CTRL && w.1 & 0xff == 0x05), "no crystal write before the dm init");
-    // Where it stopped, and what it stepped over.
-    assert_eq!(rig.start.dm().part(), Part::CfgTxrxPath);
-    assert!(rig.start.report.rfk_init_missing);
+    // The calibrations ran and kept their results.
+    let rfk = &rig.start.dm().rfk().state;
+    assert!(rfk.dack.done);
+    assert_eq!((rfk.dack.cnt, rfk.rck, rfk.dack.addck_d), (1, [0x15, 0x0a], [[0x155, 0x0ab], [0x2aa, 0x155]]));
+    assert_eq!((rfk.rck_timeout, rfk.dack.addck_timeout, rfk.dack.msbk_timeout, rfk.dack.drck_timeout, rfk.rx_dck_timeout),
+        ([false; 2], [false; 2], [false; 2], false, [false; 2]));
+    // The thermal averages stat_init left (this chip's meters read 0: path
+    // A's trim takes 8 off, path B's 0 does not start an average).
+    assert_eq!((rfk.lck_thermal, rfk.rx_dck_thermal), ([0xf8, 0], [0xf8, 0]));
+    assert_eq!(rfk.lck_thermal[0], rig.start.dm().state.avg_thermal[0].read());
+    // rtw8852c_bb_cfg_txrx_path for two paths, two streams, 2.4 GHz.
+    assert_eq!(c.reg(0x1_4978) & 0x400f, 0x4003, "both RX antennas, BT share");
+    assert_eq!(c.reg(0x1_0d80) & (0x7 << 14 | 0x7 << 23 | 0xff << 6), 1 << 14 | 1 << 23 | 8 << 6);
+    assert_eq!([c.reg(0x1_58dc) >> 30, c.reg(0x1_78dc) >> 30], [3, 3]);
     // What it left: the efuse's crystal capacitance in both registers, the
     // trims in the RF registers, the TX power reference.
     assert_eq!([c.xtal[0x05], c.xtal[0x04]], [0x3a, 0x3a]);
@@ -347,7 +371,7 @@ fn refuses_out_of_order_use() {
     };
     // No firmware yet: no start.
     let cold = Boot::new(&img, 2020, l, BUS_BASE, 1);
-    assert_eq!(Start::new(&cold, Some(&info), Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Boot)));
+    assert_eq!(Start::new(&cold, Some(&info), None, Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Boot)));
     // Firmware up but no efuse: no start either.
     let mut chip = SimChip::new();
     chip.regs.insert(r::SYS_CFG1, 1 << 12);
@@ -357,23 +381,99 @@ fn refuses_out_of_order_use() {
     let mut b = Boot::new(&img, 2020, l, BUS_BASE, 1);
     let mut now = 0u64;
     while let Progress::More { wait_us } = b.advance(&mut chip, &mut mem, now).unwrap() { now += wait_us.max(1) as u64; }
-    assert_eq!(Start::new(&b, None, Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Efuse)));
-    let fresh = Start::new(&b, Some(&info), Tables::builtin_8852c(), 1, CFG).unwrap();
+    assert_eq!(Start::new(&b, None, None, Tables::builtin_8852c(), 1, CFG).err(), Some(Error::NotReady(Stage::Efuse)));
+    let fresh = Start::new(&b, Some(&info), None, Tables::builtin_8852c(), 1, CFG).unwrap();
     assert_eq!(fresh.stage(), Stage::MacInit);
+    // Without a capability report the RX setting is the chip default, and the report says so.
+    assert_eq!((fresh.dm().inputs().rx, fresh.report.rx_from_phycap), (dm::RxConfig::CHIP_DEFAULT, false));
 
-    // The dm init gap can only be acknowledged where it is.
+    // With the firmware's capability report (asked for over the H2C/C2H registers once the
+    // firmware is up): a card it reports with one RX antenna and one stream receives on path B.
+    chip.phycap = Some([3 | 4 << 8 | 1 << 16, 1 | 3 << 8, 0, 1 << 8 | 1 << 16]);
+    let mut cap = Phycap::new(false);
+    while let Progress::More { wait_us } = cap.advance(&mut chip, now).unwrap() { now += wait_us.max(1) as u64; }
+    let hal = cap.hal().unwrap();
+    assert_eq!(hal, Hal { tx_nss: 1, rx_nss: 1, antenna_tx: phycap::RF_B, antenna_rx: phycap::RF_B, tx_path_diversity: false,
+        no_eht: true });
+    let with = Start::new(&b, Some(&info), Some(&hal), Tables::builtin_8852c(), 1, CFG).unwrap();
+    assert_eq!(with.dm().inputs().rx, dm::RxConfig { antenna: dm::RxAntenna::B, nss: 1 });
+    assert!(with.report.rx_from_phycap);
+}
+
+/// The whole start against a firmware that acknowledges its host commands:
+/// RXQ is read after every step, every ack finds its command, a command the
+/// firmware rejects is counted and named and stops nothing; then the
+/// station interface is added over the same channel.
+#[test]
+fn start_consumes_acks_and_adds_the_interface() {
     let mut rig = booted();
-    assert_eq!(rig.start.skip_dm_init(), Err(Error::OutOfOrder { at: Stage::MacInit, wanted: Stage::DmInit }));
-    rig.run_until(|s| s.stage() == Stage::RfTables).unwrap();
-    assert_eq!(rig.start.skip_dm_init(), Err(Error::OutOfOrder { at: Stage::RfTables, wanted: Stage::DmInit }));
-    // In the DmInit stage, but its NCTL table has not finished.
-    rig.run_until(|s| s.stage() == Stage::DmInit).unwrap();
-    assert_eq!(rig.start.skip_dm_init(), Err(Error::OutOfOrder { at: Stage::DmInit, wanted: Stage::DmInit }));
-    assert_eq!(rig.run().unwrap(), Step::DmInitPending);
-    rig.start.skip_dm_init().unwrap();
-    assert_eq!(rig.start.skip_dm_init(), Err(Error::OutOfOrder { at: Stage::MacBands, wanted: Stage::DmInit }));
-    assert_eq!(rig.run().unwrap(), Step::Done);
-    assert_eq!(rig.start.skip_dm_init(), Err(Error::OutOfOrder { at: Stage::Running, wanted: Stage::DmInit }));
+    rig.chip.fw_acks = true;
+    // The firmware refuses the offload configuration with code 2.
+    rig.chip.h2c_reject.insert((h2c::CLASS_MAC_FW_OFLD, h2c::FUNC_OFLD_CFG), 2);
+    assert!(rig.chip.deliver_log(b"fw up"));
+    let mut buf = vec![0u8; pcie::RX_BUF_BYTES as usize];
+    let (mut logs, mut acks, mut other) = (Vec::new(), 0u32, 0u32);
+    let mut most_outstanding = 0;
+    loop {
+        let step = rig.start.advance(&mut rig.chip, &mut rig.mem, &mut rig.store, rig.now).unwrap();
+        most_outstanding = most_outstanding.max(rig.start.acks().outstanding());
+        while rig.start.poll_rx(&mut rig.chip, &mut rig.mem, &mut buf, 64, |rx| match rx {
+            Rx::C2h(Event::Log(t)) => logs.push(t.to_vec()),
+            Rx::C2h(Event::RecAck(_) | Event::DoneAck { .. }) => acks += 1,
+            _ => other += 1,
+        }) > 0 {}
+        match step {
+            Step::More { wait_us } => rig.now += wait_us.max(1) as u64,
+            Step::Done => break,
+        }
+    }
+    // The rejection did not stop the start.
+    assert!(rig.start.running());
+    assert_eq!(logs, [b"fw up".to_vec()]);
+    assert_eq!(other, 0);
+    let cmds = rig.cmds();
+    let a = *rig.start.acks();
+    // Every command that asked for an ack got it: the receive acks of every fourth sequence
+    // number, the done acks of the offload config and the eight BA CAM entries.
+    let rec = cmds.iter().filter(|(h, _)| h.rec_ack).count() as u32;
+    let done = cmds.iter().filter(|(h, _)| h.done_ack).count() as u32;
+    assert_eq!(rec, (cmds.len() as u32).div_ceil(4));
+    assert_eq!(done, 9);
+    assert_eq!((a.rec_wanted, a.rec_acks, a.done_wanted, a.done_acks), (rec, rec, done, done));
+    assert_eq!(acks, rec + done);
+    assert_eq!((a.outstanding(), a.unmatched, a.lost), (0, 0, 0));
+    assert_eq!((rig.chip.c2h_sent, rig.chip.c2h_dropped), (1 + rec + done, 0));
+    assert!(most_outstanding > 0 && most_outstanding <= c2h::PENDING, "{most_outstanding} commands waited for acks at once");
+    // The rejected command, by name.
+    assert_eq!(a.rejected, 1);
+    assert_eq!(a.last_rejected, Some(c2h::Rejected { cmd: Acked { cat: 1, class: 0x9, func: 0x14, seq: 0 }, ret: 2 }));
+
+    // rtw89_ops_add_interface on the started chip: CMAC is on, the port is off.
+    let n = cmds.len();
+    let mut add = AddInterface::new(Vif::station([0x00, 0xe0, 0x4c, 0x88, 0x52, 0xc1]), false).unwrap();
+    loop {
+        let step = add.advance(&mut rig.chip, &mut rig.mem, rig.start.link(), rig.now).unwrap();
+        while rig.start.poll_rx(&mut rig.chip, &mut rig.mem, &mut buf, 64, |_| {}) > 0 {}
+        match step {
+            Progress::More { wait_us } => rig.now += wait_us.max(1) as u64,
+            Progress::Done => break,
+        }
+    }
+    assert!(!add.port_was_on);
+    let cmds = rig.cmds();
+    let ids: Vec<(u8, u8, u8, u8)> = cmds[n..].iter().map(|(h, _)| (h.cat, h.class, h.func, h.seq)).collect();
+    let seq = |k: usize| (n + k) as u8;
+    // MAC id unpause, role maintain, join info, address CAM, CMAC table defaults: the sequence
+    // numbers run on from the start's.
+    assert_eq!(ids, [(1, 0x9, 0x8, seq(0)), (1, 0x8, 0x4, seq(1)), (1, 0x8, 0x0, seq(2)), (1, 0x6, 0x0, seq(3)), (1, 0x5, 0xa, seq(4))]);
+    assert_eq!(cmds[n + 3].1, vif::addr_cam_payload(&add.vif));
+    assert_eq!(rig.start.h2c_seq(), seq(5));
+    // The port is on, with the beacon interval default.
+    assert_eq!(rig.chip.reg(0xc400) & 0x4, 0x4);
+    assert_eq!(rig.chip.reg(0xc414) & 0xffff, 100);
+    let a = rig.start.acks();
+    assert_eq!((a.outstanding(), a.unmatched, a.lost, a.rejected), (0, 0, 0, 1));
+    assert_eq!(a.done_acks, done + 4);
 }
 
 #[test]
@@ -427,9 +527,8 @@ fn stuck_waits_name_the_stage_and_step() {
 
     // The CMAC is gone by the time the PPDU status setup checks it.
     let mut rig = booted();
-    assert_eq!(rig.run().unwrap(), Step::DmInitPending);
+    rig.run_until(|s| s.stage() == Stage::MacBands).unwrap();
     rig.chip.regs.insert(r::CMAC_FUNC_EN, 0);
-    rig.start.skip_dm_init().unwrap();
     assert_eq!(rig.run(), Err(Error::Step(Stage::MacBands,
         seq::Error { step: 0, name: "ppdu status: cmac on", failure: Failure::State(0) })));
     assert_eq!(rig.chip.reg(sr::HIMR0), 0, "no interrupt enabled after the failure");

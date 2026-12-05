@@ -41,5 +41,5 @@ copy='        let copy=image.map(|len|checked_program_image(len,source)).transpo
 generation='        app.generation=app.generation.checked_add(1).ok_or(DENIED)?;\n'
 assert text.count(copy)==1
 run('generation-before-proof',text.replace(copy,generation+copy),False)
-(out/'inputs.json').write_text(json.dumps({str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [source,root/'kernel/src/app_resource_state.rs',fixture,case]},indent=2)+'\n')
+(out/'inputs.json').write_text(json.dumps({str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [source,root/'crates/sex-program-rules/src/app_resource_state.rs',fixture,case]},indent=2)+'\n')
 PY
