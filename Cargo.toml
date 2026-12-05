@@ -204,6 +204,7 @@ members = [
     "apps/lua",
     "apps/whisper-voice",
     "apps/steamy",
+    "apps/wink",
     "apps/rg",
     "apps/fd",
     "apps/bat",

@@ -31,6 +31,7 @@ mod session;
 mod config_watch;
 mod idle_media;
 mod lock;
+mod lock_wink;
 mod keyboard_layout;
 mod key_repeat;
 mod access;
@@ -18224,6 +18225,7 @@ fn program_bind(target:u32,task:u32){
 fn program_refused(code:u32){
     if unsafe{reader_glue::voice_refused(code)}{return}
     if unsafe{weather_glue::refused(code)}{return}
+    if unsafe{lock_wink::refused(code)}{return}
     if unsafe{layout_plugin_glue::refused(code)}{return}
     if let Some((parent,_,cookie))=unsafe{LAUNCH_ASKER.take()}{unsafe{LAUNCH_HIDDEN=false;}launch_send(parent,sex_pdx::launch::Event::Refused{cookie,code});return}
     let _=pdx_call(spindle_route_slot(),sex_pdx::program_store::OP_REFUSED,code as u64,0,0);
@@ -18287,6 +18289,7 @@ fn launch_send(parent:u32,event:sex_pdx::launch::Event){
 unsafe fn launch_started(target:u32,task:u32,network:bool){
     if reader_glue::voice_started(target,task){return}
     if weather_glue::started(target,task){return}
+    if lock_wink::started(target,task){return}
     if layout_plugin_glue::started(target,task){return}
     if network{if let Some(slot)=NETWORK_RUNS.iter_mut().find(|s|s.is_none()){*slot=Some((target,task));}}
     let hidden=core::mem::take(&mut LAUNCH_HIDDEN);
@@ -27800,6 +27803,7 @@ pub extern "C" fn _start() -> ! {
             if reader_glue::receive(&msg) { continue; }
             if tray_items_glue::receive(&msg) { continue; }
             if weather_glue::receive(&msg) { continue; }
+            if lock_wink::receive(&msg) { continue; }
             if layout_plugin_glue::receive(&msg) { continue; }
             if silk_ctl_glue::receive(&msg) { continue; }
             if shell_program_message(&msg) { continue; }
