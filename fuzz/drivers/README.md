@@ -10,6 +10,7 @@ here builds the **real driver source** (its crate, or its file by `#[path]`) aga
 | Target | Driver (source) | What the input controls |
 |---|---|---|
 | `drv_wifi_rx` | Intel Wi-Fi, `crates/sex-wifi` | RX buffers from firmware: notifications, command answers, received MPDUs; 802.11 beacons, auth, assoc, deauth, RSN, EAPOL, CCMP, WPA3 SAE commit/confirm from an access point |
+| `drv_wifi_rtw` | Realtek RTL8852CE Wi-Fi (A14), `crates/sex-wifi-rtw` | Firmware files (multi-firmware container, image headers, sections, secure boot), efuse physical/logical/phycap maps, firmware C2H events through the H2C ack tracker, the RX and release rings with a hostile chip writing DMA memory, and the efuse reader against hostile registers |
 | `drv_wifi_firmware` | `crates/sex-wifi` | `.ucode` TLV files, `.pnvm` files, the firmware pack |
 | `drv_uvc` | webcams, `crates/sex-uvc` (sexuvc) | UVC class descriptors, probe/commit answer, isochronous payload stream, YUY2/NV12/MJPEG frames |
 | `drv_display_intel` | Intel display, `crates/sex-gpu-intel` + `sex-kms` | every register read (AUX/DPCD, GMBUS, pipes, planes, hotplug, backlight, vblank), monitor EDID |

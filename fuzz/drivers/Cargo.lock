@@ -461,6 +461,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-wifi-rtw"
+version = "0.1.0"
+
+[[package]]
 name = "sexos-driver-fuzz"
 version = "0.1.0"
 dependencies = [
@@ -478,6 +482,7 @@ dependencies = [
  "sex-pdx-model",
  "sex-uvc",
  "sex-wifi",
+ "sex-wifi-rtw",
 ]
 
 [[package]]

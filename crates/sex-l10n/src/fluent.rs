@@ -338,7 +338,10 @@ impl Strings {
     }
 
     fn write(&self, out: &mut String, id: &str, args: &[(&str, Arg)], depth: u8) -> bool {
-        if depth > 8 { return false; }
+        // References nest at most 8 deep, and one message formats to at most
+        // MAX_FORMATTED bytes: a catalogue whose messages reference each other several
+        // times over (`a = {b}{b}{b}`, `b = {c}{c}{c}` ...) cannot multiply its text.
+        if depth > 8 || out.len() > MAX_FORMATTED { return false; }
         let Some((p, _)) = self.find(id) else { return false };
         self.pattern(out, p, args, depth);
         true
@@ -346,6 +349,7 @@ impl Strings {
 
     fn pattern(&self, out: &mut String, p: &Pattern, args: &[(&str, Arg)], depth: u8) {
         for part in &p.0 {
+            if out.len() > MAX_FORMATTED { return; }
             match part {
                 Part::Text(t) | Part::Lit(t) => out.push_str(t),
                 Part::Var(v) => match args.iter().find(|(k, _)| k == v) {
@@ -373,6 +377,9 @@ impl Strings {
     }
 }
 
+
+/// The most text one message formats to (64 KiB): far above any real string.
+pub const MAX_FORMATTED: usize = 64 << 10;
 
 fn number(out: &mut String, n: f64) {
     if (n - libm::trunc(n)) == 0.0 && n.abs() < 1e15 { let _ = write!(out, "{}", n as i64); } else { let _ = write!(out, "{}", n); }

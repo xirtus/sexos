@@ -5,7 +5,7 @@
 //! Every file call goes through [`CapHost`], which checks the key's [`CapSet`] first,
 //! so `ls`, `open`, `save`, `rm`, `mv` and pipelines over them work exactly where the
 //! key's caps reach. Programs cannot be started from here yet.
-use crate::caps::{CapSet, Ops};
+use crate::caps::{clean, CapSet, Ops};
 use crate::files::{FsErr, Meta};
 use crate::x9files::{Clock, SharedFiles, STAGE_DIR};
 use spindle_shell::{DirEntry, Engine, EntryKind, ExternalResult, Host};
@@ -20,6 +20,10 @@ const NO_PROGRAMS: &[u8] = b"programs cannot be started over xsh yet\n";
 fn why(e: FsErr) -> String {
     match e { FsErr::NotFound => "not found", FsErr::Exists => "already there", FsErr::Denied => DENIED, FsErr::NotEmpty => "the folder is not empty", FsErr::Failed => "failed" }.to_string()
 }
+
+/// Files sees only clean paths (absolute, no `.`/`..`, no NUL), whatever the shell
+/// engine hands over: the caps are checked on the same spelling Files acts on.
+fn checked(path: &str) -> Result<String, String> { clean(path).ok_or_else(|| DENIED.to_string()) }
 
 pub struct CapHost {
     files: SharedFiles,
@@ -45,6 +49,7 @@ impl CapHost {
 impl Host for CapHost {
     fn cwd(&self) -> String { self.cwd.clone() }
     fn set_cwd(&mut self, path: &str) -> Result<(), String> {
+        let path = &*checked(path)?;
         if !self.visible(path) { return Err(DENIED.to_string()); }
         if !self.files.borrow().stat(path).map_err(why)?.dir { return Err("not a folder".to_string()); }
         self.cwd = path.to_string();
@@ -52,6 +57,7 @@ impl Host for CapHost {
     }
     fn home(&self) -> String { self.caps.home() }
     fn list_dir(&self, path: &str) -> Result<Vec<DirEntry>, String> {
+        let path = &*checked(path)?;
         let now = (self.clock)();
         let full = self.caps.allows(path, Ops::R, now);
         if !full && !self.caps.leads_to_grant(path, now) { return Err(DENIED.to_string()); }
@@ -64,11 +70,13 @@ impl Host for CapHost {
         Ok(out)
     }
     fn stat(&self, path: &str) -> Result<DirEntry, String> {
+        let path = &*checked(path)?;
         if !self.visible(path) { return Err(DENIED.to_string()); }
         let m = self.files.borrow().stat(path).map_err(why)?;
         Ok(Self::entry(path.rsplit('/').next().unwrap_or(""), &m))
     }
     fn read_file(&self, path: &str) -> Result<Vec<u8>, String> {
+        let path = &*checked(path)?;
         self.need(path, Ops::R)?;
         let files = self.files.borrow();
         let m = files.stat(path).map_err(why)?;
@@ -83,6 +91,8 @@ impl Host for CapHost {
         }
     }
     fn write_file(&mut self, path: &str, data: &[u8], append: bool) -> Result<(), String> {
+        let path = &*checked(path)?;
+        self.need(path, Ops::W)?;
         let there = self.files.borrow().stat(path).is_ok();
         // A new file needs write and create; changing one that is there needs delete too.
         self.need(path, Ops::W.union(if there { Ops::D } else { Ops::C }))?;
@@ -95,10 +105,12 @@ impl Host for CapHost {
         files.upload_commit(id, there).map_err(why)
     }
     fn make_dir(&mut self, path: &str) -> Result<(), String> {
+        let path = &*checked(path)?;
         self.need(path, Ops::C)?;
         self.files.borrow_mut().mkdir(path).map_err(why)
     }
     fn remove(&mut self, path: &str, recursive: bool) -> Result<(), String> {
+        let path = &*checked(path)?;
         self.need(path, Ops::D)?;
         let m = self.files.borrow().stat(path).map_err(why)?;
         if !m.dir { return self.files.borrow_mut().remove_file(path).map_err(why); }
@@ -109,6 +121,7 @@ impl Host for CapHost {
         self.files.borrow_mut().remove_dir(path).map_err(why)
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let (from, to) = (&*checked(from)?, &*checked(to)?);
         self.need(from, Ops::D)?;
         self.need(to, Ops::C)?;
         let mut files = self.files.borrow_mut();
